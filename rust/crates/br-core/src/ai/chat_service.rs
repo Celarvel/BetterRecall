@@ -1204,8 +1204,18 @@ impl ChatService {
         };
         let ai = self.settings().ai;
         if ai.chat_history {
-            if let Err(e) = store.save_chat(&rec) {
-                Log::warn_err("chat save failed", &e.to_string());
+            // S4-5: once saved, drop any copy kept from before chatHistory was turned on, or it
+            // shadows the saved chat (load and list read memory first). A failed save keeps it.
+            match store.save_chat(&rec) {
+                Ok(_) => {
+                    let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    st.memory.remove(&turn.chat_id);
+                }
+                Err(e) => {
+                    Log::warn_err("chat save failed", &e.to_string());
+                    let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    st.memory.insert(turn.chat_id.clone(), rec);
+                }
             }
         } else {
             let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());

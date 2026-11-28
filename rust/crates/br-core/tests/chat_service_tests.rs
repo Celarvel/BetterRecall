@@ -980,3 +980,51 @@ fn stop_during_tool_search_emits_no_approval_s4_2() {
     );
     assert!(evs.iter().any(|e| e.code.as_deref() == Some("stopped")));
 }
+
+/// Sweep 8 S4-5: a chat started with chatHistory off and continued after turning it on is saved
+/// once, listed once, and keeps every message.
+#[test]
+fn chat_continued_after_history_on_is_listed_once_with_all_messages_s4_5() {
+    let mut t = TempStore::new();
+    let store = Arc::new(t.store.take().unwrap());
+    let responses = Arc::new(Mutex::new(vec![
+        Ok(MockTransport::ok_text(gemini_answer_sse("First answer."), vec![])),
+        Ok(MockTransport::ok_text(gemini_answer_sse("Second answer."), vec![])),
+    ]));
+    let resp_cb = responses.clone();
+    let transport = Arc::new(MockTransport::new(move |_, _, _| resp_cb.lock().unwrap().remove(0)));
+    let http = Arc::new(ProviderHttp::with_transport(transport, None, Some(Arc::new(|_, _| true))));
+    let settings = Arc::new(Mutex::new({
+        let mut s = Settings::default();
+        s.ai.enabled = true;
+        s.ai.provider = AiDefaults::GEMINI.to_string();
+        s.ai.chat_history = false;
+        s
+    }));
+    let s_fn = settings.clone();
+    let st_fn = store.clone();
+    let svc = ChatService::new(ChatDeps {
+        settings: Arc::new(move || s_fn.lock().unwrap().clone()),
+        store: Arc::new(move || Some(st_fn.clone())),
+        embedder: Arc::new(FakeEmbedder::new()),
+        thumbnailer: Arc::new(FakeThumbs::new()),
+        api_key: Arc::new(|| Some("fake-key".to_string())),
+        http,
+        providers: ChatDeps::default_providers(),
+        image_redactor: None,
+        text_redactor: ChatDeps::default_text_redactor(),
+        audit: ChatDeps::noop_audit(),
+    });
+    let mut evs = Vec::new();
+    svc.send(None, "first question", &mut |e| evs.push(e), &CancelToken::none(), None);
+    let cid = evs
+        .iter()
+        .find_map(|e| e.chat_id.clone())
+        .expect("chat id");
+    settings.lock().unwrap().ai.chat_history = true;
+    let mut evs2 = Vec::new();
+    svc.send(Some(&cid), "second question", &mut |e| evs2.push(e), &CancelToken::none(), None);
+    assert_eq!(4, svc.get(&cid).unwrap().messages.len());
+    assert_eq!(1, svc.list(50).iter().filter(|c| c.id == cid).count());
+    assert_eq!(1, store.chats(10).unwrap().len());
+}
