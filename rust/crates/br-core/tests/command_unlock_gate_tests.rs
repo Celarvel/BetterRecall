@@ -1140,6 +1140,25 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert_eq!("none", st_open["unlockNeeds"]);
     assert!(vault2.key_loaded());
 
+    // Sweep 8 S3-1: keyProtection auto keeps the key passphrase-wrapped (D3). After a lock the UI
+    // must ask for the passphrase, not Hello (an empty Hello unlock would loop on unlocked:false).
+    assert!(
+        settings2
+            .try_update(&json!({"security": {"requireUnlock": true, "unlockMethod": "hello"}}))
+            .is_none()
+    );
+    agent.unlocked.store(false, Ordering::Release);
+    let r = proc.handle(&mut ui_s, "status", &CancelToken::none());
+    let (ok, st_lock, _) = Envelope::parse(&r.line).unwrap();
+    assert!(ok);
+    assert_eq!("passphrase", st_lock.unwrap()["unlockNeeds"]);
+    assert!(
+        settings2
+            .try_update(&json!({"security": {"requireUnlock": false}}))
+            .is_none()
+    );
+    agent.unlocked.store(true, Ordering::Release);
+
     // Keylost vault (`store.db` present on disk, NO key file): UI status gives unlockNeeds:"hello".
     let lost_home = common::TempHome::new(Some("passphrase"));
     fs::write(DataPaths::store_db(lost_home.path()), b"placeholder-db").unwrap();

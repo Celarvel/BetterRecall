@@ -3454,7 +3454,12 @@ fn unlock_needs_parts(
     {
         return "password";
     }
-    if keys.key_loaded() && s.security.key_protection == KeyVault::MODE_PASSPHRASE {
+    // S3-1: match `unlock`'s require_passphrase: a key still wrapped by a passphrase (D3 keeps it
+    // when keyProtection goes to auto) needs the passphrase, not Hello or the unlock password.
+    if keys.key_loaded()
+        && (keys.protection() == KeyVault::MODE_PASSPHRASE
+            || s.security.key_protection == KeyVault::MODE_PASSPHRASE)
+    {
         return "passphrase";
     }
     if s.security.require_unlock && hello_missing && pw_set {
