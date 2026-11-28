@@ -38,6 +38,8 @@ use crate::views::help::{HelpEvent, HelpView};
 use crate::views::home::{HomeCallbacks, render_home_page};
 use crate::views::mcp::McpView;
 use crate::views::player::PlayerView;
+use crate::views::replays::ReplaysView;
+use crate::views::timeline::TimelineView;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -62,7 +64,11 @@ pub struct MainShell {
     storage_bar_closed: bool,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
+    player_full_window: bool,
     on_show_launcher: ShowLauncherCallback,
+    // Ported WinUI pages
+    timeline_view: Entity<TimelineView>,
+    replays_view: Entity<ReplaysView>,
     // Existing views kept reachable via --page player|mcp|about|help and --mock-firstrun
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
@@ -84,12 +90,43 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let weak_for_player = cx.entity().downgrade();
         let player_view = cx.new(|cx| {
-            PlayerView::new(
+            let mut p = PlayerView::new(
                 args.video.clone(),
                 args.offset_ms,
                 args.stats,
                 args.mock_tips,
+                window,
+                cx,
+            );
+            p.set_on_full_window(Rc::new(move |full, _window, cx| {
+                let _ = weak_for_player.update(cx, |this, cx| {
+                    this.player_full_window = full;
+                    cx.notify();
+                });
+            }));
+            p
+        });
+        let weak_for_tl = cx.entity().downgrade();
+        let timeline_view = cx.new(|cx| {
+            TimelineView::new(
+                agent.clone(),
+                assets_dir.clone(),
+                Rc::new(move |page, param, window, cx| {
+                    let _ = weak_for_tl.update(cx, |this, cx| {
+                        this.navigate(page, param, window, cx);
+                    });
+                }),
+                cx,
+            )
+        });
+        let replays_view = cx.new(|cx| {
+            ReplaysView::new(
+                agent.clone(),
+                assets_dir.clone(),
+                args.video.clone(),
+                args.replay_link.clone(),
                 window,
                 cx,
             )
@@ -144,6 +181,12 @@ impl MainShell {
         if show_first_run {
             let h = first_run_view.read(cx).focus_handle();
             window.focus(&h, cx);
+        } else if args.page == Page::Timeline {
+            let h = timeline_view.read(cx).focus_handle();
+            window.focus(&h, cx);
+        } else if args.page == Page::Replays {
+            let h = replays_view.read(cx).focus_handle();
+            window.focus(&h, cx);
         } else if args.page == Page::Player {
             let h = player_view.read(cx).focus_handle();
             window.focus(&h, cx);
@@ -166,7 +209,10 @@ impl MainShell {
             storage_bar_closed: false,
             action_bar: None,
             home_error: None,
+            player_full_window: false,
             on_show_launcher,
+            timeline_view,
+            replays_view,
             player_view,
             mcp_view,
             about_view,
@@ -189,12 +235,18 @@ impl MainShell {
         }
         let prev = self.active_page;
         if prev == Page::Player && page != Page::Player {
-            self.player_view.update(cx, |p, cx| p.on_leave(cx));
+            self.player_view.update(cx, |p, cx| {
+                p.exit_full_window(window, cx);
+                p.on_leave(cx);
+            });
+            self.player_full_window = false;
+        } else if prev == Page::Replays && page != Page::Replays {
+            self.replays_view.update(cx, |r, cx| r.on_leave(cx));
         }
         self.active_page = page;
         if page == Page::Settings {
             if group.is_some() {
-                self.settings_group = group;
+                self.settings_group = group.clone();
             }
             // MainWindow.xaml.cs: fold the main pane to compact icons when entering Settings.
             self.pane_open = false;
@@ -204,14 +256,34 @@ impl MainShell {
         }
         self.action_bar = None;
 
-        if page == Page::Player {
-            self.player_view.update(cx, |p, cx| p.on_enter(cx));
-            let h = self.player_view.read(cx).focus_handle();
-            window.focus(&h, cx);
-        } else if page == Page::Mcp {
-            self.mcp_view.update(cx, |v, cx| v.refresh(cx));
-            let h = self.mcp_view.read(cx).focus_handle();
-            window.focus(&h, cx);
+        match page {
+            Page::Timeline => {
+                self.timeline_view.update(cx, |v, cx| v.reload(cx));
+                let h = self.timeline_view.read(cx).focus_handle();
+                window.focus(&h, cx);
+            }
+            Page::Replays => {
+                self.replays_view.update(cx, |v, cx| {
+                    if group.is_some() {
+                        v.set_link(group, cx);
+                    } else {
+                        v.reload(cx);
+                    }
+                });
+                let h = self.replays_view.read(cx).focus_handle();
+                window.focus(&h, cx);
+            }
+            Page::Player => {
+                self.player_view.update(cx, |p, cx| p.on_enter(cx));
+                let h = self.player_view.read(cx).focus_handle();
+                window.focus(&h, cx);
+            }
+            Page::Mcp => {
+                self.mcp_view.update(cx, |v, cx| v.refresh(cx));
+                let h = self.mcp_view.read(cx).focus_handle();
+                window.focus(&h, cx);
+            }
+            _ => {}
         }
         cx.notify();
     }
@@ -299,7 +371,18 @@ impl MainShell {
                                     this.agent.pause(None)
                                 };
                                 match res {
-                                    Ok(()) => this.action_bar = None,
+                                    Ok(()) => {
+                                        this.action_bar = None;
+                                        match this.active_page {
+                                            Page::Timeline => {
+                                                this.timeline_view.update(cx, |v, cx| v.reload(cx));
+                                            }
+                                            Page::Replays => {
+                                                this.replays_view.update(cx, |v, cx| v.reload(cx));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                     Err(e) => {
                                         this.action_bar =
                                             Some((InfoBarSeverity::Warning, e.message));
@@ -318,7 +401,18 @@ impl MainShell {
                                     this.agent.lock()
                                 };
                                 match res {
-                                    Ok(()) => this.action_bar = None,
+                                    Ok(()) => {
+                                        this.action_bar = None;
+                                        match this.active_page {
+                                            Page::Timeline => {
+                                                this.timeline_view.update(cx, |v, cx| v.reload(cx));
+                                            }
+                                            Page::Replays => {
+                                                this.replays_view.update(cx, |v, cx| v.reload(cx));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                     Err(e) => {
                                         this.action_bar =
                                             Some((InfoBarSeverity::Warning, e.message));
@@ -353,9 +447,12 @@ impl Render for MainShell {
             };
         }
 
-        let pane_visible = !self.show_first_run && self.active_page != Page::Consent;
-        let show_status_bar =
-            !self.show_first_run && !matches!(self.active_page, Page::Home | Page::Consent);
+        let full_window = self.active_page == Page::Player && self.player_full_window;
+        let pane_visible =
+            !self.show_first_run && self.active_page != Page::Consent && !full_window;
+        let show_status_bar = !self.show_first_run
+            && !full_window
+            && !matches!(self.active_page, Page::Home | Page::Consent);
 
         // Compute content width available to pages (used by HomePage's 820px narrow breakpoint).
         let inline_pane_w = if !pane_visible {
@@ -441,6 +538,8 @@ impl Render for MainShell {
                     )
                     .into_any_element()
                 }
+                Page::Timeline => self.timeline_view.clone().into_any_element(),
+                Page::Replays => self.replays_view.clone().into_any_element(),
                 Page::Player => self.player_view.clone().into_any_element(),
                 Page::Mcp => self.mcp_view.clone().into_any_element(),
                 Page::About => self.about_view.clone().into_any_element(),

@@ -35,13 +35,25 @@ pub const MICROPHONE: &str = "\u{E720}"; // audio.mic
 pub const SHIELD: &str = "\u{EA18}"; // privacy.nsfwFilter
 pub const CODE_PROMPT: &str = "\u{E943}"; // ipc.enabled
 pub const ROBOT: &str = "\u{E99A}"; // mcp.enabled
+pub const CHEVRON_LEFT: &str = "\u{E76B}";
 pub const CHEVRON_RIGHT: &str = "\u{E76C}";
 pub const CHEVRON_DOWN: &str = "\u{E70D}";
+pub const CALENDAR: &str = "\u{E787}";
 pub const DELETE: &str = "\u{E74D}";
 pub const MORE: &str = "\u{E712}";
 pub const COPY: &str = "\u{E8C8}";
 pub const SAVE_AS: &str = "\u{E792}";
 pub const GLOBE: &str = "\u{E774}";
+pub const OPEN_IN_NEW: &str = "\u{E8A7}";
+
+// MediaTransportControls (WinUI 3 MediaPlayerElement)
+pub const PLAY: &str = "\u{E768}";
+pub const PAUSE: &str = "\u{E769}";
+pub const MUTE: &str = "\u{E74F}";
+pub const FULL_SCREEN: &str = "\u{E740}";
+pub const BACK_TO_WINDOW: &str = "\u{E73F}";
+pub const SKIP_BACK: &str = "\u{ED3C}";
+pub const SKIP_FORWARD: &str = "\u{ED3D}";
 
 // InfoBar severity badge glyphs (inside 16x16 filled circle)
 pub const INFO_GLYPH: &str = "\u{E946}";

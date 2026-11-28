@@ -4,15 +4,17 @@
 //! WinUI 3 / Fluent Design controls with exact metrics, states (rest, pointer over,
 //! pressed, disabled, keyboard focus with two-ring focus visual), and motion.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use chrono::{Datelike as _, NaiveDate};
 use gpui::{
-    ColorExt as _,
-    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathBuilder, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
-    ease_out_quint, point, prelude::FluentBuilder as _, px,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
+    ColorExt as _, Div, ElementId, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, ease_out_quint, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::select::{Select, SelectDelegate, SelectState};
@@ -21,7 +23,8 @@ use gpui_component::{h_flex, v_flex};
 use crate::motion;
 
 use super::icons::{
-    CHECKMARK_GLYPH, CHEVRON_DOWN, DISMISS, ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
+    CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, DISMISS, ERROR_GLYPH,
+    EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
 };
 use super::tokens::{FluentTheme, ThemeVariant, hex_argb};
 use super::typography::{
@@ -30,6 +33,7 @@ use super::typography::{
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type SliderValueHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
 /// WinUI 3 two-ring keyboard focus visual (`FocusVisualPrimaryThickness=2`, `SecondaryThickness=1`).
 pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
@@ -790,6 +794,43 @@ impl RenderOnce for FluentInfoBar {
 
         let has_title = !self.title.is_empty();
         let has_msg = !self.message.is_empty();
+        let vertical = has_title && has_msg && (self.title.len() + self.message.len() > 64);
+
+        let action_btn = self.action_label.map(|label| {
+            let on_action = self.on_action;
+            let mut btn = FluentButton::new((self.id.clone(), "action")).label(label);
+            if let Some(cb) = on_action {
+                btn = btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+            }
+            btn
+        });
+
+        let content_el: AnyElement = if vertical {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.0))
+                .child(body_strong(self.title).text_color(t.text_primary))
+                .child(body(self.message).text_color(t.text_primary))
+                .when_some(action_btn, |d, btn| d.child(div().mt(px(4.0)).child(btn)))
+                .into_any_element()
+        } else {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(12.0))
+                .gap_y(px(2.0))
+                .when(has_title, |d| {
+                    d.child(body_strong(self.title).text_color(t.text_primary))
+                })
+                .when(has_msg, |d| {
+                    d.child(body(self.message).text_color(t.text_primary))
+                })
+                .when_some(action_btn, |d, btn| d.child(btn))
+                .into_any_element()
+        };
 
         h_flex()
             .id(self.id.clone())
@@ -797,37 +838,16 @@ impl RenderOnce for FluentInfoBar {
             .min_h(px(48.0))
             .pl(px(16.0))
             .pr(if self.closable { px(4.0) } else { px(16.0) })
-            .py(px(8.0))
+            .py(if vertical { px(14.0) } else { px(8.0) })
             .gap(px(12.0))
-            .items_center()
+            .when(vertical, |d| d.items_start())
+            .when(!vertical, |d| d.items_center())
             .bg(bg)
             .border_1()
             .border_color(t.card_stroke_default)
             .rounded(px(4.0))
-            .child(badge)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(px(12.0))
-                    .gap_y(px(2.0))
-                    .when(has_title, |d| {
-                        d.child(body_strong(self.title).text_color(t.text_primary))
-                    })
-                    .when(has_msg, |d| {
-                        d.child(body(self.message).text_color(t.text_primary))
-                    })
-                    .when_some(self.action_label, |d, label| {
-                        let on_action = self.on_action;
-                        let mut btn = FluentButton::new((self.id.clone(), "action")).label(label);
-                        if let Some(cb) = on_action {
-                            btn = btn.on_click(move |ev, window, cx| cb(ev, window, cx));
-                        }
-                        d.child(btn)
-                    }),
-            )
+            .child(if vertical { badge.mt(px(2.0)) } else { badge })
+            .child(content_el)
             .when(self.closable, |d| {
                 let on_close = self.on_close;
                 let mut close_btn = FluentButton::new((self.id.clone(), "close"))
@@ -1000,7 +1020,7 @@ pub fn flyout_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
 
 // ---------------- ToggleButton ----------------
 
-/// WinUI 3 `ToggleButton` (`AskToggle` in LauncherWindow):
+/// WinUI 3 `ToggleButton` (`AskToggle` in LauncherWindow, `Whole day` in TimelinePage):
 /// Unchecked uses Standard button tokens; checked uses Accent button tokens.
 #[derive(IntoElement)]
 pub struct FluentToggleButton {
@@ -1009,6 +1029,8 @@ pub struct FluentToggleButton {
     disabled: bool,
     width: Option<Pixels>,
     height: Option<Pixels>,
+    padding: Option<(Pixels, Pixels, Pixels, Pixels)>,
+    label: Option<SharedString>,
     child: Option<AnyElement>,
     on_toggle: Option<ToggleHandler>,
 }
@@ -1021,6 +1043,8 @@ impl FluentToggleButton {
             disabled: false,
             width: None,
             height: None,
+            padding: None,
+            label: None,
             child: None,
             on_toggle: None,
         }
@@ -1034,6 +1058,11 @@ impl FluentToggleButton {
     pub fn size(mut self, w: Pixels, h: Pixels) -> Self {
         self.width = Some(w);
         self.height = Some(h);
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
         self
     }
 
@@ -1052,9 +1081,12 @@ impl RenderOnce for FluentToggleButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
         let on_toggle = self.on_toggle;
-        let mut btn = FluentButton::new(self.id)
-            .disabled(self.disabled)
-            .padding(px(0.0), px(0.0), px(0.0), px(0.0));
+        let mut btn = FluentButton::new(self.id).disabled(self.disabled);
+        if let Some((pt, pr, pb, pl)) = self.padding {
+            btn = btn.padding(pt, pr, pb, pl);
+        } else if self.child.is_some() && self.label.is_none() {
+            btn = btn.padding(px(0.0), px(0.0), px(0.0), px(0.0));
+        }
         if checked {
             btn = btn.accent();
         }
@@ -1063,6 +1095,8 @@ impl RenderOnce for FluentToggleButton {
         }
         if let Some(child) = self.child {
             btn = btn.content(child);
+        } else if let Some(label) = self.label {
+            btn = btn.label(label);
         }
         if let Some(cb) = on_toggle {
             btn = btn.on_click(move |_, window, cx| cb(!checked, window, cx));
@@ -1493,4 +1527,658 @@ pub fn render_content_dialog(
                 ),
         )
         .into_any_element()
+}
+
+// ---------------- FluentSlider (WinUI 3 Slider) ----------------
+
+struct SliderInteractionState {
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    dragging: bool,
+    hovered: bool,
+    last_value: f32,
+}
+
+/// WinUI 3 horizontal `Slider` (`generic.xaml` Slider metrics):
+/// `4px` rounded track, accent active fill, `20px` circular outer thumb with `12px` inner accent
+/// dot (`14px` on hover, `10px` while pressed/dragging), optional bottom ticks (`TickPlacement=BottomRight`),
+/// mouse click/drag + keyboard Left/Right/Home/End support.
+#[derive(IntoElement)]
+pub struct FluentSlider {
+    id: ElementId,
+    min: f32,
+    max: f32,
+    step: f32,
+    value: f32,
+    ticks: Option<usize>,
+    disabled: bool,
+    height_px: f32,
+    on_change: Option<SliderValueHandler>,
+    on_release: Option<SliderValueHandler>,
+}
+
+impl FluentSlider {
+    pub fn new(id: impl Into<ElementId>, min: f32, max: f32, value: f32) -> Self {
+        Self {
+            id: id.into(),
+            min,
+            max,
+            step: 0.0,
+            value,
+            ticks: None,
+            disabled: false,
+            height_px: 32.0,
+            on_change: None,
+            on_release: None,
+        }
+    }
+
+    pub fn step(mut self, step: f32) -> Self {
+        self.step = step.max(0.0);
+        self
+    }
+
+    pub fn ticks(mut self, count: usize) -> Self {
+        self.ticks = (count >= 2).then_some(count);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn height(mut self, height_px: f32) -> Self {
+        self.height_px = height_px;
+        self
+    }
+
+    pub fn on_change(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_release(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_release = Some(Rc::new(f));
+        self
+    }
+}
+
+fn slider_value_from_x(x: Pixels, bounds: Bounds<Pixels>, min: f32, max: f32, step: f32) -> f32 {
+    let thumb_r = 10.0_f32;
+    let left = f32::from(bounds.origin.x) + thumb_r;
+    let span = (f32::from(bounds.size.width) - 2.0 * thumb_r).max(1.0);
+    let ratio = ((f32::from(x) - left) / span).clamp(0.0, 1.0);
+    let raw = min + (max - min) * ratio;
+    let snapped = if step > 0.0 {
+        min + ((raw - min) / step).round() * step
+    } else {
+        raw
+    };
+    snapped.clamp(min, max)
+}
+
+impl RenderOnce for FluentSlider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "fluent-slider-focus".into(),
+                ),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+
+        let state = window.use_keyed_state(
+            gpui::ElementId::NamedChild(
+                std::sync::Arc::new(self.id.clone()),
+                "fluent-slider-state".into(),
+            ),
+            cx,
+            |_, _| SliderInteractionState {
+                bounds: Rc::new(Cell::new(Bounds::default())),
+                dragging: false,
+                hovered: false,
+                last_value: self.value,
+            },
+        );
+        let (bounds_cell, dragging, hovered) = state.update(cx, |st, _| {
+            st.last_value = self.value;
+            (st.bounds.clone(), st.dragging, st.hovered)
+        });
+
+        let min = self.min;
+        let max = self.max.max(min + f32::EPSILON);
+        let step = self.step;
+        let value = self.value.clamp(min, max);
+        let ratio = ((value - min) / (max - min)).clamp(0.0, 1.0);
+        let has_ticks = self.ticks.is_some();
+        let tick_count = self.ticks.unwrap_or(0);
+        let disabled = self.disabled;
+
+        let track_inactive = if disabled {
+            t.control_strong_fill_disabled
+        } else {
+            t.control_strong_fill_default
+        };
+        let track_active = if disabled {
+            t.accent_fill_disabled
+        } else {
+            t.accent_fill_default
+        };
+        let thumb_outer_bg = match t.variant {
+            ThemeVariant::Dark => hex_argb(0xFF454545),
+            ThemeVariant::Light => hex_argb(0xFFFFFFFF),
+            ThemeVariant::HighContrast => t.solid_bg_base,
+        };
+        let thumb_outer_border = match t.variant {
+            ThemeVariant::Dark => hex_argb(0x28FFFFFF),
+            ThemeVariant::Light => hex_argb(0x26000000),
+            ThemeVariant::HighContrast => t.text_primary,
+        };
+        let thumb_inner_bg = if disabled {
+            t.accent_fill_disabled
+        } else if dragging {
+            t.accent_fill_tertiary
+        } else if hovered {
+            t.accent_fill_secondary
+        } else {
+            t.accent_fill_default
+        };
+        let inner_diameter: f32 = if disabled {
+            12.0
+        } else if dragging {
+            10.0
+        } else if hovered {
+            14.0
+        } else {
+            12.0
+        };
+        let tick_color = t.control_strong_fill_default;
+
+        let bounds_for_canvas = bounds_cell.clone();
+        let paint_layer = canvas(
+            move |bounds, _window, _cx| {
+                bounds_for_canvas.set(bounds);
+            },
+            move |bounds, _, window, _cx| {
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                if w < 20.0 || h < 8.0 {
+                    return;
+                }
+                let thumb_r = 10.0_f32;
+                let left_x = f32::from(bounds.origin.x) + thumb_r;
+                let span = (w - 2.0 * thumb_r).max(1.0);
+                let track_cy = f32::from(bounds.origin.y)
+                    + if has_ticks { (h - 6.0) * 0.5 } else { h * 0.5 };
+                let thumb_cx = left_x + span * ratio;
+
+                let fill_rect = |bounds: Bounds<Pixels>, radius: Pixels, bg: gpui::Hsla| {
+                    gpui::PaintQuad::new(bounds)
+                        .background(bg)
+                        .corner_radii(radius)
+                };
+
+                // Full inactive track (4px tall, 2px radius)
+                window.paint_quad(fill_rect(
+                    Bounds::new(
+                        point(px(left_x - 2.0), px(track_cy - 2.0)),
+                        gpui::size(px(span + 4.0), px(4.0)),
+                    ),
+                    px(2.0),
+                    track_inactive,
+                ));
+
+                // Active filled track from left edge to thumb center
+                let active_w = (thumb_cx - (left_x - 2.0)).max(0.0);
+                if active_w > 0.5 {
+                    window.paint_quad(fill_rect(
+                        Bounds::new(
+                            point(px(left_x - 2.0), px(track_cy - 2.0)),
+                            gpui::size(px(active_w), px(4.0)),
+                        ),
+                        px(2.0),
+                        track_active,
+                    ));
+                }
+
+                // Bottom ticks (WinUI TickPlacement=BottomRight, 1x4px ticks)
+                if tick_count >= 2 {
+                    let tick_y = f32::from(bounds.origin.y) + h - 4.0;
+                    for i in 0..tick_count {
+                        let frac = i as f32 / (tick_count - 1) as f32;
+                        let tx = (left_x + span * frac).round();
+                        window.paint_quad(fill_rect(
+                            Bounds::new(point(px(tx), px(tick_y)), gpui::size(px(1.0), px(4.0))),
+                            px(0.0),
+                            tick_color,
+                        ));
+                    }
+                }
+
+                // Outer thumb ring (20x20 circle with 1px stroke)
+                let outer_bounds = Bounds::new(
+                    point(px(thumb_cx - thumb_r), px(track_cy - thumb_r)),
+                    gpui::size(px(thumb_r * 2.0), px(thumb_r * 2.0)),
+                );
+                window.paint_quad(
+                    gpui::PaintQuad::new(outer_bounds)
+                        .background(thumb_outer_bg)
+                        .corner_radii(px(thumb_r))
+                        .border_widths(gpui::Edges::all(px(1.0)))
+                        .border_color(thumb_outer_border),
+                );
+
+                // Inner accent circle (12px rest / 14px hover / 10px pressed)
+                let inner_r = inner_diameter * 0.5;
+                window.paint_quad(fill_rect(
+                    Bounds::new(
+                        point(px(thumb_cx - inner_r), px(track_cy - inner_r)),
+                        gpui::size(px(inner_diameter), px(inner_diameter)),
+                    ),
+                    px(inner_r),
+                    thumb_inner_bg,
+                ));
+            },
+        )
+        .size_full();
+
+        let shadows = focus_visual_shadows(&t);
+        let mut root = div()
+            .id(self.id)
+            .w_full()
+            .h(px(self.height_px))
+            .rounded(px(4.0))
+            .child(paint_layer);
+
+        if !disabled {
+            let state_hover = state.clone();
+            let state_down = state.clone();
+            let state_move = state.clone();
+            let state_up = state.clone();
+            let state_up_out = state.clone();
+
+            let on_change_down = self.on_change.clone();
+            let on_change_move = self.on_change.clone();
+            let on_change_key = self.on_change;
+            let on_release_move = self.on_release.clone();
+            let on_release_up = self.on_release.clone();
+            let on_release_out = self.on_release.clone();
+            let on_release_key = self.on_release;
+
+            let bounds_down = bounds_cell.clone();
+            let bounds_move = bounds_cell;
+
+            let key_step = if step > 0.0 {
+                step
+            } else {
+                (max - min) / 20.0
+            };
+
+            root = root
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .on_hover(move |is_hover, _window, cx| {
+                    state_hover.update(cx, |st, cx| {
+                        if st.hovered != *is_hover {
+                            st.hovered = *is_hover;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                    let v = slider_value_from_x(ev.position.x, bounds_down.get(), min, max, step);
+                    state_down.update(cx, |st, cx| {
+                        st.dragging = true;
+                        st.last_value = v;
+                        cx.notify();
+                    });
+                    if let Some(ref cb) = on_change_down {
+                        cb(v, window, cx);
+                    }
+                    cx.stop_propagation();
+                })
+                .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
+                    let is_drag = state_move.read(cx).dragging;
+                    if !is_drag {
+                        return;
+                    }
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        let last = state_move.update(cx, |st, cx| {
+                            st.dragging = false;
+                            cx.notify();
+                            st.last_value
+                        });
+                        if let Some(ref cb) = on_release_move {
+                            cb(last, window, cx);
+                        }
+                        return;
+                    }
+                    let v = slider_value_from_x(ev.position.x, bounds_move.get(), min, max, step);
+                    state_move.update(cx, |st, _| st.last_value = v);
+                    if let Some(ref cb) = on_change_move {
+                        cb(v, window, cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, move |_ev: &MouseUpEvent, window, cx| {
+                    let was = state_up.update(cx, |st, cx| {
+                        let was = st.dragging;
+                        st.dragging = false;
+                        if was {
+                            cx.notify();
+                        }
+                        (was, st.last_value)
+                    });
+                    if was.0
+                        && let Some(ref cb) = on_release_up
+                    {
+                        cb(was.1, window, cx);
+                    }
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_ev: &MouseUpEvent, window, cx| {
+                    let was = state_up_out.update(cx, |st, cx| {
+                        let was = st.dragging;
+                        st.dragging = false;
+                        if was {
+                            cx.notify();
+                        }
+                        (was, st.last_value)
+                    });
+                    if was.0
+                        && let Some(ref cb) = on_release_out
+                    {
+                        cb(was.1, window, cx);
+                    }
+                })
+                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    let next = match ev.keystroke.key.as_str() {
+                        "left" | "down" => Some((value - key_step).clamp(min, max)),
+                        "right" | "up" => Some((value + key_step).clamp(min, max)),
+                        "home" => Some(min),
+                        "end" => Some(max),
+                        _ => None,
+                    };
+                    if let Some(v) = next {
+                        if let Some(ref cb) = on_change_key {
+                            cb(v, window, cx);
+                        }
+                        if let Some(ref cb) = on_release_key {
+                            cb(v, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                });
+        }
+
+        root
+    }
+}
+
+// ---------------- FluentCalendarDatePicker (WinUI 3 CalendarDatePicker) ----------------
+
+/// WinUI 3 `CalendarDatePicker` trigger button (`111×32` default):
+/// date text on left, `\u{E787}` calendar glyph on right, `ControlFillColorDefault`, `CornerRadius=4`.
+#[derive(IntoElement)]
+pub struct FluentCalendarDatePicker {
+    id: ElementId,
+    label: SharedString,
+    open: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl FluentCalendarDatePicker {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            open: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentCalendarDatePicker {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "fluent-cal-focus".into(),
+                ),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+
+        let shadows = focus_visual_shadows(&t);
+        let bg = if self.disabled {
+            t.control_fill_disabled
+        } else if self.open {
+            t.control_fill_tertiary
+        } else {
+            t.control_fill_default
+        };
+        let bg_hover = t.control_fill_secondary;
+        let bg_active = t.control_fill_tertiary;
+        let bd = t.control_elevation_bottom;
+        let bd_hover = t.control_elevation_top;
+        let on_click_mouse = self.on_click.clone();
+        let on_click_key = self.on_click;
+
+        let mut base = h_flex()
+            .id(self.id)
+            .h(px(32.0))
+            .min_w(px(111.0))
+            .pl(px(11.0))
+            .pr(px(10.0))
+            .gap(px(10.0))
+            .items_center()
+            .justify_between()
+            .rounded(px(4.0))
+            .border_1()
+            .bg(bg)
+            .border_color(bd)
+            .text_color(if self.disabled {
+                t.text_disabled
+            } else {
+                t.text_primary
+            });
+
+        base = apply_type_style(base, TypeStyle::Body);
+
+        if !self.disabled {
+            base = base
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
+                .active(move |s| s.bg(bg_active))
+                .when_some(on_click_mouse, |d, cb| {
+                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                })
+                .when_some(on_click_key, |d, cb| {
+                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
+                            cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                });
+        }
+
+        base.child(self.label)
+            .child(glyph_icon(CALENDAR, 14.0).text_color(t.text_secondary))
+    }
+}
+
+/// WinUI 3 `CalendarView` flyout for `CalendarDatePicker`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_calendar_popup(
+    id: &'static str,
+    view_year: i32,
+    view_month: u32,
+    selected: NaiveDate,
+    today: NaiveDate,
+    t: &FluentTheme,
+    on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
+) -> Div {
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ];
+    const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+    let month_label = format!(
+        "{} {}",
+        MONTHS[(view_month.saturating_sub(1) as usize).min(11)],
+        view_year
+    );
+    let first_of_month =
+        NaiveDate::from_ymd_opt(view_year, view_month, 1).unwrap_or(today);
+    let leading = first_of_month.weekday().num_days_from_sunday() as i64;
+    let grid_start = first_of_month - chrono::Duration::days(leading);
+    let can_next = view_year < today.year()
+        || (view_year == today.year() && view_month < today.month());
+
+    let on_select = Rc::new(on_select);
+    let hover_bg = t.subtle_fill_secondary;
+    let active_bg = t.subtle_fill_tertiary;
+    let accent_bg = t.accent_fill_default;
+    let accent_fg = t.text_on_accent_primary;
+
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(6);
+    for week in 0..6i64 {
+        let mut cells: Vec<AnyElement> = Vec::with_capacity(7);
+        for dow in 0..7i64 {
+            let day = grid_start + chrono::Duration::days(week * 7 + dow);
+            let in_month = day.month() == view_month && day.year() == view_year;
+            let is_today = day == today;
+            let is_selected = day == selected;
+            let is_future = day > today;
+            let cb = on_select.clone();
+
+            let text_col = if is_today {
+                accent_fg
+            } else if is_future {
+                t.text_disabled
+            } else if in_month {
+                t.text_primary
+            } else {
+                t.text_tertiary
+            };
+
+            let mut cell = div()
+                .id((id, (week * 7 + dow) as usize))
+                .w(px(36.0))
+                .h(px(36.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(if is_selected && !is_today {
+                    accent_bg
+                } else {
+                    t.subtle_fill_transparent
+                })
+                .when(is_today, |d| d.bg(accent_bg))
+                .child(body(day.day().to_string()).text_color(text_col));
+
+            if !is_future {
+                cell = cell
+                    .cursor_pointer()
+                    .when(!is_today, |d| {
+                        d.hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(active_bg))
+                    })
+                    .on_click(move |_, window, cx| {
+                        cb(day, window, cx);
+                        cx.stop_propagation();
+                    });
+            }
+            cells.push(cell.into_any_element());
+        }
+        rows.push(h_flex().gap(px(2.0)).children(cells).into_any_element());
+    }
+
+    v_flex()
+        .w(px(284.0))
+        .bg(t.solid_bg_tertiary)
+        .border_1()
+        .border_color(t.surface_stroke_flyout)
+        .rounded(px(8.0))
+        .shadow(flyout_shadows(t))
+        .p(px(10.0))
+        .gap(px(6.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .px(px(4.0))
+                .child(body_strong(month_label).text_color(t.text_primary))
+                .child(
+                    h_flex()
+                        .gap(px(2.0))
+                        .child(
+                            FluentButton::new((id, 100usize))
+                                .subtle()
+                                .size(px(32.0), px(32.0))
+                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                .content(glyph_icon(CHEVRON_LEFT, 12.0).text_color(t.text_primary))
+                                .on_click(on_prev_month),
+                        )
+                        .child(
+                            FluentButton::new((id, 101usize))
+                                .subtle()
+                                .size(px(32.0), px(32.0))
+                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                .disabled(!can_next)
+                                .content(glyph_icon(CHEVRON_RIGHT, 12.0).text_color(if can_next {
+                                    t.text_primary
+                                } else {
+                                    t.text_disabled
+                                }))
+                                .on_click(on_next_month),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(2.0))
+                .children(WEEKDAYS.iter().map(|wd| {
+                    div()
+                        .w(px(36.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(caption(*wd).text_color(t.text_secondary))
+                })),
+        )
+        .child(v_flex().gap(px(2.0)).children(rows))
 }

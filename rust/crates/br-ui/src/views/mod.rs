@@ -9,6 +9,8 @@ pub mod home;
 pub mod launcher;
 pub mod mcp;
 pub mod player;
+pub mod replays;
 pub mod shell;
 pub mod templates;
+pub mod timeline;
 pub mod tip;

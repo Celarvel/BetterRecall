@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
@@ -172,6 +172,8 @@ struct SharedAudio {
     pcm_queue: Mutex<VecDeque<u8>>,
     max_queue_bytes: usize,
     playing: AtomicBool,
+    volume_bits: AtomicU32,
+    muted: AtomicBool,
     clock: Mutex<AudioClockTracker>,
     wake_event: Mutex<Option<SendHandle>>,
     failed: AtomicBool,
@@ -266,6 +268,16 @@ impl WasapiPlayer {
         self.shared.wake();
     }
 
+    pub fn set_volume(&self, volume: f32) {
+        self.shared
+            .volume_bits
+            .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
     pub fn flush(&self, new_base_ms: i64) {
         if let Ok(mut q) = self.shared.pcm_queue.lock() {
             q.clear();
@@ -328,6 +340,32 @@ fn record_wasapi_error(err: &windows::core::Error, consecutive_errors: &mut u32)
     }
     *consecutive_errors += 1;
     *consecutive_errors >= 3
+}
+
+pub(crate) fn apply_pcm_gain(buf: &mut [u8], format: AudioMixFormat, gain: f32) {
+    let gain = gain.clamp(0.0, 1.0);
+    if (gain - 1.0).abs() < 1e-4 {
+        return;
+    }
+    if gain <= 1e-5 {
+        buf.fill(0);
+        return;
+    }
+    if format.is_float && format.bits_per_sample == 32 {
+        for chunk in buf.as_chunks_mut::<4>().0 {
+            let s = f32::from_le_bytes(*chunk);
+            let scaled = (s * gain).clamp(-1.0, 1.0);
+            *chunk = scaled.to_le_bytes();
+        }
+    } else if !format.is_float && format.bits_per_sample == 16 {
+        for chunk in buf.as_chunks_mut::<2>().0 {
+            let s = i16::from_le_bytes(*chunk);
+            let scaled = (f32::from(s) * gain)
+                .round()
+                .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+            *chunk = scaled.to_le_bytes();
+        }
+    }
 }
 
 fn run_wasapi_thread(
@@ -395,6 +433,8 @@ fn run_wasapi_thread(
         pcm_queue: Mutex::new(VecDeque::with_capacity(bytes_per_sec)),
         max_queue_bytes: bytes_per_sec.max(65536),
         playing: AtomicBool::new(false),
+        volume_bits: AtomicU32::new(1.0_f32.to_bits()),
+        muted: AtomicBool::new(false),
         clock: Mutex::new(AudioClockTracker::new(format.sample_rate)),
         wake_event: Mutex::new(Some(SendHandle::from_handle(event.raw()))),
         failed: AtomicBool::new(false),
@@ -517,6 +557,15 @@ fn run_wasapi_thread(
                                         for b in dst.iter_mut() {
                                             *b = q.pop_front().unwrap_or(0);
                                         }
+                                        let gain = if shared.muted.load(Ordering::Relaxed) {
+                                            0.0
+                                        } else {
+                                            f32::from_bits(
+                                                shared.volume_bits.load(Ordering::Relaxed),
+                                            )
+                                            .clamp(0.0, 1.0)
+                                        };
+                                        apply_pcm_gain(dst, format, gain);
                                         filled = aligned;
                                     }
                                 }
@@ -665,5 +714,39 @@ mod tests {
         assert_eq!(clk.update_from_fallback(), 0);
         clk.record_submitted(24_000, 48_000);
         assert_eq!(clk.update_from_fallback(), 500);
+    }
+
+    #[test]
+    fn pcm_gain_scales_float_and_int16_samples() {
+        let fmt_f32 = AudioMixFormat {
+            sample_rate: 48_000,
+            channels: 2,
+            bits_per_sample: 32,
+            block_align: 8,
+            is_float: true,
+        };
+        let mut buf: Vec<u8> = [0.5_f32, -0.8_f32]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        apply_pcm_gain(&mut buf, fmt_f32, 0.5);
+        let s0 = f32::from_le_bytes(buf[0..4].try_into().unwrap());
+        let s1 = f32::from_le_bytes(buf[4..8].try_into().unwrap());
+        assert!((s0 - 0.25).abs() < 1e-5);
+        assert!((s1 + 0.4).abs() < 1e-5);
+
+        apply_pcm_gain(&mut buf, fmt_f32, 0.0);
+        assert!(buf.iter().all(|&b| b == 0));
+
+        let fmt_i16 = AudioMixFormat {
+            sample_rate: 48_000,
+            channels: 1,
+            bits_per_sample: 16,
+            block_align: 2,
+            is_float: false,
+        };
+        let mut ibuf = 1000_i16.to_le_bytes().to_vec();
+        apply_pcm_gain(&mut ibuf, fmt_i16, 0.25);
+        assert_eq!(i16::from_le_bytes(ibuf.try_into().unwrap()), 250);
     }
 }

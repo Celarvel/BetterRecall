@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -64,6 +64,8 @@ enum DecodeCmd {
 struct SharedState {
     frames: Mutex<VecDeque<DecodedFrame>>,
     snapshot: Mutex<PlayerSnapshot>,
+    volume_bits: AtomicU32,
+    muted: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -83,6 +85,8 @@ impl MediaPlayer {
                 playing: true,
                 ..Default::default()
             }),
+            volume_bits: AtomicU32::new(1.0_f32.to_bits()),
+            muted: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -117,6 +121,16 @@ impl MediaPlayer {
 
     pub fn seek_ms(&self, ms: i64) {
         let _ = self.cmd_tx.send(DecodeCmd::Seek(ms.max(0)));
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        self.shared
+            .volume_bits
+            .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> PlayerSnapshot {
@@ -566,6 +580,11 @@ fn decode_loop(
         }
         if shared.stop.load(Ordering::Relaxed) {
             break;
+        }
+
+        if let Some(ref a) = audio {
+            a.set_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
+            a.set_muted(shared.muted.load(Ordering::Relaxed));
         }
 
         if audio.as_ref().is_some_and(WasapiPlayer::failed) {

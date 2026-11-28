@@ -1,0 +1,1414 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 `TimelinePage` port (`src/BetterRecall.UI/Views/TimelinePage.xaml(.cs)`):
+//! Day picker toolbar, 24-hour activity histogram + slider + "Whole day" toggle,
+//! CaptureTileTemplate grid, right-hand `DetailPane` with responsive breakpoints
+//! (380px wide, 280px medium, overlay with close button below 720px), keyboard navigation,
+//! context menu, Describe & Delete dialogs, and locked state.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _, Utc};
+use gpui::{
+    AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Point, Render, StatefulInteractiveElement as _, Styled as _,
+    Window, div, point, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{h_flex, v_flex};
+
+use crate::args::Page;
+use crate::fluent::controls::{
+    FluentButton, FluentCalendarDatePicker, FluentSlider, FluentToggleButton, InfoBarSeverity,
+    MenuFlyoutEntry, render_calendar_popup, render_content_dialog, render_menu_flyout,
+};
+use crate::fluent::icons::{
+    CHEVRON_LEFT, CHEVRON_RIGHT, COPY, DELETE, DISMISS, GLOBE, SAVE_AS, glyph_icon,
+};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::mock::{
+    AgentApi, AgentErrorKind, CaptureItem, DescribePreview, PurgeScope, app_name,
+    format_hour_label, format_int_commas, format_short_naive_date, provider_display_name,
+};
+use crate::platform::clipboard;
+use crate::views::detail_pane::{
+    DescribeBanner, DetailCallbacks, DetailState, render_detail_pane,
+};
+use crate::views::templates::{ThumbnailCache, capture_png_bytes, render_capture_tile};
+
+pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
+
+const MAX_TIMELINE_ITEMS: usize = 5000;
+const DETAIL_WIDE_BREAKPOINT: f32 = 900.0;
+const DETAIL_OVERLAY_BREAKPOINT: f32 = 720.0;
+
+#[derive(Debug, Clone)]
+struct CardMenuState {
+    item_idx: usize,
+    anchor: Point<gpui::Pixels>,
+    highlighted: usize,
+    keyboard: bool,
+}
+
+#[derive(Debug, Clone)]
+enum TimelineDialog {
+    DeleteConfirm {
+        scope: PurgeScope,
+        title: String,
+        body: String,
+        token: String,
+        count: usize,
+    },
+    DescribeConfirm {
+        preview: DescribePreview,
+    },
+}
+
+/// Pure hour-histogram and filtering helper (matches `TimelineViewModel` in `ViewModels.cs`).
+pub(crate) fn compute_hour_counts(items: &[CaptureItem]) -> [usize; 24] {
+    let mut counts = [0usize; 24];
+    for item in items {
+        let h = item.ts.with_timezone(&Local).hour() as usize;
+        if h < 24 {
+            counts[h] += 1;
+        }
+    }
+    counts
+}
+
+pub(crate) fn filter_items_by_hour(
+    items: &[CaptureItem],
+    selected_hour: Option<u32>,
+) -> Vec<CaptureItem> {
+    match selected_hour {
+        None => items.to_vec(),
+        Some(h) => items
+            .iter()
+            .filter(|i| i.ts.with_timezone(&Local).hour() == h)
+            .cloned()
+            .collect(),
+    }
+}
+
+pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<Utc>) {
+    let start_naive = day.and_hms_opt(0, 0, 0).expect("valid midnight");
+    let next_naive = (day + chrono::Duration::days(1))
+        .and_hms_opt(0, 0, 0)
+        .expect("valid next midnight");
+    let start = Local
+        .from_local_datetime(&start_naive)
+        .earliest()
+        .unwrap_or_else(Local::now)
+        .with_timezone(&Utc);
+    let end = Local
+        .from_local_datetime(&next_naive)
+        .earliest()
+        .unwrap_or_else(|| start.with_timezone(&Local) + chrono::Duration::days(1))
+        .with_timezone(&Utc);
+    (start, end)
+}
+
+pub struct TimelineView {
+    agent: Arc<dyn AgentApi>,
+    assets_dir: Option<PathBuf>,
+    thumbs: ThumbnailCache,
+    on_navigate: TimelineNavigateCb,
+    day: NaiveDate,
+    cal_open: bool,
+    cal_year: i32,
+    cal_month: u32,
+    all_items: Vec<CaptureItem>,
+    visible: Vec<CaptureItem>,
+    hour_counts: [usize; 24],
+    selected_hour: Option<u32>,
+    slider_hour: u32,
+    selected_id: Option<String>,
+    detail: DetailState,
+    locked: bool,
+    busy: bool,
+    error_message: Option<String>,
+    pending_count: i64,
+    truncated: bool,
+    card_menu: Option<CardMenuState>,
+    dialog: Option<TimelineDialog>,
+    last_grid_cols: usize,
+    focus_handle: FocusHandle,
+}
+
+impl TimelineView {
+    pub fn new(
+        agent: Arc<dyn AgentApi>,
+        assets_dir: Option<PathBuf>,
+        on_navigate: TimelineNavigateCb,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let today = Local::now().date_naive();
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let mut view = Self {
+            agent,
+            assets_dir,
+            thumbs: ThumbnailCache::default(),
+            on_navigate,
+            day: today,
+            cal_open: false,
+            cal_year: today.year(),
+            cal_month: today.month(),
+            all_items: Vec::new(),
+            visible: Vec::new(),
+            hour_counts: [0; 24],
+            selected_hour: None,
+            slider_hour: 0,
+            selected_id: None,
+            detail: DetailState::default(),
+            locked: false,
+            busy: false,
+            error_message: None,
+            pending_count: 0,
+            truncated: false,
+            card_menu: None,
+            dialog: None,
+            last_grid_cols: 3,
+            focus_handle,
+        };
+        view.load_day();
+        view
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.load_day();
+        cx.notify();
+    }
+
+    fn set_day(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
+        let today = Local::now().date_naive();
+        if day > today {
+            return;
+        }
+        self.day = day;
+        self.cal_year = day.year();
+        self.cal_month = day.month();
+        self.cal_open = false;
+        self.selected_hour = None;
+        self.selected_id = None;
+        self.detail.clear();
+        self.card_menu = None;
+        self.load_day();
+        cx.notify();
+    }
+
+    fn load_day(&mut self) {
+        self.busy = false;
+        self.error_message = None;
+        self.card_menu = None;
+        let st = self.agent.status();
+        self.pending_count = i64::from(st.queue.pending);
+        if st.locked {
+            self.locked = true;
+            self.all_items.clear();
+            self.visible.clear();
+            self.hour_counts = [0; 24];
+            self.selected_id = None;
+            self.detail.clear();
+            return;
+        }
+        self.locked = false;
+
+        let (from, to) = local_day_utc_bounds(self.day);
+        match self.agent.timeline(from, to, MAX_TIMELINE_ITEMS) {
+            Ok(metas) => {
+                let now = Utc::now();
+                self.truncated = metas.len() >= MAX_TIMELINE_ITEMS;
+                self.all_items = metas
+                    .iter()
+                    .map(|m| CaptureItem::from_meta(m, now))
+                    .collect();
+                self.hour_counts = compute_hour_counts(&self.all_items);
+                self.apply_hour_filter();
+            }
+            Err(err) => {
+                if err.kind == AgentErrorKind::Locked {
+                    self.locked = true;
+                } else {
+                    self.error_message = Some(err.message);
+                }
+                self.all_items.clear();
+                self.visible.clear();
+                self.hour_counts = [0; 24];
+                self.selected_id = None;
+                self.detail.clear();
+            }
+        }
+    }
+
+    fn apply_hour_filter(&mut self) {
+        self.visible = filter_items_by_hour(&self.all_items, self.selected_hour);
+        if let Some(ref sel_id) = self.selected_id.clone() {
+            if let Some(item) = self.visible.iter().find(|i| &i.id == sel_id).cloned() {
+                self.load_detail_for(item);
+            } else {
+                self.selected_id = None;
+                self.detail.clear();
+            }
+        }
+    }
+
+    fn select_hour(&mut self, hour: Option<u32>, cx: &mut Context<Self>) {
+        self.selected_hour = hour;
+        if let Some(h) = hour {
+            self.slider_hour = h.min(23);
+        }
+        self.card_menu = None;
+        self.apply_hour_filter();
+        cx.notify();
+    }
+
+    fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(item) = self.visible.get(idx).cloned() {
+            self.selected_id = Some(item.id.clone());
+            self.load_detail_for(item);
+            self.card_menu = None;
+            cx.notify();
+        }
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selected_id = None;
+        self.detail.clear();
+        self.card_menu = None;
+        cx.notify();
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let id = self.selected_id.as_deref()?;
+        self.visible.iter().position(|i| i.id == id)
+    }
+
+    fn load_detail_for(&mut self, item: CaptureItem) {
+        match self.agent.get_capture(&item.id) {
+            Ok(detail) => self.detail.set_item(Some(item), detail.text, None),
+            Err(err) => self
+                .detail
+                .set_item(Some(item), String::new(), Some(err.message)),
+        }
+    }
+
+    fn copy_item(&mut self, item: &CaptureItem) {
+        if item.is_audio() {
+            let text = if !self.detail.detail_text.is_empty()
+                && self
+                    .detail
+                    .item
+                    .as_ref()
+                    .is_some_and(|cur| cur.id == item.id)
+            {
+                self.detail.detail_text.clone()
+            } else if let Ok(det) = self.agent.get_capture(&item.id) {
+                det.text
+            } else {
+                item.snippet.clone()
+            };
+            let _ = clipboard::copy_text_excluded(&text);
+        } else {
+            let png = capture_png_bytes(
+                self.assets_dir.as_deref(),
+                &item.id,
+                &item.app,
+                &item.title,
+            );
+            let _ = clipboard::copy_png_excluded(&png);
+        }
+    }
+
+    fn save_item_copy(&self, item: &CaptureItem) {
+        let png = capture_png_bytes(
+            self.assets_dir.as_deref(),
+            &item.id,
+            &item.app,
+            &item.title,
+        );
+        let filename = format!("betterrecall-{}.png", item.id);
+        let dir = std::env::var_os("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Pictures"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let _ = std::fs::write(dir.join(filename), png);
+    }
+
+    fn open_delete_dialog(&mut self, scope: PurgeScope, label: String, cx: &mut Context<Self>) {
+        self.card_menu = None;
+        match self.agent.purge_preview(scope.clone()) {
+            Ok(preview) => {
+                let count = preview.rows.unwrap_or(1);
+                let (title_s, body_s) = match &scope {
+                    PurgeScope::Id(_) => (
+                        "Delete this capture?".to_string(),
+                        "This capture will be permanently removed from your history.".to_string(),
+                    ),
+                    PurgeScope::App(_) => (
+                        format!("Delete all captures from {label}?"),
+                        format!(
+                            "This will permanently delete {} captures from {label}. This cannot be undone.",
+                            format_int_commas(count as i64)
+                        ),
+                    ),
+                    PurgeScope::Site(_) => (
+                        format!("Delete all captures from {label}?"),
+                        format!(
+                            "This will permanently delete {} captures from {label}. This cannot be undone.",
+                            format_int_commas(count as i64)
+                        ),
+                    ),
+                    _ => (
+                        "Delete captures?".to_string(),
+                        format!(
+                            "This will permanently delete {} captures.",
+                            format_int_commas(count as i64)
+                        ),
+                    ),
+                };
+                self.dialog = Some(TimelineDialog::DeleteConfirm {
+                    scope,
+                    title: title_s,
+                    body: body_s,
+                    token: preview.confirm,
+                    count,
+                });
+                cx.notify();
+            }
+            Err(err) => {
+                self.error_message = Some(err.message);
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_delete(&mut self, token: &str, cx: &mut Context<Self>) {
+        self.dialog = None;
+        if let Err(err) = self.agent.purge_confirm(token) {
+            self.error_message = Some(err.message);
+        }
+        self.load_day();
+        cx.notify();
+    }
+
+    fn open_describe_dialog(&mut self, capture_id: &str, cx: &mut Context<Self>) {
+        self.card_menu = None;
+        match self.agent.describe_preview(capture_id) {
+            Ok(preview) => {
+                self.dialog = Some(TimelineDialog::DescribeConfirm { preview });
+                cx.notify();
+            }
+            Err(err) => {
+                self.detail.describe_banner = Some(DescribeBanner {
+                    capture_id: capture_id.to_string(),
+                    severity: InfoBarSeverity::Error,
+                    title: "Describe failed".to_string(),
+                    message: err.message,
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_describe(&mut self, preview: &DescribePreview, cx: &mut Context<Self>) {
+        self.dialog = None;
+        match self.agent.describe_send(&preview.token) {
+            Ok(res) => {
+                self.detail.describe_banner = Some(DescribeBanner {
+                    capture_id: preview.capture_id.clone(),
+                    severity: InfoBarSeverity::Informational,
+                    title: format!("{} ({})", provider_display_name(&res.provider), res.model),
+                    message: res.text,
+                });
+            }
+            Err(err) => {
+                self.detail.describe_banner = Some(DescribeBanner {
+                    capture_id: preview.capture_id.clone(),
+                    severity: InfoBarSeverity::Error,
+                    title: "Describe failed".to_string(),
+                    message: err.message,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_card_menu(
+        &mut self,
+        idx: usize,
+        anchor: Point<gpui::Pixels>,
+        keyboard: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.cal_open = false;
+        self.select_index(idx, cx);
+        self.card_menu = Some(CardMenuState {
+            item_idx: idx,
+            anchor,
+            highlighted: 0,
+            keyboard,
+        });
+        cx.notify();
+    }
+
+    fn card_menu_item_count(&self, idx: usize) -> usize {
+        let Some(item) = self.visible.get(idx) else {
+            return 0;
+        };
+        let mut n = 1; // Copy
+        if item.has_image() {
+            n += 1; // Save as
+        }
+        n += 1; // Delete
+        if !item.app.is_empty() {
+            n += 1; // Delete all from app
+        }
+        if item.has_site() {
+            n += 1; // Delete all from site
+        }
+        n
+    }
+
+    fn trigger_card_menu_action(&mut self, idx: usize, action_idx: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.visible.get(idx).cloned() else {
+            self.card_menu = None;
+            return;
+        };
+        let mut cursor = 0usize;
+        if action_idx == cursor {
+            self.card_menu = None;
+            self.copy_item(&item);
+            cx.notify();
+            return;
+        }
+        cursor += 1;
+        if item.has_image() {
+            if action_idx == cursor {
+                self.card_menu = None;
+                self.save_item_copy(&item);
+                cx.notify();
+                return;
+            }
+            cursor += 1;
+        }
+        if action_idx == cursor {
+            self.open_delete_dialog(PurgeScope::Id(item.id.clone()), String::new(), cx);
+            return;
+        }
+        cursor += 1;
+        if !item.app.is_empty() {
+            if action_idx == cursor {
+                let name = app_name(&item.app).to_string();
+                self.open_delete_dialog(PurgeScope::App(item.app.clone()), name, cx);
+                return;
+            }
+            cursor += 1;
+        }
+        if item.has_site() && action_idx == cursor {
+            let site = item.site.clone();
+            self.open_delete_dialog(PurgeScope::Site(site.clone()), site, cx);
+        }
+    }
+
+    fn message_text(&self) -> String {
+        if let Some(ref err) = self.error_message {
+            return err.clone();
+        }
+        let count = self.visible.len();
+        if count == 0 {
+            if self.pending_count > 0 {
+                format!(
+                    "Nothing indexed in this period yet. {} captures are waiting to be indexed.",
+                    format_int_commas(self.pending_count)
+                )
+            } else {
+                "Nothing captured in this period.".to_string()
+            }
+        } else if self.truncated && self.selected_hour.is_none() {
+            format!(
+                "{} captures (the first 5,000 of the day)",
+                format_int_commas(count as i64)
+            )
+        } else if let Some(h) = self.selected_hour {
+            format!(
+                "{} captures · {}",
+                format_int_commas(count as i64),
+                format_hour_label(h)
+            )
+        } else {
+            format!("{} captures", format_int_commas(count as i64))
+        }
+    }
+
+    fn render_card_menu(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.card_menu.as_ref()?;
+        let item = self.visible.get(menu.item_idx)?.clone();
+        let idx = menu.item_idx;
+
+        let mut entries: Vec<MenuFlyoutEntry> = Vec::new();
+        let copy_label = if item.is_audio() {
+            "Copy text"
+        } else {
+            "Copy image"
+        };
+        let item_copy = item.clone();
+        entries.push(MenuFlyoutEntry::Item {
+            id: "tl-menu-copy",
+            label: copy_label.into(),
+            glyph: COPY,
+            accelerator: Some("Ctrl+C"),
+            on_click: Rc::new({
+                let weak = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.card_menu = None;
+                        this.copy_item(&item_copy);
+                        cx.notify();
+                    });
+                }
+            }),
+        });
+
+        if item.has_image() {
+            let item_save = item.clone();
+            entries.push(MenuFlyoutEntry::Item {
+                id: "tl-menu-save",
+                label: "Save as\u{2026}".into(),
+                glyph: SAVE_AS,
+                accelerator: Some("Ctrl+S"),
+                on_click: Rc::new({
+                    let weak = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.card_menu = None;
+                            this.save_item_copy(&item_save);
+                            cx.notify();
+                        });
+                    }
+                }),
+            });
+        }
+
+        entries.push(MenuFlyoutEntry::Separator);
+
+        let del_id = item.id.clone();
+        entries.push(MenuFlyoutEntry::Item {
+            id: "tl-menu-delete",
+            label: "Delete".into(),
+            glyph: DELETE,
+            accelerator: Some("Del"),
+            on_click: Rc::new({
+                let weak = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open_delete_dialog(
+                            PurgeScope::Id(del_id.clone()),
+                            String::new(),
+                            cx,
+                        );
+                    });
+                }
+            }),
+        });
+
+        if !item.app.is_empty() {
+            let raw_app = item.app.clone();
+            let clean_app = app_name(&item.app).to_string();
+            entries.push(MenuFlyoutEntry::Item {
+                id: "tl-menu-del-app",
+                label: format!("Delete all from {clean_app}").into(),
+                glyph: DELETE,
+                accelerator: None,
+                on_click: Rc::new({
+                    let weak = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.open_delete_dialog(
+                                PurgeScope::App(raw_app.clone()),
+                                clean_app.clone(),
+                                cx,
+                            );
+                        });
+                    }
+                }),
+            });
+        }
+
+        if item.has_site() {
+            let site = item.site.clone();
+            entries.push(MenuFlyoutEntry::Item {
+                id: "tl-menu-del-site",
+                label: format!("Delete all from {site}").into(),
+                glyph: GLOBE,
+                accelerator: None,
+                on_click: Rc::new({
+                    let weak = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.open_delete_dialog(
+                                PurgeScope::Site(site.clone()),
+                                site.clone(),
+                                cx,
+                            );
+                        });
+                    }
+                }),
+            });
+        }
+
+        let _ = idx;
+        let flyout = render_menu_flyout(entries, Some(menu.highlighted), menu.keyboard, t);
+        let left_x = f32::from(menu.anchor.x).max(8.0);
+        let top_y = f32::from(menu.anchor.y).max(8.0);
+
+        Some(
+            div()
+                .id("timeline-menu-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.card_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(div().absolute().left(px(left_x)).top(px(top_y)).child(flyout))
+                .into_any_element(),
+        )
+    }
+
+    fn render_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.dialog.as_ref()? {
+            TimelineDialog::DeleteConfirm {
+                title: dlg_title,
+                body: dlg_body,
+                token,
+                ..
+            } => {
+                let token = token.clone();
+                Some(render_content_dialog(
+                    "tl-del-dlg",
+                    dlg_title.clone(),
+                    body(dlg_body.clone())
+                        .text_color(t.text_primary)
+                        .into_any_element(),
+                    "Delete",
+                    "Cancel",
+                    true,
+                    false,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.confirm_delete(&token, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            TimelineDialog::DescribeConfirm { preview } => {
+                let preview_clone = preview.clone();
+                let provider_name = provider_display_name(&preview.provider).to_string();
+                let info = v_flex()
+                    .gap(px(8.0))
+                    .child(
+                        body(format!(
+                            "Send this screenshot to {} ({})? It will leave this PC.",
+                            provider_name, preview.model
+                        ))
+                        .text_color(t.text_primary),
+                    )
+                    .child(
+                        caption(format!("Endpoint: {}", preview.endpoint))
+                            .text_color(t.text_secondary),
+                    );
+                Some(render_content_dialog(
+                    "tl-desc-dlg",
+                    "Describe this capture with cloud AI?",
+                    info.into_any_element(),
+                    "Send",
+                    "Cancel",
+                    false,
+                    false,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.confirm_describe(&preview_clone, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.as_str();
+        let ctrl = ev.keystroke.modifiers.control;
+        let shift = ev.keystroke.modifiers.shift;
+
+        if self.dialog.is_some() {
+            if key == "escape" {
+                self.dialog = None;
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if let Some(menu) = self.card_menu.clone() {
+            let count = self.card_menu_item_count(menu.item_idx);
+            match key {
+                "escape" => {
+                    self.card_menu = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "down" if count > 0 => {
+                    if let Some(ref mut m) = self.card_menu {
+                        m.highlighted = (m.highlighted + 1) % count;
+                        m.keyboard = true;
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "up" if count > 0 => {
+                    if let Some(ref mut m) = self.card_menu {
+                        m.highlighted = (m.highlighted + count - 1) % count;
+                        m.keyboard = true;
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "enter" | "space" => {
+                    self.trigger_card_menu_action(menu.item_idx, menu.highlighted, cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if self.cal_open && key == "escape" {
+            self.cal_open = false;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
+        if key == "escape" && self.selected_id.is_some() {
+            self.clear_selection(cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if ctrl && key.eq_ignore_ascii_case("c") {
+            if let Some(idx) = self.selected_index()
+                && let Some(item) = self.visible.get(idx).cloned()
+            {
+                self.copy_item(&item);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if ctrl && key.eq_ignore_ascii_case("s") {
+            if let Some(idx) = self.selected_index()
+                && let Some(item) = self.visible.get(idx).cloned()
+                && item.has_image()
+            {
+                self.save_item_copy(&item);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if key == "delete" {
+            if let Some(idx) = self.selected_index()
+                && let Some(item) = self.visible.get(idx).cloned()
+            {
+                self.open_delete_dialog(PurgeScope::Id(item.id), String::new(), cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if shift && key == "f10" {
+            if let Some(idx) = self.selected_index() {
+                let cols = self.last_grid_cols.max(1);
+                let col = idx % cols;
+                let row = idx / cols;
+                let anchor = point(
+                    px(32.0 + col as f32 * 236.0),
+                    px(220.0 + (row.min(2)) as f32 * 184.0),
+                );
+                self.open_card_menu(idx, anchor, true, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if self.visible.is_empty() {
+            return;
+        }
+        let len = self.visible.len();
+        let cols = self.last_grid_cols.max(1);
+        let cur = self.selected_index();
+        let next = match key {
+            "right" => Some(cur.map(|i| (i + 1).min(len - 1)).unwrap_or(0)),
+            "left" => Some(cur.map(|i| i.saturating_sub(1)).unwrap_or(0)),
+            "down" => Some(cur.map(|i| (i + cols).min(len - 1)).unwrap_or(0)),
+            "up" => Some(cur.map(|i| i.saturating_sub(cols)).unwrap_or(0)),
+            "home" => Some(0),
+            "end" => Some(len - 1),
+            _ => None,
+        };
+        if let Some(idx) = next {
+            self.select_index(idx, cx);
+            window.focus(&self.focus_handle, cx);
+            cx.stop_propagation();
+        }
+    }
+}
+
+impl Render for TimelineView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let today = Local::now().date_naive();
+        let can_next = self.day < today;
+        let ai_enabled = self.agent.settings().ai.enabled;
+
+        // Estimate available page content width (from viewport minus expanded/compact nav pane).
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let content_w = if viewport_w >= 1008.0 {
+            (viewport_w - 261.0).max(320.0)
+        } else if viewport_w >= 641.0 {
+            (viewport_w - 49.0).max(320.0)
+        } else {
+            (viewport_w - 48.0).max(320.0)
+        };
+
+        let is_overlay_detail = content_w < DETAIL_OVERLAY_BREAKPOINT;
+        let side_detail_w = if is_overlay_detail {
+            0.0
+        } else if content_w < DETAIL_WIDE_BREAKPOINT {
+            280.0
+        } else {
+            380.0
+        };
+        let overlay_detail_w = (content_w - 24.0).clamp(260.0, 380.0);
+        let left_w = (content_w - side_detail_w - 32.0).max(232.0);
+        self.last_grid_cols = ((left_w + 4.0) / 236.0).floor().max(1.0) as usize;
+
+        // Locked view
+        if self.locked {
+            return v_flex()
+                .id("timeline-locked")
+                .size_full()
+                .pt(px(8.0))
+                .pl(px(24.0))
+                .pr(px(24.0))
+                .pb(px(24.0))
+                .track_focus(&self.focus_handle)
+                .child(
+                    title("Timeline")
+                        .text_color(t.text_primary)
+                        .min_h(px(38.0))
+                        .mb(px(12.0)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.0))
+                        .child(body_strong("BetterRecall is locked").text_color(t.text_primary))
+                        .child(
+                            body("Unlock BetterRecall to browse your timeline.")
+                                .text_color(t.text_secondary),
+                        )
+                        .child(
+                            FluentButton::new("timeline-unlock-btn")
+                                .accent()
+                                .label("Unlock")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.agent.unlock(Some("mock")).is_ok() {
+                                        this.load_day();
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .into_any_element();
+        }
+
+        // Row 1: Day toolbar (PrevDay, DayPicker, NextDay, Today, Busy, MessageText)
+        let prev_day = self.day - chrono::Duration::days(1);
+        let next_day = self.day + chrono::Duration::days(1);
+        let toolbar = h_flex()
+            .w_full()
+            .pr(px(24.0))
+            .gap(px(8.0))
+            .items_center()
+            .child(
+                FluentButton::new("timeline-prev-day")
+                    .size(px(38.0), px(27.0))
+                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                    .content(glyph_icon(CHEVRON_LEFT, 14.0).text_color(t.text_primary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_day(prev_day, cx);
+                    })),
+            )
+            .child(
+                FluentCalendarDatePicker::new("timeline-day-picker", format_short_naive_date(self.day))
+                    .open(self.cal_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cal_open = !this.cal_open;
+                        this.cal_year = this.day.year();
+                        this.cal_month = this.day.month();
+                        this.card_menu = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                FluentButton::new("timeline-next-day")
+                    .size(px(38.0), px(27.0))
+                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                    .disabled(!can_next)
+                    .content(glyph_icon(CHEVRON_RIGHT, 14.0).text_color(if can_next {
+                        t.text_primary
+                    } else {
+                        t.text_disabled
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_day(next_day, cx);
+                    })),
+            )
+            .child(
+                FluentButton::new("timeline-today")
+                    .label("Today")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_day(today, cx);
+                    })),
+            )
+            .child(
+                body(self.message_text())
+                    .text_color(t.text_secondary)
+                    .flex_1()
+                    .min_w_0(),
+            );
+
+        // Row 2: 24-hour histogram + Whole day toggle + 24-step slider with bottom ticks
+        let max_count = self.hour_counts.iter().copied().max().unwrap_or(1).max(1);
+        let selected_hour = self.selected_hour;
+        let hour_bars = h_flex()
+            .w_full()
+            .h(px(56.0))
+            .gap(px(2.0))
+            .items_end()
+            .children((0u32..24).map(|h| {
+                let count = self.hour_counts[h as usize];
+                let bar_h = if count == 0 {
+                    2.0
+                } else {
+                    6.0 + 46.0 * (count as f32 / max_count as f32)
+                };
+                let bar_color = if selected_hour == Some(h) || count > 0 {
+                    t.accent_fill_default
+                } else {
+                    t.control_strong_fill_disabled
+                };
+                let bar_opacity = if selected_hour.is_none() || selected_hour == Some(h) {
+                    1.0
+                } else {
+                    0.45
+                };
+                div()
+                    .id(("timeline-hbar", h))
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_end()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_hour(Some(h), cx);
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(bar_h))
+                            .rounded(px(2.0))
+                            .bg(bar_color)
+                            .opacity(bar_opacity),
+                    )
+            }));
+
+        let slider_hour = self.slider_hour;
+        let all_day_checked = self.selected_hour.is_none();
+        let scrubber = v_flex()
+            .w_full()
+            .mt(px(4.0))
+            .pr(px(24.0))
+            .gap(px(2.0))
+            .child(hour_bars)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child({
+                        let weak_all = cx.entity().downgrade();
+                        FluentToggleButton::new("timeline-all-day", all_day_checked)
+                            .label("Whole day")
+                            .on_toggle(move |checked, _, cx| {
+                                let _ = weak_all.update(cx, |this, cx| {
+                                    if checked {
+                                        this.select_hour(None, cx);
+                                    } else {
+                                        this.select_hour(Some(this.slider_hour), cx);
+                                    }
+                                });
+                            })
+                    })
+                    .child(div().flex_1().min_w_0().child({
+                        let weak_sl = cx.entity().downgrade();
+                        FluentSlider::new(
+                            "timeline-hour-slider",
+                            0.0,
+                            23.0,
+                            slider_hour as f32,
+                        )
+                        .step(1.0)
+                        .ticks(24)
+                        .height(32.0)
+                        .on_change(move |val, _, cx| {
+                            let h = (val.round() as i32).clamp(0, 23) as u32;
+                            let _ = weak_sl.update(cx, |this, cx| {
+                                if this.selected_hour != Some(h) || this.slider_hour != h {
+                                    this.select_hour(Some(h), cx);
+                                }
+                            });
+                        })
+                    })),
+            );
+
+        // Row 3: Scrollable CaptureTileTemplate grid
+        let selected_id = self.selected_id.clone();
+        let mut tiles: Vec<AnyElement> = Vec::with_capacity(self.visible.len());
+        for (idx, item) in self.visible.iter().enumerate() {
+            let thumb = if item.has_image() {
+                Some(self.thumbs.resolve(
+                    self.assets_dir.as_deref(),
+                    &item.id,
+                    &item.app,
+                    &item.title,
+                ))
+            } else {
+                None
+            };
+            let is_sel = selected_id.as_deref() == Some(item.id.as_str());
+            let tile = render_capture_tile(
+                idx,
+                item,
+                thumb,
+                is_sel,
+                &t,
+                cx.listener(move |this, _, window, cx| {
+                    this.select_index(idx, cx);
+                    window.focus(&this.focus_handle, cx);
+                }),
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.open_card_menu(idx, ev.position, false, cx);
+                }),
+            );
+            tiles.push(tile);
+        }
+
+        let grid_scroll = div()
+            .id("timeline-grid-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .pr(px(8.0))
+                    .pb(px(24.0))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.0))
+                    .children(tiles),
+            );
+
+        let left_column = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pt(px(8.0))
+            .pl(px(24.0))
+            .gap(px(8.0))
+            .child(
+                title("Timeline")
+                    .text_color(t.text_primary)
+                    .min_h(px(38.0))
+                    .mb(px(12.0)),
+            )
+            .child(toolbar)
+            .child(scrubber)
+            .child(grid_scroll);
+
+        // Right-hand DetailPane
+        let detail_img = self
+            .detail
+            .item
+            .as_ref()
+            .filter(|i| i.has_image())
+            .map(|i| {
+                self.thumbs
+                    .resolve(self.assets_dir.as_deref(), &i.id, &i.app, &i.title)
+            });
+        let detail_w = if is_overlay_detail {
+            overlay_detail_w
+        } else {
+            side_detail_w
+        };
+        let on_nav = self.on_navigate.clone();
+        let detail_callbacks = DetailCallbacks {
+            on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
+                on_nav(
+                    Page::Replays,
+                    Some(format!("{replay_id}@{offset_ms}")),
+                    window,
+                    cx,
+                );
+            }),
+            on_describe: Rc::new({
+                let weak = cx.entity().downgrade();
+                move |capture_id, _window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open_describe_dialog(&capture_id, cx);
+                    });
+                }
+            }),
+            on_close_describe: Rc::new({
+                let weak = cx.entity().downgrade();
+                move |_, _window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.detail.describe_banner = None;
+                        cx.notify();
+                    });
+                }
+            }),
+        };
+        let detail_body = render_detail_pane(
+            &self.detail,
+            detail_img,
+            ai_enabled,
+            detail_w,
+            &t,
+            detail_callbacks,
+        );
+
+        let show_overlay_detail = is_overlay_detail && self.selected_id.is_some();
+
+        // Calendar popup overlay
+        let cal_overlay = self.cal_open.then(|| {
+            let cy = self.cal_year;
+            let cm = self.cal_month;
+            let prev_ym = if cm <= 1 { (cy - 1, 12) } else { (cy, cm - 1) };
+            let next_ym = if cm >= 12 { (cy + 1, 1) } else { (cy, cm + 1) };
+            let popup = render_calendar_popup(
+                "timeline-cal-popup",
+                cy,
+                cm,
+                self.day,
+                today,
+                &t,
+                cx.listener(move |this, _, _, cx| {
+                    this.cal_year = prev_ym.0;
+                    this.cal_month = prev_ym.1;
+                    cx.notify();
+                }),
+                cx.listener(move |this, _, _, cx| {
+                    this.cal_year = next_ym.0;
+                    this.cal_month = next_ym.1;
+                    cx.notify();
+                }),
+                {
+                    let weak_cal = cx.entity().downgrade();
+                    move |picked, _, cx| {
+                        let _ = weak_cal.update(cx, |this, cx| {
+                            this.set_day(picked, cx);
+                        });
+                    }
+                },
+            );
+            div()
+                .id("timeline-cal-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.cal_open = false;
+                        cx.notify();
+                    }),
+                )
+                .child(div().absolute().left(px(70.0)).top(px(94.0)).child(popup))
+        });
+
+        let menu_overlay = self.render_card_menu(&t, cx);
+        let dialog_overlay = self.render_dialog(&t, cx);
+
+        div()
+            .id("timeline-page")
+            .relative()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(
+                h_flex()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(left_column)
+                    .when(!is_overlay_detail, |d| {
+                        d.child(
+                            div()
+                                .w(px(side_detail_w))
+                                .h_full()
+                                .flex_shrink_0()
+                                .bg(t.layer_fill_default)
+                                .border_l_1()
+                                .border_color(t.card_stroke_default)
+                                .child(detail_body),
+                        )
+                    }),
+            )
+            .when(show_overlay_detail, |d| {
+                // Re-render detail inside narrow overlay with top-right CloseDetail button.
+                let overlay_img = self
+                    .detail
+                    .item
+                    .as_ref()
+                    .filter(|i| i.has_image())
+                    .map(|i| {
+                        self.thumbs
+                            .resolve(self.assets_dir.as_deref(), &i.id, &i.app, &i.title)
+                    });
+                let on_nav_ov = self.on_navigate.clone();
+                let ov_callbacks = DetailCallbacks {
+                    on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
+                        on_nav_ov(
+                            Page::Replays,
+                            Some(format!("{replay_id}@{offset_ms}")),
+                            window,
+                            cx,
+                        );
+                    }),
+                    on_describe: Rc::new({
+                        let weak = cx.entity().downgrade();
+                        move |capture_id, _window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.open_describe_dialog(&capture_id, cx);
+                            });
+                        }
+                    }),
+                    on_close_describe: Rc::new({
+                        let weak = cx.entity().downgrade();
+                        move |_, _window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.detail.describe_banner = None;
+                                cx.notify();
+                            });
+                        }
+                    }),
+                };
+                let ov_detail = render_detail_pane(
+                    &self.detail,
+                    overlay_img,
+                    ai_enabled,
+                    overlay_detail_w,
+                    &t,
+                    ov_callbacks,
+                );
+                d.child(
+                    v_flex()
+                        .id("timeline-detail-overlay")
+                        .absolute()
+                        .top(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .w(px(overlay_detail_w))
+                        .bg(t.solid_bg_secondary)
+                        .border_l_1()
+                        .border_t_1()
+                        .border_color(t.card_stroke_default)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .pt(px(8.0))
+                                .pr(px(8.0))
+                                .child(
+                                    FluentButton::new("timeline-close-detail")
+                                        .subtle()
+                                        .size(px(32.0), px(28.0))
+                                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                        .content(glyph_icon(DISMISS, 12.0).text_color(t.text_primary))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_selection(cx);
+                                        })),
+                                ),
+                        )
+                        .child(div().flex_1().min_h_0().w_full().child(ov_detail)),
+                )
+            })
+            .when_some(cal_overlay, |d, el| d.child(el))
+            .when_some(menu_overlay, |d, el| d.child(el))
+            .when_some(dialog_overlay, |d, el| d.child(el))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn hour_counts_and_filter_match_local_hours() {
+        let agent = MockAgent::new(MockOptions::default());
+        let today = Local::now().date_naive();
+        let (from, to) = local_day_utc_bounds(today);
+        let metas = agent.timeline(from, to, MAX_TIMELINE_ITEMS).unwrap();
+        let now = Utc::now();
+        let items: Vec<CaptureItem> = metas
+            .iter()
+            .map(|m| CaptureItem::from_meta(m, now))
+            .collect();
+        let counts = compute_hour_counts(&items);
+        let sum: usize = counts.iter().sum();
+        assert_eq!(sum, items.len());
+        if let Some((h, &c)) = counts.iter().enumerate().find(|(_, c)| **c > 0) {
+            let filtered = filter_items_by_hour(&items, Some(h as u32));
+            assert_eq!(filtered.len(), c);
+        }
+        assert_eq!(filter_items_by_hour(&items, None).len(), items.len());
+    }
+}

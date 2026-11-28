@@ -75,6 +75,20 @@ impl ThumbnailCache {
     }
 }
 
+/// Pick a deterministic demo PNG from `assets\demo` by index (used for mock replay preview).
+pub fn demo_image_path_for_index(assets_dir: &Path, idx: usize) -> Option<PathBuf> {
+    const DEMO_FILES: [&str; 6] = [
+        "code-agentclient.png",
+        "mail-invoice.png",
+        "pr-replay-export.png",
+        "docs-planning.png",
+        "chat-standup.png",
+        "term-dotnet-build.png",
+    ];
+    let candidate = assets_dir.join(DEMO_FILES[idx % DEMO_FILES.len()]);
+    candidate.is_file().then_some(candidate)
+}
+
 /// Read PNG bytes for a capture (demo PNG if present, otherwise encoded fallback PNG).
 pub fn capture_png_bytes(
     assets_dir: Option<&Path>,
@@ -396,7 +410,6 @@ pub fn render_result_card(
 
 /// Shared `CaptureTileTemplate` from `Views/Templates.xaml` (`232×178` min, `CornerRadius=6`)
 /// used by Timeline and other capture grids.
-#[allow(dead_code)]
 pub fn render_capture_tile(
     idx: usize,
     item: &CaptureItem,
@@ -404,6 +417,7 @@ pub fn render_capture_tile(
     selected: bool,
     t: &FluentTheme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_context: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let hover_bg = t.control_fill_secondary;
 
@@ -449,7 +463,7 @@ pub fn render_capture_tile(
     v_flex()
         .id(("capture-tile", idx))
         .w(px(232.0))
-        .min_h(px(178.0))
+        .h(px(180.0))
         .flex_shrink_0()
         .rounded(px(6.0))
         .bg(t.card_bg_default)
@@ -461,6 +475,10 @@ pub fn render_capture_tile(
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .on_click(on_click)
+        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+            on_context(ev, window, cx);
+            cx.stop_propagation();
+        })
         .child(media)
         .child(
             v_flex()

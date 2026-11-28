@@ -1407,6 +1407,74 @@ pub fn format_short_date(ts: DateTime<Utc>) -> String {
     format!("{}/{}/{}", local.month(), local.day(), local.year())
 }
 
+/// Short en-US date (`M/d/yyyy`) from a local `NaiveDate`.
+pub fn format_short_naive_date(d: chrono::NaiveDate) -> String {
+    format!("{}/{}/{}", d.month(), d.day(), d.year())
+}
+
+/// Full en-US date + short time (`dddd, MMMM d, yyyy h:mm tt`, e.g.
+/// `Saturday, November 28, 2026 7:10 PM`), matching .NET `ToLocalTime().ToString("f")`.
+pub fn format_full_date_time_f(ts: DateTime<Utc>) -> String {
+    const WEEKDAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let local: DateTime<Local> = ts.with_timezone(&Local);
+    let wd = WEEKDAYS[local.weekday().num_days_from_sunday() as usize];
+    let mo = MONTHS[(local.month().saturating_sub(1) as usize).min(11)];
+    let (is_pm, hour12) = local.hour12();
+    let suffix = if is_pm { "PM" } else { "AM" };
+    format!(
+        "{wd}, {mo} {}, {} {}:{:02} {suffix}",
+        local.day(),
+        local.year(),
+        hour12,
+        local.minute()
+    )
+}
+
+/// Format an hour `0..=23` as en-US short time (`12:00 AM`, `8:00 AM`, `11:00 PM`),
+/// matching `TimelineViewModel.HourLabel`.
+pub fn format_hour_label(hour: u32) -> String {
+    let h = hour % 24;
+    let is_pm = h >= 12;
+    let h12 = match h % 12 {
+        0 => 12,
+        v => v,
+    };
+    format!("{h12}:00 {}", if is_pm { "PM" } else { "AM" })
+}
+
+/// Parse a replay navigation parameter `<id>@<ms>` (matching `ReplayLink.TryParse`).
+pub fn parse_replay_link(param: &str) -> Option<(String, i32)> {
+    let idx = param.rfind('@')?;
+    if idx == 0 {
+        return None;
+    }
+    let id = param[..idx].to_string();
+    let ms = param[idx + 1..].parse::<i32>().ok()?.max(0);
+    Some((id, ms))
+}
+
 /// Short en-US time (`h:mm AM/PM`, e.g. `8:35 PM`), matching `ToLocalTime().ToString("t")`.
 pub fn format_short_time(ts: DateTime<Utc>) -> String {
     let local: DateTime<Local> = ts.with_timezone(&Local);
@@ -1596,4 +1664,33 @@ pub fn demo_image_filename_for_title(title: &str) -> Option<&'static str> {
         "Spotify Premium" => "music-player.png",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hour_label_and_replay_link_parsing() {
+        assert_eq!(format_hour_label(0), "12:00 AM");
+        assert_eq!(format_hour_label(8), "8:00 AM");
+        assert_eq!(format_hour_label(12), "12:00 PM");
+        assert_eq!(format_hour_label(23), "11:00 PM");
+
+        assert_eq!(
+            parse_replay_link("r_001@45000"),
+            Some(("r_001".to_string(), 45_000))
+        );
+        assert_eq!(parse_replay_link("r_001@-5"), Some(("r_001".to_string(), 0)));
+        assert_eq!(parse_replay_link("@100"), None);
+        assert_eq!(parse_replay_link("r_001"), None);
+    }
+
+    #[test]
+    fn full_date_time_f_contains_expected_parts() {
+        let ts = Utc::now();
+        let s = format_full_date_time_f(ts);
+        assert!(s.contains(", "));
+        assert!(s.ends_with(" AM") || s.ends_with(" PM"));
+    }
 }

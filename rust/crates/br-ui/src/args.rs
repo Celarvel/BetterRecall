@@ -117,6 +117,7 @@ pub struct LaunchArgs {
     pub page: Page,
     pub page_explicit: bool,
     pub settings_group: Option<String>,
+    pub replay_link: Option<String>,
     // br-ui extra flags
     pub stats: bool,
     pub video: Option<PathBuf>,
@@ -145,6 +146,7 @@ impl Default for LaunchArgs {
             page: Page::Home,
             page_explicit: false,
             settings_group: None,
+            replay_link: None,
             stats: false,
             video: None,
             offset_ms: 0,
@@ -269,7 +271,12 @@ impl LaunchArgs {
                     let (page, group) = Page::parse_spec(&val);
                     args.page = page;
                     args.page_explicit = true;
-                    args.settings_group = if page == Page::Settings { group } else { None };
+                    args.settings_group = if page == Page::Settings {
+                        group.clone()
+                    } else {
+                        None
+                    };
+                    args.replay_link = if page == Page::Replays { group } else { None };
                 }
                 "--mock-mcp-home" => {
                     args.mock_mcp_home = Some(next_abs_path("--mock-mcp-home", &mut it)?);
@@ -366,6 +373,12 @@ mod tests {
         let sg = parse_slice(&["--page", "settings:storage"]).unwrap();
         assert_eq!(sg.page, Page::Settings);
         assert_eq!(sg.settings_group.as_deref(), Some("storage"));
+        assert_eq!(sg.replay_link, None);
+
+        let rl = parse_slice(&["--page", "replays:r_001@45000"]).unwrap();
+        assert_eq!(rl.page, Page::Replays);
+        assert_eq!(rl.replay_link.as_deref(), Some("r_001@45000"));
+        assert_eq!(rl.settings_group, None);
 
         assert_eq!(parse_slice(&["--replays"]).unwrap().page, Page::Replays);
         assert_eq!(parse_slice(&["--settings"]).unwrap().page, Page::Settings);

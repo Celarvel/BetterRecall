@@ -1308,6 +1308,15 @@ impl AgentApi for MockAgent {
         Ok(())
     }
 
+    fn replay_export(&self, id: &str, _path: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        check_data_unlocked(&mut st, Utc::now())?;
+        if !st.replays.iter().any(|r| r.id == id) {
+            return Err(AgentError::server("Not found."));
+        }
+        Ok(())
+    }
+
     fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError> {
         let mut st = self.state.lock().unwrap();
         check_data_unlocked(&mut st, Utc::now())?;

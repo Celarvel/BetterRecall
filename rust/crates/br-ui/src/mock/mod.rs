@@ -96,6 +96,7 @@ pub trait AgentApi: Send + Sync {
     fn replays(&self) -> Result<Vec<ReplayClip>, AgentError>;
     fn save_replay(&self) -> Result<ReplayClip, AgentError>;
     fn delete_replay(&self, id: &str) -> Result<(), AgentError>;
+    fn replay_export(&self, id: &str, path: &str) -> Result<(), AgentError>;
 
     fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError>;
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError>;

@@ -116,3 +116,41 @@ Phase 2 of 5: `LauncherWindow.xaml(.cs)`, `DetailPane.xaml(.cs)`, `Templates.xam
   - *What*: Toggling Ask on shows a basic prompt/reply view and locked state shows a simple Unlock button; full `ChatView` and `UnlockPanel` are scheduled for later phases.
   - *Why*: Those controls are ported in Phases 3–4.
   - *How close*: Toggling Ask hides filters/results and sends the search text on Enter; unlocking restores search and side data immediately.
+
+## Timeline Page (`src/views/timeline.rs`)
+
+Phase 3 of 5: `TimelinePage.xaml(.cs)` and `TimelineViewModel` (`ViewModels.cs`).
+
+### Matches
+- **Layout & spacing**: `24,8,0,0` outer padding, `8px` row spacing, `"Timeline"` `PageTitleStyle` (`Title 28/36 SemiBold`, `mb=12`), responsive right `DetailPane` column (`380px` at `content_width >= 900`, `280px` at `720..900`, overlay over tiles with top-right `CloseDetail` `\uE711` button below `720px`).
+- **Day toolbar**: `PrevDay` (`38×27`, `\uE76B`), `DayPicker` (`FluentCalendarDatePicker` `111×32` `M/d/yyyy` + `\uE787` opening a WinUI `CalendarView` month-grid flyout with future dates disabled), `NextDay` (`38×27`, `\uE76C`, disabled on today), `"Today"` button (`61×32`), and `MessageText` (`N captures`, `N captures (the first 5,000 of the day)`, empty / pending indexing count).
+- **24-hour activity scrubber**: `56px`-tall 24-bar histogram (`2px` column spacing, `2px` empty baseline in `ControlStrongFillColorDisabled`, `6 + 46 * count / max` accent bars, `0.45` dimming for non-selected hours) above `"Whole day"` `FluentToggleButton` (accent when checked) + `24`-step `FluentSlider` (`TickPlacement=BottomRight` 24 vertical ticks, `4px` rounded track, `20px` thumb with `12/14/10px` inner accent dot).
+- **Capture grid & detail pane**: Scrollable wrapping grid of `232×180` `CaptureTileTemplate` tiles (`4px` gap, 3 columns at 1400×843), empty initial detail prompt (`"Select a result to see it here."`), `DetailPane` with preview, OCR lines, Describe dialog/banner, and `"Open replay at m:ss"` navigation to Replays.
+- **Keyboard, context menu & locked state**: Arrow keys navigate across grid columns, `Escape` closes dialogs/menus/overlay detail, `Ctrl+C` copies capture with clipboard history exclusion, `Ctrl+S` saves copy, `Delete` opens Delete `ContentDialog`, `Shift+F10` / right-click opens `MenuFlyout` (Copy, Save as…, Delete, Delete all from app/site), locked state prompts Unlock.
+
+### Deviations
+- **CalendarDatePicker flyout animations & decade zoom**:
+  - *What*: `render_calendar_popup` renders a single-month day grid with Prev/Next month buttons rather than WinUI's 3-level month/year/decade drill-down animation.
+  - *Why*: GPUI has no built-in `CalendarView`; a clean month-grid flyout covers all day navigation while keeping the exact trigger geometry and WinUI surface styling.
+  - *How close*: Exact `111×32` trigger, `M/d/yyyy` formatting, today accent circle, selected outline, and future-date disabling.
+- **Slider tooltip while scrubbing**:
+  - *What*: WinUI `Slider` shows a floating thumb tooltip (`8:00 AM`) above the thumb while dragging; GPUI shows the selected hour in `MessageText` (`"N captures · 8:00 AM"`) and highlights the corresponding histogram bar.
+  - *Why*: Keeps `FluentSlider` lightweight and avoids floating-tooltip clipping across overlay boundaries.
+  - *How close*: Immediate visual feedback on both the 24-bar histogram and toolbar summary while scrubbing.
+
+## Replays Page & Replay Player (`src/views/replays.rs`, `src/views/player.rs`, `src/platform/audio.rs`, `src/platform/video.rs`)
+
+Phase 3 of 5: `ReplaysPage.xaml(.cs)` and WinUI `MediaPlayerElement` / `MediaTransportControls` layout.
+
+### Matches
+- **Page header & toolbar**: `24,8,24,24` padding, `12px` row spacing, `"Instant replays"` `PageTitleStyle` (`mb=12`), Accent `"Save replay now"` button, Standard `"Refresh"` button, and `20×20` `FluentProgressRing`.
+- **InfoBars**: Permanent Warning `FluentInfoBar` (`"Exported copies are not encrypted"` stacked vertically over the body message with badge aligned to the title row, matching `replays.png`), plus closable `ResultBar` for Save/Export/Error and replay-match deep links (`replays:<id>@<ms>` -> `"Replay match"` + `"Play from m:ss"`).
+- **Replay list**: `57px`-tall rows (`16px` horizontal padding, `22px` `\uE714` icon, full en-US `"f"` date/time in `BodyStrong`, `"{m:ss} · {size} · encrypted|not encrypted"` in `Caption`, Standard `"Play"` and `"Delete"` buttons), right-click `MenuFlyout`, empty state (`"No saved replays. Press the replay hotkey or Save replay now."`), and locked state.
+- **Dialogs & in-app player**: Export warning `ContentDialog` (`"Export an unencrypted copy?"`), Delete Danger `ContentDialog` (`"Delete replay?"`), and WinUI in-app player `ContentDialog` (`"Replay of {when} from {m:ss}"`, `"Open in default player"`, `"Close"`).
+- **WinUI `MediaTransportControls` player (`PlayerView`)**: Black `ObjectFit::Contain` viewport, Fluent bottom transport bar with elapsed/duration labels + `FluentSlider` seek bar, Skip back (`-10s`), Play/Pause (`\uE768`/`\uE769`), Skip forward (`+30s`), Mute/Volume (`\uE767`/`\uE74F`) + `FluentSlider` volume control wired to WASAPI PCM gain (`apply_pcm_gain`), Full-window toggle (`\uE740`/`\uE73F`) hiding shell chrome/dialog chrome, and keyboard shortcuts (`Space`, `Left`/`Right`, `M`, `F`, `F2`, `Escape`). Preserves the MF+WASAPI decode thread, `AudioClockTracker` seek generations, `request_animation_frame()` vsync pull, `on_enter`/`on_leave`, and `--video`/`--offset-ms`/`--stats` CLI behavior.
+
+### Deviations
+- **Export FileSavePicker & mock video file**:
+  - *What*: Confirming `"Choose where to save"` calls `agent.replay_export` directly using a default `Videos\BetterRecall-*.mp4` path instead of a WinRT `FileSavePicker`, and when no real MP4 exists on disk in mock mode, the in-app player runs a real-time mock playback preview over a demo screenshot (or plays `--video <path>` if supplied).
+  - *Why*: Mock replays do not write real MP4 streams on disk and `br-ui` builds without WinRT picker dependencies.
+  - *How close*: Exercises the exact export warning dialog, result banner, in-app player layout, seek/play/pause/volume/full-window controls, and uses the real MF+WASAPI engine whenever a real MP4 file is present.
