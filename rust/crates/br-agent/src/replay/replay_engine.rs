@@ -606,6 +606,22 @@ fn check_rebuild(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>, fre
     build_pipelines(shared, pipelines);
 }
 
+/// S1-8: a failed build (GPU reset, NVENC session limit) is retried on the encoder backoff
+/// instead of leaving replay off for the rest of the session.
+fn build_failed(shared: &EngineShared, err: String) {
+    let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    let delay = st.encoder_backoff.failed(tick_count64());
+    shared
+        .encoder_failures
+        .store(st.encoder_backoff.failures(), Ordering::Release);
+    st.rebuild_requested = true;
+    AgentLog::warn(&format!(
+        "replay build failed ({err}); retrying in {:.0} s",
+        delay as f64 / 1000.0
+    ));
+    st.last_error = Some(err);
+}
+
 fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
     let cfg = {
         let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -659,11 +675,7 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
         EncoderFactory::available,
     );
     if candidates.is_empty() {
-        shared
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_error = Some("no hardware encoder".to_string());
+        build_failed(shared, "no hardware encoder".to_string());
         return;
     }
 
@@ -769,11 +781,7 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
     }
 
     if let Some(err) = failure_error {
-        shared
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_error = Some(err);
+        build_failed(shared, err);
         drop(new_pipelines);
         return;
     }
