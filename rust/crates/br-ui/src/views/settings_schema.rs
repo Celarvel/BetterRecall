@@ -1,0 +1,1968 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! Complete 1:1 port of WinUI `SettingsSchema.cs`, `SettingsEditor.cs`, `SettingsDiff.cs`,
+//! `HotkeyFormat.cs`, `ShortcutRules.cs`, and `ModelsFormat` (`ModelsLogic.cs`) with verbatim
+//! labels, descriptions, choices, warnings, gating rules, and validation from `Resources.resw`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use gpui::Keystroke;
+
+use crate::fluent::icons::{
+    CLOCK, CLOUD, COLOR_PALETTE, DOCUMENT, DOWNLOAD, FONT_SIZE, LIGHTNING, LINK, LOCK, MONITOR,
+    PHOTO, SEARCH, SHIELD, STOPWATCH, STORAGE, SYNC, VIDEO, VOLUME,
+};
+use crate::mock::{GpuInfo, ModelsList, Settings};
+
+/// Navigation entry in `SettingsShellPage` (16 schema groups + `models` + `update`).
+#[derive(Debug, Clone, Copy)]
+pub struct SettingsNavGroup {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub glyph: &'static str,
+}
+
+pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
+    SettingsNavGroup { id: "appearance", label: "Appearance", glyph: COLOR_PALETTE },
+    SettingsNavGroup { id: "capture", label: "Capture", glyph: MONITOR },
+    SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
+    SettingsNavGroup { id: "replay", label: "Instant replay", glyph: VIDEO },
+    SettingsNavGroup { id: "audio", label: "Audio", glyph: VOLUME },
+    SettingsNavGroup { id: "privacy", label: "Privacy", glyph: SHIELD },
+    SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
+    SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
+    SettingsNavGroup { id: "inference", label: "Inference", glyph: LIGHTNING },
+    SettingsNavGroup { id: "governance", label: "Performance", glyph: STOPWATCH },
+    SettingsNavGroup { id: "security", label: "Security", glyph: LOCK },
+    SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
+    SettingsNavGroup { id: "storage", label: "Storage", glyph: STORAGE },
+    SettingsNavGroup { id: "retention", label: "Retention", glyph: CLOCK },
+    SettingsNavGroup { id: "log", label: "Logs", glyph: DOCUMENT },
+    SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
+    SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
+    SettingsNavGroup { id: "update", label: "Update", glyph: SYNC },
+];
+
+pub fn group_label(id: &str) -> &'static str {
+    SETTINGS_NAV_GROUPS
+        .iter()
+        .find(|g| g.id == id)
+        .map(|g| g.label)
+        .unwrap_or("Appearance")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKind {
+    ReadOnlyBool,
+    Bool,
+    Int,
+    Double,
+    Choice,
+    IntChoice,
+    Text,
+    Path,
+    StringList,
+    IntList,
+    Adapter,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SettingChoice {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SettingDescriptor {
+    pub key: &'static str,
+    pub group: &'static str,
+    pub kind: SettingKind,
+    pub label: &'static str,
+    pub description: Option<&'static str>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub choices: &'static [SettingChoice],
+    pub warning: Option<&'static str>,
+    pub enabled_when: Option<(&'static str, &'static str)>,
+}
+
+impl SettingDescriptor {
+    pub fn is_wide(&self) -> bool {
+        matches!(self.kind, SettingKind::StringList | SettingKind::Path)
+    }
+
+    pub fn is_enabled(&self, s: &Settings) -> bool {
+        let Some((gate_key, gate_val)) = self.enabled_when else {
+            return true;
+        };
+        let cur = get_setting_gate_value(s, gate_key);
+        if cur != gate_val {
+            return false;
+        }
+        find_descriptor(gate_key).is_none_or(|parent| parent.is_enabled(s))
+    }
+
+    pub fn number_step(&self) -> f64 {
+        if self.kind == SettingKind::Double {
+            return if self.max.is_some_and(|m| m <= 1.0) {
+                0.01
+            } else {
+                0.5
+            };
+        }
+        match self.max.unwrap_or(100.0) {
+            m if m >= 100_000.0 => 1000.0,
+            m if m >= 10_000.0 => 100.0,
+            m if m >= 1_000.0 => 10.0,
+            _ => 1.0,
+        }
+    }
+
+    pub fn inline_error(&self) -> String {
+        match self.kind {
+            SettingKind::Int | SettingKind::Double | SettingKind::IntList => {
+                if let (Some(lo), Some(hi)) = (self.min, self.max) {
+                    let lo_s = format_num(lo);
+                    let hi_s = if self.key == "ipc.defaultResults" {
+                        "Maximum results".to_string()
+                    } else {
+                        format_num(hi)
+                    };
+                    return format!("Enter a value from {lo_s} to {hi_s}.");
+                }
+                "This value is not allowed.".to_string()
+            }
+            SettingKind::Path => "Enter a full path, such as D:\\Folder.".to_string(),
+            SettingKind::StringList if self.key == "ipc.allowClients" => {
+                "Enter a full path, such as D:\\Folder.".to_string()
+            }
+            SettingKind::Text if self.key == "ipc.pipeName" => {
+                "Use 1 to 64 letters, digits, dots, dashes or underscores. Names that start with BetterRecall.ui, BetterRecall.mcp or BetterRecall.worker are taken.".to_string()
+            }
+            _ => "This value is not allowed.".to_string(),
+        }
+    }
+}
+
+pub fn format_num(v: f64) -> String {
+    if (v - v.trunc()).abs() < 1e-6 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+const CHOICES_THEME: &[SettingChoice] = &[
+    SettingChoice { value: "system", label: "Use Windows setting" },
+    SettingChoice { value: "light", label: "Light" },
+    SettingChoice { value: "dark", label: "Dark" },
+];
+const CHOICES_KF_FORMAT: &[SettingChoice] = &[
+    SettingChoice { value: "avif", label: "AVIF (smallest)" },
+    SettingChoice { value: "webp", label: "WebP" },
+    SettingChoice { value: "jxl", label: "JPEG XL" },
+    SettingChoice { value: "jpeg", label: "JPEG" },
+];
+const CHOICES_REPLAY_FPS: &[SettingChoice] = &[
+    SettingChoice { value: "10", label: "10 fps" },
+    SettingChoice { value: "15", label: "15 fps" },
+    SettingChoice { value: "24", label: "24 fps" },
+    SettingChoice { value: "25", label: "25 fps" },
+    SettingChoice { value: "30", label: "30 fps" },
+    SettingChoice { value: "48", label: "48 fps" },
+    SettingChoice { value: "50", label: "50 fps" },
+    SettingChoice { value: "60", label: "60 fps" },
+    SettingChoice { value: "72", label: "72 fps" },
+    SettingChoice { value: "75", label: "75 fps" },
+    SettingChoice { value: "90", label: "90 fps" },
+    SettingChoice { value: "100", label: "100 fps" },
+    SettingChoice { value: "120", label: "120 fps" },
+    SettingChoice { value: "144", label: "144 fps" },
+    SettingChoice { value: "165", label: "165 fps" },
+    SettingChoice { value: "240", label: "240 fps" },
+];
+const CHOICES_REPLAY_LAYOUT: &[SettingChoice] = &[
+    SettingChoice { value: "composited", label: "Composited (one video)" },
+    SettingChoice { value: "perMonitor", label: "Per monitor" },
+];
+const CHOICES_REPLAY_RES: &[SettingChoice] = &[
+    SettingChoice { value: "native", label: "Native" },
+    SettingChoice { value: "2160p", label: "2160p" },
+    SettingChoice { value: "1440p", label: "1440p" },
+    SettingChoice { value: "1080p", label: "1080p" },
+    SettingChoice { value: "900p", label: "900p" },
+    SettingChoice { value: "720p", label: "720p" },
+    SettingChoice { value: "540p", label: "540p" },
+    SettingChoice { value: "scale", label: "Scale by percent" },
+];
+const CHOICES_REPLAY_ENC: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic" },
+    SettingChoice { value: "av1", label: "AV1" },
+    SettingChoice { value: "hevc", label: "HEVC" },
+    SettingChoice { value: "h264", label: "H.264" },
+];
+const CHOICES_NSFW_GRID: &[SettingChoice] = &[
+    SettingChoice { value: "1", label: "Whole screen (fastest)" },
+    SettingChoice { value: "2", label: "Whole screen and quarters" },
+    SettingChoice { value: "3", label: "Whole screen and ninths (catches small windows)" },
+];
+const CHOICES_NSFW_DEV: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Auto (NPU, then integrated GPU, then graphics card, then CPU)" },
+    SettingChoice { value: "npu", label: "NPU" },
+    SettingChoice { value: "igpu", label: "Integrated GPU" },
+    SettingChoice { value: "gpu", label: "Graphics card" },
+    SettingChoice { value: "cpu", label: "CPU" },
+];
+const CHOICES_OCR_ENGINE: &[SettingChoice] = &[
+    SettingChoice { value: "onnx", label: "PaddleOCR" },
+    SettingChoice { value: "windows", label: "Windows" },
+];
+const CHOICES_OCR_DEV: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Auto (NPU, then integrated GPU, then CPU)" },
+    SettingChoice { value: "npu", label: "NPU" },
+    SettingChoice { value: "igpu", label: "Integrated GPU" },
+    SettingChoice { value: "gpu", label: "Graphics card" },
+    SettingChoice { value: "cpu", label: "CPU" },
+];
+const CHOICES_INDEX_DIM: &[SettingChoice] = &[
+    SettingChoice { value: "768", label: "768 (most accurate)" },
+    SettingChoice { value: "512", label: "512" },
+    SettingChoice { value: "256", label: "256 (smallest)" },
+];
+const CHOICES_INF_DEV: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic" },
+    SettingChoice { value: "npu", label: "NPU" },
+    SettingChoice { value: "gpu", label: "GPU" },
+    SettingChoice { value: "cpu", label: "CPU" },
+];
+const CHOICES_INF_TOKENS: &[SettingChoice] = &[
+    SettingChoice { value: "70", label: "70 (fastest)" },
+    SettingChoice { value: "140", label: "140" },
+    SettingChoice { value: "280", label: "280 (most detail)" },
+];
+const CHOICES_KEY_PROT: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic" },
+    SettingChoice { value: "tpm", label: "TPM" },
+    SettingChoice { value: "passphrase", label: "Passphrase" },
+    SettingChoice { value: "dpapi", label: "Windows (DPAPI)" },
+];
+const CHOICES_UNLOCK_METHOD: &[SettingChoice] = &[
+    SettingChoice { value: "hello", label: "Windows Hello" },
+    SettingChoice { value: "password", label: "Password" },
+];
+const CHOICES_LOG_LEVEL: &[SettingChoice] = &[
+    SettingChoice { value: "debug", label: "Debug" },
+    SettingChoice { value: "info", label: "Information" },
+    SettingChoice { value: "warn", label: "Warnings" },
+    SettingChoice { value: "error", label: "Errors" },
+];
+const CHOICES_AI_PROVIDER: &[SettingChoice] = &[
+    SettingChoice { value: "gemini", label: "Google Gemini" },
+    SettingChoice { value: "openai-compatible", label: "OpenAI-compatible" },
+    SettingChoice { value: "claude", label: "Anthropic Claude" },
+];
+const CHOICES_AI_SHARE: &[SettingChoice] = &[
+    SettingChoice { value: "textImages", label: "Text and redacted images" },
+    SettingChoice { value: "text", label: "Text only (redacted)" },
+    SettingChoice { value: "metadata", label: "Time, app and site only" },
+];
+
+pub const ALL_SETTINGS: &[SettingDescriptor] = &[
+    // ---- appearance ----
+    SettingDescriptor {
+        key: "ui.theme", group: "appearance", kind: SettingKind::Choice,
+        label: "Theme",
+        description: Some("Light or dark for the BetterRecall windows. The tray icon follows the taskbar."),
+        min: None, max: None, choices: CHOICES_THEME, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ui.searchAlwaysOnTop", group: "appearance", kind: SettingKind::Bool,
+        label: "Search window on top",
+        description: Some("Keep the search window above other windows while it is open."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ui.startMinimized", group: "appearance", kind: SettingKind::Bool,
+        label: "Start minimized",
+        description: Some("When BetterRecall starts, show only the tray icon. Off opens Home."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- capture ----
+    SettingDescriptor {
+        key: "capture.consented", group: "capture", kind: SettingKind::ReadOnlyBool,
+        label: "Consent given",
+        description: Some("Set when you agree on the first-run page."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "capture.enabled", group: "capture", kind: SettingKind::Bool,
+        label: "Capture keyframes",
+        description: Some("Turn off to stop taking screen images. Instant replay has its own switch."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "capture.intervalMs", group: "capture", kind: SettingKind::Int,
+        label: "Keyframe interval (ms)",
+        description: Some("Time between keyframes while the screen changes."),
+        min: Some(500.0), max: Some(60000.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "capture.monitors", group: "capture", kind: SettingKind::IntList,
+        label: "Monitors",
+        description: Some("Monitor numbers to capture, separated by commas. Empty captures all."),
+        min: Some(0.0), max: Some(63.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "capture.maxWidth", group: "capture", kind: SettingKind::Int,
+        label: "Keyframe width (px)",
+        description: Some("Keyframes are scaled down to this width."),
+        min: Some(640.0), max: Some(3840.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "capture.dhashThreshold", group: "capture", kind: SettingKind::Int,
+        label: "Change threshold",
+        description: Some("A frame whose overall layout changed this much (0 to 32) is kept even below the minimum change. 0 turns this test off."),
+        min: Some(0.0), max: Some(32.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "capture.dirtyMinPercent", group: "capture", kind: SettingKind::Double,
+        label: "Minimum change (%)",
+        description: Some("A timed capture is kept when this much of the screen changed since the last stored one; changed text counts five times. Window switches, typing pauses and scroll stops are always captured."),
+        min: Some(0.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "capture.eventTriggers", group: "capture", kind: SettingKind::Bool,
+        label: "Capture on events",
+        description: Some("Also take a keyframe on app switch, scroll stop and typing pause."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "capture.pauseOnFullscreen", group: "capture", kind: SettingKind::Bool,
+        label: "Pause in full-screen apps",
+        description: Some("Stops keyframes and inference while a game or presentation is full screen."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- keyframes ----
+    SettingDescriptor {
+        key: "keyframes.enabled", group: "keyframes", kind: SettingKind::Bool,
+        label: "Keep keyframe images",
+        description: Some("When off, images are deleted after indexing, and older results show only time, app and title."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "keyframes.format", group: "keyframes", kind: SettingKind::Choice,
+        label: "Image format",
+        description: Some("New keyframes only; stored images keep their format. AVIF is about 30% smaller than WebP for the same look."),
+        min: None, max: None, choices: CHOICES_KF_FORMAT, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "keyframes.quality", group: "keyframes", kind: SettingKind::Int,
+        label: "Image quality",
+        description: None,
+        min: Some(30.0), max: Some(95.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "keyframes.thumbCacheMb", group: "keyframes", kind: SettingKind::Int,
+        label: "Preview cache (MB)",
+        description: Some("Memory the agent uses for previews. Never written to disk."),
+        min: Some(8.0), max: Some(1024.0), choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- replay ----
+    SettingDescriptor {
+        key: "replay.enabled", group: "replay", kind: SettingKind::Bool,
+        label: "Instant replay",
+        description: Some("Keep the last minutes of screen and desktop audio in memory."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.seconds", group: "replay", kind: SettingKind::Int,
+        label: "Length (seconds)",
+        description: None,
+        min: Some(15.0), max: Some(600.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.fps", group: "replay", kind: SettingKind::IntChoice,
+        label: "Frame rate",
+        description: None,
+        min: None, max: None, choices: CHOICES_REPLAY_FPS, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.layout", group: "replay", kind: SettingKind::Choice,
+        label: "Layout",
+        description: Some("Composited records all monitors as one video with one encoder: least CPU and memory. Per monitor records one video per monitor at full quality, with one encoder each, so it uses more CPU and memory."),
+        min: None, max: None, choices: CHOICES_REPLAY_LAYOUT, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.resolution", group: "replay", kind: SettingKind::Choice,
+        label: "Resolution",
+        description: Some("Height of each encoded video. The aspect ratio is kept and video is never scaled up."),
+        min: None, max: None, choices: CHOICES_REPLAY_RES, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.scalePercent", group: "replay", kind: SettingKind::Int,
+        label: "Scale (%)",
+        description: Some("Used when Resolution is Scale by percent."),
+        min: Some(25.0), max: Some(100.0), choices: &[], warning: None,
+        enabled_when: Some(("replay.resolution", "scale")),
+    },
+    SettingDescriptor {
+        key: "replay.encoder", group: "replay", kind: SettingKind::Choice,
+        label: "Encoder",
+        description: Some("Hardware video codec. Automatic tries AV1, then HEVC, then H.264."),
+        min: None, max: None, choices: CHOICES_REPLAY_ENC, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.encoderAdapter", group: "replay", kind: SettingKind::Adapter,
+        label: "Encoder graphics adapter",
+        description: Some("Automatic uses the integrated GPU first. Or pick an adapter, or type part of its name."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.bitrateKbps", group: "replay", kind: SettingKind::Int,
+        label: "Bitrate per encoded video (kbps)",
+        description: Some("For the whole canvas in Composited layout, or for each monitor in Per monitor layout. Higher uses more memory."),
+        min: Some(500.0), max: Some(50000.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.audio", group: "replay", kind: SettingKind::Bool,
+        label: "Include desktop audio",
+        description: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.duringFullscreen", group: "replay", kind: SettingKind::Bool,
+        label: "Keep recording in full-screen apps",
+        description: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.encryptExports", group: "replay", kind: SettingKind::Bool,
+        label: "Encrypt saved replays",
+        description: Some("Saved replays are encrypted on disk."),
+        min: None, max: None, choices: &[],
+        warning: Some("When off, saved replays are written as plain MP4 files that anyone with access to the folder can watch."),
+        enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.exportDir", group: "replay", kind: SettingKind::Path,
+        label: "Folder for unencrypted replays",
+        description: Some("Used only when saved replays are not encrypted. Empty uses the BetterRecall data folder."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.notify", group: "replay", kind: SettingKind::Bool,
+        label: "Notify after saving",
+        description: Some("Shows a notification. Clicking it opens the replay list."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.searchable", group: "replay", kind: SettingKind::Bool,
+        label: "Search saved replays",
+        description: Some("When a replay is saved, a frame every few seconds is added to search as a Replay match that opens the replay at that moment."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "replay.sampleSeconds", group: "replay", kind: SettingKind::Int,
+        label: "Seconds between replay frames",
+        description: Some("Smaller finds more moments and uses more space."),
+        min: Some(2.0), max: Some(60.0), choices: &[], warning: None,
+        enabled_when: Some(("replay.searchable", "true")),
+    },
+
+    // ---- audio ----
+    SettingDescriptor {
+        key: "audio.system", group: "audio", kind: SettingKind::Bool,
+        label: "Transcribe system audio",
+        description: Some("Speech from apps, calls and videos becomes searchable text."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "audio.mic", group: "audio", kind: SettingKind::Bool,
+        label: "Transcribe microphone",
+        description: Some("Your own speech becomes searchable text."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "audio.language", group: "audio", kind: SettingKind::Text,
+        label: "Language",
+        description: Some("auto, or a language code such as en, vi or ja."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "audio.maxSegmentS", group: "audio", kind: SettingKind::Int,
+        label: "Maximum segment (seconds)",
+        description: None,
+        min: Some(5.0), max: Some(30.0), choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- privacy ----
+    SettingDescriptor {
+        key: "privacy.denyProcesses", group: "privacy", kind: SettingKind::StringList,
+        label: "Never capture these apps",
+        description: Some("Process names, such as KeePass.exe. Screen and speech are not captured while one of these apps is in front. Sound such an app plays in the background can still be captured by system audio."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.denyPathPrefixes", group: "privacy", kind: SettingKind::StringList,
+        label: "Never capture apps in these folders",
+        description: Some("Full folder paths. Screen and speech are not captured while an app started from inside them is in front. Sound such an app plays in the background can still be captured by system audio."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.denyTitlePatterns", group: "privacy", kind: SettingKind::StringList,
+        label: "Never capture windows whose title contains",
+        description: Some("Text such as InPrivate. Screen and speech are not captured while such a window is in front; its background sound can still be captured by system audio."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.browserBadgeDetection", group: "privacy", kind: SettingKind::Bool,
+        label: "Detect private browser windows",
+        description: Some("Looks for the private-mode badge in Chrome, Edge and Brave. A failed check drops the frame."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.honorDisplayAffinity", group: "privacy", kind: SettingKind::Bool,
+        label: "Respect apps that hide from capture",
+        description: Some("Skip the keyframe while any visible window asks not to be captured."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.pauseOnLock", group: "privacy", kind: SettingKind::Bool,
+        label: "Pause when the PC is locked",
+        description: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.nsfwFilter", group: "privacy", kind: SettingKind::Bool,
+        label: "Filter explicit images",
+        description: Some("Explicit frames are deleted and never indexed."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.nsfwThreshold", group: "privacy", kind: SettingKind::Double,
+        label: "Filter threshold",
+        description: Some("Default 0.8 was chosen by testing; change it only if needed. Lower blocks more."),
+        min: Some(0.01), max: Some(0.99), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.nsfwGrid", group: "privacy", kind: SettingKind::IntChoice,
+        label: "Filter detail",
+        description: Some("The filter looks at the whole screen at low resolution, then at smaller parts, so explicit images in small windows or thumbnails are caught. More detail uses more CPU: up to 6 checks per screenshot for quarters, 10 for ninths."),
+        min: None, max: None, choices: CHOICES_NSFW_GRID, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.nsfwDetector", group: "privacy", kind: SettingKind::Bool,
+        label: "Also detect partial nudity",
+        description: Some("A second model looks for exposed and covered body parts, so suggestive images are caught too."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.nsfwDetectorThreshold", group: "privacy", kind: SettingKind::Double,
+        label: "Partial nudity threshold",
+        description: Some("Default 0.4 was chosen by testing; change it only if needed. Lower blocks more, including suggestive images."),
+        min: Some(0.01), max: Some(0.99), choices: &[], warning: None,
+        enabled_when: Some(("privacy.nsfwDetector", "true")),
+    },
+    SettingDescriptor {
+        key: "privacy.nsfwDevice", group: "privacy", kind: SettingKind::Choice,
+        label: "Filter device",
+        description: Some("Where the filter runs. If the chosen device fails, the CPU is used."),
+        min: None, max: None, choices: CHOICES_NSFW_DEV, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.nsfwGpuAdapter", group: "privacy", kind: SettingKind::Adapter,
+        label: "Graphics card for the filter",
+        description: Some("Automatic picks the first graphics card that is not integrated. Or pick one, or type part of its name."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("privacy.nsfwDevice", "gpu")),
+    },
+    SettingDescriptor {
+        key: "privacy.panicPurgeMinutes", group: "privacy", kind: SettingKind::Int,
+        label: "Panic purge (minutes)",
+        description: Some("Panic flush also deletes this many recent minutes. 0 keeps stored data."),
+        min: Some(0.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.recordSite", group: "privacy", kind: SettingKind::Bool,
+        label: "Record the website",
+        description: Some("Store the site of browser captures (host name only, like github.com), read from the address bar of Chromium browsers. Used by the website filter."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.searchHistory", group: "privacy", kind: SettingKind::Bool,
+        label: "Search history",
+        description: Some("Keep your searches in the encrypted store and show them as recent searches. Turning it off deletes them."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.searchHistoryMax", group: "privacy", kind: SettingKind::Int,
+        label: "Searches to keep",
+        description: Some("Older searches are forgotten."),
+        min: Some(10.0), max: Some(1000.0), choices: &[], warning: None,
+        enabled_when: Some(("privacy.searchHistory", "true")),
+    },
+    SettingDescriptor {
+        key: "privacy.redactPasswords", group: "privacy", kind: SettingKind::Bool,
+        label: "Hide passwords",
+        description: Some("Black out password boxes in the active window and text after labels such as \"Password:\" in screenshots and replays."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.redactCards", group: "privacy", kind: SettingKind::Bool,
+        label: "Hide card numbers",
+        description: Some("Black out payment card numbers that pass the Luhn check."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.redactIds", group: "privacy", kind: SettingKind::Bool,
+        label: "Hide IBANs and ID numbers",
+        description: Some("Black out IBANs, US social security numbers and numbers after labels such as \"ID\", \"passport\" or \"tax number\"."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.redactBirthDates", group: "privacy", kind: SettingKind::Bool,
+        label: "Hide birth dates",
+        description: Some("Black out dates after labels such as \"Date of birth\"."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.redactEmails", group: "privacy", kind: SettingKind::Bool,
+        label: "Hide email addresses",
+        description: Some("Black out email addresses. Search no longer finds them."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.redactPhones", group: "privacy", kind: SettingKind::Bool,
+        label: "Hide phone numbers",
+        description: Some("Black out phone numbers."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "privacy.redactNames", group: "privacy", kind: SettingKind::Bool,
+        label: "Hide people's names",
+        description: Some("Black out names found by the name detector model. Needs text recognition. Can miss names and hide ordinary words."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ocr.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "privacy.redactAddresses", group: "privacy", kind: SettingKind::Bool,
+        label: "Hide street addresses",
+        description: Some("Black out street addresses, postcodes and cities found by the name detector model. Needs text recognition."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ocr.enabled", "true")),
+    },
+
+    // ---- ocr ----
+    SettingDescriptor {
+        key: "ocr.enabled", group: "ocr", kind: SettingKind::Bool,
+        label: "Read text in screenshots",
+        description: Some("Each kept screenshot is read on this PC. The text is stored encrypted and found by text search. When off, only window titles are searched and only password boxes are hidden."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ocr.engine", group: "ocr", kind: SettingKind::Choice,
+        label: "Engine",
+        description: Some("PaddleOCR reads many scripts and needs its model folder. Windows uses the text recognition languages installed in Windows."),
+        min: None, max: None, choices: CHOICES_OCR_ENGINE, warning: None,
+        enabled_when: Some(("ocr.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ocr.languages", group: "ocr", kind: SettingKind::Text,
+        label: "Languages",
+        description: Some("\"auto\" uses your Windows display languages. Or list codes separated by commas, like \"en, ja, ru\"."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ocr.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ocr.device", group: "ocr", kind: SettingKind::Choice,
+        label: "Device",
+        description: Some("Where PaddleOCR runs. Automatic keeps it off the CPU and your graphics cards when it can. If the chosen device fails, the CPU is used."),
+        min: None, max: None, choices: CHOICES_OCR_DEV, warning: None,
+        enabled_when: Some(("ocr.engine", "onnx")),
+    },
+
+    // ---- index ----
+    SettingDescriptor {
+        key: "index.dim", group: "index", kind: SettingKind::IntChoice,
+        label: "Vector size",
+        description: Some("Smaller vectors use less disk and search faster, with lower accuracy."),
+        min: None, max: None, choices: CHOICES_INDEX_DIM,
+        warning: Some("Lowering this shrinks stored vectors in place. Raising it applies to new captures only: older captures cannot be re-embedded unless keyframes are kept."),
+        enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "index.weakMatchBelow", group: "index", kind: SettingKind::Double,
+        label: "Label results below this score as weak matches (0 turns it off)",
+        description: None,
+        min: Some(0.0), max: Some(1.0), choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- inference ----
+    SettingDescriptor {
+        key: "inference.device", group: "inference", kind: SettingKind::Choice,
+        label: "Device",
+        description: Some("Automatic uses the NPU, then the CPU. A GPU is used only when you pick it or there is no NPU."),
+        min: None, max: None, choices: CHOICES_INF_DEV, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "inference.gpuAdapter", group: "inference", kind: SettingKind::Adapter,
+        label: "Graphics card",
+        description: Some("Which GPU to use when Device is GPU. Automatic uses the integrated GPU through OpenVINO when there is one, else the first graphics card."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("inference.device", "gpu")),
+    },
+    SettingDescriptor {
+        key: "inference.modelDir", group: "inference", kind: SettingKind::Path,
+        label: "Model folder",
+        description: Some("Empty uses the BetterRecall data folder."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "inference.imageTokens", group: "inference", kind: SettingKind::IntChoice,
+        label: "Image detail",
+        description: Some("Tokens per image. Fewer is faster."),
+        min: None, max: None, choices: CHOICES_INF_TOKENS, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "inference.idleExitS", group: "inference", kind: SettingKind::Int,
+        label: "Stop the model process after idle (seconds)",
+        description: None,
+        min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "inference.fake", group: "inference", kind: SettingKind::Bool,
+        label: "Fake inference (developers)",
+        description: Some("Test vectors instead of models. Search results are meaningless."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- governance ----
+    SettingDescriptor {
+        key: "governance.ecoQos", group: "governance", kind: SettingKind::Bool,
+        label: "Efficiency mode",
+        description: Some("Run on efficiency cores at low priority."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "governance.deferCpuPercent", group: "governance", kind: SettingKind::Int,
+        label: "Wait while CPU load is above (%)",
+        description: None,
+        min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "governance.deferGpuPercent", group: "governance", kind: SettingKind::Int,
+        label: "Wait while integrated GPU load is above (%)",
+        description: None,
+        min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "governance.pauseOnBattery", group: "governance", kind: SettingKind::Bool,
+        label: "Pause indexing on battery",
+        description: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- security ----
+    SettingDescriptor {
+        key: "security.excludeOwnWindows", group: "security", kind: SettingKind::Bool,
+        label: "Hide BetterRecall windows from capture",
+        description: Some("Screenshots, recordings and screen sharing show these windows as empty."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "security.requireUnlock", group: "security", kind: SettingKind::Bool,
+        label: "Require unlock to view history",
+        description: None,
+        min: None, max: None, choices: &[],
+        warning: Some("When off, anyone using your signed-in session can search your history without unlocking it."),
+        enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
+        label: "Stay unlocked for (minutes)",
+        description: None,
+        min: Some(1.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "security.lockOnSessionLock", group: "security", kind: SettingKind::Bool,
+        label: "Lock when the PC is locked",
+        description: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "security.memoryIsolation", group: "security", kind: SettingKind::Bool,
+        label: "Memory isolation",
+        description: Some("Blocks other programs from reading BetterRecall's memory and keeps it out of crash dumps."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "security.keyProtection", group: "security", kind: SettingKind::Choice,
+        label: "Key protection",
+        description: Some("How the encryption key is protected. Automatic picks the TPM when there is one."),
+        min: None, max: None, choices: CHOICES_KEY_PROT, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "security.unlockMethod", group: "security", kind: SettingKind::Choice,
+        label: "Unlock method",
+        description: Some("How you open your history. A password works when Windows Hello is not set up."),
+        min: None, max: None, choices: CHOICES_UNLOCK_METHOD,
+        warning: Some("A password is less secure than Windows Hello. Set the password below before choosing it."),
+        enabled_when: None,
+    },
+
+    // ---- ipc ----
+    SettingDescriptor {
+        key: "ipc.enabled", group: "ipc", kind: SettingKind::Bool,
+        label: "Allow scripts (IPC)",
+        description: Some("Opens a local pipe for betterrecall.exe and other programs running as you."),
+        min: None, max: None, choices: &[],
+        warning: Some("Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. Keep it off unless you need it, and check the audit log."),
+        enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "mcp.enabled", group: "ipc", kind: SettingKind::Bool,
+        label: "Allow AI assistants (MCP)",
+        description: Some("Lets betterrecall-mcp.exe search your history for an assistant such as Claude Desktop."),
+        min: None, max: None, choices: &[],
+        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself still makes no network connections."),
+        enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ipc.pipeName", group: "ipc", kind: SettingKind::Text,
+        label: "Pipe name",
+        description: Some("Letters, digits, dot, dash and underscore. Your user SID is added."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ipc.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ipc.allowClients", group: "ipc", kind: SettingKind::StringList,
+        label: "Allowed programs",
+        description: Some("Full paths. Empty allows any program running as you."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ipc.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ipc.allowControl", group: "ipc", kind: SettingKind::Bool,
+        label: "Allow pause and resume",
+        description: None,
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ipc.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ipc.allowPurge", group: "ipc", kind: SettingKind::Bool,
+        label: "Allow deleting",
+        description: Some("Needs pause and resume allowed."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ipc.allowControl", "true")),
+    },
+    SettingDescriptor {
+        key: "ipc.maxPauseS", group: "ipc", kind: SettingKind::Int,
+        label: "Longest pause (seconds)",
+        description: None,
+        min: Some(60.0), max: Some(604800.0), choices: &[], warning: None,
+        enabled_when: Some(("ipc.allowControl", "true")),
+    },
+    SettingDescriptor {
+        key: "ipc.allowThumbnails", group: "ipc", kind: SettingKind::Bool,
+        label: "Allow previews",
+        description: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ipc.requireUnlocked", group: "ipc", kind: SettingKind::Bool,
+        label: "Require unlock",
+        description: Some("Data requests fail while the store is locked."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ipc.maxResults", group: "ipc", kind: SettingKind::Int,
+        label: "Maximum results",
+        description: None,
+        min: Some(1.0), max: Some(200.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ipc.defaultResults", group: "ipc", kind: SettingKind::Int,
+        label: "Default results",
+        description: None,
+        min: Some(1.0), max: Some(200.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ipc.maxResponseBytes", group: "ipc", kind: SettingKind::Int,
+        label: "Maximum response size (bytes)",
+        description: None,
+        min: Some(4096.0), max: Some(1048576.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ipc.maxSearchPerMinute", group: "ipc", kind: SettingKind::Int,
+        label: "Searches per minute",
+        description: Some("Per connection."),
+        min: Some(1.0), max: Some(600.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ipc.idleTimeoutS", group: "ipc", kind: SettingKind::Int,
+        label: "Idle timeout (seconds)",
+        description: None,
+        min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- storage ----
+    SettingDescriptor {
+        key: "storage.minFreeGb", group: "storage", kind: SettingKind::Int,
+        label: "Keep free on the data drive (GB)",
+        description: Some("Below this, capture pauses, or the oldest captures are deleted when overwrite is on. 0 turns the check off."),
+        min: Some(0.0), max: Some(10000.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "storage.maxGb", group: "storage", kind: SettingKind::Int,
+        label: "Maximum size (GB)",
+        description: Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on."),
+        min: Some(1.0), max: Some(20000.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "storage.overwrite", group: "storage", kind: SettingKind::Bool,
+        label: "Overwrite oldest",
+        description: Some("Instead of pausing, delete the oldest captures until there is room: in each day the smallest changes first, window and app switches last."),
+        min: None, max: None, choices: &[],
+        warning: Some("Old captures are deleted automatically to make room. They cannot be recovered."),
+        enabled_when: None,
+    },
+
+    // ---- retention ----
+    SettingDescriptor {
+        key: "retention.days", group: "retention", kind: SettingKind::Int,
+        label: "Keep captures for (days)",
+        description: None,
+        min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "retention.progressiveAfterDays", group: "retention", kind: SettingKind::Int,
+        label: "Start thinning after (days)",
+        description: Some("From this age, captures with the smallest change are deleted first, a little more each day. Window and app switches are kept. 0 turns thinning off."),
+        min: Some(0.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "retention.progressiveOverDays", group: "retention", kind: SettingKind::Int,
+        label: "Thin over (days)",
+        description: Some("After this many more days only window and app switches are left, until the retention limit deletes them."),
+        min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
+    },
+
+    // ---- log ----
+    SettingDescriptor {
+        key: "log.level", group: "log", kind: SettingKind::Choice,
+        label: "Log level",
+        description: None,
+        min: None, max: None, choices: CHOICES_LOG_LEVEL, warning: None, enabled_when: None,
+    },
+
+    // ---- ai ----
+    SettingDescriptor {
+        key: "ai.enabled", group: "ai", kind: SettingKind::Bool,
+        label: "Cloud describe",
+        description: Some("Show a Describe button for captures with an image."),
+        min: None, max: None, choices: &[],
+        warning: Some("BetterRecall's no-network guarantee holds only while this is off. Turning it on ends it: BetterRecall can then send a capture image to the AI provider when you press Send."),
+        enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ai.provider", group: "ai", kind: SettingKind::Choice,
+        label: "Provider",
+        description: Some("Which API the image is sent to."),
+        min: None, max: None, choices: CHOICES_AI_PROVIDER, warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.model", group: "ai", kind: SettingKind::Text,
+        label: "Model",
+        description: Some("Model id. Empty uses the provider default (gemini-3.8-flash, gpt-6-luna, claude-opus-5-5)."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.endpoint", group: "ai", kind: SettingKind::Text,
+        label: "Endpoint",
+        description: Some("Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.share", group: "ai", kind: SettingKind::Choice,
+        label: "Capture details to share",
+        description: Some("What a chat may send about a capture. Sensitive details are redacted; an image is sent only after on-screen text reading has checked it."),
+        min: None, max: None, choices: CHOICES_AI_SHARE, warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.chatMaxHits", group: "ai", kind: SettingKind::Int,
+        label: "Maximum captures per search",
+        description: Some("Captures the chat may share per search call (1 to 20)."),
+        min: Some(1.0), max: Some(20.0), choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.chatMaxImages", group: "ai", kind: SettingKind::Int,
+        label: "Maximum images per search",
+        description: Some("Redacted images the chat may share per search call (0 to 8)."),
+        min: Some(0.0), max: Some(8.0), choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.dailyRequests", group: "ai", kind: SettingKind::Int,
+        label: "Daily request limit",
+        description: Some("0 means no limit; BetterRecall warns at 80% and stops at 100%."),
+        min: Some(0.0), max: Some(100000.0), choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.dailyTokens", group: "ai", kind: SettingKind::Int,
+        label: "Daily token limit",
+        description: Some("0 means no limit; BetterRecall warns at 80% and stops at 100%."),
+        min: Some(0.0), max: Some(1000000000.0), choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.chatHistory", group: "ai", kind: SettingKind::Bool,
+        label: "Save chat history",
+        description: Some("Keep chats in the encrypted store. Turning it off deletes saved chats."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+];
+
+pub fn find_descriptor(key: &str) -> Option<&'static SettingDescriptor> {
+    ALL_SETTINGS
+        .iter()
+        .find(|d| d.key.eq_ignore_ascii_case(key))
+}
+
+pub fn descriptors_in_group(group: &str) -> impl Iterator<Item = &'static SettingDescriptor> {
+    ALL_SETTINGS.iter().filter(move |d| d.group == group)
+}
+
+pub fn adapter_choices(gpus: &[GpuInfo]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for g in gpus {
+        let name = g.name.trim();
+        if name.is_empty()
+            || g.vendor.eq_ignore_ascii_case("0x1414")
+            || name.to_ascii_lowercase().contains("basic render")
+        {
+            continue;
+        }
+        if seen.insert(name.to_string()) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+// ---------------- Accessors on Settings ----------------
+
+fn get_setting_gate_value(s: &Settings, key: &str) -> String {
+    if let Some(b) = s.get_bool(key) {
+        return if b { "true" } else { "false" }.to_string();
+    }
+    get_string(s, key)
+}
+
+pub fn get_bool(s: &Settings, key: &str) -> bool {
+    s.get_bool(key).unwrap_or(false)
+}
+
+pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
+    match key {
+        "capture.enabled" => s.capture.enabled = v,
+        "capture.eventTriggers" => s.capture.event_triggers = v,
+        "capture.pauseOnFullscreen" => s.capture.pause_on_fullscreen = v,
+        "keyframes.enabled" => s.keyframes.enabled = v,
+        "replay.enabled" => s.replay.enabled = v,
+        "replay.audio" => s.replay.audio = v,
+        "replay.duringFullscreen" => s.replay.during_fullscreen = v,
+        "replay.encryptExports" => s.replay.encrypt_exports = v,
+        "replay.notify" => s.replay.notify = v,
+        "replay.searchable" => s.replay.searchable = v,
+        "audio.system" => s.audio.system = v,
+        "audio.mic" => s.audio.mic = v,
+        "privacy.browserBadgeDetection" => s.privacy.browser_badge_detection = v,
+        "privacy.honorDisplayAffinity" => s.privacy.honor_display_affinity = v,
+        "privacy.pauseOnLock" => s.privacy.pause_on_lock = v,
+        "privacy.nsfwFilter" => s.privacy.nsfw_filter = v,
+        "privacy.nsfwDetector" => s.privacy.nsfw_detector = v,
+        "privacy.recordSite" => s.privacy.record_site = v,
+        "privacy.searchHistory" => s.privacy.search_history = v,
+        "privacy.redactPasswords" => s.privacy.redact_passwords = v,
+        "privacy.redactCards" => s.privacy.redact_cards = v,
+        "privacy.redactIds" => s.privacy.redact_ids = v,
+        "privacy.redactBirthDates" => s.privacy.redact_birth_dates = v,
+        "privacy.redactEmails" => s.privacy.redact_emails = v,
+        "privacy.redactPhones" => s.privacy.redact_phones = v,
+        "privacy.redactNames" => s.privacy.redact_names = v,
+        "privacy.redactAddresses" => s.privacy.redact_addresses = v,
+        "ocr.enabled" => s.ocr.enabled = v,
+        "inference.fake" => s.inference.fake = v,
+        "governance.ecoQos" => s.governance.eco_qos = v,
+        "governance.pauseOnBattery" => s.governance.pause_on_battery = v,
+        "security.excludeOwnWindows" => s.security.exclude_own_windows = v,
+        "security.requireUnlock" => s.security.require_unlock = v,
+        "security.lockOnSessionLock" => s.security.lock_on_session_lock = v,
+        "security.memoryIsolation" => s.security.memory_isolation = v,
+        "ipc.enabled" => s.ipc.enabled = v,
+        "mcp.enabled" => s.mcp.enabled = v,
+        "ipc.allowControl" => s.ipc.allow_control = v,
+        "ipc.allowPurge" => s.ipc.allow_purge = v,
+        "ipc.allowThumbnails" => s.ipc.allow_thumbnails = v,
+        "ipc.requireUnlocked" => s.ipc.require_unlocked = v,
+        "storage.overwrite" => s.storage.overwrite = v,
+        "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = v,
+        "ui.startMinimized" => s.ui.start_minimized = v,
+        "ai.enabled" => s.ai.enabled = v,
+        "ai.chatHistory" => s.ai.chat_history = v,
+        "update.auto" => s.update.auto = v,
+        _ => {}
+    }
+}
+
+pub fn get_int(s: &Settings, key: &str) -> i64 {
+    match key {
+        "capture.intervalMs" => i64::from(s.capture.interval_ms),
+        "capture.maxWidth" => i64::from(s.capture.max_width),
+        "capture.dhashThreshold" => i64::from(s.capture.dhash_threshold),
+        "keyframes.quality" => i64::from(s.keyframes.quality),
+        "keyframes.thumbCacheMb" => i64::from(s.keyframes.thumb_cache_mb),
+        "replay.seconds" => i64::from(s.replay.seconds),
+        "replay.fps" => i64::from(s.replay.fps),
+        "replay.scalePercent" => i64::from(s.replay.scale_percent),
+        "replay.bitrateKbps" => i64::from(s.replay.bitrate_kbps),
+        "replay.sampleSeconds" => i64::from(s.replay.sample_seconds),
+        "audio.maxSegmentS" => i64::from(s.audio.max_segment_s),
+        "privacy.nsfwGrid" => i64::from(s.privacy.nsfw_grid),
+        "privacy.panicPurgeMinutes" => i64::from(s.privacy.panic_purge_minutes),
+        "privacy.searchHistoryMax" => i64::from(s.privacy.search_history_max),
+        "index.dim" => i64::from(s.index.dim),
+        "inference.imageTokens" => i64::from(s.inference.image_tokens),
+        "inference.idleExitS" => i64::from(s.inference.idle_exit_s),
+        "governance.deferCpuPercent" => i64::from(s.governance.defer_cpu_percent),
+        "governance.deferGpuPercent" => i64::from(s.governance.defer_gpu_percent),
+        "security.unlockTimeoutMin" => i64::from(s.security.unlock_timeout_min),
+        "ipc.maxPauseS" => i64::from(s.ipc.max_pause_s),
+        "ipc.maxResults" => i64::from(s.ipc.max_results),
+        "ipc.defaultResults" => i64::from(s.ipc.default_results),
+        "ipc.maxResponseBytes" => i64::from(s.ipc.max_response_bytes),
+        "ipc.maxSearchPerMinute" => i64::from(s.ipc.max_search_per_minute),
+        "ipc.idleTimeoutS" => i64::from(s.ipc.idle_timeout_s),
+        "storage.minFreeGb" => i64::from(s.storage.min_free_gb),
+        "storage.maxGb" => i64::from(s.storage.max_gb),
+        "retention.days" => i64::from(s.retention.days),
+        "retention.progressiveAfterDays" => i64::from(s.retention.progressive_after_days),
+        "retention.progressiveOverDays" => i64::from(s.retention.progressive_over_days),
+        "ai.chatMaxHits" => i64::from(s.ai.chat_max_hits),
+        "ai.chatMaxImages" => i64::from(s.ai.chat_max_images),
+        "ai.dailyRequests" => i64::from(s.ai.daily_requests),
+        "ai.dailyTokens" => s.ai.daily_tokens,
+        _ => 0,
+    }
+}
+
+pub fn set_int(s: &mut Settings, key: &str, v: i64) {
+    match key {
+        "capture.intervalMs" => s.capture.interval_ms = v as i32,
+        "capture.maxWidth" => s.capture.max_width = v as i32,
+        "capture.dhashThreshold" => s.capture.dhash_threshold = v as i32,
+        "keyframes.quality" => s.keyframes.quality = v as i32,
+        "keyframes.thumbCacheMb" => s.keyframes.thumb_cache_mb = v as i32,
+        "replay.seconds" => s.replay.seconds = v as i32,
+        "replay.fps" => s.replay.fps = v as i32,
+        "replay.scalePercent" => s.replay.scale_percent = v as i32,
+        "replay.bitrateKbps" => s.replay.bitrate_kbps = v as i32,
+        "replay.sampleSeconds" => s.replay.sample_seconds = v as i32,
+        "audio.maxSegmentS" => s.audio.max_segment_s = v as i32,
+        "privacy.nsfwGrid" => s.privacy.nsfw_grid = v as i32,
+        "privacy.panicPurgeMinutes" => s.privacy.panic_purge_minutes = v as i32,
+        "privacy.searchHistoryMax" => s.privacy.search_history_max = v as i32,
+        "index.dim" => s.index.dim = v as i32,
+        "inference.imageTokens" => s.inference.image_tokens = v as i32,
+        "inference.idleExitS" => s.inference.idle_exit_s = v as i32,
+        "governance.deferCpuPercent" => s.governance.defer_cpu_percent = v as i32,
+        "governance.deferGpuPercent" => s.governance.defer_gpu_percent = v as i32,
+        "security.unlockTimeoutMin" => s.security.unlock_timeout_min = v as i32,
+        "ipc.maxPauseS" => s.ipc.max_pause_s = v as i32,
+        "ipc.maxResults" => s.ipc.max_results = v as i32,
+        "ipc.defaultResults" => s.ipc.default_results = v as i32,
+        "ipc.maxResponseBytes" => s.ipc.max_response_bytes = v as i32,
+        "ipc.maxSearchPerMinute" => s.ipc.max_search_per_minute = v as i32,
+        "ipc.idleTimeoutS" => s.ipc.idle_timeout_s = v as i32,
+        "storage.minFreeGb" => s.storage.min_free_gb = v as i32,
+        "storage.maxGb" => s.storage.max_gb = v as i32,
+        "retention.days" => s.retention.days = v as i32,
+        "retention.progressiveAfterDays" => s.retention.progressive_after_days = v as i32,
+        "retention.progressiveOverDays" => s.retention.progressive_over_days = v as i32,
+        "ai.chatMaxHits" => s.ai.chat_max_hits = v as i32,
+        "ai.chatMaxImages" => s.ai.chat_max_images = v as i32,
+        "ai.dailyRequests" => s.ai.daily_requests = v as i32,
+        "ai.dailyTokens" => s.ai.daily_tokens = v,
+        _ => {}
+    }
+}
+
+pub fn get_double(s: &Settings, key: &str) -> f64 {
+    match key {
+        "capture.dirtyMinPercent" => s.capture.dirty_min_percent,
+        "privacy.nsfwThreshold" => s.privacy.nsfw_threshold,
+        "privacy.nsfwDetectorThreshold" => s.privacy.nsfw_detector_threshold,
+        "index.weakMatchBelow" => s.index.weak_match_below,
+        _ => 0.0,
+    }
+}
+
+pub fn set_double(s: &mut Settings, key: &str, v: f64) {
+    match key {
+        "capture.dirtyMinPercent" => s.capture.dirty_min_percent = v,
+        "privacy.nsfwThreshold" => s.privacy.nsfw_threshold = v,
+        "privacy.nsfwDetectorThreshold" => s.privacy.nsfw_detector_threshold = v,
+        "index.weakMatchBelow" => s.index.weak_match_below = v,
+        _ => {}
+    }
+}
+
+pub fn get_string(s: &Settings, key: &str) -> String {
+    match key {
+        "ui.theme" => s.ui.theme.clone(),
+        "keyframes.format" => s.keyframes.format.clone(),
+        "replay.layout" => s.replay.layout.clone(),
+        "replay.resolution" => s.replay.resolution.clone(),
+        "replay.encoder" => s.replay.encoder.clone(),
+        "replay.encoderAdapter" => s.replay.encoder_adapter.clone(),
+        "replay.exportDir" => s.replay.export_dir.clone(),
+        "audio.language" => s.audio.language.clone(),
+        "privacy.nsfwDevice" => s.privacy.nsfw_device.clone(),
+        "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter.clone(),
+        "ocr.engine" => s.ocr.engine.clone(),
+        "ocr.languages" => s.ocr.languages.clone(),
+        "ocr.device" => s.ocr.device.clone(),
+        "inference.device" => s.inference.device.clone(),
+        "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
+        "inference.modelDir" => s.inference.model_dir.clone(),
+        "security.keyProtection" => s.security.key_protection.clone(),
+        "security.unlockMethod" => s.security.unlock_method.clone(),
+        "ipc.pipeName" => s.ipc.pipe_name.clone(),
+        "log.level" => s.log.level.clone(),
+        "ai.provider" => s.ai.provider.clone(),
+        "ai.model" => s.ai.model.clone(),
+        "ai.endpoint" => s.ai.endpoint.clone(),
+        "ai.share" => s.ai.share.clone(),
+        _ => String::new(),
+    }
+}
+
+pub fn set_string(s: &mut Settings, key: &str, v: String) {
+    match key {
+        "ui.theme" => s.ui.theme = v,
+        "keyframes.format" => s.keyframes.format = v,
+        "replay.layout" => s.replay.layout = v,
+        "replay.resolution" => s.replay.resolution = v,
+        "replay.encoder" => s.replay.encoder = v,
+        "replay.encoderAdapter" => s.replay.encoder_adapter = v,
+        "replay.exportDir" => s.replay.export_dir = v,
+        "audio.language" => s.audio.language = v,
+        "privacy.nsfwDevice" => s.privacy.nsfw_device = v,
+        "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter = v,
+        "ocr.engine" => s.ocr.engine = v,
+        "ocr.languages" => s.ocr.languages = v,
+        "ocr.device" => s.ocr.device = v,
+        "inference.device" => s.inference.device = v,
+        "inference.gpuAdapter" => s.inference.gpu_adapter = v,
+        "inference.modelDir" => s.inference.model_dir = v,
+        "security.keyProtection" => s.security.key_protection = v,
+        "security.unlockMethod" => s.security.unlock_method = v,
+        "ipc.pipeName" => s.ipc.pipe_name = v,
+        "log.level" => s.log.level = v,
+        "ai.provider" => s.ai.provider = v,
+        "ai.model" => s.ai.model = v,
+        "ai.endpoint" => s.ai.endpoint = v,
+        "ai.share" => s.ai.share = v,
+        _ => {}
+    }
+}
+
+pub fn get_string_list(s: &Settings, key: &str) -> Vec<String> {
+    match key {
+        "privacy.denyProcesses" => s.privacy.deny_processes.clone(),
+        "privacy.denyPathPrefixes" => s.privacy.deny_path_prefixes.clone(),
+        "privacy.denyTitlePatterns" => s.privacy.deny_title_patterns.clone(),
+        "ipc.allowClients" => s.ipc.allow_clients.clone(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn set_string_list(s: &mut Settings, key: &str, v: Vec<String>) {
+    match key {
+        "privacy.denyProcesses" => s.privacy.deny_processes = v,
+        "privacy.denyPathPrefixes" => s.privacy.deny_path_prefixes = v,
+        "privacy.denyTitlePatterns" => s.privacy.deny_title_patterns = v,
+        "ipc.allowClients" => s.ipc.allow_clients = v,
+        _ => {}
+    }
+}
+
+pub fn get_int_list(s: &Settings, key: &str) -> Vec<i32> {
+    match key {
+        "capture.monitors" => s.capture.monitors.clone(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn set_int_list(s: &mut Settings, key: &str, v: Vec<i32>) {
+    if key == "capture.monitors" {
+        s.capture.monitors = v;
+    }
+}
+
+pub fn format_setting_for_input(s: &Settings, d: &SettingDescriptor) -> String {
+    match d.kind {
+        SettingKind::Int => get_int(s, d.key).to_string(),
+        SettingKind::Double => format!("{:.2}", get_double(s, d.key)),
+        SettingKind::Text | SettingKind::Path | SettingKind::Adapter => get_string(s, d.key),
+        SettingKind::IntList => get_int_list(s, d.key)
+            .into_iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => String::new(),
+    }
+}
+
+// ---------------- Validation (mirrors SettingsSchema.cs) ----------------
+
+pub fn is_absolute_windows_path(p: &str) -> bool {
+    let trimmed = p.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let unc = trimmed.starts_with(r"\\") && trimmed.len() >= 4;
+    if !(drive || unc || Path::new(trimmed).is_absolute()) {
+        return false;
+    }
+    !trimmed
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+}
+
+fn is_valid_audio_lang(v: &str) -> bool {
+    v == "auto" || ((2..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+fn is_valid_ocr_langs(v: &str) -> bool {
+    if v == "auto" {
+        return true;
+    }
+    let parts: Vec<&str> = v.split(',').map(str::trim).collect();
+    if parts.is_empty() || parts.len() > 16 {
+        return false;
+    }
+    parts.into_iter().all(|tok| {
+        let mut segs = tok.split('-');
+        let Some(base) = segs.next() else {
+            return false;
+        };
+        let base_ok =
+            (2..=3).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_lowercase());
+        if !base_ok {
+            return false;
+        }
+        match segs.next() {
+            None => true,
+            Some(region) => {
+                segs.next().is_none()
+                    && (2..=4).contains(&region.len())
+                    && region.bytes().all(|b| b.is_ascii_alphabetic())
+            }
+        }
+    })
+}
+
+fn is_valid_pipe_name(v: &str) -> bool {
+    if v.is_empty() || v.len() > 64 {
+        return false;
+    }
+    if !v
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return false;
+    }
+    let lower = v.to_ascii_lowercase();
+    !(lower.starts_with("betterrecall.ui")
+        || lower.starts_with("betterrecall.mcp")
+        || lower.starts_with("betterrecall.worker"))
+}
+
+fn is_valid_ai_model(v: &str) -> bool {
+    if v.is_empty() {
+        return true;
+    }
+    let bytes = v.as_bytes();
+    bytes.len() <= 128
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes.iter().all(|&b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'-')
+        })
+}
+
+fn is_valid_ai_endpoint(v: &str) -> bool {
+    if v.is_empty() {
+        return true;
+    }
+    if v.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if v.starts_with("https://") && v.len() > "https://".len() {
+        return true;
+    }
+    for prefix in [
+        "http://localhost",
+        "http://127.0.0.1",
+        "http://[::1]",
+    ] {
+        if let Some(rest) = v.strip_prefix(prefix) {
+            if rest.is_empty() || rest.starts_with('/') {
+                return true;
+            }
+            if let Some(after_colon) = rest.strip_prefix(':') {
+                let port_end = after_colon
+                    .find('/')
+                    .unwrap_or(after_colon.len());
+                let port = &after_colon[..port_end];
+                if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn validate_descriptor(
+    d: &SettingDescriptor,
+    s: &Settings,
+    raw_override: Option<&str>,
+) -> Option<String> {
+    let ok = match d.kind {
+        SettingKind::ReadOnlyBool | SettingKind::Bool => true,
+        SettingKind::Int => {
+            let n = if let Some(raw) = raw_override {
+                match raw.trim().parse::<i64>() {
+                    Ok(v) => v as f64,
+                    Err(_) => return Some(d.inline_error()),
+                }
+            } else {
+                get_int(s, d.key) as f64
+            };
+            let in_range = d.min.is_none_or(|lo| n >= lo) && d.max.is_none_or(|hi| n <= hi);
+            let extra = if d.key == "ipc.defaultResults" {
+                (n as i64) <= get_int(s, "ipc.maxResults")
+            } else {
+                true
+            };
+            in_range && extra
+        }
+        SettingKind::Double => {
+            let x = if let Some(raw) = raw_override {
+                match raw.trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() => v,
+                    _ => return Some(d.inline_error()),
+                }
+            } else {
+                get_double(s, d.key)
+            };
+            d.min.is_none_or(|lo| x >= lo) && d.max.is_none_or(|hi| x <= hi)
+        }
+        SettingKind::Choice => {
+            let v = get_string(s, d.key);
+            d.choices.iter().any(|c| c.value == v)
+        }
+        SettingKind::IntChoice => {
+            let v = get_int(s, d.key).to_string();
+            d.choices.iter().any(|c| c.value == v)
+        }
+        SettingKind::Adapter => {
+            let v = get_string(s, d.key);
+            let len = v.trim().len();
+            (1..=256).contains(&len)
+        }
+        SettingKind::Text => {
+            let v = raw_override
+                .map(|r| r.trim().to_string())
+                .unwrap_or_else(|| get_string(s, d.key));
+            match d.key {
+                "audio.language" => is_valid_audio_lang(&v),
+                "ocr.languages" => is_valid_ocr_langs(&v),
+                "ipc.pipeName" => is_valid_pipe_name(&v),
+                "ai.model" => is_valid_ai_model(&v),
+                "ai.endpoint" => is_valid_ai_endpoint(&v),
+                _ => true,
+            }
+        }
+        SettingKind::Path => {
+            let v = raw_override
+                .map(|r| r.trim().to_string())
+                .unwrap_or_else(|| get_string(s, d.key));
+            v.is_empty() || is_absolute_windows_path(&v)
+        }
+        SettingKind::StringList => {
+            let list = get_string_list(s, d.key);
+            list.iter().all(|e| {
+                !e.trim().is_empty()
+                    && (d.key != "ipc.allowClients" || is_absolute_windows_path(e))
+            })
+        }
+        SettingKind::IntList => {
+            if let Some(raw) = raw_override {
+                let mut ok_all = true;
+                for tok in raw.split([',', ' ', ';']).filter(|t| !t.is_empty()) {
+                    match tok.parse::<i32>() {
+                        Ok(n) => {
+                            let nf = f64::from(n);
+                            if !(d.min.is_none_or(|lo| nf >= lo)
+                                && d.max.is_none_or(|hi| nf <= hi))
+                            {
+                                ok_all = false;
+                            }
+                        }
+                        Err(_) => ok_all = false,
+                    }
+                }
+                ok_all
+            } else {
+                get_int_list(s, d.key).into_iter().all(|n| {
+                    let nf = f64::from(n);
+                    d.min.is_none_or(|lo| nf >= lo) && d.max.is_none_or(|hi| nf <= hi)
+                })
+            }
+        }
+    };
+    if ok { None } else { Some(d.inline_error()) }
+}
+
+// ---------------- SettingsEditor ----------------
+
+#[derive(Debug, Clone)]
+pub struct SettingsEditor {
+    pub original: Settings,
+    pub working: Settings,
+    /// Raw text values for currently edited numeric/int-list fields that might not yet parse cleanly.
+    pub raw_inputs: HashMap<&'static str, String>,
+    pub errors: HashMap<&'static str, String>,
+}
+
+impl SettingsEditor {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            original: settings.clone(),
+            working: settings,
+            raw_inputs: HashMap::new(),
+            errors: HashMap::new(),
+        }
+    }
+
+    pub fn load(&mut self, settings: Settings) {
+        self.original = settings.clone();
+        self.working = settings;
+        self.raw_inputs.clear();
+        self.errors.clear();
+    }
+
+    pub fn discard(&mut self) {
+        self.working = self.original.clone();
+        self.raw_inputs.clear();
+        self.errors.clear();
+    }
+
+    pub fn set_bool(&mut self, key: &'static str, v: bool) {
+        set_bool(&mut self.working, key, v);
+        self.revalidate_key(key);
+    }
+
+    pub fn set_choice(&mut self, key: &'static str, v: String) {
+        if let Some(d) = find_descriptor(key) {
+            if d.kind == SettingKind::IntChoice {
+                if let Ok(n) = v.parse::<i64>() {
+                    set_int(&mut self.working, key, n);
+                }
+            } else {
+                set_string(&mut self.working, key, v);
+            }
+        }
+        self.revalidate_key(key);
+    }
+
+    pub fn set_raw_text(&mut self, key: &'static str, text: String) {
+        let Some(d) = find_descriptor(key) else {
+            return;
+        };
+        let trimmed = text.trim();
+        match d.kind {
+            SettingKind::Int => {
+                if let Ok(n) = trimmed.parse::<i64>() {
+                    set_int(&mut self.working, key, n);
+                    self.raw_inputs.remove(key);
+                } else {
+                    self.raw_inputs.insert(key, text);
+                }
+            }
+            SettingKind::Double => {
+                if let Ok(x) = trimmed.parse::<f64>()
+                    && x.is_finite()
+                {
+                    let rounded = (x * 10_000.0).round() / 10_000.0;
+                    set_double(&mut self.working, key, rounded);
+                    self.raw_inputs.remove(key);
+                } else {
+                    self.raw_inputs.insert(key, text);
+                }
+            }
+            SettingKind::Text | SettingKind::Path | SettingKind::Adapter => {
+                set_string(&mut self.working, key, trimmed.to_string());
+                self.raw_inputs.remove(key);
+            }
+            SettingKind::IntList => {
+                let mut parsed = Vec::new();
+                let mut all_ok = true;
+                for tok in trimmed.split([',', ' ', ';']).filter(|t| !t.is_empty()) {
+                    match tok.parse::<i32>() {
+                        Ok(n) => parsed.push(n),
+                        Err(_) => all_ok = false,
+                    }
+                }
+                if all_ok {
+                    set_int_list(&mut self.working, key, parsed);
+                    self.raw_inputs.remove(key);
+                } else {
+                    self.raw_inputs.insert(key, text);
+                }
+            }
+            _ => {}
+        }
+        self.revalidate_key(key);
+        if key == "ipc.maxResults" {
+            self.revalidate_key("ipc.defaultResults");
+        }
+    }
+
+    pub fn set_string_list(&mut self, key: &'static str, items: Vec<String>) {
+        set_string_list(&mut self.working, key, items);
+        self.revalidate_key(key);
+    }
+
+    fn revalidate_key(&mut self, key: &'static str) {
+        if let Some(d) = find_descriptor(key) {
+            let raw = self.raw_inputs.get(key).map(String::as_str);
+            if let Some(err) = validate_descriptor(d, &self.working, raw) {
+                self.errors.insert(d.key, err);
+            } else {
+                self.errors.remove(d.key);
+            }
+        }
+    }
+
+    pub fn changed_keys(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for d in ALL_SETTINGS {
+            if d.kind == SettingKind::ReadOnlyBool {
+                continue;
+            }
+            if self.raw_inputs.contains_key(d.key) {
+                out.push(d.key);
+                continue;
+            }
+            let same = match d.kind {
+                SettingKind::Bool => get_bool(&self.original, d.key) == get_bool(&self.working, d.key),
+                SettingKind::Int | SettingKind::IntChoice => {
+                    get_int(&self.original, d.key) == get_int(&self.working, d.key)
+                }
+                SettingKind::Double => {
+                    (get_double(&self.original, d.key) - get_double(&self.working, d.key)).abs()
+                        < 1e-6
+                }
+                SettingKind::Choice
+                | SettingKind::Text
+                | SettingKind::Path
+                | SettingKind::Adapter => {
+                    get_string(&self.original, d.key) == get_string(&self.working, d.key)
+                }
+                SettingKind::StringList => {
+                    get_string_list(&self.original, d.key) == get_string_list(&self.working, d.key)
+                }
+                SettingKind::IntList => {
+                    get_int_list(&self.original, d.key) == get_int_list(&self.working, d.key)
+                }
+                SettingKind::ReadOnlyBool => true,
+            };
+            if !same {
+                out.push(d.key);
+            }
+        }
+        out
+    }
+
+    pub fn validate_all_changed(&mut self) -> bool {
+        self.errors.clear();
+        for key in self.changed_keys() {
+            self.revalidate_key(key);
+        }
+        // Also catch cross-key invalidations (e.g. ipc.maxResults lowered below ipc.defaultResults)
+        for d in ALL_SETTINGS {
+            let before_err = validate_descriptor(d, &self.original, None);
+            let raw = self.raw_inputs.get(d.key).map(String::as_str);
+            if before_err.is_none()
+                && let Some(err) = validate_descriptor(d, &self.working, raw)
+            {
+                self.errors.entry(d.key).or_insert(err);
+            }
+        }
+        self.errors.is_empty()
+    }
+}
+
+// ---------------- Shortcuts & HotkeyFormat ----------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct ShortcutSpec {
+    pub action: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
+    ShortcutSpec {
+        action: "search",
+        key: "hotkeys.search",
+        label: "Search",
+        description: "Open the search window.",
+    },
+    ShortcutSpec {
+        action: "timeline",
+        key: "hotkeys.timeline",
+        label: "Open timeline",
+        description: "Open the timeline in the main window.",
+    },
+    ShortcutSpec {
+        action: "home",
+        key: "hotkeys.home",
+        label: "Open home",
+        description: "Open the main window on Home.",
+    },
+    ShortcutSpec {
+        action: "pause",
+        key: "hotkeys.pause",
+        label: "Pause and resume",
+        description: "Pause capture, or resume it when paused.",
+    },
+    ShortcutSpec {
+        action: "replay",
+        key: "hotkeys.replay",
+        label: "Save instant replay",
+        description: "Save the instant replay buffer as a replay.",
+    },
+    ShortcutSpec {
+        action: "lock",
+        key: "hotkeys.lock",
+        label: "Lock history",
+        description: "Lock search and history until you unlock again.",
+    },
+    ShortcutSpec {
+        action: "panic",
+        key: "hotkeys.panic",
+        label: "Panic flush",
+        description: "Clear the replay buffer and queues from memory at once.",
+    },
+];
+
+pub fn hotkey_from_keystroke(ks: &Keystroke) -> Option<String> {
+    let ctrl = ks.modifiers.control;
+    let alt = ks.modifiers.alt;
+    let shift = ks.modifiers.shift;
+    let win = ks.modifiers.platform;
+    if !(ctrl || alt || win) {
+        return None;
+    }
+    let key_name = canonical_gpui_key(&ks.key)?;
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    if win {
+        parts.push("Win");
+    }
+    let mut out = parts.join("+");
+    out.push('+');
+    out.push_str(&key_name);
+    Some(out)
+}
+
+fn canonical_gpui_key(k: &str) -> Option<String> {
+    if k.len() == 1 {
+        let ch = k.chars().next()?;
+        if ch.is_ascii_alphanumeric() {
+            return Some(ch.to_ascii_uppercase().to_string());
+        }
+        if matches!(ch, ';' | '=' | ',' | '-' | '.' | '/' | '`' | '[' | '\\' | ']' | '\'') {
+            return Some(ch.to_string());
+        }
+        return None;
+    }
+    let lower = k.to_ascii_lowercase();
+    let named = match lower.as_str() {
+        "space" => "Space",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "end" => "End",
+        "home" => "Home",
+        "left" => "Left",
+        "up" => "Up",
+        "right" => "Right",
+        "down" => "Down",
+        "insert" => "Insert",
+        "delete" => "Delete",
+        "pause" => "Pause",
+        "printscreen" => "PrintScreen",
+        _ => {
+            if let Some(rest) = lower.strip_prefix('f')
+                && let Ok(num) = rest.parse::<u8>()
+                && (1..=24).contains(&num)
+            {
+                return Some(format!("F{num}"));
+            }
+            return None;
+        }
+    };
+    Some(named.to_string())
+}
+
+pub fn shortcut_used_by(s: &Settings, action: &str, combo: &str) -> Option<&'static ShortcutSpec> {
+    if combo.is_empty() {
+        return None;
+    }
+    SHORTCUT_SPECS.iter().find(|spec| {
+        spec.action != action && s.hotkeys.get(spec.action).eq_ignore_ascii_case(combo)
+    })
+}
+
+// ---------------- ModelsFormat (matches ModelsLogic.cs) ----------------
+
+pub fn format_decimal_size(bytes: i64) -> String {
+    let clamped = bytes.max(0) as f64;
+    if clamped >= 1_000_000_000.0 {
+        format!("{:.1} GB", clamped / 1_000_000_000.0)
+    } else {
+        format!("{:.1} MB", clamped / 1_000_000.0)
+    }
+}
+
+pub fn required_free_bytes(download_bytes: i64) -> i64 {
+    let clamped = download_bytes.max(0);
+    clamped + (clamped + 19) / 20
+}
+
+pub fn has_enough_space(download_bytes: i64, free_bytes: i64) -> bool {
+    free_bytes >= required_free_bytes(download_bytes)
+}
+
+pub fn missing_space_bytes(download_bytes: i64, free_bytes: i64) -> i64 {
+    (required_free_bytes(download_bytes) - free_bytes.max(0)).max(0)
+}
+
+pub fn short_revision(rev: &str) -> &str {
+    if rev.len() > 7 { &rev[..7] } else { rev }
+}
+
+pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
+    if target.eq_ignore_ascii_case("full") {
+        list.full_bytes
+    } else if target.eq_ignore_ascii_case("minimal") {
+        list.minimal_bytes
+    } else {
+        list.components
+            .iter()
+            .find(|c| c.id.eq_ignore_ascii_case(target))
+            .map(|c| c.bytes)
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_sixteen_schema_groups_have_descriptors() {
+        for g in &SETTINGS_NAV_GROUPS[..16] {
+            assert!(
+                descriptors_in_group(g.id).next().is_some(),
+                "group {} should have descriptors",
+                g.id
+            );
+        }
+    }
+
+    #[test]
+    fn settings_editor_tracks_diffs_and_validation() {
+        let mut ed = SettingsEditor::new(Settings::default());
+        assert!(ed.changed_keys().is_empty());
+
+        ed.set_raw_text("capture.intervalMs", "100".to_string());
+        assert!(!ed.validate_all_changed());
+        assert!(ed.errors.contains_key("capture.intervalMs"));
+
+        ed.set_raw_text("capture.intervalMs", "1500".to_string());
+        assert!(ed.validate_all_changed());
+        assert_eq!(ed.changed_keys(), vec!["capture.intervalMs"]);
+
+        // Cross-key validation: defaultResults > maxResults
+        ed.set_raw_text("ipc.maxResults", "5".to_string());
+        assert!(!ed.validate_all_changed());
+        assert!(ed.errors.contains_key("ipc.defaultResults"));
+
+        ed.discard();
+        assert!(ed.changed_keys().is_empty());
+        assert!(ed.errors.is_empty());
+    }
+
+    #[test]
+    fn gated_settings_chain_matches_winui() {
+        let mut s = Settings::default();
+        let allow_purge = find_descriptor("ipc.allowPurge").unwrap();
+        assert!(!allow_purge.is_enabled(&s));
+        s.ipc.allow_control = true;
+        assert!(!allow_purge.is_enabled(&s)); // still gated by ipc.enabled!
+        s.ipc.enabled = true;
+        assert!(allow_purge.is_enabled(&s));
+    }
+
+    #[test]
+    fn models_decimal_size_and_headroom_match_winui() {
+        assert_eq!(format_decimal_size(515_000_000), "515.0 MB");
+        assert_eq!(format_decimal_size(1_500_000_000), "1.5 GB");
+        assert!(has_enough_space(100_000_000, 105_000_000));
+        assert!(!has_enough_space(100_000_000, 104_000_000));
+        assert_eq!(missing_space_bytes(100_000_000, 104_000_000), 1_000_000);
+        assert_eq!(short_revision("abcdef123456"), "abcdef1");
+    }
+}

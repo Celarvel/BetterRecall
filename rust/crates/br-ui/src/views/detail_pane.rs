@@ -150,19 +150,17 @@ pub fn render_detail_pane(
         );
     }
 
-    // DetailPane.xaml.cs line 77: for non-audio captures, OCR text replaces TitleText when present.
-    let heading_text = if !item.is_audio() && !state.detail_text.is_empty() {
-        state.detail_text.as_str()
-    } else {
-        item.display_title()
-    };
-
-    // Render each newline-separated OCR line cleanly with WinUI BodyStrong line height.
-    let title_lines = v_flex().w_full().children(heading_text.split('\n').map(|line| {
-        body_strong(line.to_string())
-            .line_height(px(19.0))
-            .text_color(t.text_primary)
-    }));
+    // S8-4: Title row always shows the capture title (max 2 lines, clipped cleanly) so long
+    // on-screen OCR text never pushes the Replay / Describe buttons out of the pane.
+    let title_block = div()
+        .w_full()
+        .max_h(px(38.0))
+        .overflow_hidden()
+        .child(
+            body_strong(item.display_title().to_string())
+                .line_height(px(19.0))
+                .text_color(t.text_primary),
+        );
 
     let app_text = if item.has_site() {
         format!("{}  ·  {}", item.app, item.site)
@@ -199,7 +197,7 @@ pub fn render_detail_pane(
     let meta = v_flex()
         .w_full()
         .gap(px(2.0))
-        .child(title_lines)
+        .child(title_block)
         .child(
             body(app_text)
                 .line_height(px(19.0))
@@ -268,6 +266,9 @@ pub fn render_detail_pane(
         });
 
     let show_transcript = item.is_audio() && !state.detail_text.is_empty();
+    let show_ocr_text = !item.is_audio()
+        && !state.detail_text.trim().is_empty()
+        && state.detail_text.trim() != item.display_title().trim();
 
     div()
         .id("detail-pane-scroll")
@@ -280,6 +281,22 @@ pub fn render_detail_pane(
                 .gap(px(8.0))
                 .child(image_host)
                 .child(meta)
+                .when(show_ocr_text, |d| {
+                    d.child(
+                        v_flex()
+                            .w_full()
+                            .mt(px(4.0))
+                            .gap(px(4.0))
+                            .child(body_strong("Text on screen").text_color(t.text_primary))
+                            .child(v_flex().w_full().children(
+                                state.detail_text.split('\n').map(|line| {
+                                    body(line.to_string())
+                                        .line_height(px(19.0))
+                                        .text_color(t.text_secondary)
+                                }),
+                            )),
+                    )
+                })
                 .when(show_transcript, |d| {
                     d.child(
                         v_flex()

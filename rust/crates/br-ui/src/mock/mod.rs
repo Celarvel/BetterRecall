@@ -58,6 +58,7 @@ impl std::error::Error for AgentError {}
 pub trait AgentApi: Send + Sync {
     fn status(&self) -> AgentStatus;
     fn settings(&self) -> Settings;
+    fn apply_settings(&self, next: Settings) -> Result<Settings, AgentError>;
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError>;
     fn set_string_setting(&self, key: &str, value: String) -> Result<Settings, AgentError>;
     fn set_int_setting(&self, key: &str, value: i64) -> Result<Settings, AgentError>;
@@ -106,7 +107,14 @@ pub trait AgentApi: Send + Sync {
     fn chat_detail(&self, id: &str) -> Result<ChatDetail, AgentError>;
 
     fn password_status(&self) -> PasswordStatus;
+    fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;
+    fn password_clear(&self, current: &str) -> Result<(), AgentError>;
+    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
     fn ai_status(&self) -> AiStatus;
+    fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
+    fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;
     fn models_list(&self) -> ModelsList;
+    fn models_download(&self, target: &str) -> Result<ModelsList, AgentError>;
     fn update_status(&self) -> UpdateStatus;
+    fn update_check(&self) -> Result<UpdateStatus, AgentError>;
 }

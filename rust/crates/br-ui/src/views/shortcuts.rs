@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 `ShortcutsPage` port (`src/BetterRecall.UI/Views/ShortcutsPage.xaml(.cs)`):
+//! Global shortcuts list (7 actions), WinUI `KeyChipStyle` keycaps, Change (live key-combo
+//! recorder `ContentDialog` with clash validation), and trash Remove button.
+
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::{h_flex, v_flex};
+
+use crate::fluent::controls::{
+    FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, fluent_keycap,
+    render_content_dialog,
+};
+use crate::fluent::icons::{DELETE, WARNING, glyph_icon};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, caption, title};
+use crate::mock::{AgentApi, Settings};
+use crate::views::settings_schema::{
+    SHORTCUT_SPECS, ShortcutSpec, hotkey_from_keystroke, shortcut_used_by,
+};
+use crate::views::update_page::SettingsChangedCallback;
+
+#[derive(Debug, Clone)]
+struct RecorderDialogState {
+    spec: ShortcutSpec,
+    current: String,
+    pending: Option<String>,
+    message: String,
+    can_save: bool,
+}
+
+pub struct ShortcutsView {
+    agent: Arc<dyn AgentApi>,
+    settings: Settings,
+    hotkeys_failed: Vec<String>,
+    error_message: Option<String>,
+    recorder: Option<RecorderDialogState>,
+    on_settings_changed: SettingsChangedCallback,
+    focus_handle: FocusHandle,
+}
+
+impl ShortcutsView {
+    pub fn new(
+        agent: Arc<dyn AgentApi>,
+        on_settings_changed: SettingsChangedCallback,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = agent.settings();
+        let hotkeys_failed = agent.status().hotkeys_failed;
+        Self {
+            agent,
+            settings,
+            hotkeys_failed,
+            error_message: None,
+            recorder: None,
+            on_settings_changed,
+            focus_handle: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.settings = self.agent.settings();
+        self.hotkeys_failed = self.agent.status().hotkeys_failed;
+        cx.notify();
+    }
+
+    fn open_recorder(&mut self, spec: ShortcutSpec, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.settings.hotkeys.get(spec.action).to_string();
+        self.recorder = Some(RecorderDialogState {
+            spec,
+            current,
+            pending: None,
+            message: "Press the new key combination.".to_string(),
+            can_save: false,
+        });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn save_shortcut(
+        &mut self,
+        spec: ShortcutSpec,
+        combo: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recorder = None;
+        match self.agent.set_string_setting(spec.key, combo) {
+            Ok(updated) => {
+                self.settings = updated;
+                self.hotkeys_failed = self.agent.status().hotkeys_failed;
+                self.error_message = None;
+                (self.on_settings_changed)(window, cx);
+            }
+            Err(err) => {
+                self.error_message = Some(err.message);
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ref mut rec) = self.recorder else {
+            return;
+        };
+        let ks = &ev.keystroke;
+        let has_mod = ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform;
+        if !has_mod && ks.key == "escape" {
+            self.recorder = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if !has_mod && ks.key == "tab" {
+            return;
+        }
+        if !has_mod && ks.key == "enter" {
+            if rec.can_save
+                && let Some(combo) = rec.pending.clone()
+            {
+                let spec = rec.spec;
+                self.save_shortcut(spec, combo, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        cx.stop_propagation();
+        let Some(combo) = hotkey_from_keystroke(ks) else {
+            let k = ks.key.as_str();
+            if !matches!(
+                k,
+                "control" | "alt" | "shift" | "platform" | "meta" | "super"
+            ) {
+                rec.message = "Add Ctrl, Alt or Win.".to_string();
+                rec.can_save = false;
+                cx.notify();
+            }
+            return;
+        };
+
+        rec.pending = Some(combo.clone());
+        if combo.eq_ignore_ascii_case(&rec.current) {
+            rec.message = "This is the current shortcut.".to_string();
+            rec.can_save = false;
+        } else if let Some(other) = shortcut_used_by(&self.settings, rec.spec.action, &combo) {
+            rec.message = format!("Already used by {}. Remove it there first.", other.label);
+            rec.can_save = false;
+        } else {
+            rec.message = "Available.".to_string();
+            rec.can_save = true;
+        }
+        cx.notify();
+    }
+
+    fn render_chips(keys: &str, t: &FluentTheme) -> AnyElement {
+        if keys.is_empty() {
+            return body("Not set")
+                .text_color(t.text_secondary)
+                .into_any_element();
+        }
+        h_flex()
+            .gap(px(4.0))
+            .items_center()
+            .children(keys.split('+').map(|part| fluent_keycap(part.to_string(), t)))
+            .into_any_element()
+    }
+
+    fn render_recorder_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rec = self.recorder.as_ref()?;
+        let shown_keys = rec.pending.as_deref().unwrap_or(rec.current.as_str());
+        let spec = rec.spec;
+        let pending = rec.pending.clone();
+        let can_save = rec.can_save;
+
+        let body_el = v_flex()
+            .min_w(px(360.0))
+            .gap(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .min_h(px(64.0))
+                    .rounded(px(4.0))
+                    .bg(t.control_fill_default)
+                    .border_1()
+                    .border_color(t.accent_fill_default)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Self::render_chips(shown_keys, t)),
+            )
+            .child(caption(rec.message.clone()).text_color(t.text_secondary))
+            .into_any_element();
+
+        Some(render_content_dialog(
+            "shortcuts-recorder-dlg",
+            format!("Shortcut for {}", spec.label),
+            body_el,
+            "Save",
+            "Cancel",
+            false,
+            !can_save,
+            t,
+            cx.listener(move |this, _, window, cx| {
+                if let Some(ref combo) = pending {
+                    this.save_shortcut(spec, combo.clone(), window, cx);
+                }
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.recorder = None;
+                cx.notify();
+            }),
+        ))
+    }
+}
+
+impl Render for ShortcutsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+
+        let rows: Vec<AnyElement> = SHORTCUT_SPECS
+            .iter()
+            .enumerate()
+            .map(|(i, &spec)| {
+                let keys = self.settings.hotkeys.get(spec.action).to_string();
+                let has_keys = !keys.is_empty();
+                let is_failed =
+                    has_keys && self.hotkeys_failed.iter().any(|a| a == spec.action);
+
+                h_flex()
+                    .id(("shortcut-row", i))
+                    .w_full()
+                    .min_h(px(56.0))
+                    .py(px(8.0))
+                    .gap(px(12.0))
+                    .items_center()
+                    .when(i > 0, |d| {
+                        d.border_t_1().border_color(t.card_stroke_default)
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(body(spec.label).text_color(t.text_primary))
+                            .child(caption(spec.description).text_color(t.text_secondary))
+                            .when(is_failed, |d| {
+                                d.child(
+                                    h_flex()
+                                        .mt(px(2.0))
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(
+                                            glyph_icon(WARNING, 14.0)
+                                                .text_color(t.system_caution),
+                                        )
+                                        .child(
+                                            caption(
+                                                "Not working: Windows or another app took this combination. Pick another.",
+                                            )
+                                            .text_color(t.text_secondary),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(Self::render_chips(&keys, &t))
+                    .child(
+                        FluentButton::new(("shortcut-change", i))
+                            .label("Change")
+                            .min_w(px(72.0))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_recorder(spec, window, cx);
+                            })),
+                    )
+                    .child(
+                        FluentButton::new(("shortcut-remove", i))
+                            .size(px(38.0), px(27.0))
+                            .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                            .disabled(!has_keys)
+                            .content(glyph_icon(DELETE, 14.0).text_color(if has_keys {
+                                t.text_primary
+                            } else {
+                                t.text_disabled
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.save_shortcut(spec, String::new(), window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let dialog_overlay = self.render_recorder_dialog(&t, cx);
+
+        div()
+            .id("shortcuts-page")
+            .relative()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(
+                div()
+                    .id("shortcuts-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(692.0))
+                            .pt(px(8.0))
+                            .px(px(24.0))
+                            .pb(px(24.0))
+                            .gap(px(12.0))
+                            .child(
+                                title("Shortcuts")
+                                    .text_color(t.text_primary)
+                                    .min_h(px(38.0))
+                                    .mb(px(12.0)),
+                            )
+                            .child(
+                                body(
+                                    "Global shortcuts work in any app while BetterRecall runs. A shortcut needs Ctrl, Alt or Win.",
+                                )
+                                .text_color(t.text_secondary),
+                            )
+                            .when_some(self.error_message.clone(), |d, err| {
+                                d.child(
+                                    FluentInfoBar::new(
+                                        "shortcuts-err-bar",
+                                        InfoBarSeverity::Warning,
+                                        "",
+                                        err,
+                                    )
+                                    .closable(true)
+                                    .on_close(cx.listener(|this, _, _, cx| {
+                                        this.error_message = None;
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .child(
+                                fluent_card(&t)
+                                    .w_full()
+                                    .px(px(16.0))
+                                    .py(px(4.0))
+                                    .child(v_flex().w_full().children(rows)),
+                            ),
+                    ),
+            )
+            .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}

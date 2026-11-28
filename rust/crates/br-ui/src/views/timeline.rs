@@ -889,7 +889,6 @@ impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let today = Local::now().date_naive();
-        let can_next = self.day < today;
         let ai_enabled = self.agent.settings().ai.enabled;
 
         // Estimate available page content width (from viewport minus expanded/compact nav pane).
@@ -985,15 +984,11 @@ impl Render for TimelineView {
                     })),
             )
             .child(
+                // Match WinUI TimelinePage: NextDay stays enabled on today (clicking is a safe no-op).
                 FluentButton::new("timeline-next-day")
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                    .disabled(!can_next)
-                    .content(glyph_icon(CHEVRON_RIGHT, 14.0).text_color(if can_next {
-                        t.text_primary
-                    } else {
-                        t.text_disabled
-                    }))
+                    .content(glyph_icon(CHEVRON_RIGHT, 14.0).text_color(t.text_primary))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_day(next_day, cx);
                     })),
@@ -1004,6 +999,16 @@ impl Render for TimelineView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_day(today, cx);
                     })),
+            )
+            .child(
+                // WinUI Grid.Column="4" reserves 20x20 for ProgressRing even while inactive.
+                div()
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .flex_shrink_0()
+                    .when(self.busy, |d| {
+                        d.child(crate::fluent::controls::FluentProgressRing::new("timeline-busy").size(20.0))
+                    }),
             )
             .child(
                 body(self.message_text())

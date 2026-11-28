@@ -186,6 +186,23 @@ fn main() {
                 })
             };
 
+            // Callback allowing MainShell (Settings Save, Home feature toggles, Shortcuts) to notify
+            // LauncherView immediately — even while hidden (S8-5).
+            let on_settings_changed_cb: crate::views::update_page::SettingsChangedCallback = {
+                let handle_slot = launcher_handle_slot.clone();
+                let view_slot = launcher_view_slot.clone();
+                Rc::new(move |_window, cx| {
+                    if let Some(handle) = *handle_slot.borrow() {
+                        let view_opt = view_slot.borrow().clone();
+                        let _ = cx.update_window(handle.into(), |_, window, cx| {
+                            if let Some(view) = view_opt {
+                                view.update(cx, |v, cx| v.on_settings_changed(window, cx));
+                            }
+                        });
+                    }
+                })
+            };
+
             // 2. Main window (WinUI MainWindow.xaml.cs: default 1200x800, min 640x480, MicaBackdrop,
             // custom 48px tall transparent title bar).
             // Open hidden first so WDA_EXCLUDEFROMCAPTURE is applied before the first show.
@@ -222,6 +239,7 @@ fn main() {
                             show_main,
                             assets_dir_for_main,
                             show_launcher_cb,
+                            on_settings_changed_cb,
                             window,
                             cx,
                         )

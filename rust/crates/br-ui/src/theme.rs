@@ -39,6 +39,15 @@ pub fn apply_system_theme(cx: &mut App) {
     apply_fluent_mode(is_dark, high_contrast, mono_family, cx);
 }
 
+/// Apply the user's `ui.theme` setting (`"system"`, `"light"`, or `"dark"`).
+pub fn apply_theme_setting(mode: &str, cx: &mut App) {
+    match mode {
+        "light" => apply_fluent_mode(false, false, SharedString::new_static("Cascadia Mono"), cx),
+        "dark" => apply_fluent_mode(true, false, SharedString::new_static("Cascadia Mono"), cx),
+        _ => apply_system_theme(cx),
+    }
+}
+
 pub fn apply_fluent_mode(
     is_dark: bool,
     high_contrast: bool,

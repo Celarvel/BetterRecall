@@ -38,6 +38,7 @@ pub const ROBOT: &str = "\u{E99A}"; // mcp.enabled
 pub const CHEVRON_LEFT: &str = "\u{E76B}";
 pub const CHEVRON_RIGHT: &str = "\u{E76C}";
 pub const CHEVRON_DOWN: &str = "\u{E70D}";
+pub const CHEVRON_UP: &str = "\u{E70E}";
 pub const CALENDAR: &str = "\u{E787}";
 pub const DELETE: &str = "\u{E74D}";
 pub const MORE: &str = "\u{E712}";
@@ -45,6 +46,20 @@ pub const COPY: &str = "\u{E8C8}";
 pub const SAVE_AS: &str = "\u{E792}";
 pub const GLOBE: &str = "\u{E774}";
 pub const OPEN_IN_NEW: &str = "\u{E8A7}";
+
+// SettingsShellPage group icons
+pub const COLOR_PALETTE: &str = "\u{E790}"; // appearance
+pub const FONT_SIZE: &str = "\u{E8D2}"; // ocr
+pub const LIGHTNING: &str = "\u{E945}"; // inference
+pub const STOPWATCH: &str = "\u{E916}"; // governance
+pub const LOCK: &str = "\u{E72E}"; // security
+pub const LINK: &str = "\u{E71B}"; // ipc
+pub const STORAGE: &str = "\u{EDA2}"; // storage
+pub const CLOCK: &str = "\u{E823}"; // retention
+pub const DOCUMENT: &str = "\u{E8A5}"; // log
+pub const CLOUD: &str = "\u{E753}"; // ai
+pub const DOWNLOAD: &str = "\u{E896}"; // models
+pub const SYNC: &str = "\u{E777}"; // update
 
 // MediaTransportControls (WinUI 3 MediaPlayerElement)
 pub const PLAY: &str = "\u{E768}";

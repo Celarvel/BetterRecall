@@ -3,7 +3,7 @@
 
 //! Deterministic in-process `MockAgent` ported from `MockAgent.cs` and `MockBench.cs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, Local, Timelike, Utc};
@@ -98,6 +98,8 @@ struct MockState {
     last_unlock: Option<DateTime<Utc>>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
     describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
+    models_downloaded: HashSet<String>,
+    update_last_check: Option<DateTime<Utc>>,
     token_seq: u64,
 }
 
@@ -504,6 +506,8 @@ impl MockAgent {
                 last_unlock: None,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
+                models_downloaded: ["embedder", "ocr"].into_iter().map(String::from).collect(),
+                update_last_check: Some(now - Duration::hours(3)),
                 token_seq: 1,
             }),
         }
@@ -675,6 +679,33 @@ impl AgentApi for MockAgent {
 
     fn settings(&self) -> Settings {
         self.state.lock().unwrap().settings.clone()
+    }
+
+    fn apply_settings(&self, mut next: Settings) -> Result<Settings, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        // Server-side validation matching MockAgent.cs / Core:
+        if next.security.unlock_method == "password" && !st.password_set {
+            return Err(AgentError::server(
+                "No unlock password is set. Set one in Settings > Security first.",
+            ));
+        }
+        if next.ipc.default_results > next.ipc.max_results {
+            return Err(AgentError::server("Invalid ipc.defaultResults."));
+        }
+        let pipe_lower = next.ipc.pipe_name.to_ascii_lowercase();
+        if pipe_lower.starts_with("betterrecall.ui")
+            || pipe_lower.starts_with("betterrecall.mcp")
+            || pipe_lower.starts_with("betterrecall.worker")
+        {
+            return Err(AgentError::server("Invalid ipc.pipeName."));
+        }
+        // Preserve read-only capture.consented
+        next.capture.consented = st.settings.capture.consented;
+        if !next.privacy.search_history {
+            st.history.clear();
+        }
+        st.settings = next.clone();
+        Ok(next)
     }
 
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError> {
@@ -1361,84 +1392,188 @@ impl AgentApi for MockAgent {
         }
     }
 
+    fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if next.len() < 6 || next.len() > 256 {
+            return Err(AgentError::server("The password must be 6 to 256 characters."));
+        }
+        if st.password_set && current.unwrap_or("") == WRONG_PASSPHRASE {
+            return Err(AgentError::server("That password is not correct."));
+        }
+        st.password_set = true;
+        st.password_failures = 0;
+        st.password_blocked_until = None;
+        Ok(())
+    }
+
+    fn password_clear(&self, current: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if st.settings.security.unlock_method.eq_ignore_ascii_case("password") {
+            return Err(AgentError::server(
+                "The password is in use. Switch the unlock method to Windows Hello before removing it.",
+            ));
+        }
+        if current.is_empty() || current == WRONG_PASSPHRASE {
+            return Err(AgentError::server("That password is not correct."));
+        }
+        st.password_set = false;
+        Ok(())
+    }
+
+    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
+        if pass.is_empty() || pass == WRONG_PASSPHRASE {
+            return Err(AgentError::server("That passphrase is not correct."));
+        }
+        Ok(())
+    }
+
     fn ai_status(&self) -> AiStatus {
         let st = self.state.lock().unwrap();
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-        AiStatus {
-            enabled: st.settings.ai.enabled,
-            key_set: st.ai_key_set,
-            provider: st.settings.ai.provider.clone(),
-            model: st.settings.ai.effective_model(),
-            endpoint: st.settings.ai.effective_endpoint(),
-            usage: Some(AiUsage {
-                day: today,
-                requests: 12,
-                tokens: 48_211,
-                request_limit: st.settings.ai.daily_requests,
-                token_limit: st.settings.ai.daily_tokens,
-            }),
-            local: false,
+        build_ai_status(&st)
+    }
+
+    fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError> {
+        if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_whitespace) {
+            return Err(AgentError::server(
+                "That API key is not valid: no spaces, at most 4096 characters.",
+            ));
         }
+        let mut st = self.state.lock().unwrap();
+        st.ai_key_set = true;
+        Ok(build_ai_status(&st))
+    }
+
+    fn ai_clear_key(&self) -> Result<AiStatus, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.ai_key_set = false;
+        Ok(build_ai_status(&st))
     }
 
     fn models_list(&self) -> ModelsList {
-        ModelsList {
-            models_dir: r"C:\Users\you\AppData\Local\BetterRecall\models".to_string(),
-            repo: "lnminh1411/betterrecall-models".to_string(),
-            revision: "main".to_string(),
-            components: vec![
-                ModelComponent {
-                    id: "embedder".to_string(),
-                    title: "Visual & text search (EmbeddingGemma)".to_string(),
-                    description: "Multimodal embeddings for hybrid screen and text search."
-                        .to_string(),
-                    sets: vec!["minimal".to_string(), "full".to_string()],
-                    bytes: 420_000_000,
-                    state: "complete".to_string(),
-                },
-                ModelComponent {
-                    id: "ocr".to_string(),
-                    title: "Text recognition (PaddleOCR)".to_string(),
-                    description: "On-device text reading and sensitive-field redaction."
-                        .to_string(),
-                    sets: vec!["minimal".to_string(), "full".to_string()],
-                    bytes: 95_000_000,
-                    state: "complete".to_string(),
-                },
-                ModelComponent {
-                    id: "whisper".to_string(),
-                    title: "Speech transcription (Whisper)".to_string(),
-                    description: "Optional local transcription of system audio and microphone."
-                        .to_string(),
-                    sets: vec!["full".to_string()],
-                    bytes: 480_000_000,
-                    state: "missing".to_string(),
-                },
-            ],
-            full_bytes: 995_000_000,
-            minimal_bytes: 515_000_000,
-            free_bytes: 128_000_000_000,
-            downloading: false,
+        let st = self.state.lock().unwrap();
+        build_models_list(&st.models_downloaded)
+    }
+
+    fn models_download(&self, target: &str) -> Result<ModelsList, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        match target {
+            "minimal" => {
+                st.models_downloaded.insert("embedder".to_string());
+                st.models_downloaded.insert("ocr".to_string());
+            }
+            "full" => {
+                st.models_downloaded.insert("embedder".to_string());
+                st.models_downloaded.insert("ocr".to_string());
+                st.models_downloaded.insert("whisper".to_string());
+            }
+            id => {
+                st.models_downloaded.insert(id.to_string());
+            }
         }
+        Ok(build_models_list(&st.models_downloaded))
     }
 
     fn update_status(&self) -> UpdateStatus {
         let st = self.state.lock().unwrap();
-        UpdateStatus {
-            current_version: "0.1.0-mock".to_string(),
-            latest_version: Some("0.1.0-mock".to_string()),
-            available: false,
-            can_install: true,
-            reason: None,
-            notes_url: None,
-            published_at: None,
-            installer_bytes: None,
-            state: "idle".to_string(),
-            downloaded_version: None,
-            last_check: Some(Utc::now() - Duration::hours(3)),
-            auto: st.settings.update.auto,
-            error: None,
+        build_update_status(&st)
+    }
+
+    fn update_check(&self) -> Result<UpdateStatus, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.update_last_check = Some(Utc::now());
+        Ok(build_update_status(&st))
+    }
+}
+
+fn build_ai_status(st: &MockState) -> AiStatus {
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    AiStatus {
+        enabled: st.settings.ai.enabled,
+        key_set: st.ai_key_set,
+        provider: st.settings.ai.provider.clone(),
+        model: st.settings.ai.effective_model(),
+        endpoint: st.settings.ai.effective_endpoint(),
+        usage: Some(AiUsage {
+            day: today,
+            requests: 12,
+            tokens: 48_211,
+            request_limit: st.settings.ai.daily_requests,
+            token_limit: st.settings.ai.daily_tokens,
+        }),
+        local: st
+            .settings
+            .ai
+            .effective_endpoint()
+            .starts_with("http://localhost")
+            || st
+                .settings
+                .ai
+                .effective_endpoint()
+                .starts_with("http://127.0.0.1"),
+    }
+}
+
+fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
+    let state_of = |id: &str| {
+        if downloaded.contains(id) {
+            "complete".to_string()
+        } else {
+            "missing".to_string()
         }
+    };
+    ModelsList {
+        models_dir: r"C:\Users\you\AppData\Local\BetterRecall\models".to_string(),
+        repo: "lnminh1411/betterrecall-models".to_string(),
+        revision: "main".to_string(),
+        components: vec![
+            ModelComponent {
+                id: "embedder".to_string(),
+                title: "Visual & text search (EmbeddingGemma)".to_string(),
+                description: "Multimodal embeddings for hybrid screen and text search.".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 420_000_000,
+                state: state_of("embedder"),
+            },
+            ModelComponent {
+                id: "ocr".to_string(),
+                title: "Text recognition (PaddleOCR)".to_string(),
+                description: "On-device text reading and sensitive-field redaction.".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 95_000_000,
+                state: state_of("ocr"),
+            },
+            ModelComponent {
+                id: "whisper".to_string(),
+                title: "Speech transcription (Whisper)".to_string(),
+                description: "Optional local transcription of system audio and microphone."
+                    .to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 480_000_000,
+                state: state_of("whisper"),
+            },
+        ],
+        full_bytes: 995_000_000,
+        minimal_bytes: 515_000_000,
+        free_bytes: 128_000_000_000,
+        downloading: false,
+    }
+}
+
+fn build_update_status(st: &MockState) -> UpdateStatus {
+    UpdateStatus {
+        current_version: "0.1.0-mock".to_string(),
+        latest_version: Some("0.1.0-mock".to_string()),
+        available: false,
+        can_install: true,
+        reason: None,
+        notes_url: None,
+        published_at: None,
+        installer_bytes: None,
+        state: "idle".to_string(),
+        downloaded_version: None,
+        last_check: st.update_last_check,
+        auto: st.settings.update.auto,
+        error: None,
     }
 }
 

@@ -23,8 +23,8 @@ use gpui_component::{h_flex, v_flex};
 use crate::motion;
 
 use super::icons::{
-    CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, DISMISS, ERROR_GLYPH,
-    EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
+    CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP, DISMISS,
+    ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
 };
 use super::tokens::{FluentTheme, ThemeVariant, hex_argb};
 use super::typography::{
@@ -2181,4 +2181,318 @@ pub fn render_calendar_popup(
                 })),
         )
         .child(v_flex().gap(px(2.0)).children(rows))
+}
+
+// ---------------- FluentProgressBar (WinUI 3 ProgressBar) ----------------
+
+/// WinUI 3 horizontal `ProgressBar`: `3px` tall rounded track with accent fill (`0.0..=1.0`),
+/// or indeterminate sliding bar when `indeterminate == true` (static partial bar in Limited Motion).
+#[derive(IntoElement)]
+pub struct FluentProgressBar {
+    id: ElementId,
+    progress: f32,
+    indeterminate: bool,
+}
+
+impl FluentProgressBar {
+    pub fn new(id: impl Into<ElementId>, progress: f32) -> Self {
+        Self {
+            id: id.into(),
+            progress: progress.clamp(0.0, 1.0),
+            indeterminate: false,
+        }
+    }
+
+    pub fn indeterminate(mut self, indeterminate: bool) -> Self {
+        self.indeterminate = indeterminate;
+        self
+    }
+}
+
+impl RenderOnce for FluentProgressBar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let track_color = t.control_strong_fill_disabled;
+        let fill_color = t.accent_fill_default;
+        let progress = self.progress;
+        let reduced = motion::is_reduced(cx);
+
+        let paint_bar = move |start_frac: f32, end_frac: f32| {
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    if w <= 1.0 {
+                        return;
+                    }
+                    let cy = f32::from(bounds.origin.y) + h * 0.5;
+                    // Track (1px thin line as in WinUI 3)
+                    window.paint_quad(
+                        gpui::PaintQuad::new(Bounds::new(
+                            point(bounds.origin.x, px(cy - 0.5)),
+                            gpui::size(px(w), px(1.0)),
+                        ))
+                        .background(track_color),
+                    );
+                    let x0 = f32::from(bounds.origin.x) + w * start_frac.clamp(0.0, 1.0);
+                    let x1 = f32::from(bounds.origin.x) + w * end_frac.clamp(0.0, 1.0);
+                    if x1 > x0 + 0.5 {
+                        window.paint_quad(
+                            gpui::PaintQuad::new(Bounds::new(
+                                point(px(x0), px(cy - 1.5)),
+                                gpui::size(px(x1 - x0), px(3.0)),
+                            ))
+                            .background(fill_color)
+                            .corner_radii(px(1.5)),
+                        );
+                    }
+                },
+            )
+            .w_full()
+            .h(px(4.0))
+        };
+
+        if self.indeterminate && !reduced {
+            div()
+                .id(self.id.clone())
+                .w_full()
+                .h(px(4.0))
+                .with_animation(
+                    gpui::ElementId::NamedChild(std::sync::Arc::new(self.id), "fluent-pbar".into()),
+                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    move |el, delta| {
+                        let start = (delta * 1.35 - 0.35).clamp(0.0, 1.0);
+                        let end = (delta * 1.35).clamp(0.0, 1.0);
+                        el.child(paint_bar(start, end))
+                    },
+                )
+                .into_any_element()
+        } else if self.indeterminate {
+            div()
+                .id(self.id)
+                .w_full()
+                .h(px(4.0))
+                .child(paint_bar(0.15, 0.55))
+                .into_any_element()
+        } else {
+            div()
+                .id(self.id)
+                .w_full()
+                .h(px(4.0))
+                .child(paint_bar(0.0, progress))
+                .into_any_element()
+        }
+    }
+}
+
+// ---------------- FluentInputBox & FluentNumberBox ----------------
+
+/// Styled single-line WinUI 3 `TextBox` (`32px` height, `ControlFillColorDefault`,
+/// focused `ControlFillColorInputActive` + 2px accent bottom line, `Segoe UI Variable Text 14/20`
+/// so ascenders, descenders, and stacked Vietnamese diacritics never clip).
+pub fn render_fluent_text_box(
+    id: impl Into<ElementId>,
+    state: &Entity<InputState>,
+    disabled: bool,
+    masked: bool,
+    min_w_px: Option<f32>,
+    window: &Window,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let t = FluentTheme::of(cx);
+    let focused = !disabled && gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+    let mut input = Input::new(state)
+        .appearance(false)
+        .disabled(disabled)
+        .py(px(0.0))
+        .px(px(0.0))
+        .font_family(SharedString::new_static(FONT_TEXT))
+        .text_size(px(14.0))
+        .line_height(px(20.0))
+        .text_color(if disabled {
+            t.text_disabled
+        } else {
+            t.text_primary
+        });
+    if masked {
+        input = input.mask_toggle();
+    }
+    input = gpui::Styled::h(input, px(28.0));
+
+    div()
+        .id(id)
+        .relative()
+        .h(px(32.0))
+        .when_some(min_w_px, |d, w| d.min_w(px(w)))
+        .rounded(px(4.0))
+        .bg(if disabled {
+            t.control_fill_disabled
+        } else if focused {
+            t.control_fill_input_active
+        } else {
+            t.control_fill_default
+        })
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_color(t.text_control_border_default)
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(30.0))
+                .pl(px(10.0))
+                .pr(px(6.0))
+                .flex()
+                .items_center()
+                .child(input),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(if focused { px(2.0) } else { px(1.0) })
+                .bg(if disabled {
+                    t.control_stroke_default
+                } else if focused {
+                    t.text_control_border_bottom_focused
+                } else {
+                    t.text_control_border_bottom_rest
+                }),
+        )
+}
+
+/// WinUI 3 `NumberBox` (`SpinButtonPlacementMode=Compact`, `MinWidth=160`, `Height=32`):
+/// single-line input on the left + compact up/down spin chevron column on the right.
+#[allow(clippy::too_many_arguments)]
+pub fn render_fluent_number_box(
+    id_prefix: &'static str,
+    state: &Entity<InputState>,
+    disabled: bool,
+    min_w_px: f32,
+    window: &Window,
+    cx: &App,
+    on_increment: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_decrement: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    let t = FluentTheme::of(cx);
+    let focused = !disabled && gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+    let mut input = Input::new(state)
+        .appearance(false)
+        .disabled(disabled)
+        .py(px(0.0))
+        .px(px(0.0))
+        .font_family(SharedString::new_static(FONT_TEXT))
+        .text_size(px(14.0))
+        .line_height(px(20.0))
+        .text_color(if disabled {
+            t.text_disabled
+        } else {
+            t.text_primary
+        });
+    input = gpui::Styled::h(input, px(28.0));
+
+    let hover_bg = t.subtle_fill_secondary;
+    let active_bg = t.subtle_fill_tertiary;
+    let glyph_col = if disabled {
+        t.text_disabled
+    } else {
+        t.text_secondary
+    };
+
+    let spin_col = v_flex()
+        .w(px(26.0))
+        .h(px(30.0))
+        .flex_shrink_0()
+        .justify_center()
+        .items_center()
+        .child(
+            div()
+                .id((id_prefix, 1usize))
+                .w(px(24.0))
+                .h(px(14.0))
+                .rounded(px(3.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!disabled, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
+                        .on_click(on_increment)
+                })
+                .child(glyph_icon(CHEVRON_UP, 8.0).text_color(glyph_col)),
+        )
+        .child(
+            div()
+                .id((id_prefix, 2usize))
+                .w(px(24.0))
+                .h(px(14.0))
+                .rounded(px(3.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!disabled, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
+                        .on_click(on_decrement)
+                })
+                .child(glyph_icon(CHEVRON_DOWN, 8.0).text_color(glyph_col)),
+        );
+
+    div()
+        .id((id_prefix, 0usize))
+        .relative()
+        .h(px(32.0))
+        .min_w(px(min_w_px))
+        .w(px(min_w_px))
+        .rounded(px(4.0))
+        .bg(if disabled {
+            t.control_fill_disabled
+        } else if focused {
+            t.control_fill_input_active
+        } else {
+            t.control_fill_default
+        })
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_color(t.text_control_border_default)
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(30.0))
+                .pl(px(10.0))
+                .pr(px(2.0))
+                .flex()
+                .items_center()
+                .child(input),
+        )
+        .child(spin_col)
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(if focused { px(2.0) } else { px(1.0) })
+                .bg(if disabled {
+                    t.control_stroke_default
+                } else if focused {
+                    t.text_control_border_bottom_focused
+                } else {
+                    t.text_control_border_bottom_rest
+                }),
+        )
 }

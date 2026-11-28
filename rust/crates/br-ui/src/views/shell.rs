@@ -39,7 +39,10 @@ use crate::views::home::{HomeCallbacks, render_home_page};
 use crate::views::mcp::McpView;
 use crate::views::player::PlayerView;
 use crate::views::replays::ReplaysView;
+use crate::views::settings::SettingsShellView;
+use crate::views::shortcuts::ShortcutsView;
 use crate::views::timeline::TimelineView;
+use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -66,9 +69,12 @@ pub struct MainShell {
     home_error: Option<String>,
     player_full_window: bool,
     on_show_launcher: ShowLauncherCallback,
+    on_settings_changed: SettingsChangedCallback,
     // Ported WinUI pages
     timeline_view: Entity<TimelineView>,
     replays_view: Entity<ReplaysView>,
+    settings_view: Entity<SettingsShellView>,
+    shortcuts_view: Entity<ShortcutsView>,
     // Existing views kept reachable via --page player|mcp|about|help and --mock-firstrun
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
@@ -81,12 +87,14 @@ pub struct MainShell {
 }
 
 impl MainShell {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         agent: Arc<dyn AgentApi>,
         args: &LaunchArgs,
         show_main: bool,
         assets_dir: Option<PathBuf>,
         on_show_launcher: ShowLauncherCallback,
+        on_settings_changed: SettingsChangedCallback,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -131,6 +139,31 @@ impl MainShell {
                 cx,
             )
         });
+        let weak_for_settings = cx.entity().downgrade();
+        let on_settings_changed_shell: SettingsChangedCallback = {
+            let ext = on_settings_changed.clone();
+            let weak = cx.entity().downgrade();
+            Rc::new(move |window, cx| {
+                ext(window, cx);
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+        };
+        let settings_view = cx.new(|cx| {
+            SettingsShellView::new(
+                agent.clone(),
+                args.settings_group.clone(),
+                Rc::new(move |page, param, window, cx| {
+                    let _ = weak_for_settings.update(cx, |this, cx| {
+                        this.navigate(page, param, window, cx);
+                    });
+                }),
+                on_settings_changed_shell.clone(),
+                window,
+                cx,
+            )
+        });
+        let shortcuts_view =
+            cx.new(|cx| ShortcutsView::new(agent.clone(), on_settings_changed_shell.clone(), cx));
         let mcp_home = args.mock_mcp_home.clone();
         let show_tips = args.mock_tips;
         let mcp_view = cx.new(|cx| McpView::new(mcp_home.as_deref(), show_tips, cx));
@@ -187,6 +220,12 @@ impl MainShell {
         } else if args.page == Page::Replays {
             let h = replays_view.read(cx).focus_handle();
             window.focus(&h, cx);
+        } else if args.page == Page::Settings {
+            let h = settings_view.read(cx).focus_handle();
+            window.focus(&h, cx);
+        } else if args.page == Page::Shortcuts {
+            let h = shortcuts_view.read(cx).focus_handle();
+            window.focus(&h, cx);
         } else if args.page == Page::Player {
             let h = player_view.read(cx).focus_handle();
             window.focus(&h, cx);
@@ -211,8 +250,11 @@ impl MainShell {
             home_error: None,
             player_full_window: false,
             on_show_launcher,
+            on_settings_changed: on_settings_changed_shell,
             timeline_view,
             replays_view,
+            settings_view,
+            shortcuts_view,
             player_view,
             mcp_view,
             about_view,
@@ -271,6 +313,22 @@ impl MainShell {
                     }
                 });
                 let h = self.replays_view.read(cx).focus_handle();
+                window.focus(&h, cx);
+            }
+            Page::Settings => {
+                let grp = group.clone();
+                self.settings_view.update(cx, |v, cx| {
+                    v.reload_from_agent(window, cx);
+                    if grp.is_some() {
+                        v.show_group(grp.as_deref(), window, cx);
+                    }
+                });
+                let h = self.settings_view.read(cx).focus_handle();
+                window.focus(&h, cx);
+            }
+            Page::Shortcuts => {
+                self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
+                let h = self.shortcuts_view.read(cx).focus_handle();
                 window.focus(&h, cx);
             }
             Page::Player => {
@@ -515,9 +573,10 @@ impl Render for MainShell {
                             });
                         }),
                         on_show_launcher: show_launcher,
-                        on_refresh: Rc::new(move |err, _window, cx| {
+                        on_refresh: Rc::new(move |err, window, cx| {
                             let _ = entity_refresh.update(cx, |this, cx| {
                                 this.home_error = err;
+                                (this.on_settings_changed)(window, cx);
                                 cx.notify();
                             });
                         }),
@@ -540,6 +599,8 @@ impl Render for MainShell {
                 }
                 Page::Timeline => self.timeline_view.clone().into_any_element(),
                 Page::Replays => self.replays_view.clone().into_any_element(),
+                Page::Settings => self.settings_view.clone().into_any_element(),
+                Page::Shortcuts => self.shortcuts_view.clone().into_any_element(),
                 Page::Player => self.player_view.clone().into_any_element(),
                 Page::Mcp => self.mcp_view.clone().into_any_element(),
                 Page::About => self.about_view.clone().into_any_element(),

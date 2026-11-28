@@ -187,6 +187,10 @@ impl LauncherView {
                 }
                 InputEvent::PressEnter { .. } => {
                     if this.ask_mode {
+                        if !this.agent.settings().ai.enabled {
+                            cx.notify();
+                            return;
+                        }
                         let q = this.query_text.trim().to_string();
                         if !q.is_empty() {
                             this.ask_messages.push((
@@ -271,6 +275,16 @@ impl LauncherView {
         self.active_dropdown.is_some() || self.card_menu.is_some() || self.modal_dialog.is_some()
     }
 
+    /// S8-5: Live settings refresh (invoked from MainShell on Settings Save or toggle changes,
+    /// even while the launcher window is hidden) so Ask mode & topmost stay immediately in sync.
+    pub fn on_settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.agent.settings();
+        if let Some(hwnd) = platform::hwnd_from_window(window) {
+            platform::set_launcher_topmost(hwnd, settings.ui.search_always_on_top);
+        }
+        cx.notify();
+    }
+
     /// Position, configure, populate, and show the warm launcher window (matches `ShowLauncher`).
     pub fn show_launcher(
         &mut self,
@@ -311,6 +325,8 @@ impl LauncherView {
 
         if self.agent.status().locked {
             self.drop_data();
+            // S8-9: Focus root so Tab visits the top-right Close button first, then Unlock.
+            window.focus(&self.root_focus, cx);
             cx.notify();
             return;
         }
@@ -1356,8 +1372,9 @@ impl LauncherView {
                     this.card_menu = None;
                     if next {
                         this.detail.clear();
+                        let ai_on = this.agent.settings().ai.enabled;
                         let q = this.query_text.trim().to_string();
-                        if !q.is_empty() && this.ask_messages.is_empty() {
+                        if ai_on && !q.is_empty() && this.ask_messages.is_empty() {
                             this.ask_messages.push((
                                 q,
                                 "Based on your recent activity, here is the information you requested."
@@ -1482,6 +1499,48 @@ impl LauncherView {
 
     fn render_results_area(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         if self.ask_mode {
+            let ai_enabled = self.agent.settings().ai.enabled;
+            if !ai_enabled {
+                let show_main = self.show_main_cb.clone();
+                let weak = cx.entity().downgrade();
+                return div()
+                    .id("launcher-ask-off")
+                    .size_full()
+                    .p(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        v_flex()
+                            .max_w(px(420.0))
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(glyph_icon(CHAT, 32.0).text_color(t.text_secondary))
+                            .child(
+                                body("Cloud chat is off. Turning it on ends BetterRecall's no-network guarantee.")
+                                    .text_color(t.text_secondary)
+                                    .text_center(),
+                            )
+                            .child(
+                                FluentButton::new("launcher-ask-open-ai-settings")
+                                    .accent()
+                                    .label("Open AI settings")
+                                    .on_click(move |_, window, cx| {
+                                        show_main(
+                                            Page::Settings,
+                                            Some("ai".to_string()),
+                                            window,
+                                            cx,
+                                        );
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.hide_launcher(window, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
             return div()
                 .id("launcher-ask-pane")
                 .size_full()

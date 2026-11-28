@@ -1,0 +1,1850 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 `SettingsShellPage` + `SettingsPage` + `EditorControls` + `SecretCards` port:
+//! - Inner NavigationView (240px left group rail at width >= 860px; 48px top tab strip +
+//!   overflow "..." menu below 860px, matching `settings_narrow.png`).
+//! - All 16 schema groups (appearance..ai) + ModelsPage + UpdatePage.
+//! - Shared `SettingsEditor` preserving pending edits across group switches, bottom dirty
+//!   Footer bar ("N unsaved changes", "Discard changes", "Save", `SaveBar` InfoBar),
+//!   live validation & gating, `StringListEditor`, `NumberBox`, `ComboBox`, `Path` row,
+//!   `BenchLinkCard`, `BenchCard`, `PasswordCard` + dialogs, `ApiKeyCard`, and
+//!   Cloud-describe confirmation dialog.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, AppContext as _, ColorExt as _, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{h_flex, v_flex};
+
+use crate::args::Page;
+use crate::fluent::controls::{
+    FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch,
+    InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_dropdown_popup,
+    render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
+};
+use crate::fluent::icons::{MORE, glyph_icon};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::mock::{
+    AgentApi, AiStatus, BenchResult, PasswordStatus, format_int_commas, provider_display_name,
+};
+use crate::theme;
+use crate::views::models_page::ModelsView;
+use crate::views::settings_schema::{
+    SETTINGS_NAV_GROUPS, SettingDescriptor, SettingKind, SettingsEditor, adapter_choices,
+    descriptors_in_group, find_descriptor, format_num, format_setting_for_input, get_bool,
+    get_double, get_int, get_string, get_string_list, group_label,
+};
+use crate::views::update_page::{SettingsChangedCallback, UpdateView};
+
+pub type SettingsNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
+
+const SHELL_TOP_BREAKPOINT: f32 = 860.0;
+
+fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
+    ElementId::NamedChild(Arc::new(ElementId::Name(prefix.into())), key.into())
+}
+
+#[derive(Debug, Clone)]
+enum SettingsDialog {
+    ConfirmCloudEnable { provider_label: String },
+    PasswordSet { is_change: bool, error: Option<String> },
+    PasswordRemove { error: Option<String> },
+}
+
+pub struct SettingsShellView {
+    agent: Arc<dyn AgentApi>,
+    active_group: String,
+    editor: SettingsEditor,
+    on_navigate: SettingsNavigateCb,
+    on_settings_changed: SettingsChangedCallback,
+
+    models_view: Entity<ModelsView>,
+    update_view: Entity<UpdateView>,
+
+    /// Text/Number/Path/IntList input states keyed by setting key.
+    inputs: HashMap<&'static str, Entity<InputState>>,
+    /// StringList "Add an entry" input states keyed by setting key.
+    list_add_inputs: HashMap<&'static str, Entity<InputState>>,
+    /// StringList selected row index keyed by setting key.
+    list_selected: HashMap<&'static str, Option<usize>>,
+    /// Currently open ComboBox dropdown (`key`, `anchor_top_px`).
+    open_dropdown: Option<&'static str>,
+    /// Narrow-mode top-strip overflow menu open.
+    overflow_open: bool,
+    /// Save/Discard result banner in footer.
+    save_bar: Option<(InfoBarSeverity, String)>,
+
+    /// Benchmark adapters (cached from last bench report).
+    gpu_adapters: Vec<String>,
+    /// Inline inference bench result (`BenchCard`).
+    bench_result: Option<Result<BenchResult, String>>,
+
+    /// Security password status + modal inputs.
+    pw_status: PasswordStatus,
+    pw_current_input: Entity<InputState>,
+    pw_new_input: Entity<InputState>,
+    pw_again_input: Entity<InputState>,
+
+    /// AI API key status + input.
+    ai_status: AiStatus,
+    ai_key_input: Entity<InputState>,
+    ai_key_error: Option<String>,
+
+    dialog: Option<SettingsDialog>,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SettingsShellView {
+    pub fn new(
+        agent: Arc<dyn AgentApi>,
+        initial_group: Option<String>,
+        on_navigate: SettingsNavigateCb,
+        on_settings_changed: SettingsChangedCallback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = agent.settings();
+        let active_group = resolve_group(initial_group.as_deref(), "appearance");
+        let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
+        let update_view =
+            cx.new(|cx| UpdateView::new(agent.clone(), on_settings_changed.clone(), cx));
+
+        let gpu_adapters = agent
+            .bench_last()
+            .ok()
+            .flatten()
+            .map(|r| adapter_choices(&r.hardware.gpus))
+            .unwrap_or_default();
+        let pw_status = agent.password_status();
+        let ai_status = agent.ai_status();
+
+        let pw_current_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Current password"));
+        let pw_new_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("New password"));
+        let pw_again_input = cx
+            .new(|cx| InputState::new(window, cx).masked(true).placeholder("New password again"));
+        let ai_key_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Paste the API key"));
+
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let mut view = Self {
+            agent,
+            active_group,
+            editor: SettingsEditor::new(settings),
+            on_navigate,
+            on_settings_changed,
+            models_view,
+            update_view,
+            inputs: HashMap::new(),
+            list_add_inputs: HashMap::new(),
+            list_selected: HashMap::new(),
+            open_dropdown: None,
+            overflow_open: false,
+            save_bar: None,
+            gpu_adapters,
+            bench_result: None,
+            pw_status,
+            pw_current_input,
+            pw_new_input,
+            pw_again_input,
+            ai_status,
+            ai_key_input,
+            ai_key_error: None,
+            dialog: None,
+            focus_handle,
+            _subscriptions: Vec::new(),
+        };
+        view.ensure_group_inputs(window, cx);
+        view
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn show_group(
+        &mut self,
+        group: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = resolve_group(group, &self.active_group);
+        self.active_group = next;
+        self.open_dropdown = None;
+        self.overflow_open = false;
+        self.pw_status = self.agent.password_status();
+        self.ai_status = self.agent.ai_status();
+        if self.active_group == "models" {
+            self.models_view.update(cx, |v, cx| v.reload(cx));
+        } else if self.active_group == "update" {
+            self.update_view.update(cx, |v, cx| v.reload(cx));
+        } else {
+            self.ensure_group_inputs(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn reload_from_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Rebase original from agent while preserving pending edits when any exist.
+        let fresh = self.agent.settings();
+        if self.editor.changed_keys().is_empty() {
+            self.editor.load(fresh);
+            self.sync_inputs_from_working(window, cx);
+        } else {
+            self.editor.original = fresh;
+        }
+        self.pw_status = self.agent.password_status();
+        self.ai_status = self.agent.ai_status();
+        cx.notify();
+    }
+
+    fn ensure_group_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self.active_group.clone();
+        let descs: Vec<&'static SettingDescriptor> = descriptors_in_group(&group).collect();
+        for d in descs {
+            match d.kind {
+                SettingKind::Int
+                | SettingKind::Double
+                | SettingKind::Text
+                | SettingKind::Path
+                | SettingKind::IntList => {
+                    if !self.inputs.contains_key(d.key) {
+                        let initial = self
+                            .editor
+                            .raw_inputs
+                            .get(d.key)
+                            .cloned()
+                            .unwrap_or_else(|| format_setting_for_input(&self.editor.working, d));
+                        let placeholder = match d.kind {
+                            SettingKind::Path => "Default location".to_string(),
+                            SettingKind::IntList => "All monitors".to_string(),
+                            SettingKind::Int | SettingKind::Double => {
+                                if let (Some(lo), Some(hi)) = (d.min, d.max) {
+                                    format!("{} to {}", format_num(lo), format_num(hi))
+                                } else {
+                                    String::new()
+                                }
+                            }
+                            _ => String::new(),
+                        };
+                        let ent = cx.new(|cx| {
+                            let mut st = InputState::new(window, cx).placeholder(placeholder);
+                            if !initial.is_empty() {
+                                st.set_value(initial, window, cx);
+                            }
+                            st
+                        });
+                        let key = d.key;
+                        let sub = cx.subscribe_in(
+                            &ent,
+                            window,
+                            move |this, state, ev: &InputEvent, _window, cx| {
+                                if matches!(ev, InputEvent::Change) {
+                                    let val = state.read(cx).value().to_string();
+                                    this.editor.set_raw_text(key, val);
+                                    cx.notify();
+                                }
+                            },
+                        );
+                        self._subscriptions.push(sub);
+                        self.inputs.insert(d.key, ent);
+                    }
+                }
+                SettingKind::StringList if !self.list_add_inputs.contains_key(d.key) => {
+                    let ent = cx.new(|cx| InputState::new(window, cx).placeholder("Add an entry"));
+                    let key = d.key;
+                    let sub = cx.subscribe_in(
+                        &ent,
+                        window,
+                        move |this, _state, ev: &InputEvent, window, cx| {
+                            if matches!(ev, InputEvent::PressEnter { .. }) {
+                                this.add_string_list_entry(key, window, cx);
+                            }
+                        },
+                    );
+                    self._subscriptions.push(sub);
+                    self.list_add_inputs.insert(d.key, ent);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn sync_inputs_from_working(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: Vec<&'static str> = self.inputs.keys().copied().collect();
+        for key in keys {
+            if let Some(d) = find_descriptor(key)
+                && let Some(ent) = self.inputs.get(key)
+            {
+                let text = format_setting_for_input(&self.editor.working, d);
+                ent.update(cx, |inp, cx| inp.set_value(text, window, cx));
+            }
+        }
+    }
+
+    fn bump_number(
+        &mut self,
+        d: &'static SettingDescriptor,
+        direction: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let step = d.number_step() * direction;
+        let next_str = match d.kind {
+            SettingKind::Int => {
+                let cur = get_int(&self.editor.working, d.key) as f64;
+                let mut next = (cur + step).round();
+                if let Some(lo) = d.min {
+                    next = next.max(lo);
+                }
+                if let Some(hi) = d.max {
+                    next = next.min(hi);
+                }
+                format!("{}", next as i64)
+            }
+            SettingKind::Double => {
+                let cur = get_double(&self.editor.working, d.key);
+                let mut next = ((cur + step) * 100.0).round() / 100.0;
+                if let Some(lo) = d.min {
+                    next = next.max(lo);
+                }
+                if let Some(hi) = d.max {
+                    next = next.min(hi);
+                }
+                format!("{next:.2}")
+            }
+            _ => return,
+        };
+        self.editor.set_raw_text(d.key, next_str.clone());
+        if let Some(ent) = self.inputs.get(d.key) {
+            ent.update(cx, |inp, cx| inp.set_value(next_str, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn add_string_list_entry(
+        &mut self,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ent) = self.list_add_inputs.get(key).cloned() else {
+            return;
+        };
+        let raw = ent.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let mut items = get_string_list(&self.editor.working, key);
+        if items.iter().any(|x| x.eq_ignore_ascii_case(&raw)) {
+            return;
+        }
+        items.push(raw);
+        self.editor.set_string_list(key, items);
+        ent.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        cx.notify();
+    }
+
+    fn remove_string_list_selected(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        let Some(idx) = self.list_selected.get(key).copied().flatten() else {
+            return;
+        };
+        let mut items = get_string_list(&self.editor.working, key);
+        if idx >= items.len() {
+            return;
+        }
+        items.remove(idx);
+        let next_sel = if items.is_empty() {
+            None
+        } else {
+            Some(idx.min(items.len() - 1))
+        };
+        self.list_selected.insert(key, next_sel);
+        self.editor.set_string_list(key, items);
+        cx.notify();
+    }
+
+    fn save_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.changed_keys().is_empty() {
+            return;
+        }
+        if !self.editor.validate_all_changed() {
+            let mut other_groups: Vec<&'static str> = Vec::new();
+            for key in self.editor.errors.keys() {
+                if let Some(d) = find_descriptor(key)
+                    && d.group != self.active_group
+                {
+                    let label = group_label(d.group);
+                    if !other_groups.contains(&label) {
+                        other_groups.push(label);
+                    }
+                }
+            }
+            let msg = if other_groups.is_empty() {
+                "Some values are not valid. Fix the highlighted settings.".to_string()
+            } else {
+                format!(
+                    "Some values are not valid in: {}.",
+                    other_groups.join(", ")
+                )
+            };
+            self.save_bar = Some((InfoBarSeverity::Error, msg));
+            cx.notify();
+            return;
+        }
+
+        let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme;
+        match self.agent.apply_settings(self.editor.working.clone()) {
+            Ok(saved) => {
+                let new_theme = saved.ui.theme.clone();
+                self.editor.load(saved);
+                self.sync_inputs_from_working(window, cx);
+                self.ai_status = self.agent.ai_status();
+                self.pw_status = self.agent.password_status();
+                if theme_changed {
+                    theme::apply_theme_setting(&new_theme, cx);
+                }
+                (self.on_settings_changed)(window, cx);
+                self.save_bar = Some((InfoBarSeverity::Success, "Settings saved.".to_string()));
+            }
+            Err(err) => {
+                self.save_bar = Some((InfoBarSeverity::Error, err.message));
+            }
+        }
+        cx.notify();
+    }
+
+    fn discard_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.discard();
+        self.save_bar = None;
+        self.open_dropdown = None;
+        self.sync_inputs_from_working(window, cx);
+        cx.notify();
+    }
+
+    fn render_setting_card(
+        &self,
+        d: &'static SettingDescriptor,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let enabled = d.is_enabled(&self.editor.working);
+        let wide = d.is_wide();
+        let has_desc = d.description.is_some();
+        let err_text = self.editor.errors.get(d.key).cloned();
+
+        let text_col = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.0))
+            .justify_center()
+            .child(body(d.label).text_color(if enabled {
+                t.text_primary
+            } else {
+                t.text_disabled
+            }))
+            .when_some(d.description, |col, desc| {
+                col.child(caption(desc).text_color(if enabled {
+                    t.text_secondary
+                } else {
+                    t.text_disabled
+                }))
+            })
+            .when_some(err_text, |col, err| {
+                col.child(caption(err).text_color(t.system_critical))
+            });
+
+        let control = self.render_setting_control(d, enabled, t, window, cx);
+
+        let mut card = fluent_card(t);
+        if !has_desc && !wide {
+            card = card.px(px(16.0)).py(px(6.0));
+        } else {
+            card = card.px(px(16.0)).py(px(12.0));
+        }
+
+        if wide {
+            card.child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(text_col)
+                    .child(control),
+            )
+            .into_any_element()
+        } else {
+            card.child(
+                h_flex()
+                    .w_full()
+                    .gap(px(16.0))
+                    .items_center()
+                    .child(text_col)
+                    .child(control),
+            )
+            .into_any_element()
+        }
+    }
+
+    fn render_setting_control(
+        &self,
+        d: &'static SettingDescriptor,
+        enabled: bool,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match d.kind {
+            SettingKind::ReadOnlyBool => {
+                let val = get_bool(&self.editor.working, d.key);
+                body(if val { "Yes" } else { "No" })
+                    .text_color(t.text_primary)
+                    .into_any_element()
+            }
+            SettingKind::Bool => {
+                let checked = get_bool(&self.editor.working, d.key);
+                let weak = cx.entity().downgrade();
+                let key = d.key;
+                FluentToggleSwitch::new(key_id("set-bool", key), checked)
+                    .disabled(!enabled)
+                    .on_off_content("On", "Off")
+                    .on_toggle(move |next, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if key == "ai.enabled"
+                                && next
+                                && !this.editor.original.ai.enabled
+                            {
+                                let prov = provider_display_name(&this.editor.working.ai.provider)
+                                    .to_string();
+                                this.dialog = Some(SettingsDialog::ConfirmCloudEnable {
+                                    provider_label: prov,
+                                });
+                                cx.notify();
+                                return;
+                            }
+                            this.editor.set_bool(key, next);
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+            }
+            SettingKind::Int | SettingKind::Double => {
+                if let Some(ent) = self.inputs.get(d.key) {
+                    render_fluent_number_box(
+                        d.key,
+                        ent,
+                        !enabled,
+                        160.0,
+                        window,
+                        cx,
+                        cx.listener(move |this, _, window, cx| {
+                            this.bump_number(d, 1.0, window, cx);
+                        }),
+                        cx.listener(move |this, _, window, cx| {
+                            this.bump_number(d, -1.0, window, cx);
+                        }),
+                    )
+                    .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            SettingKind::Choice | SettingKind::IntChoice => {
+                let cur_val = if d.kind == SettingKind::IntChoice {
+                    get_int(&self.editor.working, d.key).to_string()
+                } else {
+                    get_string(&self.editor.working, d.key)
+                };
+                let cur_label = d
+                    .choices
+                    .iter()
+                    .find(|c| c.value == cur_val)
+                    .map(|c| c.label)
+                    .unwrap_or(cur_val.as_str())
+                    .to_string();
+                let is_open = self.open_dropdown == Some(d.key);
+                let key = d.key;
+
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new(key_id("set-combo", key), cur_label)
+                            .min_w(px(160.0))
+                            .disabled(!enabled)
+                            .open(is_open)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_dropdown =
+                                    if this.open_dropdown == Some(key) {
+                                        None
+                                    } else {
+                                        Some(key)
+                                    };
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            SettingKind::Adapter => {
+                let cur_val = get_string(&self.editor.working, d.key);
+                let cur_label = if cur_val.eq_ignore_ascii_case("auto") || cur_val.is_empty() {
+                    "Automatic".to_string()
+                } else {
+                    cur_val
+                };
+                let is_open = self.open_dropdown == Some(d.key);
+                let key = d.key;
+                FluentDropdownButton::new(key_id("set-adapter", key), cur_label)
+                    .min_w(px(260.0))
+                    .disabled(!enabled)
+                    .open(is_open)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_dropdown = if this.open_dropdown == Some(key) {
+                            None
+                        } else {
+                            Some(key)
+                        };
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            SettingKind::Text => {
+                if let Some(ent) = self.inputs.get(d.key) {
+                    render_fluent_text_box(
+                        key_id("set-txt", d.key),
+                        ent,
+                        !enabled,
+                        false,
+                        Some(220.0),
+                        window,
+                        cx,
+                    )
+                    .w(px(220.0))
+                    .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            SettingKind::IntList => {
+                if let Some(ent) = self.inputs.get(d.key) {
+                    render_fluent_text_box(
+                        key_id("set-intlist", d.key),
+                        ent,
+                        !enabled,
+                        false,
+                        Some(160.0),
+                        window,
+                        cx,
+                    )
+                    .w(px(160.0))
+                    .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            SettingKind::Path => {
+                let key = d.key;
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(div().flex_1().min_w_0().when_some(
+                        self.inputs.get(key),
+                        |wrap, ent| {
+                            wrap.child(render_fluent_text_box(
+                                key_id("set-path", key),
+                                ent,
+                                !enabled,
+                                false,
+                                None,
+                                window,
+                                cx,
+                            ))
+                        },
+                    ))
+                    .child(
+                        FluentButton::new(key_id("set-browse", key))
+                            .label("Browse")
+                            .disabled(!enabled)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // Mock folder selection
+                                let sample = match key {
+                                    "inference.modelDir" => {
+                                        r"C:\Users\you\AppData\Local\BetterRecall\models"
+                                    }
+                                    _ => r"C:\Users\you\Videos\BetterRecall",
+                                };
+                                this.editor.set_raw_text(key, sample.to_string());
+                                if let Some(ent) = this.inputs.get(key) {
+                                    ent.update(cx, |inp, cx| {
+                                        inp.set_value(sample.to_string(), window, cx);
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            SettingKind::StringList => {
+                let items = get_string_list(&self.editor.working, d.key);
+                let sel_idx = self.list_selected.get(d.key).copied().flatten();
+                let key = d.key;
+                let hover_bg = t.subtle_fill_secondary;
+                let sel_bg = t.subtle_fill_secondary;
+
+                let list_rows: Vec<AnyElement> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| {
+                        let is_sel = sel_idx == Some(i);
+                        h_flex()
+                            .id((key, i))
+                            .relative()
+                            .w_full()
+                            .h(px(36.0))
+                            .px(px(12.0))
+                            .items_center()
+                            .rounded(px(4.0))
+                            .when(is_sel, |r| r.bg(sel_bg))
+                            .when(enabled, |r| {
+                                r.cursor_pointer()
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.list_selected.insert(key, Some(i));
+                                        cx.notify();
+                                    }))
+                            })
+                            .when(is_sel, |r| {
+                                r.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(10.0))
+                                        .w(px(3.0))
+                                        .h(px(16.0))
+                                        .rounded(px(1.5))
+                                        .bg(t.accent_fill_default),
+                                )
+                            })
+                            .child(body(text.clone()).text_color(if enabled {
+                                t.text_primary
+                            } else {
+                                t.text_disabled
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .when(!items.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .id(key_id("set-strlist", key))
+                                .w_full()
+                                .max_h(px(248.0))
+                                .overflow_y_scroll()
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(t.card_stroke_default)
+                                .p(px(4.0))
+                                .child(v_flex().w_full().gap(px(2.0)).children(list_rows)),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(div().flex_1().min_w_0().when_some(
+                                self.list_add_inputs.get(key),
+                                |wrap, ent| {
+                                    wrap.child(render_fluent_text_box(
+                                        key_id("set-listadd", key),
+                                        ent,
+                                        !enabled,
+                                        false,
+                                        None,
+                                        window,
+                                        cx,
+                                    ))
+                                },
+                            ))
+                            .child(
+                                FluentButton::new(key_id("set-listadd-btn", key))
+                                    .label("Add")
+                                    .disabled(!enabled)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.add_string_list_entry(key, window, cx);
+                                    })),
+                            )
+                            .child(
+                                FluentButton::new(key_id("set-listrem-btn", key))
+                                    .label("Remove selected")
+                                    .disabled(!enabled || sel_idx.is_none())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_string_list_selected(key, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_bench_link_card(&self, t: &FluentTheme) -> AnyElement {
+        let on_nav = self.on_navigate.clone();
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(16.0))
+                    .items_center()
+                    .child(
+                        body("Not sure what to pick? Measure this PC and get recommendations.")
+                            .text_color(t.text_primary)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        FluentHyperlinkButton::new("settings-open-bench", "Open benchmark")
+                            .on_click(move |_, window, cx| {
+                                on_nav(Page::Bench, None, window, cx);
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_bench_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(body("Device benchmark").text_color(t.text_primary))
+                    .child(
+                        caption(
+                            "Times each allowed device on the real model and keeps the fastest one whose output matches the CPU. Takes up to a minute.",
+                        )
+                        .text_color(t.text_secondary),
+                    )
+                    .child(
+                        h_flex().gap(px(8.0)).items_center().child(
+                            FluentButton::new("settings-run-bench")
+                                .label("Run benchmark")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.bench_result = Some(
+                                        this.agent
+                                            .bench_inference()
+                                            .map_err(|e| e.message),
+                                    );
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when_some(self.bench_result.as_ref(), |col, res| match res {
+                        Ok(r) => {
+                            let chosen = &r.chosen;
+                            col.child(
+                                v_flex()
+                                    .gap(px(4.0))
+                                    .child(
+                                        body_strong(format!("Chosen device: {chosen}"))
+                                            .text_color(t.text_primary),
+                                    )
+                                    .children(r.devices.iter().map(|dev| {
+                                        let name = &dev.device;
+                                        let line = if dev.ok {
+                                            format!(
+                                                "{name} ({}): image {:.1} ms, text {:.1} ms, match {:.4}",
+                                                dev.ep, dev.image_ms, dev.text_ms, dev.cosine
+                                            )
+                                        } else {
+                                            format!(
+                                                "{name} ({}): failed. {}",
+                                                dev.ep,
+                                                dev.error.as_deref().unwrap_or("")
+                                            )
+                                        };
+                                        body(line).text_color(t.text_primary)
+                                    })),
+                            )
+                        }
+                        Err(err) => col.child(body(err.clone()).text_color(t.system_critical)),
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_password_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let is_set = self.pw_status.set;
+        let mut state_text = if is_set {
+            "A password is set.".to_string()
+        } else {
+            "No password is set.".to_string()
+        };
+        if !self.pw_status.hello_available {
+            state_text.push_str(
+                " Windows Hello is not available on this PC: the unlock screen asks for this password instead.",
+            );
+        }
+        if self.pw_status.retry_after_s > 0 {
+            state_text.push_str(&format!(
+                " Too many wrong tries. Try again in {} s.",
+                self.pw_status.retry_after_s
+            ));
+        }
+
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(body("Unlock password").text_color(t.text_primary))
+                    .child(
+                        caption(
+                            "Used when the unlock method is Password. Only a slow Argon2id hash is kept; after 5 wrong tries the wait grows up to 15 minutes.",
+                        )
+                        .text_color(t.text_secondary),
+                    )
+                    .child(caption(state_text).text_color(t.text_secondary))
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                FluentButton::new("settings-pw-set")
+                                    .label(if is_set {
+                                        "Change password"
+                                    } else {
+                                        "Set password"
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.pw_current_input.update(cx, |i, cx| {
+                                            i.set_value(String::new(), window, cx);
+                                        });
+                                        this.pw_new_input.update(cx, |i, cx| {
+                                            i.set_value(String::new(), window, cx);
+                                        });
+                                        this.pw_again_input.update(cx, |i, cx| {
+                                            i.set_value(String::new(), window, cx);
+                                        });
+                                        this.dialog = Some(SettingsDialog::PasswordSet {
+                                            is_change: is_set,
+                                            error: None,
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(is_set, |row| {
+                                row.child(
+                                    FluentButton::new("settings-pw-remove")
+                                        .label("Remove password")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.pw_current_input.update(cx, |i, cx| {
+                                                i.set_value(String::new(), window, cx);
+                                            });
+                                            this.dialog = Some(SettingsDialog::PasswordRemove {
+                                                error: None,
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_api_key_card(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let st = &self.ai_status;
+        let state_text = if st.key_set {
+            format!(
+                "A key is saved. Sends go to {}, model {}, at {}.",
+                st.provider, st.model, st.endpoint
+            )
+        } else {
+            format!(
+                "No key saved. Provider {}, model {}, endpoint {}.",
+                st.provider, st.model, st.endpoint
+            )
+        };
+        let usage_text = st.usage.as_ref().map(|u| {
+            let req_lim = if u.request_limit <= 0 {
+                "no limit".to_string()
+            } else {
+                format_int_commas(i64::from(u.request_limit))
+            };
+            let tok_lim = if u.token_limit <= 0 {
+                "no limit".to_string()
+            } else {
+                format_int_commas(u.token_limit)
+            };
+            format!(
+                "Today: {} of {} requests, {} of {} tokens",
+                format_int_commas(i64::from(u.requests)),
+                req_lim,
+                format_int_commas(u.tokens),
+                tok_lim
+            )
+        });
+
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(body("API key").text_color(t.text_primary))
+                    .child(
+                        caption(
+                            "Stored encrypted for your Windows account in its own file, never in settings.json. It is never shown again after saving.",
+                        )
+                        .text_color(t.text_secondary),
+                    )
+                    .child(caption(state_text).text_color(t.text_secondary))
+                    .when_some(usage_text, |col, u| {
+                        col.child(caption(u).text_color(t.text_secondary))
+                    })
+                    .when_some(self.ai_key_error.clone(), |col, err| {
+                        col.child(caption(err).text_color(t.system_critical))
+                    })
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                render_fluent_text_box(
+                                    "settings-ai-key-box",
+                                    &self.ai_key_input,
+                                    false,
+                                    true,
+                                    Some(280.0),
+                                    window,
+                                    cx,
+                                )
+                                .w(px(280.0)),
+                            )
+                            .child(
+                                FluentButton::new("settings-ai-key-save")
+                                    .label("Save")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let key = this.ai_key_input.read(cx).value().to_string();
+                                        if key.is_empty() {
+                                            return;
+                                        }
+                                        this.ai_key_input.update(cx, |i, cx| {
+                                            i.set_value(String::new(), window, cx);
+                                        });
+                                        match this.agent.ai_set_key(&key) {
+                                            Ok(next) => {
+                                                this.ai_status = next;
+                                                this.ai_key_error = None;
+                                            }
+                                            Err(err) => {
+                                                this.ai_key_error = Some(err.message);
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(st.key_set, |row| {
+                                row.child(
+                                    FluentButton::new("settings-ai-key-remove")
+                                        .label("Remove key")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            match this.agent.ai_clear_key() {
+                                                Ok(next) => {
+                                                    this.ai_status = next;
+                                                    this.ai_key_error = None;
+                                                }
+                                                Err(err) => {
+                                                    this.ai_key_error = Some(err.message);
+                                                }
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_active_dropdown_overlay(
+        &self,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = self.open_dropdown?;
+        let d = find_descriptor(key)?;
+        let (items, values, selected_idx, min_w): (Vec<SharedString>, Vec<String>, usize, f32) =
+            if d.kind == SettingKind::Adapter {
+                let mut vals = vec!["auto".to_string()];
+                let mut labels = vec![SharedString::new_static("Automatic")];
+                for gpu in &self.gpu_adapters {
+                    vals.push(gpu.clone());
+                    labels.push(gpu.clone().into());
+                }
+                let cur = get_string(&self.editor.working, key);
+                let idx = vals
+                    .iter()
+                    .position(|v| v.eq_ignore_ascii_case(&cur))
+                    .unwrap_or(0);
+                (labels, vals, idx, 260.0)
+            } else {
+                let cur = if d.kind == SettingKind::IntChoice {
+                    get_int(&self.editor.working, key).to_string()
+                } else {
+                    get_string(&self.editor.working, key)
+                };
+                let labels: Vec<SharedString> = d.choices.iter().map(|c| c.label.into()).collect();
+                let vals: Vec<String> = d.choices.iter().map(|c| c.value.to_string()).collect();
+                let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);
+                (labels, vals, idx, 180.0)
+            };
+
+        let weak = cx.entity().downgrade();
+        let popup = render_dropdown_popup(
+            "settings-combo-popup",
+            &items,
+            selected_idx,
+            None,
+            min_w,
+            t,
+            move |idx, _window, cx| {
+                if let Some(val) = values.get(idx).cloned() {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.editor.set_choice(key, val);
+                        this.open_dropdown = None;
+                        cx.notify();
+                    });
+                }
+            },
+        );
+
+        Some(
+            div()
+                .id("settings-combo-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(t.smoke_fill_default.opacity(0.25))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_dropdown = None;
+                        cx.notify();
+                    }),
+                )
+                .child(popup)
+                .into_any_element(),
+        )
+    }
+
+    fn render_dialog(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match self.dialog.as_ref()? {
+            SettingsDialog::ConfirmCloudEnable { provider_label } => {
+                let msg = format!(
+                    "Turning this on ends the no-network guarantee: BetterRecall will be able to send images to {provider_label} over the internet.\n\n\
+                     - Nothing is sent until you press Describe on a capture and then Send.\n\
+                     - Only the image shown in the preview is sent; when redaction is on, that is the redacted copy.\n\
+                     - {provider_label}'s own privacy terms apply to what you send.\n\
+                     - Turn cloud describe off to restore the guarantee."
+                );
+                Some(render_content_dialog(
+                    "settings-ai-confirm",
+                    "End the no-network guarantee?",
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    "Turn on and end guarantee",
+                    "Cancel",
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_bool("ai.enabled", true);
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::PasswordSet { is_change, error } => {
+                let is_change = *is_change;
+                let body_el = v_flex()
+                    .min_w(px(320.0))
+                    .gap(px(8.0))
+                    .child(
+                        body(
+                            "6 to 256 characters. BetterRecall cannot recover a forgotten password; switch back to Windows Hello if you lose it.",
+                        )
+                        .text_color(t.text_primary),
+                    )
+                    .when(is_change, |col| {
+                        col.child(caption("Current password").text_color(t.text_secondary))
+                            .child(render_fluent_text_box(
+                                "pw-dlg-cur",
+                                &self.pw_current_input,
+                                false,
+                                true,
+                                None,
+                                window,
+                                cx,
+                            ))
+                    })
+                    .child(caption("New password").text_color(t.text_secondary))
+                    .child(render_fluent_text_box(
+                        "pw-dlg-new",
+                        &self.pw_new_input,
+                        false,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))
+                    .child(caption("New password again").text_color(t.text_secondary))
+                    .child(render_fluent_text_box(
+                        "pw-dlg-again",
+                        &self.pw_again_input,
+                        false,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))
+                    .when_some(error.clone(), |col, e| {
+                        col.child(caption(e).text_color(t.system_critical))
+                    })
+                    .into_any_element();
+
+                Some(render_content_dialog(
+                    "settings-pw-set-dlg",
+                    if is_change {
+                        "Change password"
+                    } else {
+                        "Set password"
+                    },
+                    body_el,
+                    "Save",
+                    "Cancel",
+                    false,
+                    false,
+                    t,
+                    cx.listener(move |this, _, window, cx| {
+                        let cur = this.pw_current_input.read(cx).value().to_string();
+                        let next = this.pw_new_input.read(cx).value().to_string();
+                        let again = this.pw_again_input.read(cx).value().to_string();
+                        this.pw_current_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        this.pw_new_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        this.pw_again_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        if next != again {
+                            this.dialog = Some(SettingsDialog::PasswordSet {
+                                is_change,
+                                error: Some("The new passwords do not match.".to_string()),
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        if next.len() < 6 {
+                            this.dialog = Some(SettingsDialog::PasswordSet {
+                                is_change,
+                                error: Some("The password must be 6 to 256 characters.".to_string()),
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        match this
+                            .agent
+                            .password_set(is_change.then_some(cur.as_str()), &next)
+                        {
+                            Ok(()) => {
+                                this.dialog = None;
+                                this.pw_status = this.agent.password_status();
+                            }
+                            Err(err) => {
+                                this.dialog = Some(SettingsDialog::PasswordSet {
+                                    is_change,
+                                    error: Some(err.message),
+                                });
+                            }
+                        }
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::PasswordRemove { error } => {
+                let body_el = v_flex()
+                    .min_w(px(320.0))
+                    .gap(px(8.0))
+                    .child(
+                        body("Enter the current password to remove it.")
+                            .text_color(t.text_primary),
+                    )
+                    .child(caption("Current password").text_color(t.text_secondary))
+                    .child(render_fluent_text_box(
+                        "pw-rem-cur",
+                        &self.pw_current_input,
+                        false,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))
+                    .when_some(error.clone(), |col, e| {
+                        col.child(caption(e).text_color(t.system_critical))
+                    })
+                    .into_any_element();
+
+                Some(render_content_dialog(
+                    "settings-pw-rem-dlg",
+                    "Remove password",
+                    body_el,
+                    "Remove password",
+                    "Cancel",
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        let cur = this.pw_current_input.read(cx).value().to_string();
+                        this.pw_current_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        match this.agent.password_clear(&cur) {
+                            Ok(()) => {
+                                this.dialog = None;
+                                this.pw_status = this.agent.password_status();
+                            }
+                            Err(err) => {
+                                this.dialog = Some(SettingsDialog::PasswordRemove {
+                                    error: Some(err.message),
+                                });
+                            }
+                        }
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+        }
+    }
+
+    fn render_settings_group(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group = self.active_group.as_str();
+        let mut cards: Vec<AnyElement> = Vec::new();
+
+        cards.push(
+            title(group_label(group))
+                .text_color(t.text_primary)
+                .min_h(px(38.0))
+                .mb(px(12.0))
+                .into_any_element(),
+        );
+
+        if group == "ai" {
+            if self.editor.original.ai.enabled {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-ai-guarantee-off",
+                        InfoBarSeverity::Warning,
+                        "No-network guarantee off: cloud describe is on.",
+                        "",
+                    )
+                    .closable(false)
+                    .into_any_element(),
+                );
+            }
+            cards.push(
+                FluentInfoBar::new(
+                    "settings-ai-note",
+                    InfoBarSeverity::Informational,
+                    "Sends a screenshot off this PC",
+                    "This is the only BetterRecall feature that connects to the internet. Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply.",
+                )
+                .closable(false)
+                .into_any_element(),
+            );
+        }
+
+        if group == "security" {
+            cards.push(
+                FluentInfoBar::new(
+                    "settings-sec-note",
+                    InfoBarSeverity::Informational,
+                    "What the lock protects",
+                    "Windows Hello unlock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.",
+                )
+                .closable(false)
+                .into_any_element(),
+            );
+        }
+
+        if matches!(group, "inference" | "replay") {
+            cards.push(self.render_bench_link_card(t));
+        }
+
+        for d in descriptors_in_group(group) {
+            if let Some(warn) = d.warning {
+                cards.push(
+                    div()
+                        .mt(px(6.0))
+                        .child(
+                            FluentInfoBar::new(
+                                key_id("set-warn", d.key),
+                                InfoBarSeverity::Warning,
+                                "",
+                                warn,
+                            )
+                            .closable(false),
+                        )
+                        .into_any_element(),
+                );
+            }
+            cards.push(self.render_setting_card(d, t, window, cx));
+        }
+
+        if group == "inference" {
+            cards.push(self.render_bench_card(t, cx));
+        }
+        if group == "security" {
+            cards.push(self.render_password_card(t, cx));
+        }
+        if group == "ai" {
+            cards.push(self.render_api_key_card(t, window, cx));
+        }
+
+        let changed = self.editor.changed_keys();
+        let pending_count = changed.len();
+        let show_footer = pending_count > 0 || self.save_bar.is_some();
+        let pending_label = if pending_count == 1 {
+            "1 unsaved change".to_string()
+        } else if pending_count > 1 {
+            format!("{pending_count} unsaved changes")
+        } else {
+            String::new()
+        };
+
+        // Appearance group has short labels so WinUI PageStackStyle sizes to ~641px (matching
+        // settings_appearance.png); other groups reach up to MaxWidth=1000.
+        let stack_max_w = if group == "appearance" { 689.0 } else { 1000.0 };
+
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("settings-group-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(stack_max_w))
+                            .pt(px(8.0))
+                            .px(px(24.0))
+                            .pb(px(24.0))
+                            .gap(px(4.0))
+                            .children(cards),
+                    ),
+            )
+            .when(show_footer, |col| {
+                col.child(
+                    h_flex()
+                        .id("settings-footer-bar")
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(px(24.0))
+                        .py(px(8.0))
+                        .gap(px(8.0))
+                        .items_center()
+                        .bg(t.layer_fill_default)
+                        .border_t_1()
+                        .border_color(t.card_stroke_default)
+                        .child(div().flex_1().min_w_0().child(
+                            if let Some((sev, msg)) = self.save_bar.clone() {
+                                FluentInfoBar::new("settings-save-bar", sev, "", msg)
+                                    .closable(true)
+                                    .on_close(cx.listener(|this, _, _, cx| {
+                                        this.save_bar = None;
+                                        cx.notify();
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                body(pending_label)
+                                    .text_color(t.text_secondary)
+                                    .into_any_element()
+                            },
+                        ))
+                        .child(
+                            FluentButton::new("settings-discard-btn")
+                                .label("Discard changes")
+                                .disabled(pending_count == 0)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.discard_changes(window, cx);
+                                })),
+                        )
+                        .child(
+                            FluentButton::new("settings-save-btn")
+                                .accent()
+                                .label("Save")
+                                .disabled(pending_count == 0)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_changes(window, cx);
+                                })),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
+    if let Some(g) = candidate
+        && SETTINGS_NAV_GROUPS.iter().any(|item| item.id == g)
+    {
+        return g.to_string();
+    }
+    if SETTINGS_NAV_GROUPS.iter().any(|item| item.id == fallback) {
+        fallback.to_string()
+    } else {
+        "appearance".to_string()
+    }
+}
+
+impl Render for SettingsShellView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        // Main nav pane is folded to 48px compact rail when Settings is active.
+        let shell_w = (viewport_w - 49.0).max(320.0);
+        let top_mode = shell_w < SHELL_TOP_BREAKPOINT;
+
+        let active_body: AnyElement = match self.active_group.as_str() {
+            "models" => self.models_view.clone().into_any_element(),
+            "update" => self.update_view.clone().into_any_element(),
+            _ => self.render_settings_group(&t, window, cx),
+        };
+
+        let hover_bg = t.subtle_fill_secondary;
+        let active_bg = t.subtle_fill_tertiary;
+        let sel_bg = t.subtle_fill_secondary;
+
+        let layout = if top_mode {
+            // Narrow mode (`settings_narrow.png`): 48px top tab bar with "Settings" + visible tabs + "..." overflow
+            let max_tabs = ((shell_w - 170.0) / 118.0).floor().clamp(2.0, 8.0) as usize;
+            let visible_count = max_tabs.min(SETTINGS_NAV_GROUPS.len());
+            let mut shown: Vec<usize> = (0..visible_count).collect();
+            let active_idx = SETTINGS_NAV_GROUPS
+                .iter()
+                .position(|g| g.id == self.active_group)
+                .unwrap_or(0);
+            if active_idx >= visible_count && !shown.is_empty() {
+                let last = shown.len() - 1;
+                shown[last] = active_idx;
+            }
+            let overflow_indices: Vec<usize> = (0..SETTINGS_NAV_GROUPS.len())
+                .filter(|i| !shown.contains(i))
+                .collect();
+
+            let top_tabs: Vec<AnyElement> = shown
+                .iter()
+                .map(|&idx| {
+                    let g = SETTINGS_NAV_GROUPS[idx];
+                    let is_sel = g.id == self.active_group;
+                    let gid = g.id;
+                    h_flex()
+                        .id(("settings-top-tab", idx))
+                        .relative()
+                        .h(px(44.0))
+                        .px(px(12.0))
+                        .gap(px(8.0))
+                        .items_center()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_group(Some(gid), window, cx);
+                        }))
+                        .child(glyph_icon(g.glyph, 15.0).text_color(t.text_primary))
+                        .child(
+                            body(g.label)
+                                .text_color(t.text_primary)
+                                .whitespace_nowrap(),
+                        )
+                        .when(is_sel, |tab| {
+                            tab.child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(0.0))
+                                    .left(px(16.0))
+                                    .right(px(16.0))
+                                    .h(px(3.0))
+                                    .rounded(px(1.5))
+                                    .bg(t.accent_fill_default),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect();
+
+            let overflow_overlay = (self.overflow_open && !overflow_indices.is_empty()).then(|| {
+                let entries: Vec<MenuFlyoutEntry> = overflow_indices
+                    .iter()
+                    .map(|&idx| {
+                        let g = SETTINGS_NAV_GROUPS[idx];
+                        let gid = g.id;
+                        let weak = cx.entity().downgrade();
+                        MenuFlyoutEntry::Item {
+                            id: gid,
+                            label: g.label.into(),
+                            glyph: g.glyph,
+                            accelerator: None,
+                            on_click: Rc::new(move |window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.show_group(Some(gid), window, cx);
+                                });
+                            }),
+                        }
+                    })
+                    .collect();
+                div()
+                    .id("settings-overflow-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.overflow_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(48.0))
+                            .right(px(12.0))
+                            .max_h(px(460.0))
+                            .child(render_menu_flyout(entries, None, false, &t)),
+                    )
+            });
+
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    v_flex()
+                        .size_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h(px(48.0))
+                                .flex_shrink_0()
+                                .pl(px(20.0))
+                                .pr(px(8.0))
+                                .gap(px(4.0))
+                                .items_center()
+                                .border_b_1()
+                                .border_color(t.card_stroke_default)
+                                .child(
+                                    subtitle("Settings")
+                                        .text_color(t.text_primary)
+                                        .mr(px(8.0))
+                                        .whitespace_nowrap(),
+                                )
+                                .children(top_tabs)
+                                .when(!overflow_indices.is_empty(), |row| {
+                                    row.child(
+                                        FluentButton::new("settings-top-overflow")
+                                            .subtle()
+                                            .size(px(40.0), px(40.0))
+                                            .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                            .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.overflow_open = !this.overflow_open;
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(div().flex_1().min_w_0().min_h_0().child(active_body)),
+                )
+                .when_some(overflow_overlay, |d, el| d.child(el))
+                .into_any_element()
+        } else {
+            // Wide mode (`settings_appearance.png`): 240px left group pane + right content pane
+            let items: Vec<AnyElement> = SETTINGS_NAV_GROUPS
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    let is_sel = g.id == self.active_group;
+                    let gid = g.id;
+                    h_flex()
+                        .id(("settings-nav-item", i))
+                        .relative()
+                        .w_full()
+                        .h(px(36.0))
+                        .px(px(12.0))
+                        .gap(px(14.0))
+                        .items_center()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .when(is_sel, |r| r.bg(sel_bg))
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_group(Some(gid), window, cx);
+                        }))
+                        .when(is_sel, |r| {
+                            r.child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.0))
+                                    .top(px(10.0))
+                                    .w(px(3.0))
+                                    .h(px(16.0))
+                                    .rounded(px(1.5))
+                                    .bg(t.accent_fill_default),
+                            )
+                        })
+                        .child(glyph_icon(g.glyph, 16.0).text_color(t.text_primary))
+                        .child(
+                            body(g.label)
+                                .text_color(t.text_primary)
+                                .overflow_hidden()
+                                .whitespace_nowrap(),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+
+            h_flex()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(
+                    v_flex()
+                        .w(px(240.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .child(
+                            subtitle("Settings")
+                                .text_color(t.text_primary)
+                                .pl(px(16.0))
+                                .pt(px(12.0))
+                                .pb(px(8.0)),
+                        )
+                        .child(
+                            div()
+                                .id("settings-nav-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .overflow_y_scroll()
+                                .px(px(4.0))
+                                .pb(px(8.0))
+                                .child(v_flex().w_full().gap(px(4.0)).children(items)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .bg(t.layer_fill_default)
+                        .border_l_1()
+                        .border_t_1()
+                        .border_color(t.card_stroke_default)
+                        .rounded_tl(px(8.0))
+                        .overflow_hidden()
+                        .child(active_body),
+                )
+                .into_any_element()
+        };
+
+        let dropdown_overlay = self.render_active_dropdown_overlay(&t, cx);
+        let dialog_overlay = self.render_dialog(&t, window, cx);
+
+        div()
+            .id("settings-shell-page")
+            .relative()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    if this.dialog.is_some() {
+                        this.dialog = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if this.open_dropdown.is_some() {
+                        this.open_dropdown = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if this.overflow_open {
+                        this.overflow_open = false;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }
+            }))
+            .child(layout)
+            .when_some(dropdown_overlay, |d, el| d.child(el))
+            .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
