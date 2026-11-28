@@ -533,6 +533,20 @@ fn cost_estimate_scales_by_pixels_and_failed_rows_fail() {
     assert!(Recommender::cost(&rows, "A", "hevc", "composited", 3840, 2160, 30).expect("ex").measured);
 }
 
+/// Sweep 8 S4-11 / N-1: on a 144 Hz monitor the failed max-Hz row at native height must not block
+/// the 30 and 15 fps estimates there; a failed row still blocks its own and higher fps.
+#[test]
+fn failed_max_hz_row_blocks_only_its_fps_and_above_s4_11() {
+    let rows = vec![
+        enc("A", "hevc", "composited", 2560, 1440, 60, 6.0, 1.3, true),
+        enc("A", "hevc", "composited", 2560, 1440, 144, 0.0, 0.0, false),
+    ];
+    let at30 = Recommender::cost(&rows, "A", "hevc", "composited", 2560, 1440, 30).expect("30 fps");
+    assert!((at30.cpu - 0.65).abs() < 1e-6, "cpu={}", at30.cpu);
+    assert!(Recommender::cost(&rows, "A", "hevc", "composited", 2560, 1440, 15).is_some());
+    assert!(Recommender::cost(&rows, "A", "hevc", "composited", 2560, 1440, 165).is_none());
+}
+
 #[test]
 fn this_pc_profile() {
     let r = run(&this_pc(), None);

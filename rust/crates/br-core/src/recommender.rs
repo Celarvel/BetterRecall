@@ -175,7 +175,9 @@ impl Recommender {
         if ok.is_empty() {
             return None;
         }
-        if same.iter().any(|e| !e.ok && e.height == height) {
+        // S4-11 / N-1: a failed row blocks only the same or a lower fps at that height. A failed
+        // max-Hz row (120/144 Hz monitors) says nothing about 60, 30 or 15 fps.
+        if same.iter().any(|e| !e.ok && e.height == height && e.fps <= fps) {
             return None;
         }
         let target = f64::from(width) * f64::from(height);
