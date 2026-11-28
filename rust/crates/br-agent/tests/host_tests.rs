@@ -997,6 +997,26 @@ fn overwrite_deletes_until_margin_instead_of_pausing() {
     );
 }
 
+/// Sweep 8 S2-8: paused for size with overwrite on and the store inside the resume margin band,
+/// the guard deletes down past the margin and resumes instead of staying paused forever.
+#[test]
+fn overwrite_inside_the_resume_band_deletes_and_resumes_s2_8() {
+    let gb = StorageGuard::GB;
+    let (g, store, _) = make_storage_guard(500 * gb, 21 * gb, 0, true);
+    assert!(g.check().pause, "nothing deletable yet: paused");
+    let margin = StorageGuard::margin(&StorageSettings::default());
+    assert!(margin > 0);
+    {
+        let mut st = store.inner.lock().unwrap();
+        st.storage_use.file_bytes = 20 * gb - margin / 2;
+        st.deletable = 100_000;
+        st.freed_per_row = 1024 * 1024;
+    }
+    let d = g.check();
+    assert!(d.deleted > 0, "must delete inside the band");
+    assert!(!d.pause, "must resume");
+}
+
 #[test]
 fn overwrite_pauses_when_nothing_is_left_to_delete() {
     let gb = StorageGuard::GB;

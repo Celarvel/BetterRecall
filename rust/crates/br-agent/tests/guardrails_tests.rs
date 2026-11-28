@@ -160,6 +160,12 @@ fn site_from_address_bar_keeps_the_host_only() {
         ("file:///C:/x.pdf", ""),
         ("about:blank", ""),
         ("invoice", ""),
+        // Sweep 8 S2-5: colons and `://` after the host belong to the path or query.
+        ("github.com/org/repo/issues?q=is:open", "github.com"),
+        ("en.wikipedia.org/wiki/Category:Rust", "en.wikipedia.org"),
+        ("accounts.google.com/signin?continue=https://mail.google.com", "accounts.google.com"),
+        ("localhost:8080/a?x=y:z", "localhost"),
+        ("mailto:bob@example.com", ""),
         ("", ""),
     ];
     for (text, site) in cases {
