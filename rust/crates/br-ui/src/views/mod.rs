@@ -4,9 +4,9 @@
 pub mod about;
 pub mod first_run;
 pub mod help;
+pub mod home;
 pub mod launcher;
 pub mod mcp;
 pub mod player;
-pub mod settings_demo;
 pub mod shell;
 pub mod tip;

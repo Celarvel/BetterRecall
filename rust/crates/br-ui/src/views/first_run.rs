@@ -10,11 +10,13 @@ use gpui::{
     px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::searchable_list::SearchableListChange;
 use gpui_component::select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, IndexPath, h_flex, v_flex};
+
+use crate::fluent::controls::fluent_text_box;
 
 pub const TOTAL_STEPS: usize = 6;
 
@@ -524,7 +526,7 @@ impl FirstRunView {
                             .child("Type a word you remember — BetterRecall finds matching frames and transcripts."),
                     )
                     .child(
-                        Input::new(&self.demo_search_input)
+                        fluent_text_box(&self.demo_search_input, cx)
                             .aria_label("Demo search query"),
                     )
                     .child(

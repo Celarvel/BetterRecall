@@ -2,21 +2,31 @@
 // Copyright (c) BetterRecall contributors
 
 #![windows_subsystem = "windows"]
+// WinUI-parity port in progress: the Fluent kit and mock layer are ported whole and used page by page.
+// TODO(port phase 5): remove once every page uses them.
+#![allow(dead_code)]
 
 mod args;
+mod fluent;
 mod links;
+mod mock;
 mod motion;
 mod platform;
 mod theme;
 mod views;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui::{
-    App, AppContext as _, Bounds, QuitMode, WindowBounds, WindowDecorations, WindowOptions,
-    WindowsWindowBackground, px, size,
+    App, AppContext as _, Bounds, Entity, QuitMode, WindowBounds, WindowDecorations, WindowHandle,
+    WindowOptions, WindowsWindowBackground, px, size,
 };
 use gpui_component::{Root, TitleBar};
 
 use crate::args::{LaunchArgs, resolve_demo_assets_dir};
+use crate::mock::{AgentApi, MockAgent};
 use crate::platform::events::{AppSignal, EventListener, acquire_single_instance};
 use crate::views::launcher::LauncherView;
 use crate::views::shell::MainShell;
@@ -50,48 +60,19 @@ fn main() {
             theme::start_theme_watcher(cx);
             motion::init(args.motion.into(), cx);
 
+            let agent: Arc<dyn AgentApi> = Arc::new(MockAgent::new(args.mock_options()));
             let cursor_display = platform::display_for_cursor(cx);
             let assets_dir = resolve_demo_assets_dir(args.assets_dir.as_ref());
             let capturable = args.mock_capturable;
 
-            // 1. Main window (1400x900, min 640x480, MicaBackdrop, transparent title bar).
-            // Open hidden first so WDA_EXCLUDEFROMCAPTURE is applied before the first show.
-            let show_main = !args.hidden && args.mock_query.is_none();
-            let main_bounds = Bounds::centered(cursor_display, size(px(1400.0), px(900.0)), cx);
-            let mut main_opts = TitleBar::window_options();
-            main_opts.window_bounds = Some(WindowBounds::Windowed(main_bounds));
-            main_opts.window_min_size = Some(size(px(640.0), px(480.0)));
-            main_opts.windows_window_background = WindowsWindowBackground::MicaBackdrop;
-            main_opts.display_id = cursor_display;
-            main_opts.show = false;
-            main_opts.focus = false;
-            if let Some(ref mut tb) = main_opts.titlebar {
-                tb.title = Some("BetterRecall".into());
-            }
+            // Warm Launcher window handle & view slots so MainShell buttons ("Search")
+            // and named-event signals can reveal it immediately.
+            let launcher_handle_slot: Rc<RefCell<Option<WindowHandle<Root>>>> =
+                Rc::new(RefCell::new(None));
+            let launcher_view_slot: Rc<RefCell<Option<Entity<LauncherView>>>> =
+                Rc::new(RefCell::new(None));
 
-            let args_for_main = args.clone();
-            let assets_dir_for_main = assets_dir.clone();
-            let _main_window = cx.open_window(main_opts, move |window, cx| {
-                if let Some(hwnd) = platform::hwnd_from_window(window) {
-                    platform::apply_display_affinity(hwnd, capturable);
-                }
-                window.on_window_should_close(cx, |_window, cx| {
-                    cx.quit();
-                    true
-                });
-                let shell = cx.new(|cx| {
-                    MainShell::new(&args_for_main, show_main, assets_dir_for_main, window, cx)
-                });
-                if show_main {
-                    if let Some(hwnd) = platform::hwnd_from_window(window) {
-                        platform::show_hwnd(hwnd);
-                    }
-                    window.activate();
-                }
-                cx.new(|cx| Root::new(shell, window, cx))
-            });
-
-            // 2. Launcher window (warm, borderless resizable ~1200x720, hidden unless --mock-query).
+            // 1. Launcher window (warm, borderless resizable ~1200x720, hidden unless --mock-query).
             // Always open hidden so WDA_EXCLUDEFROMCAPTURE is applied before the first show.
             let show_launcher = args.mock_query.is_some();
             let launcher_bounds =
@@ -110,9 +91,7 @@ fn main() {
             };
 
             let initial_query = args.mock_query.clone();
-            let launcher_view_slot: std::rc::Rc<
-                std::cell::RefCell<Option<gpui::Entity<LauncherView>>>,
-            > = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let assets_dir_for_launcher = assets_dir.clone();
             let launcher_view_slot_init = launcher_view_slot.clone();
 
             let launcher_window = cx
@@ -127,8 +106,9 @@ fn main() {
                         platform::configure_launcher_hwnd(hwnd);
                         platform::apply_display_affinity(hwnd, capturable);
                     }
-                    let view =
-                        cx.new(|cx| LauncherView::new(initial_query, assets_dir, window, cx));
+                    let view = cx.new(|cx| {
+                        LauncherView::new(initial_query, assets_dir_for_launcher, window, cx)
+                    });
                     if show_launcher {
                         if let Some(hwnd) = platform::hwnd_from_window(window) {
                             platform::set_launcher_topmost(hwnd);
@@ -141,6 +121,78 @@ fn main() {
                     cx.new(|cx| Root::new(view, window, cx))
                 })
                 .ok();
+            *launcher_handle_slot.borrow_mut() = launcher_window;
+
+            // Callback allowing MainShell (Home Quick access "Search", StatusBar "Search")
+            // to open the warm Launcher window.
+            let show_launcher_cb: crate::views::shell::ShowLauncherCallback = {
+                let handle_slot = launcher_handle_slot.clone();
+                let view_slot = launcher_view_slot.clone();
+                Rc::new(move |_window, cx| {
+                    if let Some(handle) = *handle_slot.borrow() {
+                        let view_opt = view_slot.borrow().clone();
+                        let _ = cx.update_window(handle.into(), |_, window, cx| {
+                            if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                platform::configure_launcher_hwnd(hwnd);
+                                platform::apply_display_affinity(hwnd, capturable);
+                                platform::set_launcher_topmost(hwnd);
+                                platform::show_hwnd(hwnd);
+                            }
+                            window.activate();
+                            if let Some(view) = view_opt {
+                                view.update(cx, |v, cx| v.focus_search(window, cx));
+                            }
+                        });
+                    }
+                })
+            };
+
+            // 2. Main window (WinUI MainWindow.xaml.cs: default 1200x800, min 640x480, MicaBackdrop,
+            // custom 48px tall transparent title bar).
+            // Open hidden first so WDA_EXCLUDEFROMCAPTURE is applied before the first show.
+            let show_main = !args.hidden && args.mock_query.is_none();
+            let main_bounds = Bounds::centered(cursor_display, size(px(1200.0), px(800.0)), cx);
+            let mut main_opts = TitleBar::window_options();
+            main_opts.window_bounds = Some(WindowBounds::Windowed(main_bounds));
+            main_opts.window_min_size = Some(size(px(640.0), px(480.0)));
+            main_opts.windows_window_background = WindowsWindowBackground::MicaBackdrop;
+            main_opts.display_id = cursor_display;
+            main_opts.show = false;
+            main_opts.focus = false;
+            if let Some(ref mut tb) = main_opts.titlebar {
+                tb.title = Some("BetterRecall".into());
+            }
+
+            let args_for_main = args.clone();
+            let assets_dir_for_main = assets_dir.clone();
+            let agent_for_main = agent.clone();
+            let _main_window = cx.open_window(main_opts, move |window, cx| {
+                if let Some(hwnd) = platform::hwnd_from_window(window) {
+                    platform::apply_display_affinity(hwnd, capturable);
+                }
+                window.on_window_should_close(cx, |_window, cx| {
+                    cx.quit();
+                    true
+                });
+                let shell = cx.new(|cx| {
+                    MainShell::new(
+                        agent_for_main,
+                        &args_for_main,
+                        show_main,
+                        assets_dir_for_main,
+                        show_launcher_cb,
+                        window,
+                        cx,
+                    )
+                });
+                if show_main {
+                    if let Some(hwnd) = platform::hwnd_from_window(window) {
+                        platform::show_hwnd(hwnd);
+                    }
+                    window.activate();
+                }
+                cx.new(|cx| Root::new(shell, window, cx))
+            });
 
             if show_main || show_launcher {
                 cx.activate(true);

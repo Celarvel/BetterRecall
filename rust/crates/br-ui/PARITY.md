@@ -1,0 +1,89 @@
+# GPUI Port Parity Ledger (`br-ui` vs WinUI 3 `BetterRecall.UI`)
+
+Phase 1 of 5: Fluent foundation, MainWindow shell, Home page, MockAgent data layer, and CLI args.
+
+## Fluent Foundation (`src/fluent/`)
+
+### Matches
+- **Theme tokens (`tokens.rs`)**: Exact ARGB values from Windows App SDK 2.6.5 `generic.xaml` for Dark (`Default`) and Light (`Light`), including text fills, control fills, control strong/alt fills, subtle fills, card/layer/solid backgrounds, stroke colors, focus outer/inner strokes, and semantic system fills (`Success`, `Caution`, `Critical`, `Neutral`, `Attention` + `*Background`).
+- **System accent ramp**: Reads `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent\AccentPalette` (`Light3..Dark3`) directly from Windows and maps `SystemAccentColorLight2`/`Light3` (Dark) and `SystemAccentColorDark1`/`Dark2`/`Dark3` (Light) identically to WinUI 3.
+- **High Contrast**: Reads Windows `GetSysColor` (`COLOR_WINDOW`, `COLOR_WINDOWTEXT`, `COLOR_BTNFACE`, `COLOR_BTNTEXT`, `COLOR_GRAYTEXT`, `COLOR_HIGHLIGHT`, `COLOR_HIGHLIGHTTEXT`, `COLOR_HOTLIGHT`) and restores visible borders on `SubtleButton` as in `App.xaml`.
+- **Typography ramp (`typography.rs`)**: Exact WinUI 3 sizes, line heights, weights, and optical font families (`Segoe UI Variable Text` for Caption 12/16, Body 14/20, BodyStrong 14/20, BodyLarge 18/24, Subtitle 20/28; `Segoe UI Variable Display` for Title 28/36, TitleLarge 40/52, Display 68/92).
+- **Icons (`icons.rs`)**: Uses `Segoe Fluent Icons` with the exact glyph codepoints from `MainWindow.xaml` and `HomePage.xaml(.cs)`.
+- **Controls (`controls.rs`)**:
+  - `FluentButton` (`Standard`, `Accent`, `Subtle`, `Danger`): `ButtonPadding` 11/5/11/6, `MinHeight` 32, `CornerRadius` 4, rest/hover/pressed/disabled/focus states, Enter/Space activation.
+  - `FluentHyperlinkButton`: subtle hover/pressed fills, accent text ramp, focus visual.
+  - `FluentToggleSwitch`: 40×20 track (`CornerRadius` 10), 12×12 rest / 14×14 hover knob, animated 150ms cubic-out slide honoring Limited Motion, 52×40 hit container when labels are empty.
+  - `FluentTextBox` / `FluentPasswordBox`: 32px height, 14/20 line box (`py=4`, `pl=10`, `pr=6`), preventing vertical clipping of stacked Vietnamese diacritics ("Tiếng Việt đây", "Ổ"), Japanese, and emoji.
+  - `FluentComboBox`: 32px height, `CornerRadius` 4, 14/20 line box.
+  - `FluentCard`: `CardBackgroundFillColorDefault`, 1px `CardStrokeColorDefault`, `CornerRadius` 8, default padding 16.
+  - `FluentInfoBar`: `MinHeight` 48, `CornerRadius` 4, 16×16 circular severity icon badge, title + message + optional action button + 38×38 close button.
+  - `FluentKeycap`: `ControlFillColorDefault`, `ControlStrokeColorDefault`, border 1/1/1/2, `CornerRadius` 4, padding 8/2/8/3, Caption 12/16.
+  - `FluentProgressRing`: 32×32, 3px arc in `AccentFillColorDefault`, animated rotation honoring Limited Motion.
+  - Two-ring keyboard focus visual (`FocusStrokeColorOuter` 2px + `FocusStrokeColorInner` 1px) via GPUI crisp box shadows.
+
+### Deviations
+- **Elevation border gradients (`ControlElevationBorderBrush`, `AccentControlElevationBorderBrush`, `TextControlElevationBorderBrush`)**:
+  - *What*: WinUI 3 uses a 2-stop vertical `LinearGradientBrush` on the 1px button/input border stroke (subtle light-from-above bezel). GPUI `div()` supports uniform solid border colors per side rather than a gradient border brush.
+  - *Why*: GPUI's `Style` border paint only accepts `Hsla` solid colors.
+  - *How close*: Uses the dominant WinUI stroke stop per state (`control_elevation_bottom` at rest, `control_elevation_top` on hover, `control_stroke_default` pressed/disabled), visually matching within 1–2 alpha steps.
+- **ComboBox dropdown acrylic**:
+  - *What*: WinUI 3 `ComboBox` dropdown uses `AcrylicInAppFillColorDefaultBrush`.
+  - *Why*: GPUI-CE does not have in-app acrylic backdrop blur on popovers.
+  - *How close*: Uses opaque `SolidBackgroundFillColorTertiary` (`#282828` dark / `#F9F9F9` light) with `SurfaceStrokeColorFlyout` border, matching WinUI's acrylic fallback brush.
+- **ToggleSwitch pressed knob stretch**:
+  - *What*: WinUI 3 widens the circular knob from 14×14 to a 17×14 pill during pointer press.
+  - *Why*: GPUI `RenderOnce` `.active()` style applies to the parent container rather than morphing a child element's width independently without per-frame pointer tracking.
+  - *How close*: Rest (12×12), hover (14×14), animated slide (150ms cubic-out), and track active fill all match WinUI 3.
+
+## Main Window Shell (`src/views/shell.rs`, `src/fluent/title_bar.rs`, `src/fluent/nav_view.rs`)
+
+### Matches
+- **Window metrics**: Default `1200×800` DIPs, min `640×480` DIPs (`MainWindow.xaml.cs`), `WindowsWindowBackground::MicaBackdrop`, created hidden and shown with `platform::show_hwnd` after `apply_display_affinity`.
+- **Title bar (`FluentTitleBar`)**: 48px tall (`TitleBarHeightOption.Tall`), transparent over Mica, 16px left padding, 16px `\uE81C` app icon, 10px gap, `"BetterRecall"` in Caption 12/16, native Win32 hit-tested `WindowControlArea::Drag` and 48×48 Minimize/Maximize/Restore/Close caption buttons with exact `WindowHelpers.ApplyTheme` active/inactive/hover/pressed colors.
+- **NavigationView**: Exact 8 menu items (`Home`, `Timeline`, `Ask`, `Replays`, `Benchmark`, `Danger zone`, `Audit log`, `Shortcuts`) with exact icons and order, `Settings` pinned in the footer, `OpenPaneLength = 260`, `CompactPaneLength = 48`, `IsBackButtonVisible="Collapsed"`, `PaneDisplayMode="Auto"` breakpoints (`< 641` Minimal with 28px content indent, `641..1008` Compact, `>= 1008` Expanded), `40×36` toggle button at `(4, 6)`, 36px item height with 4px spacing, animated `3×16` selection indicator pill, Settings collapses pane to compact icons, `ContentGrid` `LayerFillColorDefault` fill + 1px top/left border + 8px top-left corner radius.
+- **Banners & StatusBar**: `StorageBar` (`--mock-storage`) and `ActionBar` stacked above page content with `24,8,24,0` margins; 41px bottom `StatusBar` hidden on `Home` and `Consent`, visible on other pages with `StateLine`, responsive `StatusLine` (`<1000`/`<800`/`<700` breakpoints), and `Pause`/`Lock`/`Search` buttons.
+- **Placeholder & legacy views**: Unported WinUI pages (`Timeline`, `Ask`, `Replays`, `Benchmark`, `Danger zone`, `Audit log`, `Shortcuts`, `Consent`, `Settings`) show their WinUI `Title` heading; existing `Player`, `MCP`, `About`, `Help`, and `FirstRunView` remain reachable via `--page` / `--mock-firstrun`; `SettingsDemoView` removed from navigation.
+
+### Deviations
+- **Caption button native animations / Snap Layout flyout visuals**:
+  - *What*: Caption buttons are drawn by GPUI using Segoe Fluent Icons glyphs (`E921`/`E922`/`E923`/`E8BB`) and exposed to Win32 via `WindowControlArea::{Min,Max,Close}`.
+  - *Why*: GPUI-CE draws its own client title bar rather than hosting WinAppSDK's `ReunionWindowingCaptionControls` HWND.
+  - *How close*: Same 48×48 geometry, same 10px glyphs, same colors (`WindowHelpers.ApplyTheme`), and Win32 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` hit-testing still triggers Windows Snap Layouts on maximize hover.
+- **Mica composition behind `Root`**:
+  - *What*: `Theme::colors.background` is set transparent in Dark/Light so `gpui_component::Root` does not paint an opaque fill over DWM Mica; opaque windows (`LauncherView`) paint `solid_bg_base` explicitly.
+  - *Why*: `gpui_component::Root` paints `theme.tokens.background` across the entire surface.
+  - *How close*: Real Windows 11 Mica renders behind the title bar and navigation pane, and `LayerFillColorDefault` alpha-composites over it in the content grid exactly as in WinUI 3.
+
+## Home Page (`src/views/home.rs`)
+
+### Matches
+- **Layout & spacing**: Scrollable `24,8,24,24` page padding, 16px row/column spacing, `"Home"` Title (`mb=12`), Status card (`Padding="20,16"`), two equal columns at `content_width >= 820px` and single stacked column below `820px` (`home_narrow` 800×700).
+- **Status card**: 52×52 `CornerRadius=10` accent tile with 26px `\uE81C`, `"BetterRecall"` Subtitle, 10×10 status dot (`Success` green / `Caution` yellow / `Neutral`), status text (`Capturing  ·  Unlocked until h:mm AM/PM  ·  No-network guarantee off: cloud describe is on.`), `Pause`/`Resume` AccentButton (`MinWidth=96`) and `Lock`/`Unlock` Button (`MinWidth=96`), and wrapping 150×48 stat cells (6 when unlocked, 2 when locked).
+- **Quick access card**: `Padding="16,12,16,16"`, `"Quick access"` BodyStrong, 7 subtle tiles (`116×84` inside `124×92` cells) with 24px accent icons and 14px labels; Search opens Launcher, others navigate.
+- **Shortcuts card**: `Padding="16,12,16,16"`, `"Shortcuts"` BodyStrong + `"Change"` HyperlinkButton (`Padding="8,2"`), 36px rows with WinUI `KeyChipStyle` keycaps.
+- **Features card**: `Padding="16,12,8,12"`, `"Features"` BodyStrong, 8 rows (`MinHeight=44`, 12px column spacing) with 16px icons, labels, `FluentToggleSwitch`, and `34×30` subtle chevron buttons navigating to `settings:<group>`.
+- **Variants**: Supports unlocked, `--mock-locked`, `--mock-password`, and `--mock-storage` states identically to WinUI.
+
+### Deviations
+- **Unlock button click on Home / StatusBar (Phase 1)**:
+  - *What*: Clicking `Unlock` unlocks the mock agent directly instead of opening the `UnlockPanel` overlay.
+  - *Why*: `UnlockPanel` is scheduled for a later phase.
+  - *How close*: Locking hides the 4 capture/storage stats and flips `Lock` to `Unlock`; clicking `Unlock` restores unlocked state immediately.
+- **Windows `UISettings.TextScaleFactor`**:
+  - *What*: Stat (`150×48`) and tile (`124×92`) wrap grid cell dimensions use 1.0 text scale factor.
+  - *Why*: GPUI does not expose WinRT `UISettings.TextScaleFactor` automatically yet.
+  - *How close*: Exact match at default 100% text scale (96 DPI reference screenshots).
+
+## Mock Data Layer (`src/mock/`) & CLI (`src/args.rs`)
+
+### Matches
+- `AgentApi` trait separates UI from transport so a real named-pipe client can drop in later.
+- `MockAgent` ports `MockAgent.cs` + `MockBench.cs` data, defaults (`ai.enabled = true`, `retention.days = 30`, `pending = 3`, `device = "NPU"`, `unlocked_until = now + 15m`, 3-day seeded capture stream, 4 replays + replay frames, 25 audit entries, 4 history items, sample chat, full hardware/inference/encoder benchmark report, models list, update status), and all commands (`pause`, `resume`, `lock`, `unlock`, `set_*_setting`, `search`, `timeline`, `replays`, etc.).
+- `LaunchArgs` supports all WinUI `AppArgs.cs` flags (`--mock`, `--mock-capturable`, `--mock-locked`, `--mock-password`, `--mock-passphrase`, `--mock-firstrun`, `--mock-storage`, `--mock-query`, `--mock-menu`, `--hidden`, `--page <...|settings[:group]>`, `--replays`, `--settings`) plus all existing `br-ui` extra flags and page names (`player`, `mcp`, `about`, `help`).
+
+### Deviations
+- **Capture count PRNG**:
+  - *What*: Rust `MockAgent` uses SplitMix64 seeded with `42` rather than .NET `System.Random(42)` (Knuth subtractive generator).
+  - *Why*: .NET's `System.Random` implementation is runtime-specific; the capture count already varies slightly (~820–823) by time-of-day even in WinUI.
+  - *How close*: Produces the same ~820 captures (~32 MB, oldest 3 days ago) with identical app/title/transcript distributions.

@@ -3,14 +3,95 @@
 
 use std::path::PathBuf;
 
+use crate::mock::MockOptions;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
+    // WinUI 3 MainWindow pages
     Home,
+    Timeline,
+    Chat,
+    Replays,
+    Bench,
+    Danger,
+    Audit,
+    Shortcuts,
+    Consent,
     Settings,
+    // Existing br-ui extra views (kept reachable via --page)
     Player,
     Mcp,
     About,
     Help,
+}
+
+impl Page {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Timeline => "Timeline",
+            Self::Chat => "Ask",
+            Self::Replays => "Instant replays",
+            Self::Bench => "Benchmark",
+            Self::Danger => "Danger zone",
+            Self::Audit => "Audit log",
+            Self::Shortcuts => "Shortcuts",
+            Self::Consent => "Before BetterRecall starts",
+            Self::Settings => "Settings",
+            Self::Player => "Replay Player",
+            Self::Mcp => "MCP",
+            Self::About => "About",
+            Self::Help => "Help",
+        }
+    }
+
+    pub fn nav_id(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Home => "home",
+            Self::Timeline => "timeline",
+            Self::Chat => "chat",
+            Self::Replays => "replays",
+            Self::Bench => "bench",
+            Self::Danger => "danger",
+            Self::Audit => "audit",
+            Self::Shortcuts => "shortcuts",
+            Self::Settings => "settings",
+            _ => return None,
+        })
+    }
+
+    pub fn from_nav_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "home" => Self::Home,
+            "timeline" => Self::Timeline,
+            "chat" => Self::Chat,
+            "replays" => Self::Replays,
+            "bench" => Self::Bench,
+            "danger" => Self::Danger,
+            "audit" => Self::Audit,
+            "shortcuts" => Self::Shortcuts,
+            "consent" => Self::Consent,
+            "settings" => Self::Settings,
+            "player" => Self::Player,
+            "mcp" => Self::Mcp,
+            "about" => Self::About,
+            "help" => Self::Help,
+            _ => return None,
+        })
+    }
+
+    /// Parse `--page <name[:group]>`, matching `MainWindow.xaml.cs` + br-ui extra page names.
+    pub fn parse_spec(spec: &str) -> (Self, Option<String>) {
+        let lower = spec.trim().trim_matches('"').to_ascii_lowercase();
+        let mut parts = lower.splitn(2, ':');
+        let key = parts.next().unwrap_or("");
+        let sub = parts
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let page = Self::from_nav_id(key).unwrap_or(Self::Home);
+        (page, sub)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,20 +103,29 @@ pub enum MotionArg {
 
 #[derive(Debug, Clone)]
 pub struct LaunchArgs {
+    // WinUI AppArgs flags
     pub mock: bool,
-    pub page: Page,
-    pub hidden: bool,
+    pub mock_capturable: bool,
+    pub mock_locked: bool,
+    pub mock_password: bool,
+    pub mock_passphrase: bool,
+    pub mock_firstrun: bool,
+    pub mock_storage: bool,
     pub mock_query: Option<String>,
+    pub mock_menu: bool,
+    pub hidden: bool,
+    pub page: Page,
+    pub page_explicit: bool,
+    pub settings_group: Option<String>,
+    // br-ui extra flags
+    pub stats: bool,
     pub video: Option<PathBuf>,
     pub offset_ms: u64,
     pub motion: MotionArg,
     pub assets_dir: Option<PathBuf>,
-    pub mock_capturable: bool,
-    pub stats: bool,
-    pub mock_mcp_home: Option<PathBuf>,
     pub mock_no_shell: bool,
+    pub mock_mcp_home: Option<PathBuf>,
     pub mock_days_used: u32,
-    pub mock_firstrun: bool,
     pub mock_tips: bool,
 }
 
@@ -43,37 +133,58 @@ impl Default for LaunchArgs {
     fn default() -> Self {
         Self {
             mock: false,
-            page: Page::Home,
-            hidden: false,
+            mock_capturable: false,
+            mock_locked: false,
+            mock_password: false,
+            mock_passphrase: false,
+            mock_firstrun: false,
+            mock_storage: false,
             mock_query: None,
+            mock_menu: false,
+            hidden: false,
+            page: Page::Home,
+            page_explicit: false,
+            settings_group: None,
+            stats: false,
             video: None,
             offset_ms: 0,
             motion: MotionArg::System,
             assets_dir: None,
-            mock_capturable: false,
-            stats: false,
-            mock_mcp_home: None,
             mock_no_shell: false,
+            mock_mcp_home: None,
             mock_days_used: 0,
-            mock_firstrun: false,
             mock_tips: false,
         }
     }
 }
 
-pub const USAGE: &str = "Usage: br-ui --mock [--page home|settings|player|mcp|about|help] [--hidden] \
-    [--mock-query <text>] [--video <abs-path>] [--offset-ms <n>] \
-    [--motion system|full|limited] [--assets <abs-path>] [--mock-capturable] [--stats] \
-    [--mock-mcp-home <abs-path>] [--mock-no-shell] [--mock-days-used <n>] \
-    [--mock-firstrun] [--mock-tips]";
+impl LaunchArgs {
+    pub fn mock_options(&self) -> MockOptions {
+        MockOptions {
+            start_locked: self.mock_locked || self.mock_password,
+            passphrase: self.mock_passphrase,
+            first_run: self.mock_firstrun,
+            capturable: self.mock_capturable,
+            seed: 42,
+            password_unlock: self.mock_password,
+            storage_paused: self.mock_storage,
+        }
+    }
+}
+
+pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
+    [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
+    [--mock-firstrun] [--mock-storage] [--mock-query <text>] [--mock-menu] [--video <abs-path>] [--offset-ms <n>] \
+    [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
+    [--mock-no-shell] [--mock-days-used <n>] [--mock-tips]";
 
 fn next_value(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<String, String> {
     match it.next() {
         None => Err(format!("{flag} requires a value")),
-        Some(val) if val.starts_with("--") => {
+        Some(val) if val.trim().trim_matches('"').starts_with("--") => {
             Err(format!("{flag} requires a value (got flag '{val}')"))
         }
-        Some(val) => Ok(val),
+        Some(val) => Ok(val.trim_matches('"').to_string()),
     }
 }
 
@@ -100,28 +211,63 @@ impl LaunchArgs {
     pub fn try_parse<I: IntoIterator<Item = String>>(iter: I) -> Result<Self, String> {
         let mut args = Self::default();
         let mut it = iter.into_iter();
-        while let Some(arg) = it.next() {
+        while let Some(raw) = it.next() {
+            let arg = raw.trim().trim_matches('"').to_ascii_lowercase();
             match arg.as_str() {
                 "--mock" => args.mock = true,
+                "--mock-capturable" => {
+                    args.mock = true;
+                    args.mock_capturable = true;
+                }
+                "--mock-locked" => {
+                    args.mock = true;
+                    args.mock_locked = true;
+                }
+                "--mock-password" => {
+                    args.mock = true;
+                    args.mock_locked = true;
+                    args.mock_password = true;
+                }
+                "--mock-passphrase" => {
+                    args.mock = true;
+                    args.mock_passphrase = true;
+                }
+                "--mock-firstrun" => {
+                    args.mock = true;
+                    args.mock_firstrun = true;
+                }
+                "--mock-storage" => {
+                    args.mock = true;
+                    args.mock_storage = true;
+                }
+                "--mock-menu" => {
+                    args.mock = true;
+                    args.mock_menu = true;
+                }
+                "--mock-query" => {
+                    args.mock = true;
+                    args.mock_query = Some(next_value("--mock-query", &mut it)?);
+                }
+                "--replays" => {
+                    args.page = Page::Replays;
+                    args.page_explicit = true;
+                    args.settings_group = None;
+                }
+                "--settings" => {
+                    args.page = Page::Settings;
+                    args.page_explicit = true;
+                    args.settings_group = None;
+                }
                 "--hidden" => args.hidden = true,
-                "--mock-capturable" => args.mock_capturable = true,
                 "--stats" => args.stats = true,
                 "--mock-no-shell" => args.mock_no_shell = true,
-                "--mock-firstrun" => args.mock_firstrun = true,
                 "--mock-tips" => args.mock_tips = true,
                 "--page" => {
                     let val = next_value("--page", &mut it)?;
-                    args.page = match val.to_ascii_lowercase().as_str() {
-                        "settings" => Page::Settings,
-                        "player" => Page::Player,
-                        "mcp" => Page::Mcp,
-                        "about" => Page::About,
-                        "help" => Page::Help,
-                        _ => Page::Home,
-                    };
-                }
-                "--mock-query" => {
-                    args.mock_query = Some(next_value("--mock-query", &mut it)?);
+                    let (page, group) = Page::parse_spec(&val);
+                    args.page = page;
+                    args.page_explicit = true;
+                    args.settings_group = if page == Page::Settings { group } else { None };
                 }
                 "--mock-mcp-home" => {
                     args.mock_mcp_home = Some(next_abs_path("--mock-mcp-home", &mut it)?);
@@ -198,15 +344,56 @@ mod tests {
     }
 
     #[test]
-    fn parses_new_pages() {
+    fn parses_all_winui_and_extra_pages() {
+        assert_eq!(parse_slice(&["--page", "home"]).unwrap().page, Page::Home);
+        assert_eq!(parse_slice(&["--page", "timeline"]).unwrap().page, Page::Timeline);
+        assert_eq!(parse_slice(&["--page", "chat"]).unwrap().page, Page::Chat);
+        assert_eq!(parse_slice(&["--page", "replays"]).unwrap().page, Page::Replays);
+        assert_eq!(parse_slice(&["--page", "bench"]).unwrap().page, Page::Bench);
+        assert_eq!(parse_slice(&["--page", "danger"]).unwrap().page, Page::Danger);
+        assert_eq!(parse_slice(&["--page", "audit"]).unwrap().page, Page::Audit);
+        assert_eq!(parse_slice(&["--page", "shortcuts"]).unwrap().page, Page::Shortcuts);
+        assert_eq!(parse_slice(&["--page", "consent"]).unwrap().page, Page::Consent);
+        assert_eq!(parse_slice(&["--page", "settings"]).unwrap().page, Page::Settings);
+        assert_eq!(parse_slice(&["--page", "player"]).unwrap().page, Page::Player);
         assert_eq!(parse_slice(&["--page", "mcp"]).unwrap().page, Page::Mcp);
         assert_eq!(parse_slice(&["--page", "about"]).unwrap().page, Page::About);
         assert_eq!(parse_slice(&["--page", "help"]).unwrap().page, Page::Help);
         assert_eq!(parse_slice(&["--page", "MCP"]).unwrap().page, Page::Mcp);
+
+        let sg = parse_slice(&["--page", "settings:storage"]).unwrap();
+        assert_eq!(sg.page, Page::Settings);
+        assert_eq!(sg.settings_group.as_deref(), Some("storage"));
+
+        assert_eq!(parse_slice(&["--replays"]).unwrap().page, Page::Replays);
+        assert_eq!(parse_slice(&["--settings"]).unwrap().page, Page::Settings);
     }
 
     #[test]
-    fn parses_new_mock_flags() {
+    fn winui_mock_flags_imply_mock_mode() {
+        let a = parse_slice(&["--mock-capturable", "--page", "home"]).unwrap();
+        assert!(a.mock);
+        assert!(a.mock_capturable);
+
+        let b = parse_slice(&["--mock-locked"]).unwrap();
+        assert!(b.mock && b.mock_locked && !b.mock_password);
+
+        let c = parse_slice(&["--mock-password"]).unwrap();
+        assert!(c.mock && c.mock_locked && c.mock_password);
+
+        let d = parse_slice(&["--mock-passphrase"]).unwrap();
+        assert!(d.mock && d.mock_passphrase);
+
+        let e = parse_slice(&["--mock-storage"]).unwrap();
+        assert!(e.mock && e.mock_storage);
+
+        let f = parse_slice(&["--mock-query", "invoice", "--mock-menu"]).unwrap();
+        assert!(f.mock && f.mock_menu);
+        assert_eq!(f.mock_query.as_deref(), Some("invoice"));
+    }
+
+    #[test]
+    fn parses_br_ui_extra_mock_flags() {
         let args = parse_slice(&[
             "--mock",
             "--mock-mcp-home",
@@ -230,13 +417,17 @@ mod tests {
     }
 
     #[test]
-    fn defaults_for_new_flags() {
+    fn defaults_for_flags() {
         let args = parse_slice(&["--mock"]).expect("valid args");
         assert_eq!(args.mock_mcp_home, None);
         assert!(!args.mock_no_shell);
         assert_eq!(args.mock_days_used, 0);
         assert!(!args.mock_firstrun);
         assert!(!args.mock_tips);
+        assert!(!args.mock_locked);
+        assert!(!args.mock_password);
+        assert!(!args.mock_storage);
+        assert!(!args.hidden);
     }
 
     #[test]

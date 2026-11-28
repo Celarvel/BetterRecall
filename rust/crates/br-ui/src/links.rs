@@ -37,6 +37,7 @@ pub fn build_bug_report_url(version: &str, windows_build: &str) -> String {
 }
 
 /// Pure rule deciding whether to display the dismissible "Support development" card on Home.
+#[allow(dead_code)]
 pub fn should_show_support_card(days_used: u32, dismissed: bool) -> bool {
     days_used >= 14 && !dismissed
 }

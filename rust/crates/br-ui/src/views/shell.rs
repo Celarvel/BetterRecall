@@ -1,41 +1,74 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-use std::path::PathBuf;
+//! WinUI 3 `MainWindow` shell port (`src/BetterRecall.UI/Views/MainWindow.xaml(.cs)`):
+//! 48px Fluent TitleBar, `NavigationView` (Expanded/Compact/Minimal, Settings footer),
+//! top InfoBar banners (`StorageBar`, `ActionBar`), page content host, and bottom `StatusBar`.
 
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use chrono::Utc;
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, TitleBar, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 
 use crate::args::{LaunchArgs, Page};
-use crate::links;
-use crate::motion;
-use crate::theme::NativeThemeInfo;
+use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity};
+use crate::fluent::icons::{
+    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING,
+};
+use crate::fluent::nav_view::{
+    COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
+    OPEN_PANE_LENGTH,
+};
+use crate::fluent::title_bar::FluentTitleBar;
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{caption, title};
+use crate::mock::{
+    AgentApi, is_user_paused, pause_button_label, status_detail_parts, status_state_parts,
+};
 use crate::views::about::AboutView;
 use crate::views::first_run::{FirstRunEvent, FirstRunView};
 use crate::views::help::{HelpEvent, HelpView};
+use crate::views::home::{HomeCallbacks, render_home_page};
 use crate::views::mcp::McpView;
 use crate::views::player::PlayerView;
-use crate::views::settings_demo::SettingsDemoView;
+
+pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+const NAV_MENU: [(Page, &str, &str, &str); 8] = [
+    (Page::Home, "home", "Home", HOME),
+    (Page::Timeline, "timeline", "Timeline", HISTORY),
+    (Page::Chat, "chat", "Ask", CHAT),
+    (Page::Replays, "replays", "Replays", VIDEO),
+    (Page::Bench, "bench", "Benchmark", SPEED_HIGH),
+    (Page::Danger, "danger", "Danger zone", WARNING),
+    (Page::Audit, "audit", "Audit log", DIAGNOSTIC),
+    (Page::Shortcuts, "shortcuts", "Shortcuts", KEYBOARD),
+];
 
 pub struct MainShell {
+    agent: Arc<dyn AgentApi>,
     active_page: Page,
+    settings_group: Option<String>,
     show_first_run: bool,
-    settings_view: Entity<SettingsDemoView>,
+    pane_open: bool,
+    last_display_mode: Option<NavDisplayMode>,
+    storage_bar_closed: bool,
+    action_bar: Option<(InfoBarSeverity, String)>,
+    home_error: Option<String>,
+    on_show_launcher: ShowLauncherCallback,
+    // Existing views kept reachable via --page player|mcp|about|help and --mock-firstrun
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
     about_view: Entity<AboutView>,
     help_view: Entity<HelpView>,
     first_run_view: Entity<FirstRunView>,
-    capturable: bool,
-    no_shell: bool,
-    days_used: u32,
-    support_dismissed: bool,
-    support_status: Option<(bool, String)>,
     /// Keeps the window's focus path inside Root, so Tab / Shift+Tab reach the first tab stop.
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -43,13 +76,14 @@ pub struct MainShell {
 
 impl MainShell {
     pub fn new(
+        agent: Arc<dyn AgentApi>,
         args: &LaunchArgs,
         show_main: bool,
         assets_dir: Option<PathBuf>,
+        on_show_launcher: ShowLauncherCallback,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings_view = cx.new(|cx| SettingsDemoView::new(window, cx));
         let player_view = cx.new(|cx| {
             PlayerView::new(
                 args.video.clone(),
@@ -74,6 +108,7 @@ impl MainShell {
             window,
             |this, _, _ev: &FirstRunEvent, window, cx| {
                 this.show_first_run = false;
+                let _ = this.agent.consent();
                 this.active_page = Page::Home;
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
@@ -95,13 +130,18 @@ impl MainShell {
                 }
             },
         ));
+        // Redraw on window activation changes so title bar active/inactive foreground updates live.
+        subscriptions.push(cx.observe_window_activation(window, |_this, _window, cx| {
+            cx.notify();
+        }));
 
-        if show_main && !args.mock_firstrun && args.page == Page::Player {
+        let show_first_run = args.mock_firstrun && !args.page_explicit;
+        if show_main && !show_first_run && args.page == Page::Player {
             player_view.update(cx, |p, cx| p.on_enter(cx));
         }
 
         let focus_handle = cx.focus_handle();
-        if args.mock_firstrun {
+        if show_first_run {
             let h = first_run_view.read(cx).focus_handle();
             window.focus(&h, cx);
         } else if args.page == Page::Player {
@@ -114,26 +154,36 @@ impl MainShell {
             window.focus(&focus_handle, cx);
         }
 
+        let initial_pane_open = args.page != Page::Settings;
+
         Self {
+            agent,
             active_page: args.page,
-            show_first_run: args.mock_firstrun,
-            settings_view,
+            settings_group: args.settings_group.clone(),
+            show_first_run,
+            pane_open: initial_pane_open,
+            last_display_mode: None,
+            storage_bar_closed: false,
+            action_bar: None,
+            home_error: None,
+            on_show_launcher,
             player_view,
             mcp_view,
             about_view,
             help_view,
             first_run_view,
-            capturable: args.mock_capturable,
-            no_shell,
-            days_used: args.mock_days_used,
-            support_dismissed: false,
-            support_status: None,
             focus_handle,
             _subscriptions: subscriptions,
         }
     }
 
-    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn navigate(
+        &mut self,
+        page: Page,
+        group: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.show_first_run {
             return;
         }
@@ -142,6 +192,18 @@ impl MainShell {
             self.player_view.update(cx, |p, cx| p.on_leave(cx));
         }
         self.active_page = page;
+        if page == Page::Settings {
+            if group.is_some() {
+                self.settings_group = group;
+            }
+            // MainWindow.xaml.cs: fold the main pane to compact icons when entering Settings.
+            self.pane_open = false;
+        } else {
+            let mode = NavDisplayMode::from_width(f32::from(window.viewport_size().width));
+            self.pane_open = mode == NavDisplayMode::Expanded;
+        }
+        self.action_bar = None;
+
         if page == Page::Player {
             self.player_view.update(cx, |p, cx| p.on_enter(cx));
             let h = self.player_view.read(cx).focus_handle();
@@ -154,247 +216,324 @@ impl MainShell {
         cx.notify();
     }
 
-    fn render_home(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let info = cx.try_global::<NativeThemeInfo>().cloned();
-        let mode_label = match info.as_ref() {
-            Some(i) if i.high_contrast => "High Contrast",
-            Some(i) if i.is_dark => "Dark",
-            Some(_) => "Light",
-            None => "Unknown",
-        };
-        let font_label = info
-            .map(|i| i.font_family.to_string())
-            .unwrap_or_else(|| "Segoe UI Variable".to_string());
-        let motion_label = format!(
-            "{} (reduce_motion={})",
-            motion::current_mode(cx).as_str(),
-            motion::is_reduced(cx)
-        );
-        let affinity_label = if self.capturable {
-            "Capturable (--mock-capturable)"
-        } else {
-            "Excluded from capture (WDA_EXCLUDEFROMCAPTURE)"
-        };
-        let show_support = links::should_show_support_card(self.days_used, self.support_dismissed);
-
-        v_flex()
+    fn render_placeholder_page(&self, page: Page, t: &FluentTheme) -> impl IntoElement {
+        div()
+            .id("placeholder-scroll")
             .size_full()
-            .p_6()
-            .gap_4()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("BetterRecall GPUI-CE Spike"),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Mock mode spike validating GPUI-CE 0.3.0, native-theme 0.7.2, keyboard navigation, Win32 window chrome, and Media Foundation + WASAPI playback."),
-            )
-            .children(show_support.then(|| {
-                v_flex()
-                    .p_4()
-                    .gap_2()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.group_box)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Support development"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("BetterRecall is free and open source. If it has been useful to you, consider supporting its development."),
-                    )
-                    .child(
-                        h_flex()
-                            .pt_1()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                Button::new("home-support-open")
-                                    .primary()
-                                    .label("Support")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        match links::open_url(links::SUPPORT, this.no_shell) {
-                                            Ok(()) => {
-                                                this.support_dismissed = true;
-                                                this.support_status = if this.no_shell {
-                                                    Some((
-                                                        false,
-                                                        format!(
-                                                            "Link logged (--mock-no-shell): {}",
-                                                            links::SUPPORT
-                                                        ),
-                                                    ))
-                                                } else {
-                                                    None
-                                                };
-                                                window.focus(&this.focus_handle, cx);
-                                            }
-                                            Err(e) => {
-                                                this.support_status = Some((
-                                                    true,
-                                                    format!("Could not open link: {e}"),
-                                                ));
-                                            }
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("home-support-dismiss")
-                                    .secondary()
-                                    .label("Not now")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        // Session-only dismissal; persistence comes with the real settings store.
-                                        this.support_dismissed = true;
-                                        this.support_status = None;
-                                        window.focus(&this.focus_handle, cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-            }))
-            .children(self.support_status.clone().map(|(is_err, msg)| {
-                div()
-                    .text_xs()
-                    .text_color(if is_err {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(msg)
-            }))
+            .overflow_y_scroll()
             .child(
                 v_flex()
-                    .p_4()
-                    .gap_2()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.group_box)
-                    .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Runtime status"))
-                    .child(div().text_sm().child(format!("Theme: {mode_label}")))
-                    .child(div().text_sm().child(format!("UI font: {font_label}")))
-                    .child(div().text_sm().child(format!("Motion: {motion_label}")))
-                    .child(div().text_sm().child(format!("Display affinity: {affinity_label}")))
+                    .w_full()
+                    .pt(px(8.0))
+                    .pr(px(24.0))
+                    .pb(px(24.0))
+                    .pl(px(24.0))
                     .child(
-                        h_flex()
-                            .pt_2()
-                            .gap_2()
-                            .child(
-                                Button::new("home-open-settings")
-                                    .primary()
-                                    .label("Open Settings Demo")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.go(Page::Settings, window, cx);
-                                        window.focus(&this.focus_handle, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("home-open-player")
-                                    .secondary()
-                                    .label("Open Replay Player")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.go(Page::Player, window, cx);
-                                    })),
-                            ),
+                        title(page.title())
+                            .text_color(t.text_primary)
+                            .min_h(px(38.0))
+                            .mb(px(12.0)),
+                    ),
+            )
+    }
+
+    fn render_status_bar(
+        &self,
+        viewport_width: f32,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let st = self.agent.status();
+        let now = Utc::now();
+        let state_str = status_state_parts(&st, now).join("  ·  ");
+        let detail = status_detail_parts(&st, viewport_width).join("  ·  ");
+        let status_str = if detail.is_empty() {
+            String::new()
+        } else {
+            format!("·  {detail}")
+        };
+        let user_paused = is_user_paused(&st);
+        let is_locked = st.locked;
+        let show_launcher = self.on_show_launcher.clone();
+
+        // MainWindow.xaml StatusBar: Padding="16,4", ColumnSpacing="8", LayerFillColorDefaultBrush,
+        // top border 1px CardStrokeColorDefaultBrush.
+        h_flex()
+            .id("main-status-bar")
+            .w_full()
+            .h(px(41.0))
+            .flex_shrink_0()
+            .px(px(16.0))
+            .py(px(4.0))
+            .gap(px(8.0))
+            .items_center()
+            .bg(t.layer_fill_default)
+            .border_t_1()
+            .border_color(t.card_stroke_default)
+            .child(
+                caption(state_str)
+                    .text_color(t.text_secondary)
+                    .flex_shrink_0()
+                    .whitespace_nowrap(),
+            )
+            .child(
+                caption(status_str)
+                    .text_color(t.text_secondary)
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap(),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(px(4.0))
+                    .items_center()
+                    .child(
+                        FluentButton::new("status-pause-btn")
+                            .label(pause_button_label(&st))
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                let res = if user_paused {
+                                    this.agent.resume()
+                                } else {
+                                    this.agent.pause(None)
+                                };
+                                match res {
+                                    Ok(()) => this.action_bar = None,
+                                    Err(e) => {
+                                        this.action_bar =
+                                            Some((InfoBarSeverity::Warning, e.message));
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        FluentButton::new("status-lock-btn")
+                            .label(if is_locked { "Unlock" } else { "Lock" })
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                let res = if is_locked {
+                                    this.agent.unlock(Some("mock")).map(|_| ())
+                                } else {
+                                    this.agent.lock()
+                                };
+                                match res {
+                                    Ok(()) => this.action_bar = None,
+                                    Err(e) => {
+                                        this.action_bar =
+                                            Some((InfoBarSeverity::Warning, e.message));
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        FluentButton::new("status-search-btn")
+                            .label("Search")
+                            .on_click(move |_, window, cx| {
+                                show_launcher(window, cx);
+                            }),
                     ),
             )
     }
 }
 
 impl Render for MainShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let active = self.active_page;
-        let show_first_run = self.show_first_run;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let viewport_w = f32::from(window.viewport_size().width).max(1.0);
+        let display_mode = NavDisplayMode::from_width(viewport_w);
 
-        let nav_item = |id: &'static str, label: &'static str, page: Page| {
-            let is_active = !show_first_run && active == page;
-            Button::new(id)
-                .label(label)
-                .w_full()
-                .justify_start()
-                .disabled(show_first_run)
-                .when(is_active, |b| b.primary())
-                .when(!is_active, |b| b.ghost())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.go(page, window, cx);
-                }))
+        // Sync pane_open on DisplayMode transitions (matching MainWindow.xaml.cs Nav_DisplayModeChanged).
+        if self.last_display_mode != Some(display_mode) {
+            self.last_display_mode = Some(display_mode);
+            self.pane_open = match display_mode {
+                NavDisplayMode::Expanded => self.active_page != Page::Settings,
+                NavDisplayMode::Compact | NavDisplayMode::Minimal => false,
+            };
+        }
+
+        let pane_visible = !self.show_first_run && self.active_page != Page::Consent;
+        let show_status_bar =
+            !self.show_first_run && !matches!(self.active_page, Page::Home | Page::Consent);
+
+        // Compute content width available to pages (used by HomePage's 820px narrow breakpoint).
+        let inline_pane_w = if !pane_visible {
+            0.0
+        } else {
+            match display_mode {
+                NavDisplayMode::Expanded => {
+                    if self.pane_open {
+                        OPEN_PANE_LENGTH
+                    } else {
+                        COMPACT_PANE_LENGTH
+                    }
+                }
+                NavDisplayMode::Compact => COMPACT_PANE_LENGTH,
+                NavDisplayMode::Minimal => MINIMAL_CONTENT_INDENT,
+            }
+        };
+        let content_width = (viewport_w - inline_pane_w - 1.0).max(0.0);
+
+        // Build NavigationView items (exact 8 WinUI items + Settings footer).
+        let nav_items: Vec<NavItemSpec> = NAV_MENU
+            .iter()
+            .map(|(page, id, label, glyph)| NavItemSpec {
+                id,
+                label,
+                glyph,
+                selected: !self.show_first_run && self.active_page == *page,
+            })
+            .collect();
+        let footer_item = Some(NavItemSpec {
+            id: "settings",
+            label: "Settings",
+            glyph: SETTINGS,
+            selected: !self.show_first_run && self.active_page == Page::Settings,
+        });
+
+        // Storage banner state (MainWindow.xaml.cs UpdateStorageBar)
+        let st = self.agent.status();
+        let storage_paused = st.paused && st.pause_reason.as_deref() == Some("storage");
+        if !storage_paused {
+            self.storage_bar_closed = false;
+        }
+        let show_storage_bar = storage_paused && !self.storage_bar_closed && !self.show_first_run;
+        let action_bar = self.action_bar.clone();
+
+        // Build active page content
+        let page_body: gpui::AnyElement = if self.show_first_run {
+            self.first_run_view.clone().into_any_element()
+        } else {
+            match self.active_page {
+                Page::Home => {
+                    let entity_nav = cx.entity().downgrade();
+                    let entity_refresh = cx.entity().downgrade();
+                    let entity_dismiss = cx.entity().downgrade();
+                    let show_launcher = self.on_show_launcher.clone();
+                    let callbacks = HomeCallbacks {
+                        on_navigate: Rc::new(move |page, group, window, cx| {
+                            let _ = entity_nav.update(cx, |this, cx| {
+                                this.navigate(page, group, window, cx);
+                            });
+                        }),
+                        on_show_launcher: show_launcher,
+                        on_refresh: Rc::new(move |err, _window, cx| {
+                            let _ = entity_refresh.update(cx, |this, cx| {
+                                this.home_error = err;
+                                cx.notify();
+                            });
+                        }),
+                        on_dismiss_error: Rc::new(move |_window, cx| {
+                            let _ = entity_dismiss.update(cx, |this, cx| {
+                                this.home_error = None;
+                                cx.notify();
+                            });
+                        }),
+                    };
+                    render_home_page(
+                        &self.agent,
+                        content_width,
+                        self.home_error.as_deref(),
+                        callbacks,
+                        window,
+                        cx,
+                    )
+                    .into_any_element()
+                }
+                Page::Player => self.player_view.clone().into_any_element(),
+                Page::Mcp => self.mcp_view.clone().into_any_element(),
+                Page::About => self.about_view.clone().into_any_element(),
+                Page::Help => self.help_view.clone().into_any_element(),
+                other => self.render_placeholder_page(other, &t).into_any_element(),
+            }
         };
 
+        // ContentHost: banners stacked cleanly above the page frame (Margin="24,8,24,0")
+        let content_host = v_flex()
+            .id("content-host")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .when(show_storage_bar, |d| {
+                d.child(
+                    div().pt(px(8.0)).px(px(24.0)).child(
+                        FluentInfoBar::new(
+                            "main-storage-bar",
+                            InfoBarSeverity::Warning,
+                            "Capture is paused: storage limit",
+                            "Free up space on the data drive, raise the maximum size, or turn on Overwrite oldest.",
+                        )
+                        .closable(true)
+                        .action(
+                            "Storage settings",
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(
+                                    Page::Settings,
+                                    Some("storage".to_string()),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .on_close(cx.listener(|this, _, _window, cx| {
+                            this.storage_bar_closed = true;
+                            cx.notify();
+                        })),
+                    ),
+                )
+            })
+            .when_some(action_bar, |d, (sev, msg)| {
+                d.child(
+                    div().pt(px(8.0)).px(px(24.0)).child(
+                        FluentInfoBar::new("main-action-bar", sev, "", msg)
+                            .closable(true)
+                            .on_close(cx.listener(|this, _, _window, cx| {
+                                this.action_bar = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .child(div().flex_1().min_w_0().min_h_0().child(page_body));
+
+        let entity_select = cx.entity().downgrade();
+        let entity_toggle = cx.entity().downgrade();
+
+        let nav_view = FluentNavigationView::new(
+            display_mode,
+            pane_visible,
+            self.pane_open,
+            nav_items,
+            footer_item,
+            content_host,
+        )
+        .on_select(move |id, window, cx| {
+            if let Some(page) = Page::from_nav_id(id) {
+                let _ = entity_select.update(cx, |this, cx| {
+                    this.navigate(page, None, window, cx);
+                });
+            }
+        })
+        .on_toggle_pane(move |_, _window, cx| {
+            let _ = entity_toggle.update(cx, |this, cx| {
+                this.pane_open = !this.pane_open;
+                cx.notify();
+            });
+        });
+
+        // Root shell: transparent in Dark/Light so Windows DWM Mica shows through TitleBar + Nav pane;
+        // opaque SystemColorWindowColor in High Contrast.
         v_flex()
             .id("shell-root")
             .track_focus(&self.focus_handle)
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(
-                TitleBar::new().child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("BetterRecall"),
-                        ),
-                ),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .w(px(200.0))
-                            .h_full()
-                            .p_3()
-                            .gap_1()
-                            .bg(theme.sidebar)
-                            .border_r_1()
-                            .border_color(theme.sidebar_border)
-                            .child(nav_item("nav-home", "Home", Page::Home))
-                            .child(nav_item("nav-settings", "Settings", Page::Settings))
-                            .child(nav_item("nav-player", "Player", Page::Player))
-                            .child(nav_item("nav-mcp", "MCP", Page::Mcp))
-                            .child(nav_item("nav-about", "About", Page::About))
-                            .child(nav_item("nav-help", "Help", Page::Help)),
-                    )
-                    .child(
-                        div()
-                            .id("shell-content")
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .map(|el| {
-                                if self.show_first_run {
-                                    el.child(self.first_run_view.clone())
-                                } else {
-                                    match self.active_page {
-                                        Page::Home => el.child(self.render_home(cx)),
-                                        Page::Settings => el.child(self.settings_view.clone()),
-                                        Page::Player => el.child(self.player_view.clone()),
-                                        Page::Mcp => el.child(self.mcp_view.clone()),
-                                        Page::About => el.child(self.about_view.clone()),
-                                        Page::Help => el.child(self.help_view.clone()),
-                                    }
-                                }
-                            }),
-                    ),
-            )
+            .when(t.is_high_contrast(), |d| d.bg(t.window_bg))
+            .text_color(t.text_primary)
+            .child(FluentTitleBar::new("BetterRecall"))
+            .child(nav_view)
+            .when(show_status_bar, |d| {
+                d.child(self.render_status_bar(viewport_w, &t, cx))
+            })
     }
 }

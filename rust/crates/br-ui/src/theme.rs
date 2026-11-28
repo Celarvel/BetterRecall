@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-use gpui::{App, Global, Hsla, Rgba, SharedString, hsla_to_rgba, px, rgb_to_hsla};
+use gpui::{App, ColorExt as _, Global, SharedString, px};
 use gpui_component::{Theme, ThemeMode};
-use native_theme::color::Rgba as NtRgba;
+use native_theme::SystemTheme;
 use native_theme::theme::ColorMode;
-use native_theme::{ResolvedTheme, SystemTheme};
+
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::FONT_TEXT;
 
 #[derive(Debug, Clone)]
 pub struct NativeThemeInfo {
@@ -16,108 +18,35 @@ pub struct NativeThemeInfo {
 
 impl Global for NativeThemeInfo {}
 
-fn nt_to_hsla(c: NtRgba) -> Hsla {
-    let [r, g, b, a] = c.to_f32_array();
-    rgb_to_hsla(Rgba::new(r, g, b, a))
-}
-
-fn blend_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
-    let ar = hsla_to_rgba(a);
-    let br = hsla_to_rgba(b);
-    let inv = 1.0 - t;
-    rgb_to_hsla(Rgba::new(
-        ar.color.red * inv + br.color.red * t,
-        ar.color.green * inv + br.color.green * t,
-        ar.color.blue * inv + br.color.blue * t,
-        ar.alpha * inv + br.alpha * t,
-    ))
-}
-
-fn hex(v: u32) -> Hsla {
-    let f = |sh: u32| ((v >> sh) & 0xFF) as f32 / 255.0;
-    rgb_to_hsla(Rgba::new(f(16), f(8), f(0), 1.0))
-}
-
-fn adjust_lightness(mut c: Hsla, delta: f32) -> Hsla {
-    c.color.lightness = (c.color.lightness + delta).clamp(0.0, 1.0);
-    c
-}
-
-/// Read the active OS theme via `native-theme` and apply it to `gpui_component::Theme`.
+/// Read the active OS theme via `native-theme` + Win32 accent/high-contrast colors,
+/// install `FluentTheme`, and sync `gpui_component::Theme` so legacy/component widgets match.
 pub fn apply_system_theme(cx: &mut App) {
-    let Ok(sys) = SystemTheme::from_system() else {
-        return;
+    let (is_dark, high_contrast, mono_family) = match SystemTheme::from_system() {
+        Ok(sys) => {
+            let is_dark = sys.mode == ColorMode::Dark;
+            let high_contrast = sys.accessibility.high_contrast;
+            let resolved = sys.pick(sys.mode);
+            let mono = if resolved.defaults.mono_font.family.is_empty() {
+                "Cascadia Mono".into()
+            } else {
+                resolved.defaults.mono_font.family.to_string().into()
+            };
+            (is_dark, high_contrast, mono)
+        }
+        Err(_) => (true, false, SharedString::new_static("Cascadia Mono")),
     };
-    let is_dark = sys.mode == ColorMode::Dark;
-    let high_contrast = sys.accessibility.high_contrast;
-    let resolved = sys.pick(sys.mode);
-    apply_resolved(resolved, is_dark, high_contrast, cx);
+
+    apply_fluent_mode(is_dark, high_contrast, mono_family, cx);
 }
 
-fn apply_resolved(resolved: &ResolvedTheme, is_dark: bool, high_contrast: bool, cx: &mut App) {
-    let d = &resolved.defaults;
-    let bg = nt_to_hsla(d.background_color);
-    let fg = nt_to_hsla(d.text_color);
-    let surface = nt_to_hsla(d.surface_color);
-    let accent = nt_to_hsla(d.accent_color);
-    let accent_fg = nt_to_hsla(d.accent_text_color);
-    let muted_fg = nt_to_hsla(d.muted_color);
-    let border = nt_to_hsla(d.border.color);
-    let danger = nt_to_hsla(d.danger_color);
-    let danger_fg = nt_to_hsla(d.danger_text_color);
-    let warning = nt_to_hsla(d.warning_color);
-    let warning_fg = nt_to_hsla(d.warning_text_color);
-    let success = nt_to_hsla(d.success_color);
-    let success_fg = nt_to_hsla(d.success_text_color);
-    let info = nt_to_hsla(d.info_color);
-    let info_fg = nt_to_hsla(d.info_text_color);
-    let selection = nt_to_hsla(d.selection_background);
-    let link = nt_to_hsla(d.link_color);
-    let ring = nt_to_hsla(d.focus_ring_color);
-
-    let hover_delta = if is_dark { 0.06 } else { -0.06 };
-    let active_delta = if is_dark { 0.11 } else { -0.11 };
-    let primary_hover = adjust_lightness(accent, hover_delta);
-    let primary_active = adjust_lightness(accent, active_delta);
-
-    let secondary = if high_contrast {
-        bg
-    } else {
-        blend_hsla(bg, surface, 0.7)
-    };
-    let secondary_hover = adjust_lightness(secondary, hover_delta);
-    let secondary_active = adjust_lightness(secondary, active_delta);
-    let muted = if high_contrast {
-        bg
-    } else {
-        blend_hsla(bg, fg, 0.08)
-    };
-    let card_bg = if high_contrast { bg } else { surface };
-    let input_border = if high_contrast {
-        fg
-    } else {
-        blend_hsla(border, fg, 0.15)
-    };
-    let sidebar_bg = bg;
-    // native-theme's dark palette gave near-invisible control borders and a light grey pane;
-    // outside high contrast use the WinUI 3 neutral tokens (accent and fonts still come from the OS).
-    let (bg, card_bg, border, input_border) = match (high_contrast, is_dark) {
-        (true, _) => (bg, card_bg, border, input_border),
-        (false, true) => (hex(0x202020), hex(0x2B2B2B), hex(0x1D1D1D), hex(0x454545)),
-        (false, false) => (hex(0xF3F3F3), hex(0xFBFBFB), hex(0xE5E5E5), hex(0xC8C8C8)),
-    };
-    let sidebar_bg = if high_contrast { sidebar_bg } else { bg };
-
-    let font_family: SharedString = if d.font.family.is_empty() {
-        "Segoe UI Variable".into()
-    } else {
-        d.font.family.to_string().into()
-    };
-    let mono_family: SharedString = if d.mono_font.family.is_empty() {
-        "Cascadia Mono".into()
-    } else {
-        d.mono_font.family.to_string().into()
-    };
+pub fn apply_fluent_mode(
+    is_dark: bool,
+    high_contrast: bool,
+    mono_family: SharedString,
+    cx: &mut App,
+) {
+    let fluent = FluentTheme::from_flags(is_dark, high_contrast);
+    let font_family: SharedString = SharedString::new_static(FONT_TEXT);
 
     let target_mode = if is_dark {
         ThemeMode::Dark
@@ -131,119 +60,121 @@ fn apply_resolved(resolved: &ResolvedTheme, is_dark: bool, high_contrast: bool, 
     Theme::update(cx, |theme| {
         theme.font_family = font_family.clone();
         theme.mono_font_family = mono_family;
-        theme.font_size = px(d.font.size.clamp(12.0, 20.0));
+        theme.font_size = px(14.0);
         // WinUI 3 radii: 4px controls, 8px cards/dialogs.
         theme.radius = px(4.0);
         theme.radius_lg = px(8.0);
 
         let c = &mut theme.colors;
-        c.background = bg;
-        c.foreground = fg;
-        c.border = border;
-        c.input = input_border;
-        c.ring = ring;
-        c.caret = fg;
-        c.selection = selection;
+        // Transparent in Dark/Light so Root lets DWM Mica show through; opaque in High Contrast.
+        c.background = fluent.window_bg;
+        c.foreground = fluent.text_primary;
+        c.border = fluent.card_stroke_default;
+        c.input = fluent.control_stroke_default;
+        c.ring = fluent.focus_stroke_outer;
+        c.caret = fluent.text_primary;
+        c.selection = fluent.accent_selected_text_bg;
 
-        c.primary = accent;
-        c.primary_foreground = accent_fg;
-        c.primary_hover = primary_hover;
-        c.primary_active = primary_active;
+        c.primary = fluent.accent_fill_default;
+        c.primary_foreground = fluent.text_on_accent_primary;
+        c.primary_hover = fluent.accent_fill_secondary;
+        c.primary_active = fluent.accent_fill_tertiary;
 
-        c.button_primary = accent;
-        c.button_primary_foreground = accent_fg;
-        c.button_primary_hover = primary_hover;
-        c.button_primary_active = primary_active;
+        c.button_primary = fluent.accent_fill_default;
+        c.button_primary_foreground = fluent.text_on_accent_primary;
+        c.button_primary_hover = fluent.accent_fill_secondary;
+        c.button_primary_active = fluent.accent_fill_tertiary;
 
-        c.accent = adjust_lightness(secondary, hover_delta);
-        c.accent_foreground = fg;
+        c.accent = fluent.subtle_fill_secondary;
+        c.accent_foreground = fluent.text_primary;
 
-        c.secondary = secondary;
-        c.secondary_foreground = fg;
-        c.secondary_hover = secondary_hover;
-        c.secondary_active = secondary_active;
+        c.secondary = fluent.control_fill_default;
+        c.secondary_foreground = fluent.text_primary;
+        c.secondary_hover = fluent.control_fill_secondary;
+        c.secondary_active = fluent.control_fill_tertiary;
 
-        c.button = secondary;
-        c.button_foreground = fg;
-        c.button_hover = secondary_hover;
-        c.button_active = secondary_active;
-        c.button_secondary = secondary;
-        c.button_secondary_foreground = fg;
-        c.button_secondary_hover = secondary_hover;
-        c.button_secondary_active = secondary_active;
+        c.button = fluent.control_fill_default;
+        c.button_foreground = fluent.text_primary;
+        c.button_hover = fluent.control_fill_secondary;
+        c.button_active = fluent.control_fill_tertiary;
+        c.button_secondary = fluent.control_fill_default;
+        c.button_secondary_foreground = fluent.text_primary;
+        c.button_secondary_hover = fluent.control_fill_secondary;
+        c.button_secondary_active = fluent.control_fill_tertiary;
 
-        c.muted = muted;
-        c.muted_foreground = muted_fg;
+        c.muted = fluent.solid_bg_secondary;
+        c.muted_foreground = fluent.text_secondary;
 
-        c.group_box = card_bg;
-        c.group_box_foreground = fg;
-        c.popover = card_bg;
-        c.popover_foreground = fg;
-        c.accordion = card_bg;
+        c.group_box = fluent.card_bg_default;
+        c.group_box_foreground = fluent.text_primary;
+        c.popover = fluent.solid_bg_tertiary;
+        c.popover_foreground = fluent.text_primary;
+        c.accordion = fluent.card_bg_default;
 
-        c.sidebar = sidebar_bg;
-        c.sidebar_foreground = fg;
-        c.sidebar_border = border;
-        c.sidebar_accent = adjust_lightness(sidebar_bg, hover_delta);
-        c.sidebar_accent_foreground = fg;
-        c.sidebar_primary = accent;
-        c.sidebar_primary_foreground = accent_fg;
+        c.sidebar = fluent.window_bg;
+        c.sidebar_foreground = fluent.text_primary;
+        c.sidebar_border = fluent.card_stroke_default;
+        c.sidebar_accent = fluent.subtle_fill_secondary;
+        c.sidebar_accent_foreground = fluent.text_primary;
+        c.sidebar_primary = fluent.accent_fill_default;
+        c.sidebar_primary_foreground = fluent.text_on_accent_primary;
 
-        c.title_bar = bg;
-        c.title_bar_border = border;
+        c.title_bar = fluent.window_bg;
+        c.title_bar_border = fluent.control_fill_transparent;
 
-        c.list = card_bg;
-        c.list_hover = secondary_hover;
-        c.list_active = blend_hsla(card_bg, accent, 0.18);
-        c.list_active_border = accent;
+        c.list = fluent.solid_bg_tertiary;
+        c.list_hover = fluent.subtle_fill_secondary;
+        c.list_active = fluent.subtle_fill_secondary;
+        c.list_active_border = fluent.accent_fill_default;
 
-        c.slider_bar = accent;
-        c.slider_thumb = accent_fg;
-        c.progress_bar = accent;
-        c.switch = blend_hsla(bg, fg, 0.25);
-        c.switch_thumb = if is_dark { fg } else { bg };
+        c.slider_bar = fluent.accent_fill_default;
+        c.slider_thumb = fluent.text_on_accent_primary;
+        c.progress_bar = fluent.accent_fill_default;
+        c.switch = fluent.toggle_fill_off;
+        c.switch_thumb = fluent.toggle_knob_off;
 
-        c.danger = danger;
-        c.danger_foreground = danger_fg;
-        c.danger_hover = adjust_lightness(danger, hover_delta);
-        c.danger_active = adjust_lightness(danger, active_delta);
-        c.button_danger = danger;
-        c.button_danger_foreground = danger_fg;
+        c.danger = fluent.system_critical;
+        c.danger_foreground = fluent.text_on_accent_primary;
+        c.danger_hover = fluent.system_critical.opacity(0.9);
+        c.danger_active = fluent.system_critical.opacity(0.8);
+        c.button_danger = fluent.system_critical;
+        c.button_danger_foreground = fluent.text_on_accent_primary;
         c.button_danger_hover = c.danger_hover;
         c.button_danger_active = c.danger_active;
 
-        c.warning = warning;
-        c.warning_foreground = warning_fg;
-        c.warning_hover = adjust_lightness(warning, hover_delta);
-        c.warning_active = adjust_lightness(warning, active_delta);
-        c.button_warning = warning;
-        c.button_warning_foreground = warning_fg;
+        c.warning = fluent.system_caution;
+        c.warning_foreground = fluent.text_inverse;
+        c.warning_hover = fluent.system_caution.opacity(0.9);
+        c.warning_active = fluent.system_caution.opacity(0.8);
+        c.button_warning = fluent.system_caution;
+        c.button_warning_foreground = fluent.text_inverse;
         c.button_warning_hover = c.warning_hover;
         c.button_warning_active = c.warning_active;
 
-        c.success = success;
-        c.success_foreground = success_fg;
-        c.success_hover = adjust_lightness(success, hover_delta);
-        c.success_active = adjust_lightness(success, active_delta);
-        c.button_success = success;
-        c.button_success_foreground = success_fg;
+        c.success = fluent.system_success;
+        c.success_foreground = fluent.text_inverse;
+        c.success_hover = fluent.system_success.opacity(0.9);
+        c.success_active = fluent.system_success.opacity(0.8);
+        c.button_success = fluent.system_success;
+        c.button_success_foreground = fluent.text_inverse;
         c.button_success_hover = c.success_hover;
         c.button_success_active = c.success_active;
 
-        c.info = info;
-        c.info_foreground = info_fg;
-        c.info_hover = adjust_lightness(info, hover_delta);
-        c.info_active = adjust_lightness(info, active_delta);
-        c.button_info = info;
-        c.button_info_foreground = info_fg;
+        c.info = fluent.system_attention;
+        c.info_foreground = fluent.text_on_accent_primary;
+        c.info_hover = fluent.accent_fill_secondary;
+        c.info_active = fluent.accent_fill_tertiary;
+        c.button_info = fluent.system_attention;
+        c.button_info_foreground = fluent.text_on_accent_primary;
         c.button_info_hover = c.info_hover;
         c.button_info_active = c.info_active;
 
-        c.link = link;
-        c.link_hover = adjust_lightness(link, hover_delta);
-        c.link_active = adjust_lightness(link, active_delta);
+        c.link = fluent.accent_text_primary;
+        c.link_hover = fluent.accent_text_secondary;
+        c.link_active = fluent.accent_text_tertiary;
     });
 
+    cx.set_global(fluent);
     cx.set_global(NativeThemeInfo {
         is_dark,
         high_contrast,
@@ -276,6 +207,7 @@ pub fn start_theme_watcher(cx: &mut App) {
                 native_theme::detect::invalidate_caches();
                 apply_system_theme(cx);
                 crate::motion::refresh_from_system(cx);
+                cx.refresh_windows();
             });
         }
     })

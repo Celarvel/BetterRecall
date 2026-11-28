@@ -10,10 +10,12 @@ use gpui::{
     img, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::select::{SearchableVec, Select, SelectState};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::select::{SearchableVec, SelectState};
 use gpui_component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
 
+use crate::fluent::controls::{fluent_combo_box, fluent_text_box};
+use crate::fluent::tokens::FluentTheme;
 use crate::platform;
 
 const DEMO_CARDS: [(&str, &str, &str); 9] = [
@@ -161,6 +163,7 @@ impl LauncherView {
 impl Render for LauncherView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let fluent = FluentTheme::of(cx);
         let query_lower = self.query_text.trim().to_ascii_lowercase();
 
         let cards: Vec<_> = DEMO_CARDS
@@ -177,11 +180,11 @@ impl Render for LauncherView {
             .size_full()
             .p_4()
             .gap_3()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(fluent.solid_bg_base)
+            .text_color(fluent.text_primary)
             .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius_lg)
+            .border_color(fluent.surface_stroke_default)
+            .rounded(px(8.0))
             .on_key_down(|ev: &KeyDownEvent, window, _cx| {
                 if ev.keystroke.key == "escape" {
                     window.set_visible(false);
@@ -193,7 +196,7 @@ impl Render for LauncherView {
                     .items_center()
                     .child(
                         div().flex_1().child(
-                            Input::new(&self.search_input)
+                            fluent_text_box(&self.search_input, cx)
                                 .aria_label("Search history")
                                 .cleanable(true),
                         ),
@@ -228,21 +231,21 @@ impl Render for LauncherView {
                     .items_center()
                     .child(
                         div().w(px(160.0)).child(
-                            Select::new(&self.app_filter)
+                            fluent_combo_box(&self.app_filter, cx)
                                 .accessibility_label("Filter by application")
                                 .placeholder("App"),
                         ),
                     )
                     .child(
                         div().w(px(160.0)).child(
-                            Select::new(&self.time_filter)
+                            fluent_combo_box(&self.time_filter, cx)
                                 .accessibility_label("Filter by time range")
                                 .placeholder("Time"),
                         ),
                     )
                     .child(
                         div().w(px(160.0)).child(
-                            Select::new(&self.kind_filter)
+                            fluent_combo_box(&self.kind_filter, cx)
                                 .accessibility_label("Filter by capture kind")
                                 .placeholder("Kind"),
                         ),
