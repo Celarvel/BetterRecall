@@ -475,6 +475,8 @@ impl CoreHost {
         self.on_store_purged(&notice);
 
         EncryptedStore::delete_files(&self.options.home);
+        // S4-3: destroy_key always drops the key from RAM and the TPM; a file it could not
+        // shred is logged there and refused on every later load until it is gone.
         let _ = self.vault.destroy_key();
 
         let replays = DataPaths::replays_dir(&self.options.home);

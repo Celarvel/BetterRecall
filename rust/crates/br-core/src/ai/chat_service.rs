@@ -105,6 +105,8 @@ struct RunningEntry {
     cited: Vec<String>,
     cancel: Arc<CancelSource>,
     purged: Arc<AtomicBool>,
+    /// `ServiceState::stop_gen` when the turn started; a newer value means stop_all ran (S4-2).
+    stop_gen: u64,
 }
 
 struct Pending {
@@ -131,6 +133,8 @@ struct ServiceState {
     next_run_id: u64,
     purge_gen: u64,
     stop: CancelSource,
+    /// Bumped under the gate by stop_all, so a turn can see a stop before its token fires.
+    stop_gen: u64,
 }
 
 /// Cloud chat service (`ChatService.cs`).
@@ -207,6 +211,7 @@ impl ChatService {
                 next_run_id: 1,
                 purge_gen: 0,
                 stop: CancelSource::new(),
+                stop_gen: 0,
             }),
             idle_timeout_ms: AtomicU64::new(60_000),
         }
@@ -404,6 +409,7 @@ impl ChatService {
         let old = {
             let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
             st.pending.clear();
+            st.stop_gen = st.stop_gen.wrapping_add(1);
             std::mem::take(&mut st.stop)
         };
         old.cancel();
@@ -687,12 +693,14 @@ impl ChatService {
             st.next_run_id += 1;
             turn.purged.store(false, Ordering::Release);
             let stop_tok = st.stop.token();
+            let stop_gen = st.stop_gen;
             st.running.push(RunningEntry {
                 id,
                 messages: turn.messages.clone(),
                 cited: turn.cited_ids(),
                 cancel: mine.clone(),
                 purged: turn.purged.clone(),
+                stop_gen,
             });
             (stop_tok, id)
         };
@@ -726,7 +734,11 @@ impl ChatService {
         let key = (self.d.api_key)();
 
         loop {
-            if halt.is_cancelled() || !self.settings().ai.enabled || (self.d.store)().is_none() {
+            if halt.is_cancelled()
+                || !self.settings().ai.enabled
+                || (self.d.store)().is_none()
+                || self.stopped_since_start(run_id)
+            {
                 emit(stopped_event(turn.purged.load(Ordering::Acquire)));
                 return;
             }
@@ -795,6 +807,11 @@ impl ChatService {
             ) {
                 Ok(r) => r,
                 Err(e) => {
+                    if halt.is_cancelled() || outer_ct.is_cancelled() {
+                        // S4-1: a stop can land after the POST went out; audit whenever the
+                        // request may have been transmitted (v1-design: every request audited).
+                        audit_send(&mut turn, 0);
+                    }
                     if halt.is_cancelled() && !outer_ct.is_cancelled() {
                         emit(stopped_event(turn.purged.load(Ordering::Acquire)));
                         return;
@@ -833,6 +850,9 @@ impl ChatService {
             let result = match provider.read_stream(&mut channel_reader, &mut on_text, &stream_ct) {
                 Ok(r) => r,
                 Err(SseReadError::Cancelled) => {
+                    // S4-1: headers arrived, so the request was sent: audit and count it.
+                    let _ = store.add_ai_usage(&AiBudget::today(self.now()), 1, 0);
+                    audit_send(&mut turn, 0);
                     if halt.is_cancelled() && !outer_ct.is_cancelled() {
                         emit(stopped_event(turn.purged.load(Ordering::Acquire)));
                         return;
@@ -840,7 +860,6 @@ impl ChatService {
                     if outer_ct.is_cancelled() {
                         return;
                     }
-                    audit_send(&mut turn, 0);
                     fail_turn(&mut turn, emit, &ProviderErrors::timeout(Self::STREAM_TIMEOUT));
                     return;
                 }
@@ -957,6 +976,19 @@ impl ChatService {
                 plans.push(Some(plan));
             }
 
+            // S4-2: Lock, Panic, AI off or purge may have landed while tools ran.
+            if halt.is_cancelled()
+                || outer_ct.is_cancelled()
+                || !self.settings().ai.enabled
+                || (self.d.store)().is_none()
+                || self.stopped_since_start(run_id)
+            {
+                if !outer_ct.is_cancelled() {
+                    emit(stopped_event(turn.purged.load(Ordering::Acquire)));
+                }
+                return;
+            }
+
             let purged_meanwhile = {
                 let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                 purge_gen != st.purge_gen
@@ -1029,6 +1061,15 @@ impl ChatService {
                 let expires = self.now() + ChronoDuration::seconds(Self::APPROVAL_LIFETIME_SECS);
                 {
                     let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    // S4-2: recheck under the gate stop_all takes, so no approval outlives a stop.
+                    let start_gen = st.running.iter().find(|r| r.id == run_id).map(|r| r.stop_gen);
+                    if start_gen != Some(st.stop_gen) || halt.is_cancelled() || outer_ct.is_cancelled() {
+                        drop(st);
+                        if !outer_ct.is_cancelled() {
+                            emit(stopped_event(turn.purged.load(Ordering::Acquire)));
+                        }
+                        return;
+                    }
                     st.pending.insert(
                         token.clone(),
                         Pending {
@@ -1061,6 +1102,15 @@ impl ChatService {
                 }
             }
         }
+    }
+
+    /// True once stop_all ran after this turn started (its token may not have fired yet).
+    fn stopped_since_start(&self, run_id: u64) -> bool {
+        let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        st.running
+            .iter()
+            .find(|r| r.id == run_id)
+            .is_none_or(|r| r.stop_gen != st.stop_gen)
     }
 
     fn search_local(
@@ -1105,6 +1155,9 @@ impl ChatService {
                 Vec::new()
             }
         };
+        if ct.is_cancelled() {
+            return Vec::new();
+        }
         store
             .search(&req, &qv, limit, 1 << 20)
             .map(|r| r.results)

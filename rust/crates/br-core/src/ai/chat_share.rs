@@ -153,6 +153,10 @@ impl ChatShareGate {
 
         let take = input.max_hits.clamp(1, 20) as usize;
         for h in input.hits.iter().take(take) {
+            // S4-2: stop thumbnail and OCR work as soon as the turn is stopped.
+            if input.ct.is_cancelled() {
+                break;
+            }
             let ref_id = format!("S{}", list.len() + 1);
             let d = if rank >= 1 { (input.detail)(&h.id) } else { None };
             let text = Self::describe(&ref_id, h, d.as_ref(), rank, input.text_redactor);
