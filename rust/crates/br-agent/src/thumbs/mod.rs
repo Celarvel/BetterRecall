@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use br_contracts::{Settings, ThumbData};
@@ -30,6 +29,8 @@ struct LruInner<K> {
     bytes: usize,
     order: VecDeque<K>,
     map: HashMap<K, ThumbData>,
+    /// Bumped by every clear, under the same lock as inserts (S1-4).
+    generation: u64,
 }
 
 /// Byte-bounded LRU cache. Cleared values are zeroed in place. Thread-safe.
@@ -45,6 +46,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
                 bytes: 0,
                 order: VecDeque::new(),
                 map: HashMap::new(),
+                generation: 0,
             }),
         }
     }
@@ -72,13 +74,34 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
     }
 
     pub fn put(&self, key: K, value: ThumbData) {
-        let size = value.bytes.len();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = g.map.remove(&key) {
+        Self::put_locked(&mut g, key, value);
+    }
+
+    /// The generation the next clear will bump. Pair with `put_if_generation`.
+    pub fn generation(&self) -> u64 {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    /// Inserts only if no clear ran since `generation` was read; the check and the insert share
+    /// one lock, so a purge can never land between them (S1-4). Returns whether it was cached.
+    pub fn put_if_generation(&self, key: K, value: ThumbData, generation: u64) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.generation != generation {
+            return false;
+        }
+        Self::put_locked(&mut g, key, value);
+        true
+    }
+
+    fn put_locked(g: &mut LruInner<K>, key: K, value: ThumbData) {
+        let size = value.bytes.len();
+        if let Some(mut old) = g.map.remove(&key) {
             if let Some(pos) = g.order.iter().position(|k| k == &key) {
                 g.order.remove(pos);
             }
             g.bytes = g.bytes.saturating_sub(old.bytes.len());
+            old.bytes.zeroize();
         }
         if size > g.max_bytes {
             return;
@@ -86,7 +109,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         g.order.push_front(key.clone());
         g.map.insert(key, value);
         g.bytes += size;
-        Self::trim_locked(&mut g);
+        Self::trim_locked(g);
     }
 
     pub fn resize(&self, max_bytes: usize) {
@@ -111,6 +134,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         }
         g.order.clear();
         g.bytes = 0;
+        g.generation = g.generation.wrapping_add(1);
         out
     }
 
@@ -119,8 +143,10 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
             let Some(last_key) = g.order.pop_back() else {
                 break;
             };
-            if let Some(removed) = g.map.remove(&last_key) {
+            if let Some(mut removed) = g.map.remove(&last_key) {
                 g.bytes = g.bytes.saturating_sub(removed.bytes.len());
+                // S1-18: evicted thumbnails are decrypted pixels; zero them before the free.
+                removed.bytes.zeroize();
             }
         }
     }
@@ -178,7 +204,6 @@ pub struct AgentThumbnailer {
     settings: SettingsProvider,
     cache: ByteLruCache<(String, i32)>,
     encode_slots: Semaphore,
-    generation: AtomicI64,
 }
 
 impl AgentThumbnailer {
@@ -189,7 +214,6 @@ impl AgentThumbnailer {
             settings,
             cache: ByteLruCache::new(cap_mb * 1024 * 1024),
             encode_slots: Semaphore::new(2),
-            generation: AtomicI64::new(0),
         }
     }
 
@@ -204,7 +228,7 @@ impl Thumbnailer for AgentThumbnailer {
         let cap_mb = (self.settings)().keyframes.thumb_cache_mb.max(0) as usize;
         self.cache.resize(cap_mb * 1024 * 1024);
 
-        let generation = self.generation.load(Ordering::Acquire);
+        let generation = self.cache.generation();
         let key = (id.to_string(), width);
         if let Some(hit) = self.cache.try_get(&key) {
             return Some(hit);
@@ -225,15 +249,13 @@ impl Thumbnailer for AgentThumbnailer {
             height: h,
             bytes,
         };
-        // A purge (`clear_cache`) ran while this was read: do not cache a possibly-purged row (A10).
-        if self.generation.load(Ordering::Acquire) == generation {
-            self.cache.put(key, thumb.clone());
-        }
+        // A purge (`clear_cache`) ran while this was read: do not cache a possibly-purged row
+        // (A10). The check and the insert are atomic under the cache lock (S1-4).
+        self.cache.put_if_generation(key, thumb.clone(), generation);
         Some(thumb)
     }
 
     fn clear_cache(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
         self.cache.clear();
     }
 
