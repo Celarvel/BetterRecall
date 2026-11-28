@@ -438,10 +438,12 @@ fn activate_process_loopback() -> Result<IAudioClient, String> {
             },
         },
     };
-    let mut pv = PROPVARIANT::default();
+    // S2-2: never dropped. PROPVARIANT's Drop calls PropVariantClear, which would CoTaskMemFree
+    // the stack-owned blob below on any early return.
+    let mut pv = std::mem::ManuallyDrop::new(PROPVARIANT::default());
     // Populate VT_BLOB directly (same layout as C# VARIANT VT_BLOB: vt at 0, cbSize at 8, pBlobData at 16).
     unsafe {
-        let raw = (&raw mut pv).cast::<u8>();
+        let raw = (&raw mut *pv).cast::<u8>();
         std::ptr::write_unaligned(raw.cast::<u16>(), VT_BLOB.0);
         std::ptr::write_unaligned(
             raw.add(8).cast::<u32>(),
@@ -462,14 +464,11 @@ fn activate_process_loopback() -> Result<IAudioClient, String> {
         ActivateAudioInterfaceAsync(
             PCWSTR(path_w.as_ptr()),
             &IAudioClient::IID,
-            Some(&pv),
+            Some(&*pv),
             &handler_iface,
         )
     }
     .map_err(|e| format!("ActivateAudioInterfaceAsync: {e}"))?;
-
-    // Clear pv without calling PropVariantClear on stack-owned blob pointer.
-    std::mem::forget(pv);
 
     if !completion_handler::wait(handler_raw, 5000) {
         return Err("Process loopback activation timed out.".to_string());

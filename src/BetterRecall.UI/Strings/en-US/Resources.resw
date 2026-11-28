@@ -132,6 +132,7 @@
   <data name="Detail_ImageName" xml:space="preserve"><value>Keyframe: {0}</value></data>
   <data name="Detail_TimeDuration" xml:space="preserve"><value>{0} · {1}</value></data>
   <data name="Detail_Transcript.Text" xml:space="preserve"><value>Transcript</value></data>
+  <data name="Detail_ScreenText" xml:space="preserve"><value>On-screen text</value></data>
   <data name="Err_Internal" xml:space="preserve"><value>Something went wrong in the agent.</value></data>
   <data name="Err_InvalidKey" xml:space="preserve"><value>Invalid value for {0}.</value></data>
   <data name="Err_InvalidToken" xml:space="preserve"><value>The confirmation expired. Start again.</value></data>

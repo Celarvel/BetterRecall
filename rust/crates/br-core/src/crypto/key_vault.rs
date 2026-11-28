@@ -46,6 +46,9 @@ struct VaultState {
     loaded_gen: u64,
     pass_failures: i32,
     pass_locked_until_ms: i64,
+    /// S4-3: destroy_key could not shred the key file (held open by AV/backup).
+    /// The old wrap must never be loaded again; retry the shred before any load.
+    doomed: bool,
     now: ClockFn,
 }
 
@@ -101,6 +104,7 @@ impl KeyVault {
                 loaded_gen: 0,
                 pass_failures: 0,
                 pass_locked_until_ms: 0,
+                doomed: false,
                 now: Arc::new(Utc::now),
             }),
             loaded_cv: Condvar::new(),
@@ -258,6 +262,7 @@ impl KeyVault {
         if st.key.is_some() {
             return Ok(true);
         }
+        self.retry_doomed_locked(&mut st)?;
         self.refresh_unreadable_locked(&mut st)?;
         let s = (self.settings)();
         let iso = s.security.memory_isolation;
@@ -315,7 +320,10 @@ impl KeyVault {
         if (st.now)().timestamp_millis() < st.pass_locked_until_ms {
             return false;
         }
-        if st.key.is_none() && self.refresh_unreadable_locked(&mut st).is_err() {
+        if st.key.is_none()
+            && (self.retry_doomed_locked(&mut st).is_err()
+                || self.refresh_unreadable_locked(&mut st).is_err())
+        {
             return false;
         }
         let s = (self.settings)();
@@ -442,28 +450,76 @@ impl KeyVault {
     }
 
     /// Overwrites and deletes `keys\datakey.bin`, deletes this folder's own TPM key, and zeroes key memory.
+    /// The key leaves RAM and the TPM even when the file cannot be shredded (S4-3); the file error is
+    /// returned afterwards and the vault refuses to load that file until a later shred succeeds.
     pub fn destroy_key(&self) -> Result<(), CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
-        if self.key_file.exists() {
-            let len = fs::metadata(&self.key_file)?.len() as usize;
-            let mut junk = vec![0u8; len.max(64)];
-            win32::fill_random(&mut junk);
-            {
-                let mut f = OpenOptions::new()
-                    .write(true)
-                    .share_mode(0)
-                    .open(&self.key_file)?;
-                f.write_all(&junk)?;
-                f.sync_all()?;
-            }
-            fs::remove_file(&self.key_file)?;
-        }
+        let file_result = self.shred_key_file();
         self.delete_own_tpm_key();
         st.key = None;
         st.file_mode = None;
+        st.doomed = file_result.is_err();
+        st.pass_failures = 0;
+        st.pass_locked_until_ms = 0;
         st.loaded_gen = st.loaded_gen.wrapping_add(1);
         self.loaded_cv.notify_all();
-        Log::info("data key destroyed");
+        match file_result {
+            Ok(()) => {
+                Log::info("data key destroyed");
+                Ok(())
+            }
+            Err(e) => {
+                Log::error_err(
+                    "data key removed from memory and TPM, but keys\\datakey.bin could not be deleted (in use)",
+                    &e.to_string(),
+                );
+                Err(CryptoError::Io(e))
+            }
+        }
+    }
+
+    /// Overwrite then delete the key file, retrying for about 2 s while another process holds it.
+    fn shred_key_file(&self) -> io::Result<()> {
+        let mut last = Ok(());
+        for attempt in 0..20 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(100));
+            }
+            last = self.shred_key_file_once();
+            if last.is_ok() {
+                return last;
+            }
+        }
+        last
+    }
+
+    fn shred_key_file_once(&self) -> io::Result<()> {
+        if !self.key_file.exists() {
+            return Ok(());
+        }
+        let len = fs::metadata(&self.key_file)?.len() as usize;
+        let mut junk = vec![0u8; len.max(64)];
+        win32::fill_random(&mut junk);
+        {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .share_mode(0)
+                .open(&self.key_file)?;
+            f.write_all(&junk)?;
+            f.sync_all()?;
+        }
+        fs::remove_file(&self.key_file)
+    }
+
+    /// S4-3: a key file that destroy_key could not shred is never loaded; shred it now or fail.
+    fn retry_doomed_locked(&self, st: &mut VaultState) -> Result<(), CryptoError> {
+        if !st.doomed {
+            return Ok(());
+        }
+        self.shred_key_file_once()?;
+        st.doomed = false;
+        st.file_mode = None;
+        Log::info("old data key file deleted");
         Ok(())
     }
 

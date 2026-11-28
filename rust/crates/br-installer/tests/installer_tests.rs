@@ -3480,3 +3480,64 @@ fn cp5b_stop_after_a_component_finished_restarts_agent() {
         .count();
     assert_eq!(starts, 2, "start after install + restart for the finished component: {:?}", guard.events());
 }
+
+/// Sweep 8 S7-11: `/modify /S /norun` that only downloads must not stop a running agent
+/// (it would never be started again).
+#[test]
+fn s7_11_modify_norun_download_only_does_not_close_agent() {
+    use br_installer::{TestHookEvent, TestHookGuard};
+
+    let env = TestEnv::new("s7-11-norun");
+    let exe = env.build_installer(
+        "setup",
+        b"MZ-STUB",
+        "0.3.0-dev",
+        &[(InstallLayout::AGENT_EXE, b"agent")],
+    );
+    let (_server, catalog) = start_tiny_model_server();
+    install(
+        &env.ctx,
+        &exe,
+        &InstallOpts {
+            allow_downgrade: false,
+            model_mode: ModelMode::Minimal,
+            skip_model_download: false,
+            catalog: Some(catalog.clone()),
+            integrity_key: None,
+        },
+    )
+    .expect("install minimal");
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    fs::remove_dir_all(models_dir.join("comp-min")).expect("remove comp-min");
+
+    let agent_mutex_name: Vec<u16> = PipeNames::agent_mutex_for(&env.ctx.home)
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let agent_mutex = unsafe { CreateMutexW(None, false, PCWSTR(agent_mutex_name.as_ptr())) }
+        .expect("agent mutex");
+
+    let mut ctx = env.ctx.clone();
+    ctx.start_after = false;
+    let guard = TestHookGuard::install(true);
+    let out = modify_with_progress(
+        &ctx,
+        &ModifyOpts {
+            model_mode: ModelMode::Minimal,
+            catalog: Some(catalog),
+            integrity_key: None,
+        },
+        &br_installer::NoProgress,
+    )
+    .expect("modify norun");
+    unsafe {
+        let _ = CloseHandle(agent_mutex);
+    }
+    assert!(matches!(out, Outcome::Modified { .. }));
+    assert!(models_dir.join("comp-min").join("manifest.json").exists(), "downloaded");
+    assert!(
+        !guard.events().contains(&TestHookEvent::CloseRunning),
+        "norun download-only Modify must not close the agent: {:?}",
+        guard.events()
+    );
+}

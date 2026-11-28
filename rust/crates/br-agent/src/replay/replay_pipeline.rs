@@ -454,6 +454,10 @@ impl ReplayPipeline {
                 && let Some(src_dev) = slot.source.device()
             {
                 let dest_h = slot.dest.height() as usize;
+                // Map the encoder mirror before taking the source gate: on a
+                // single-GPU PC src_dev and enc_dev are the same Arc and the
+                // gate is not re-entrant (sweep 8 S1-1).
+                ensure_mirror_mapped(&mut mirror_mapped, &mut mirror_ptr, &mut mirror_pitch);
                 let _g = src_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
                 let staging = &slot.stagings[slot.pending as usize];
                 if let Ok(st_res) = staging.cast::<ID3D11Resource>() {
@@ -465,11 +469,6 @@ impl ReplayPipeline {
                     }
                     .is_ok()
                     {
-                        ensure_mirror_mapped(
-                            &mut mirror_mapped,
-                            &mut mirror_ptr,
-                            &mut mirror_pitch,
-                        );
                         if mirror_mapped {
                             unsafe {
                                 CanvasBlit::copy_rect(

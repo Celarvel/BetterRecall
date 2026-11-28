@@ -264,6 +264,8 @@ struct PipelineInner {
     ocr_wait_ms: AtomicU64,
     encoder_name: Mutex<String>,
     flush_flag: AtomicBool,
+    /// S1-3: bumped by `flush` under the channel lock; a grab started before a flush is dropped.
+    flush_gen: AtomicU64,
     cts: CancelSource,
     // Counters
     kept: AtomicI64,
@@ -306,6 +308,11 @@ struct StoreKeyframeArgs<'a> {
 }
 
 impl PipelineInner {
+    /// True when `flush` ran after the grab with this generation was taken off the queue (S1-3).
+    fn flushed_since(&self, flush_gen: u64) -> bool {
+        self.flush_gen.load(Ordering::Acquire) != flush_gen
+    }
+
     fn recompute_masks_locked(&self, ms: &mut MaskState) {
         let any = !ms.no_text_masks
             && (ms.by_monitor.is_empty() || ms.by_monitor.values().any(|&v| v != MASK_CHECKED));
@@ -486,6 +493,7 @@ impl KeyframePipeline {
             ocr_wait_ms: AtomicU64::new(timeout.as_millis() as u64),
             encoder_name: Mutex::new(String::new()),
             flush_flag: AtomicBool::new(false),
+            flush_gen: AtomicU64::new(0),
             cts: CancelSource::new(),
             kept: AtomicI64::new(0),
             skipped_similar: AtomicI64::new(0),
@@ -657,7 +665,19 @@ impl KeyframePipeline {
     }
 
     pub fn flush(&self) {
-        self.inner.flush_flag.store(true, Ordering::Release);
+        // S1-3: clear the queue here, under the channel lock, so grabs posted after the flush
+        // survive; the pipeline thread clears the encode governor when it sees the flag.
+        let n = {
+            let mut ch = self.inner.channel.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ms = self.inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+            let n = ch.queue.len();
+            ch.queue.clear();
+            ms.queued.clear();
+            self.inner.flush_gen.fetch_add(1, Ordering::AcqRel);
+            self.inner.flush_flag.store(true, Ordering::Release);
+            n
+        };
+        AgentLog::info(&format!("keyframes flushed ({n} queued grabs)"));
         self.inner.channel_cv.notify_one();
     }
 
@@ -878,7 +898,11 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
         let maybe_grab = {
             let mut ch = inner.channel.lock().unwrap_or_else(|e| e.into_inner());
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(g) = ch.queue.pop_front() {
+            let gen_now = inner.flush_gen.load(Ordering::Acquire);
+            if inner.flush_flag.load(Ordering::Acquire) {
+                // A flush is pending: clear the governor at the top of the loop first.
+                None
+            } else if let Some(g) = ch.queue.pop_front() {
                 if let Some(entry) = ms.queued.get_mut(&g.monitor) {
                     if entry.0 <= 1 {
                         ms.queued.remove(&g.monitor);
@@ -886,14 +910,14 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
                         entry.0 -= 1;
                     }
                 }
-                Some(g)
+                Some((g, gen_now))
             } else {
                 None
             }
         };
 
-        if let Some(grab) = maybe_grab {
-            process_grab(&inner, grab, &ct, &mut last_missing_log);
+        if let Some((grab, flush_gen)) = maybe_grab {
+            process_grab(&inner, grab, flush_gen, &ct, &mut last_missing_log);
             continue;
         }
 
@@ -939,26 +963,17 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
     }
 }
 
+/// The queue was already cleared by `flush`; drop deferred encodes from before it.
 fn flush_queued(inner: &PipelineInner) {
-    let n = {
-        let mut ch = inner.channel.lock().unwrap_or_else(|e| e.into_inner());
-        let len = ch.queue.len();
-        ch.queue.clear();
-        len
-    };
-    {
-        let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
-        ms.queued.clear();
-    }
     if let Some(ref mut gov) = *inner.governor.lock().unwrap_or_else(|e| e.into_inner()) {
         gov.clear();
     }
-    AgentLog::info(&format!("keyframes flushed ({n} queued grabs)"));
 }
 
 fn process_grab(
     inner: &PipelineInner,
     mut g: KeyframeGrab,
+    flush_gen: u64,
     ct: &CancelToken,
     last_missing_log: &mut i64,
 ) {
@@ -1188,6 +1203,11 @@ fn process_grab(
                 quality,
             )
         } {
+            Ok(mut bytes) if inner.flushed_since(flush_gen) => {
+                // S1-3: Panic or purge ran while OCR read this grab: keep nothing from it.
+                bytes.zeroize();
+                return;
+            }
             Ok(bytes) => {
                 let cpu = current_thread_cpu_ms() - c0;
                 if let Some(ref mut gov) =
@@ -1218,7 +1238,7 @@ fn process_grab(
         }
     }
 
-    if !keep {
+    if !keep || inner.flushed_since(flush_gen) {
         if let Some(ref mut sb) = sample_bytes {
             sb.zeroize();
         }

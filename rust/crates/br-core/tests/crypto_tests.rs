@@ -223,6 +223,25 @@ fn destroy_removes_key_file_and_memory() {
     assert!(matches!(v.derive("x"), Err(CryptoError::InvalidState(_))));
 }
 
+/// Sweep 8 S4-3: a reader holding datakey.bin open (AV, backup) must not keep the old key alive.
+#[test]
+fn destroy_with_key_file_held_open_drops_the_key_and_never_reloads_it() {
+    let h = new_home();
+    let s = with_mode("dpapi");
+    let kf = DataPaths::key_file(h.path());
+    let v = KeyVault::new(h.path(), settings_fn(&s), None, false);
+    assert!(v.try_load_silent().unwrap());
+    let old = v.derive("x").unwrap().to_vec();
+    let holder = fs::File::open(&kf).unwrap();
+    assert!(matches!(v.destroy_key(), Err(CryptoError::Io(_))));
+    assert!(!v.key_loaded());
+    assert!(matches!(v.derive("x"), Err(CryptoError::InvalidState(_))));
+    assert!(v.try_load_silent().is_err(), "old key file must not be loaded");
+    drop(holder);
+    assert!(v.try_load_silent().unwrap());
+    assert_ne!(old, v.derive("x").unwrap().to_vec(), "a new key must be created");
+}
+
 #[test]
 fn damaged_key_file_reports_key_lost_and_purge_replaces_it() {
     for keep in [3usize, 6, 20] {

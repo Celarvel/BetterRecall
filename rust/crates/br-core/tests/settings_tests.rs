@@ -640,3 +640,36 @@ fn concurrent_settings_updates_do_not_notify_out_of_order_e4() {
         assert_eq!(final_provider, *last_seen.lock().unwrap());
     }
 }
+
+/// Sweep 8 S3-2: keys that only validate together survive a restart, and the store stays usable.
+#[test]
+fn interdependent_keys_survive_reload_s3_2() {
+    let h = TempHome::new(None);
+    let file = DataPaths::settings_file(h.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        r#"{"hotkeys":{"pause":"Ctrl+Alt+R","replay":"Ctrl+Alt+P"},"ipc":{"defaultResults":100,"maxResults":150}}"#,
+    )
+    .unwrap();
+    let s = SettingsStore::load(h.path());
+    let cur = s.current();
+    assert_eq!("Ctrl+Alt+R", cur.hotkeys.pause);
+    assert_eq!("Ctrl+Alt+P", cur.hotkeys.replay);
+    assert_eq!(100, cur.ipc.default_results);
+    assert_eq!(150, cur.ipc.max_results);
+    assert!(SettingsStore::validate(&cur).is_none());
+    assert!(s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)).is_none());
+}
+
+/// Sweep 8 S3-2: a real conflict (two hotkeys equal) is repaired to a valid file, never saved invalid.
+#[test]
+fn conflicting_hotkeys_are_repaired_not_saved_invalid_s3_2() {
+    let h = TempHome::new(None);
+    let file = DataPaths::settings_file(h.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"hotkeys":{"replay":"Ctrl+Alt+P"}}"#).unwrap();
+    let s = SettingsStore::load(h.path());
+    assert!(SettingsStore::validate(&s.current()).is_none());
+    assert!(s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)).is_none());
+}

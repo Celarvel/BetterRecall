@@ -477,6 +477,7 @@ public sealed partial class SettingsPage : Page
         {
             case SaveOutcome.Saved:
                 s.ApplySecurity();
+                s.NotifySettingsChanged();
                 ShowBar(InfoBarSeverity.Success, Loc.Get("Settings_Saved"));
                 Build();
                 break;

@@ -498,6 +498,32 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     else {
         return (Settings::default(), true);
     };
+    // S3-2: keys that depend on each other (hotkey swaps, ipc.defaultResults vs maxResults)
+    // only validate together, so try the whole file first and fall back per key only when it fails.
+    let mut whole = schema.clone();
+    let mut whole_changed = false;
+    for (section, section_val) in obj.iter() {
+        let (Some(Value::Object(schema_sec)), Value::Object(sec)) = (schema.get(section), section_val)
+        else {
+            whole_changed = true;
+            continue;
+        };
+        for (key, value) in sec {
+            if !schema_sec.contains_key(key) || value.is_null() {
+                whole_changed = true;
+                continue;
+            }
+            if let Some(Value::Object(w)) = whole.get_mut(section) {
+                w.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    if let Some(parsed) = try_deserialize_obj(&whole)
+        && SettingsStore::validate(&parsed).is_none()
+    {
+        return (parsed, changed || whole_changed);
+    }
+
     let mut merged = schema.clone();
 
     for (section, section_val) in obj.iter() {
@@ -547,10 +573,22 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
             && let Some(default_val) = schema.get(sec).and_then(|s| s.get(key))
             && let Some(Value::Object(merged_sec)) = merged.get_mut(sec)
         {
-            merged_sec.insert(key.to_string(), default_val.clone());
+            if merged_sec.get(key) == Some(default_val) {
+                // S3-2: the blamed key is already default, so a peer conflicts with it; reset the
+                // whole section rather than looping on a no-op.
+                if let Some(schema_sec) = schema.get(sec) {
+                    merged.insert(sec.to_string(), schema_sec.clone());
+                }
+            } else {
+                merged_sec.insert(key.to_string(), default_val.clone());
+            }
         }
         result = try_deserialize_obj(&merged).unwrap_or_default();
         changed = true;
+    }
+    if SettingsStore::validate(&result).is_some() {
+        Log::warn("settings: could not repair settings.json, defaults used");
+        return (Settings::default(), true);
     }
     (result, changed)
 }

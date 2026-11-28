@@ -16,7 +16,7 @@
             <ProgressRing x:Name="Busy" IsActive="False" Width="28" Height="28" />
         </Grid>
         <StackPanel x:Name="Meta" Grid.Row="1" Spacing="2">
-            <TextBlock x:Name="TitleText" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            <TextBlock x:Name="TitleText" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" />
             <TextBlock x:Name="AppText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsTextSelectionEnabled="True" />
             <TextBlock x:Name="TimeText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <InfoBar x:Name="ErrorBar" IsClosable="False" Severity="Warning" IsOpen="False" />
@@ -29,7 +29,7 @@
         </StackPanel>
         <ScrollViewer x:Name="TranscriptScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="4">
-                <TextBlock x:Uid="Detail_Transcript" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+                <TextBlock x:Name="TextHeading" x:Uid="Detail_Transcript" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
                 <TextBlock x:Name="TranscriptText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
             </StackPanel>
         </ScrollViewer>

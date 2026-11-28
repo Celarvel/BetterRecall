@@ -168,10 +168,10 @@ fn default_detectors() {
             "IBAN BIC COBADEFFXXX",
         ),
         ("GB82 WEST 1234 5698 7654 32", ""),
-        (
-            "Ref DE89 3704 0044 0532 0130 01",
-            "Ref DE89 3704 0044 0532 0130 01",
-        ),
+        // Bad IBAN checksum: not an IBAN. Since sweep 8 S2-6 the card rule sees the whole run, and
+        // "3704 0044 0532 0130 01" is a Luhn-valid 18-digit number, so it is masked as a card.
+        ("Ref DE89 3704 0044 0532 0130 01", "Ref DE89"),
+        ("Ref DE89 3704 0044 0532 0130 02", "Ref DE89 3704 0044 0532 0130 02"),
         ("SSN 078-05-1120 on file", "SSN on file"),
         ("Số CCCD: 001099012345", "Số CCCD:"),
         ("Passport No. C01X00T47 issued", "Passport No. issued"),
@@ -998,6 +998,25 @@ fn a3_window_is_the_card_groups_only() {
     assert_eq!(None, Redactor::card_span("4111 1111 1111 1112 12"));
 }
 
+/// Sweep 8 S2-6: a card after a 4+ digit order number, and two cards in one run, are all found.
+#[test]
+fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
+    assert_eq!(vec![(5, 19)], Redactor::card_spans("1234 4111 1111 1111 1111"));
+    assert_eq!(
+        vec![(0, 19), (20, 19)],
+        Redactor::card_spans("4111 1111 1111 1111 5555 5555 5555 4444")
+    );
+    let d = RedactionOptions::from_privacy(&PrivacySettings::default());
+    for (line, kept) in [
+        ("Order 1234 4111 1111 1111 1111", "Order 1234"),
+        ("Pay 4111 1111 1111 1111 5555 5555 5555 4444", "Pay"),
+    ] {
+        let r = Redactor::apply(&[ocr_line(line, 0, 0, 20, None)], &[], d, "");
+        assert_eq!(kept, r.text, "line: {line}");
+        assert!(!r.boxes.is_empty(), "line: {line}");
+    }
+}
+
 // ---------------- Sweep3JAgentTests (A1, A7, A9) ----------------
 
 fn make_guard() -> Arc<GuardrailService> {
@@ -1342,6 +1361,35 @@ fn grabs_the_full_queue_refuses_are_freed_at_once() {
     reader.release();
     pipe.stop();
     assert_eq!(0, live.load(Ordering::Acquire));
+}
+
+/// Sweep 8 S1-3: a grab inside OCR when Panic/purge flushes the pipeline is not kept afterwards.
+#[test]
+fn grab_in_ocr_during_flush_is_dropped_s1_3() {
+    let reader = BlockedReader::new();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        Some(Duration::from_secs(300)),
+    );
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+    pipe.flush();
+    reader.release();
+    pipe.post(white_grab(0, 64, 32, None, 2, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 2, Duration::from_secs(5)));
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)), "the grab after the flush is kept");
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(1, pipe.kept(), "the grab read during the flush must be dropped");
+    pipe.stop();
 }
 
 #[test]

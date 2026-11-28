@@ -53,6 +53,10 @@ fn redacts_sensitive_patterns() {
         ("IBAN GB82 WEST 1234 5698 7654 32", "IBAN [redacted]"),
         ("token abcdefghijklmnopqrstuvwx1234", "token [redacted]"),
         ("meeting 2026-11-12 at 10:30 room 4012", "meeting 2026-11-12 at 10:30 room 4012"),
+        // Sweep 8 S4-10: URL credentials and non-ASCII digit runs.
+        ("go https://alice:hunter2@localhost:8080", "go https://[redacted]@localhost:8080"),
+        ("go https://alice:P@ss!1@example.com/path", "go https://[redacted]@example.com/[redacted]"),
+        ("acct １２３４５６７８９ end", "acct [redacted] end"),
         ("", ""),
     ];
     for (input, expected) in cases {
@@ -718,6 +722,16 @@ fn stalled_provider_stream_cancelled_ends_within_one_second_and_frees_busy_e1() 
         &CancelToken::cancelled(),
     );
     assert!(!retry_reply.line.contains("\"code\":\"busy\""), "chat was still busy: {}", retry_reply.line);
+
+    // Sweep 8 S4-1: the request went out before Stop, so it is audited and counted.
+    let audits = store.read_audit(50).unwrap();
+    assert!(
+        audits.iter().any(|a| a.verb.starts_with("chat ")),
+        "stopped request must have an audit row: {:?}",
+        audits.iter().map(|a| a.verb.clone()).collect::<Vec<_>>()
+    );
+    let day = br_core::ai::AiBudget::today(Utc::now());
+    assert!(store.ai_usage(&day).unwrap().0 >= 1, "stopped request must count against dailyRequests");
 }
 
 #[test]
@@ -907,4 +921,110 @@ fn silent_before_first_byte_does_not_hit_idle_timeout_e3() {
         lines.iter().any(|l| l.contains("\"type\":\"done\"")),
         "expected done event, got: {lines:?}"
     );
+}
+
+/// Sweep 8 S4-2: a Lock/Panic (stop_all) that lands while the tool search runs must not leave an
+/// approval card or a pending entry with capture data behind.
+#[test]
+fn stop_during_tool_search_emits_no_approval_s4_2() {
+    let mut t = TempStore::new();
+    let store = Arc::new(t.store.take().unwrap());
+    let id1 = store
+        .add_audio_capture(&audio(Utc::now(), "project alpha launch plan", "teams.exe"))
+        .unwrap();
+    store.set_embedding(&id1, &vec_seeded(1), &vec_info()).unwrap();
+
+    let responses = Arc::new(Mutex::new(vec![gemini_tool_call_sse("alpha")]));
+    let resp_cb = responses.clone();
+    let transport = Arc::new(MockTransport::new(move |_, _, _| {
+        let body = resp_cb.lock().unwrap().remove(0);
+        Ok(MockTransport::ok_text(body, vec![]))
+    }));
+    let http = Arc::new(ProviderHttp::with_transport(transport, None, Some(Arc::new(|_, _| true))));
+    let mut s = Settings::default();
+    s.ai.enabled = true;
+    s.ai.provider = AiDefaults::GEMINI.to_string();
+    s.ai.share = AiShare::TEXT.to_string();
+    let st_fn = store.clone();
+    let embedder = Arc::new(FakeEmbedder::new());
+    let svc_slot: Arc<std::sync::OnceLock<std::sync::Weak<ChatService>>> =
+        Arc::new(std::sync::OnceLock::new());
+    let slot_cb = svc_slot.clone();
+    *embedder.on_embed.lock().unwrap() = Some(Box::new(move |_, _| {
+        if let Some(svc) = slot_cb.get().and_then(|w| w.upgrade()) {
+            svc.stop_all();
+            svc.forget_approvals();
+        }
+        Ok(vec_seeded(1))
+    }));
+    let svc = Arc::new(ChatService::new(ChatDeps {
+        settings: Arc::new(move || s.clone()),
+        store: Arc::new(move || Some(st_fn.clone())),
+        embedder,
+        thumbnailer: Arc::new(FakeThumbs::new()),
+        api_key: Arc::new(|| Some("fake-key".to_string())),
+        http,
+        providers: ChatDeps::default_providers(),
+        image_redactor: None,
+        text_redactor: ChatDeps::default_text_redactor(),
+        audit: ChatDeps::noop_audit(),
+    }));
+    svc_slot.set(Arc::downgrade(&svc)).unwrap();
+
+    let mut evs = Vec::new();
+    svc.send(None, "when does alpha launch?", &mut |e| evs.push(e), &CancelToken::none(), None);
+    assert!(
+        !evs.iter().any(|e| e.event_type == "approval"),
+        "no approval after stop: {:?}",
+        evs.iter().map(|e| e.event_type.clone()).collect::<Vec<_>>()
+    );
+    assert!(evs.iter().any(|e| e.code.as_deref() == Some("stopped")));
+}
+
+/// Sweep 8 S4-5: a chat started with chatHistory off and continued after turning it on is saved
+/// once, listed once, and keeps every message.
+#[test]
+fn chat_continued_after_history_on_is_listed_once_with_all_messages_s4_5() {
+    let mut t = TempStore::new();
+    let store = Arc::new(t.store.take().unwrap());
+    let responses = Arc::new(Mutex::new(vec![
+        Ok(MockTransport::ok_text(gemini_answer_sse("First answer."), vec![])),
+        Ok(MockTransport::ok_text(gemini_answer_sse("Second answer."), vec![])),
+    ]));
+    let resp_cb = responses.clone();
+    let transport = Arc::new(MockTransport::new(move |_, _, _| resp_cb.lock().unwrap().remove(0)));
+    let http = Arc::new(ProviderHttp::with_transport(transport, None, Some(Arc::new(|_, _| true))));
+    let settings = Arc::new(Mutex::new({
+        let mut s = Settings::default();
+        s.ai.enabled = true;
+        s.ai.provider = AiDefaults::GEMINI.to_string();
+        s.ai.chat_history = false;
+        s
+    }));
+    let s_fn = settings.clone();
+    let st_fn = store.clone();
+    let svc = ChatService::new(ChatDeps {
+        settings: Arc::new(move || s_fn.lock().unwrap().clone()),
+        store: Arc::new(move || Some(st_fn.clone())),
+        embedder: Arc::new(FakeEmbedder::new()),
+        thumbnailer: Arc::new(FakeThumbs::new()),
+        api_key: Arc::new(|| Some("fake-key".to_string())),
+        http,
+        providers: ChatDeps::default_providers(),
+        image_redactor: None,
+        text_redactor: ChatDeps::default_text_redactor(),
+        audit: ChatDeps::noop_audit(),
+    });
+    let mut evs = Vec::new();
+    svc.send(None, "first question", &mut |e| evs.push(e), &CancelToken::none(), None);
+    let cid = evs
+        .iter()
+        .find_map(|e| e.chat_id.clone())
+        .expect("chat id");
+    settings.lock().unwrap().ai.chat_history = true;
+    let mut evs2 = Vec::new();
+    svc.send(Some(&cid), "second question", &mut |e| evs2.push(e), &CancelToken::none(), None);
+    assert_eq!(4, svc.get(&cid).unwrap().messages.len());
+    assert_eq!(1, svc.list(50).iter().filter(|c| c.id == cid).count());
+    assert_eq!(1, store.chats(10).unwrap().len());
 }

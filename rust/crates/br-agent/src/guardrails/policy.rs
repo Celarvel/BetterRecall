@@ -97,7 +97,11 @@ impl GuardrailPolicy {
         if t.is_empty() || t.len() > 2048 || t.chars().any(char::is_whitespace) {
             return String::new();
         }
-        let rest = if let Some(idx) = t.find("://") {
+        // S2-5: only look for a scheme or host:port before the path, query or fragment. Chrome
+        // and Edge drop `https://`, and paths like `?q=is:open` or `?continue=https://` hold colons.
+        let path_at = t.find(['/', '?', '#']);
+        let scheme_at = t.find("://").filter(|&i| path_at.is_none_or(|p| i < p));
+        let rest = if let Some(idx) = scheme_at {
             let scheme = &t[..idx];
             if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
                 return String::new();
@@ -105,7 +109,8 @@ impl GuardrailPolicy {
             &t[idx + 3..]
         } else {
             // Reject schemes like about:blank, mailto:x unless it's host:port(/|$)
-            if t.contains(':') && !is_host_port(t) {
+            let head = &t[..path_at.unwrap_or(t.len())];
+            if head.contains(':') && !is_host_port(head) {
                 return String::new();
             }
             t

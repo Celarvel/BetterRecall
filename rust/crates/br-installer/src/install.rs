@@ -853,7 +853,9 @@ fn modify_with_progress_inner(
 
                 // F1: close/start at most once; if nothing is removed and nothing was downloaded,
                 // do not close the app at all.
-                if need_remove || (need_reload && agent_running(ctx)) {
+                // Sweep 8 S7-11: a reload alone only makes sense when the agent will be started
+                // again; with /norun it would stop a running agent and leave it stopped.
+                if need_remove || (need_reload && ctx.start_after && agent_running(ctx)) {
                     if need_remove {
                         // F4: disable Cancel once removal starts.
                         progress.step(Step::RemovingModels);

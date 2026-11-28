@@ -339,8 +339,12 @@ impl WriteGate {
     }
 
     fn exit(&self) {
+        // S2-1: resolve the next waiter while still holding `state`. A waiter that cancels takes
+        // `state` before it reads its outcome, so it either finds itself still queued or sees the
+        // grant; resolving after the unlock let it miss both and leave `held` set forever.
+        // Lock order is state -> outcome; `enter` never holds outcome while locking state.
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let next = {
-            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let pick_urgent =
                 !s.urgent.is_empty() && (s.normal.is_empty() || s.urgent_run < Self::MAX_URGENT_RUN);
             if pick_urgent {
@@ -362,20 +366,20 @@ impl WriteGate {
         if let Some(w) = next {
             w.resolve(Ok(()));
         }
+        drop(s);
     }
 
     fn close(&self) {
-        let waiting: Vec<Arc<GateWaiter>> = {
-            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            s.closed = true;
-            let mut all = Vec::with_capacity(s.urgent.len() + s.normal.len());
-            all.extend(s.urgent.drain(..));
-            all.extend(s.normal.drain(..));
-            all
-        };
-        for w in waiting {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.closed = true;
+        let mut all = Vec::with_capacity(s.urgent.len() + s.normal.len());
+        all.extend(s.urgent.drain(..));
+        all.extend(s.normal.drain(..));
+        // S2-1: resolve under `state`, as in `exit`.
+        for w in all {
             w.resolve(Err(WorkerError::Transport(NOT_SENT_MESSAGE.to_string())));
         }
+        drop(s);
     }
 }
 

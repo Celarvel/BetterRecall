@@ -114,7 +114,10 @@ impl StorageGuard {
         let mut disk = (self.disk_free)();
         let mut deleted = 0i32;
 
-        if s.overwrite && (Self::low_disk(&s, disk, u, 0) || Self::over_size(&s, u, 0)) {
+        // S2-8: while paused, delete down to the same margin that ends the pause, or a store
+        // inside that band never shrinks (it cannot grow while paused) and the pause holds forever.
+        let gate = if self.paused() { margin } else { 0 };
+        if s.overwrite && (Self::low_disk(&s, disk, u, gate) || Self::over_size(&s, u, gate)) {
             let for_disk = Self::store_covers_shortfall(&s, disk, u, margin);
             for _ in 0..Self::MAX_BATCHES_PER_CHECK {
                 if !((for_disk && Self::low_disk(&s, disk, u, margin))
