@@ -38,24 +38,33 @@ impl TextRedactor for BasicTextRedactor {
             .labelled
             .replace_all(text, |c: &Captures| format!("{}{}", &c[1], Self::MASK))
             .into_owned();
-        let t = p.email.replace_all(&t, Self::MASK).into_owned();
         let t = p
             .url
             .replace_all(&t, |c: &Captures| {
                 let tail = c.get(2).map_or(0, |m| m.as_str().chars().count());
+                // S4-10: never send `user:password@` from a URL.
+                let head = match c[1].find("://") {
+                    Some(at) if c[1][at + 3..].contains('@') => {
+                        let host_at = c[1].rfind('@').unwrap_or(at + 3);
+                        format!("{}{}{}", &c[1][..at + 3], Self::MASK, &c[1][host_at..])
+                    }
+                    _ => c[1].to_string(),
+                };
                 if tail > 1 {
-                    format!("{}/{}", &c[1], Self::MASK)
+                    format!("{head}/{}", Self::MASK)
                 } else {
-                    c[1].to_string()
+                    head
                 }
             })
             .into_owned();
+        // S4-10: after the URL rule, so `user:p@ss@host` is masked as credentials first.
+        let t = p.email.replace_all(&t, Self::MASK).into_owned();
         let t = p.iban.replace_all(&t, Self::MASK).into_owned();
         let t = p
             .digits
             .replace_all(&t, |c: &Captures| {
                 let m = &c[0];
-                if is_date(p, m) || m.chars().filter(char::is_ascii_digit).count() < 8 {
+                if is_date(p, m) || m.chars().filter(|c| c.is_numeric()).count() < 8 {
                     m.to_string()
                 } else {
                     Self::MASK.to_string()

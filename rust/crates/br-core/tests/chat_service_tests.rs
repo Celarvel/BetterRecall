@@ -53,6 +53,10 @@ fn redacts_sensitive_patterns() {
         ("IBAN GB82 WEST 1234 5698 7654 32", "IBAN [redacted]"),
         ("token abcdefghijklmnopqrstuvwx1234", "token [redacted]"),
         ("meeting 2026-11-12 at 10:30 room 4012", "meeting 2026-11-12 at 10:30 room 4012"),
+        // Sweep 8 S4-10: URL credentials and non-ASCII digit runs.
+        ("go https://alice:hunter2@localhost:8080", "go https://[redacted]@localhost:8080"),
+        ("go https://alice:P@ss!1@example.com/path", "go https://[redacted]@example.com/[redacted]"),
+        ("acct １２３４５６７８９ end", "acct [redacted] end"),
         ("", ""),
     ];
     for (input, expected) in cases {

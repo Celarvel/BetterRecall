@@ -168,10 +168,10 @@ fn default_detectors() {
             "IBAN BIC COBADEFFXXX",
         ),
         ("GB82 WEST 1234 5698 7654 32", ""),
-        (
-            "Ref DE89 3704 0044 0532 0130 01",
-            "Ref DE89 3704 0044 0532 0130 01",
-        ),
+        // Bad IBAN checksum: not an IBAN. Since sweep 8 S2-6 the card rule sees the whole run, and
+        // "3704 0044 0532 0130 01" is a Luhn-valid 18-digit number, so it is masked as a card.
+        ("Ref DE89 3704 0044 0532 0130 01", "Ref DE89"),
+        ("Ref DE89 3704 0044 0532 0130 02", "Ref DE89 3704 0044 0532 0130 02"),
         ("SSN 078-05-1120 on file", "SSN on file"),
         ("Số CCCD: 001099012345", "Số CCCD:"),
         ("Passport No. C01X00T47 issued", "Passport No. issued"),
@@ -996,6 +996,25 @@ fn a3_window_is_the_card_groups_only() {
     assert_eq!(Some((3, 19)), Redactor::card_span("12 4111 1111 1111 1111"));
     assert_eq!(Some((0, 19)), Redactor::card_span("4111 1111 1111 1111"));
     assert_eq!(None, Redactor::card_span("4111 1111 1111 1112 12"));
+}
+
+/// Sweep 8 S2-6: a card after a 4+ digit order number, and two cards in one run, are all found.
+#[test]
+fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
+    assert_eq!(vec![(5, 19)], Redactor::card_spans("1234 4111 1111 1111 1111"));
+    assert_eq!(
+        vec![(0, 19), (20, 19)],
+        Redactor::card_spans("4111 1111 1111 1111 5555 5555 5555 4444")
+    );
+    let d = RedactionOptions::from_privacy(&PrivacySettings::default());
+    for (line, kept) in [
+        ("Order 1234 4111 1111 1111 1111", "Order 1234"),
+        ("Pay 4111 1111 1111 1111 5555 5555 5555 4444", "Pay"),
+    ] {
+        let r = Redactor::apply(&[ocr_line(line, 0, 0, 20, None)], &[], d, "");
+        assert_eq!(kept, r.text, "line: {line}");
+        assert!(!r.boxes.is_empty(), "line: {line}");
+    }
 }
 
 // ---------------- Sweep3JAgentTests (A1, A7, A9) ----------------

@@ -316,8 +316,9 @@ impl Redactor {
 
         if o.cards {
             for m in pat.card_candidate.find_iter(t).flatten() {
-                if let Some((off, len)) = Self::card_span(m.as_str()) {
-                    let base = byte_to_char(&c2b, m.start());
+                // S2-6: a run can hold a card after an order number, or several cards.
+                let base = byte_to_char(&c2b, m.start());
+                for (off, len) in Self::card_spans(m.as_str()) {
                     let sp = (base + off, base + off + len);
                     taken.push(sp);
                     out.push(sp);
@@ -597,6 +598,52 @@ impl Redactor {
         best
     }
 
+    /// Every non-overlapping valid card (whole digit groups, left to right, longest first) in a
+    /// separator-grouped digit run of any length (S2-6).
+    pub fn card_spans(candidate: &str) -> Vec<(usize, usize)> {
+        if is_card(candidate) {
+            return vec![(0, candidate.chars().count())];
+        }
+        let chars: Vec<char> = candidate.chars().collect();
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            if !chars[i].is_ascii_digit() {
+                i += 1;
+                continue;
+            }
+            let s = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            groups.push((s, i));
+        }
+        let c2b = char_byte_map(candidate);
+        let mut out = Vec::new();
+        let mut a = 0;
+        while a < groups.len() {
+            let mut n = 0usize;
+            let mut found: Option<usize> = None;
+            for b in a..groups.len() {
+                n += groups[b].1 - groups[b].0;
+                if n > 19 {
+                    break;
+                }
+                if n >= 13 && is_card(&candidate[c2b[groups[a].0]..c2b[groups[b].1]]) {
+                    found = Some(b);
+                }
+            }
+            match found {
+                Some(b) => {
+                    out.push((groups[a].0, groups[b].1 - groups[a].0));
+                    a = b + 1;
+                }
+                None => a += 1,
+            }
+        }
+        out
+    }
+
     pub fn luhn(digits: &str) -> bool {
         let bytes = digits.as_bytes();
         let mut sum = 0i32;
@@ -791,7 +838,7 @@ fn patterns() -> &'static Patterns {
     P.get_or_init(|| {
         let r = |s: &str| Regex::new(s).expect("static redactor regex");
         Patterns {
-            card_candidate: r(r"(?<!\d)\d(?:[ \-]?\d){12,18}(?!\d)"),
+            card_candidate: r(r"(?<!\d)\d(?:[ \-]?\d){12,}(?!\d)"),
             iban_candidate: r(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,32}"),
             ssn: r(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),
             email: r(r"[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)*\.\p{L}{2,}"),
