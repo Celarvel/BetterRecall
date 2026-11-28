@@ -52,12 +52,28 @@ pub struct PacketRing {
 impl PacketRing {
     const COMMIT_CHUNK: usize = 1 << 20;
 
-    pub fn new(capacity_bytes: usize, window: Duration, lock_memory: bool) -> Result<Self, String> {
-        let cap = capacity_bytes
+    /// The reserved size `new` uses for a requested capacity (whole 1 MiB commit chunks).
+    pub fn rounded_capacity(capacity_bytes: usize) -> usize {
+        capacity_bytes
             .max(Self::COMMIT_CHUNK)
             .div_ceil(Self::COMMIT_CHUNK)
-            * Self::COMMIT_CHUNK;
-        let window_ticks = (window.as_nanos() / 100) as i64;
+            * Self::COMMIT_CHUNK
+    }
+
+    fn ticks(window: Duration) -> i64 {
+        (window.as_nanos() / 100) as i64
+    }
+
+    /// True when a ring built with these arguments would equal this one, so it can be kept (S1-7).
+    pub fn same_shape(&self, capacity_bytes: usize, window: Duration, lock_memory: bool) -> bool {
+        self.capacity == Self::rounded_capacity(capacity_bytes)
+            && self.window_ticks == Self::ticks(window)
+            && self.lock_memory == lock_memory
+    }
+
+    pub fn new(capacity_bytes: usize, window: Duration, lock_memory: bool) -> Result<Self, String> {
+        let cap = Self::rounded_capacity(capacity_bytes);
+        let window_ticks = Self::ticks(window);
         let base = unsafe { VirtualAlloc(None, cap, MEM_RESERVE, PAGE_READWRITE) };
         if base.is_null() {
             let err = unsafe { GetLastError().0 };

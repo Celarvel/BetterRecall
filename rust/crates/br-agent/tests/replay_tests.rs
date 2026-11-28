@@ -2181,3 +2181,15 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
     agent.shutdown();
     core.shutdown();
 }
+
+/// Sweep 8 S1-7: the default replay ring is reused across a rebuild (capacity is rounded to 1 MiB).
+#[test]
+fn rebuilt_ring_with_same_settings_keeps_its_shape_s1_7() {
+    let want = br_agent::replay::ReplayEngine::ring_capacity(8000, 120) as usize;
+    let ring = PacketRing::new(want, Duration::from_secs(120), false).unwrap();
+    assert_ne!(want, ring.capacity(), "default capacity is not a whole MiB");
+    assert!(ring.same_shape(want, Duration::from_secs(120), false));
+    assert!(!ring.same_shape(want, Duration::from_secs(60), false));
+    assert!(!ring.same_shape(want, Duration::from_secs(120), true));
+    assert!(!ring.same_shape(want * 2, Duration::from_secs(120), false));
+}

@@ -703,7 +703,14 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
             let need_new = st
                 .streams
                 .get(key)
-                .is_none_or(|s| s.ring().capacity() != capacity);
+                .is_none_or(|s| {
+                    // S1-7: compare what the ring would really be, so a rebuild keeps the buffer.
+                    !s.ring().same_shape(
+                        capacity,
+                        Duration::from_secs(cfg.seconds as u64),
+                        cfg.lock_memory,
+                    )
+                });
             if need_new {
                 match VideoStream::new(
                     key.clone(),
