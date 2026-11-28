@@ -1259,16 +1259,25 @@ impl RealState {
     }
 
     fn run_ner(&mut self, texts: &[String]) -> Result<Vec<Option<Vec<OcrEntity>>>, WorkerError> {
-        self.ensure_ner()?;
-        let dev = self.ner.as_ref().expect("ner").device().clone();
-        let res = self.ner.as_ref().expect("ner").find(texts);
-        match res {
-            Ok(ents) => {
-                self.run_failures.remove("ner");
-                Ok(ents)
+        for attempt in 0..2 {
+            self.ensure_ner()?;
+            let dev = self.ner.as_ref().expect("ner").device().clone();
+            let res = self.ner.as_ref().expect("ner").find(texts);
+            match res {
+                Ok(ents) => {
+                    self.run_failures.remove("ner");
+                    return Ok(ents);
+                }
+                // S5-2: NerGate backs off for minutes on every error, so a device failure on an
+                // accelerator replans at once and retries on the next device (CPU last) in this call.
+                Err(e @ WorkerError::DeviceFailed(_)) if attempt == 0 && dev.kind != DeviceKind::Cpu => {
+                    self.run_failures.insert("ner".to_string(), RUN_FAILURES_BEFORE_REPLAN - 1);
+                    let _ = self.record_failure("ner", e, &[dev]);
+                }
+                Err(e) => return Err(self.record_failure("ner", e, &[dev])),
             }
-            Err(e) => Err(self.record_failure("ner", e, &[dev])),
         }
+        unreachable!("the second attempt always returns")
     }
 
     fn load_whisper(&mut self) -> Result<(), WorkerError> {
