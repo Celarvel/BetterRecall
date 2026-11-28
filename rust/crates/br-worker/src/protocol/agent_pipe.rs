@@ -233,9 +233,10 @@ impl AgentPipe {
         let s = OsString::from_wide(&buf[..ret as usize])
             .to_string_lossy()
             .into_owned();
-        if s.len() >= 8 && s[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+        // Sweep 8 N-1 (as S6-1): `get` so a non-ASCII char across the prefix cannot panic.
+        if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
             PathBuf::from(format!(r"\\{}", &s[8..]))
-        } else if s.len() >= 4 && s[..4].eq_ignore_ascii_case(r"\\?\") {
+        } else if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\")) {
             PathBuf::from(&s[4..])
         } else {
             PathBuf::from(s)

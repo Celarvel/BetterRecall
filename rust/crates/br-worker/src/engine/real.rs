@@ -68,6 +68,8 @@ struct RealState {
     nsfw: Option<NsfwGate>,
     vad: Option<SileroVad>,
     whisper: Option<WhisperGenAi>,
+    /// Device the loaded Whisper runs on, for run-failure failover (S5-4).
+    whisper_device: Option<DeviceInfo>,
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
     ner: Option<PiiNer>,
@@ -103,6 +105,7 @@ impl RealEngine {
                 nsfw: None,
                 vad: None,
                 whisper: None,
+                whisper_device: None,
                 ocr: None,
                 win_ocr: None,
                 ner: None,
@@ -137,6 +140,7 @@ impl RealEngine {
                 nsfw: None,
                 vad: None,
                 whisper: None,
+                whisper_device: None,
                 ocr: None,
                 win_ocr: None,
                 ner: None,
@@ -1080,7 +1084,7 @@ impl RealState {
         };
         if !list
             .iter()
-            .any(|l| l.len() >= 2 && l[..2].eq_ignore_ascii_case("en"))
+            .any(|l| l.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("en")))
         {
             list.push("en-US".to_string());
         }
@@ -1312,6 +1316,7 @@ impl RealState {
                 Ok(w) => {
                     Log::info(&format!("whisper on {} ({})", dev.label(), dev.id));
                     self.whisper = Some(w);
+                    self.whisper_device = Some(dev.clone());
                     return Ok(());
                 }
                 Err(e) => {
@@ -1357,6 +1362,10 @@ impl RealState {
                 "nsfw" => self.nsfw = None,
                 "ocr" => self.ocr = None,
                 "ner" => self.ner = None,
+                "whisper" => {
+                    self.whisper = None;
+                    self.whisper_device = None;
+                }
                 _ => {}
             }
         }
@@ -1451,7 +1460,11 @@ impl IWorkerEngine for RealEngine {
                     .score(&rgb, t, nsfw_grid);
                 match res {
                     Ok(score) => {
-                        st.run_failures.remove("nsfw");
+                        // S5-3: a passing classifier clears the count only when no detector stage follows,
+                        // or a detector that fails every time would never reach the unload threshold.
+                        if nsfw_detector.is_none() || score >= t {
+                            st.run_failures.remove("nsfw");
+                        }
                         if score >= t {
                             return Ok(ImageEmbedding {
                                 vector: None,
@@ -1553,10 +1566,23 @@ impl IWorkerEngine for RealEngine {
             });
         }
         st.load_whisper()?;
-        st.whisper
+        let res = st
+            .whisper
             .as_ref()
             .expect("whisper")
-            .transcribe(pcm_16k_mono, language, started)
+            .transcribe(pcm_16k_mono, language, started);
+        // S5-4: count runtime device failures like the other components, so a failing NPU/GPU
+        // Whisper is unloaded and the next request picks another device.
+        match res {
+            Ok(r) => {
+                st.run_failures.remove("whisper");
+                Ok(r)
+            }
+            Err(e) => {
+                let devs: Vec<DeviceInfo> = st.whisper_device.clone().into_iter().collect();
+                Err(st.record_failure("whisper", e, &devs))
+            }
+        }
     }
 
     fn bench(&self) -> Result<BenchResult, WorkerError> {

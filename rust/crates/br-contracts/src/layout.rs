@@ -225,7 +225,8 @@ fn final_path(path: &Path) -> Option<PathBuf> {
     let s = OsString::from_wide(&buf[..n as usize])
         .to_string_lossy()
         .into_owned();
-    let cleaned = if s.len() >= 8 && s[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    // Sweep 8 S6-1: `get` so a non-ASCII char at byte 7 (`\\?\D:\软件`) cannot panic.
+    let cleaned = if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
         format!(r"\\{}", &s[8..])
     } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
         stripped.to_string()
