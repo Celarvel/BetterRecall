@@ -72,9 +72,11 @@ public sealed partial class DetailPane : UserControl
             ? Loc.Format("Detail_TimeDuration", item.TimeText, StatusText.FormatDuration(d * 1000))
             : item.TimeText;
         AudioIcon.Visibility = item.IsAudio ? Visibility.Visible : Visibility.Collapsed;
-        TranscriptScroll.Visibility = item.IsAudio && _vm!.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TranscriptText.Text = item.IsAudio ? _vm!.Text : "";
-        if (!item.IsAudio && _vm!.Text.Length > 0) TitleText.Text = _vm.Text;
+        // Sweep 8 S8-4: the title row keeps the capture title; on-screen text goes in the scrolling
+        // text section, so a long OCR text can no longer push Replay/Describe out of the pane.
+        TranscriptScroll.Visibility = _vm!.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        TranscriptText.Text = _vm!.Text;
+        TextHeading.Text = Loc.Get(item.IsAudio ? "Detail_Transcript/Text" : "Detail_ScreenText");
         ErrorBar.Message = Loc.Text(_vm!.Message);
         ErrorBar.IsOpen = !_vm.Message.IsEmpty;
         AutomationProperties.SetName(KeyframeImage, Loc.Format("Detail_ImageName", item.DisplayTitle));

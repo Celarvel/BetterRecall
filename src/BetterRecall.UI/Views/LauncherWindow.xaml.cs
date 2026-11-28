@@ -94,6 +94,8 @@ public sealed partial class LauncherWindow : Window
         var closeName = Loc.Get("Launcher_Close");
         AutomationProperties.SetName(CloseButton, closeName);
         ToolTipService.SetToolTip(CloseButton, closeName);
+        AutomationProperties.SetName(UnlockCloseButton, closeName);
+        ToolTipService.SetToolTip(UnlockCloseButton, closeName);
 
         s.LockedChanged += UpdateLock;
         s.StatusChanged += UpdateStatus;
@@ -294,6 +296,7 @@ public sealed partial class LauncherWindow : Window
         bool locked = Services.Current.Locked;
         var was = Unlock.Visibility == Visibility.Visible;
         Unlock.Visibility = locked ? Visibility.Visible : Visibility.Collapsed;
+        UnlockCloseButton.Visibility = Unlock.Visibility;
         // Nothing behind the unlock panel may take Tab focus or show in UI Automation; Close stays (D7).
         SearchBox.IsEnabled = !locked;
         AskToggle.IsEnabled = !locked;

@@ -180,6 +180,10 @@ internal sealed class Services
         Subscription.Start();
     }
 
+    /// <summary>Sweep 8 S8-5: raised after Settings Save too, so views that read settings once
+    /// (the launcher's Ask view stays loaded while hidden) pick up the change.</summary>
+    public void NotifySettingsChanged() => SettingsLoaded?.Invoke();
+
     public async Task RefreshSettingsAsync()
     {
         var r = await Api.SettingsGetAsync();

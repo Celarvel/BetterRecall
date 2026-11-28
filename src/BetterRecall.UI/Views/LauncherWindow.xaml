@@ -195,5 +195,11 @@
 
         <InfoBar x:Name="OfflineBar" Grid.Row="2" VerticalAlignment="Top" Margin="16,0" IsClosable="False" IsOpen="False" Severity="Error" />
         <views:UnlockPanel x:Name="Unlock" Grid.RowSpan="4" Visibility="Collapsed" />
+        <!-- Sweep 8 S8-9: the unlock panel covers the header; keep a Close button above it. -->
+        <Button x:Name="UnlockCloseButton" Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top"
+                Width="44" Height="44" Margin="0,16,16,0" Padding="0" Visibility="Collapsed"
+                Style="{StaticResource SubtleButtonStyle}" Click="Close_Click">
+            <FontIcon Glyph="&#xE711;" FontSize="14" />
+        </Button>
     </Grid>
 </Window>
