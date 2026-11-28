@@ -212,16 +212,7 @@ impl PacketRing {
             return;
         }
         let cutoff = newest_pts.saturating_sub(self.window_ticks);
-        let mut keep_idx: Option<usize> = None;
-        for (i, p) in g.packets.iter().enumerate() {
-            if p.pts > cutoff {
-                break;
-            }
-            if p.key {
-                keep_idx = Some(i);
-            }
-        }
-        if let Some(idx) = keep_idx {
+        if let Some(idx) = window_start(&g.packets, cutoff) {
             g.packets.drain(..idx);
         }
     }
@@ -266,21 +257,7 @@ impl PacketRing {
         if g.base.is_null() {
             return RingSnapshot::empty();
         }
-        let mut start_idx: Option<usize> = None;
-        for (i, p) in g.packets.iter().enumerate() {
-            if !p.key {
-                continue;
-            }
-            if p.pts <= from_pts {
-                start_idx = Some(i);
-            } else {
-                if start_idx.is_none() {
-                    start_idx = Some(i);
-                }
-                break;
-            }
-        }
-        let Some(start) = start_idx else {
+        let Some(start) = window_start(&g.packets, from_pts) else {
             return RingSnapshot::empty();
         };
         let total: usize = g.packets.iter().skip(start).map(|p| p.length).sum();
@@ -451,3 +428,36 @@ impl Drop for RingSnapshot {
         }
     }
 }
+
+/// First packet to keep for a window starting at `cutoff`: the last keyframe at or before it (its
+/// GOP is still on screen at `cutoff`), else the first keyframe after it. S1-2: when recording
+/// stopped (pause, sleep, fullscreen) the gap before the next packet is longer than
+/// [`PAUSE_GAP_TICKS`]; that old GOP is not on screen at `cutoff`, so it is dropped and a clip no
+/// longer opens with an hours-old frozen frame.
+fn window_start(packets: &VecDeque<RingPacket>, cutoff: i64) -> Option<usize> {
+    let mut last_key: Option<usize> = None;
+    for (i, p) in packets.iter().enumerate() {
+        if p.pts <= cutoff {
+            if p.key {
+                last_key = Some(i);
+            }
+            continue;
+        }
+        let Some(k) = last_key else {
+            if p.key {
+                return Some(i);
+            }
+            continue;
+        };
+        let gap = p.pts - packets[i - 1].pts;
+        if gap <= PAUSE_GAP_TICKS {
+            return Some(k);
+        }
+        // Recording stopped inside the window: start at the first keyframe after the gap.
+        return packets.iter().skip(i).position(|x| x.key).map(|n| i + n);
+    }
+    last_key
+}
+
+/// The encoder submits at least once a second while recording, so a longer gap is a pause.
+const PAUSE_GAP_TICKS: i64 = 20_000_000;

@@ -2193,3 +2193,20 @@ fn rebuilt_ring_with_same_settings_keeps_its_shape_s1_7() {
     assert!(!ring.same_shape(want, Duration::from_secs(120), true));
     assert!(!ring.same_shape(want * 2, Duration::from_secs(120), false));
 }
+
+/// Sweep 8 S1-2: after a pause longer than the window, the pre-pause GOP is evicted and a saved
+/// clip starts at the first keyframe after the pause.
+#[test]
+fn pre_pause_gop_is_not_kept_after_a_long_pause_s1_2() {
+    let ring = PacketRing::new(1 << 20, Duration::from_secs(10), false).unwrap();
+    for i in 0..8i64 {
+        ring.write(&packet(50, 1), i * SEC / 4, i % 4 == 0, 0);
+    }
+    let resume = 1800 * SEC;
+    for i in 0..8i64 {
+        ring.write(&packet(50, 1), resume + i * SEC / 4, i % 4 == 0, 0);
+    }
+    assert_eq!(Some(resume), ring.oldest_pts());
+    let snap = ring.snapshot(resume + 2 * SEC - 10 * SEC);
+    assert_eq!(resume, snap.packets()[0].pts);
+}
