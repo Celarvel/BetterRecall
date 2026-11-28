@@ -24,6 +24,7 @@ use zeroize::Zeroize;
 use crate::capture::gpu_devices::GpuDevice;
 use crate::codecs::{MfxVariant, Vpl, VplApi};
 use crate::native::qpc;
+use crate::util::AlignedBuf;
 use crate::replay::bitstream::VideoCodec;
 use crate::replay::video_encoders::{CodecBits, EncoderCreateParams, LatencyStats, PacketSink, VideoEncoder};
 use crate::util::AgentLog;
@@ -540,7 +541,7 @@ fn try_create(
 
     let sw = align(w, 16);
     let sh = align(h, 16);
-    let mut par = [0u8; Vpl::PAR_SIZE];
+    let mut par = AlignedBuf::<{ Vpl::PAR_SIZE }>::new();
     unsafe {
         let p = par.as_mut_ptr();
         Vpl::w16(p, Vpl::P_ASYNC_DEPTH, 1);

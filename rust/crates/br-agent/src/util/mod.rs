@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
+pub mod aligned_buf;
 pub mod high_res_timer;
 pub mod log;
 pub mod retry_backoff;
 
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
+pub use aligned_buf::AlignedBuf;
 pub use high_res_timer::HighResTimer;
 pub use log::AgentLog;
 pub use retry_backoff::RetryBackoff;

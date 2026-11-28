@@ -10,6 +10,7 @@ use libloading::Library;
 use zeroize::Zeroize;
 
 use crate::codecs::{find_agent_native_dll, load_native_library, resolve_sym};
+use crate::util::AlignedBuf;
 
 const ENC_SUCCESS: c_int = 0;
 const ENC_NEED_MORE_OUTPUT: c_int = 2;
@@ -251,7 +252,7 @@ impl Jxl {
             if enc.1.is_null() {
                 return Err("JxlEncoderCreate failed.".to_string());
             }
-            let mut basic = [0u8; BASIC_INFO_SIZE];
+            let mut basic = AlignedBuf::<BASIC_INFO_SIZE>::new();
             unsafe {
                 (a.encoder_init_basic_info)(basic.as_mut_ptr());
                 *basic.as_mut_ptr().add(BI_XSIZE).cast::<c_uint>() = width as c_uint;
@@ -266,7 +267,7 @@ impl Jxl {
                 "basic info",
             )?;
 
-            let mut color = [0u8; COLOR_ENCODING_SIZE];
+            let mut color = AlignedBuf::<COLOR_ENCODING_SIZE>::new();
             unsafe { (a.color_encoding_set_to_srgb)(color.as_mut_ptr(), 0) };
             check(
                 unsafe { (a.encoder_set_color_encoding)(enc.1, color.as_ptr()) },
@@ -329,16 +330,17 @@ impl Jxl {
     /// Decodes JPEG XL to BGRA (stride `width * 4`). Caller should zeroize pixels after use.
     pub fn decode(data: &[u8]) -> Result<(Vec<u8>, i32, i32), String> {
         let a = api().map_err(|_| "JPEG XL codec unavailable.".to_string())?;
-        let dec = DecGuard(a, unsafe { (a.decoder_create)(std::ptr::null()) });
-        if dec.1.is_null() {
-            return Err("JxlDecoderCreate failed.".to_string());
-        }
         let threads = (std::thread::available_parallelism()
             .map(|p| p.get())
             .unwrap_or(2)
             / 2)
             .clamp(1, 4);
+        // S1-6: locals drop in reverse order, so the runner is made first and outlives the decoder.
         let runner = RunnerGuard(a, unsafe { (a.runner_create)(std::ptr::null(), threads) });
+        let dec = DecGuard(a, unsafe { (a.decoder_create)(std::ptr::null()) });
+        if dec.1.is_null() {
+            return Err("JxlDecoderCreate failed.".to_string());
+        }
         if !runner.1.is_null() {
             unsafe {
                 (a.decoder_set_parallel_runner)(dec.1, a.runner_fn, runner.1);
@@ -358,7 +360,7 @@ impl Jxl {
             endianness: 0,
             align: 0,
         };
-        let mut basic = [0u8; BASIC_INFO_SIZE];
+        let mut basic = AlignedBuf::<BASIC_INFO_SIZE>::new();
         let mut width = 0i32;
         let mut height = 0i32;
         let mut pixels: Option<Vec<u8>> = None;
