@@ -21,10 +21,12 @@ use gpui_component::{h_flex, v_flex};
 use crate::motion;
 
 use super::icons::{
-    CHECKMARK_GLYPH, DISMISS, ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
+    CHECKMARK_GLYPH, CHEVRON_DOWN, DISMISS, ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
 };
-use super::tokens::FluentTheme;
-use super::typography::{FONT_TEXT, TypeStyle, apply_type_style, body, body_strong, caption};
+use super::tokens::{FluentTheme, ThemeVariant, hex_argb};
+use super::typography::{
+    FONT_TEXT, TypeStyle, apply_type_style, body, body_strong, caption, subtitle,
+};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -349,8 +351,8 @@ impl FluentHyperlinkButton {
             id: id.into(),
             label: label.into(),
             disabled: false,
-            // WinUI HyperlinkButtonPadding = 0,6,0,7
-            padding: (px(6.0), px(0.0), px(7.0), px(0.0)),
+            // WinUI DefaultHyperlinkButtonStyle Padding = 12,6,12,7
+            padding: (px(6.0), px(12.0), px(7.0), px(12.0)),
             on_click: None,
         }
     }
@@ -977,4 +979,518 @@ impl RenderOnce for FluentProgressRing {
                 .into_any_element()
         }
     }
+}
+
+// ---------------- Flyout Shadow Helper ----------------
+
+pub fn flyout_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
+    let color = match t.variant {
+        ThemeVariant::Dark => hex_argb(0x42000000),
+        ThemeVariant::Light => hex_argb(0x24000000),
+        ThemeVariant::HighContrast => hex_argb(0x00000000),
+    };
+    vec![BoxShadow {
+        color: color.into(),
+        offset: point(px(0.0), px(8.0)),
+        blur_radius: px(16.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+// ---------------- ToggleButton ----------------
+
+/// WinUI 3 `ToggleButton` (`AskToggle` in LauncherWindow):
+/// Unchecked uses Standard button tokens; checked uses Accent button tokens.
+#[derive(IntoElement)]
+pub struct FluentToggleButton {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    width: Option<Pixels>,
+    height: Option<Pixels>,
+    child: Option<AnyElement>,
+    on_toggle: Option<ToggleHandler>,
+}
+
+impl FluentToggleButton {
+    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+        Self {
+            id: id.into(),
+            checked,
+            disabled: false,
+            width: None,
+            height: None,
+            child: None,
+            on_toggle: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn size(mut self, w: Pixels, h: Pixels) -> Self {
+        self.width = Some(w);
+        self.height = Some(h);
+        self
+    }
+
+    pub fn content(mut self, child: impl IntoElement) -> Self {
+        self.child = Some(child.into_any_element());
+        self
+    }
+
+    pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentToggleButton {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let checked = self.checked;
+        let on_toggle = self.on_toggle;
+        let mut btn = FluentButton::new(self.id)
+            .disabled(self.disabled)
+            .padding(px(0.0), px(0.0), px(0.0), px(0.0));
+        if checked {
+            btn = btn.accent();
+        }
+        if let (Some(w), Some(h)) = (self.width, self.height) {
+            btn = btn.size(w, h);
+        }
+        if let Some(child) = self.child {
+            btn = btn.content(child);
+        }
+        if let Some(cb) = on_toggle {
+            btn = btn.on_click(move |_, window, cx| cb(!checked, window, cx));
+        }
+        btn
+    }
+}
+
+// ---------------- FluentDropdown (WinUI 3 ComboBox) ----------------
+
+/// WinUI 3 `ComboBox` trigger button: `32px` height, `CornerRadius=4`,
+/// `Padding=12,5,10,6`, `Segoe UI Variable Text 14/20`, right chevron `\u{E70D}`.
+#[derive(IntoElement)]
+pub struct FluentDropdownButton {
+    id: ElementId,
+    label: SharedString,
+    min_width: Option<Pixels>,
+    max_width: Option<Pixels>,
+    disabled: bool,
+    open: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl FluentDropdownButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            min_width: Some(px(150.0)),
+            max_width: None,
+            disabled: false,
+            open: false,
+            on_click: None,
+        }
+    }
+
+    pub fn min_w(mut self, w: Pixels) -> Self {
+        self.min_width = Some(w);
+        self
+    }
+
+    pub fn max_w(mut self, w: Pixels) -> Self {
+        self.max_width = Some(w);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentDropdownButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "fluent-combo-focus".into(),
+                ),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+
+        let shadows = focus_visual_shadows(&t);
+        let disabled = self.disabled;
+        let bg = if disabled {
+            t.control_fill_disabled
+        } else if self.open {
+            t.control_fill_tertiary
+        } else {
+            t.control_fill_default
+        };
+        let bg_hover = t.control_fill_secondary;
+        let bg_active = t.control_fill_tertiary;
+        let bd = if disabled {
+            t.control_stroke_default
+        } else {
+            t.control_elevation_bottom
+        };
+        let bd_hover = t.control_elevation_top;
+        let fg = if disabled {
+            t.text_disabled
+        } else {
+            t.text_primary
+        };
+        let chevron_fg = if disabled {
+            t.text_disabled
+        } else {
+            t.text_secondary
+        };
+
+        let on_click_mouse = self.on_click.clone();
+        let on_click_key = self.on_click;
+
+        let mut base = h_flex()
+            .id(self.id)
+            .h(px(32.0))
+            .when_some(self.min_width, |d, w| d.min_w(w))
+            .when_some(self.max_width, |d, w| d.max_w(w))
+            .pl(px(12.0))
+            .pr(px(10.0))
+            .gap(px(8.0))
+            .items_center()
+            .justify_between()
+            .rounded(px(4.0))
+            .border_1()
+            .bg(bg)
+            .border_color(bd)
+            .text_color(fg);
+
+        base = apply_type_style(base, TypeStyle::Body);
+
+        if !disabled {
+            base = base
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
+                .active(move |s| s.bg(bg_active))
+                .when_some(on_click_mouse, |d, cb| {
+                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                })
+                .when_some(on_click_key, |d, cb| {
+                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
+                            cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                });
+        }
+
+        base.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(self.label),
+        )
+        .child(glyph_icon(CHEVRON_DOWN, 10.0).text_color(chevron_fg))
+    }
+}
+
+/// WinUI 3 `ComboBox` popup list (`SolidBackgroundFillColorTertiary`, `CornerRadius=8`,
+/// `SurfaceStrokeColorFlyout` border, 3×16 accent indicator pill on selected item).
+pub fn render_dropdown_popup(
+    id: &'static str,
+    items: &[SharedString],
+    selected_idx: usize,
+    highlighted_idx: Option<usize>,
+    min_w_px: f32,
+    t: &FluentTheme,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_select = Rc::new(on_select);
+    div()
+        .min_w(px(min_w_px))
+        .max_w(px(300.0))
+        .bg(t.solid_bg_tertiary)
+        .border_1()
+        .border_color(t.surface_stroke_flyout)
+        .rounded(px(8.0))
+        .shadow(flyout_shadows(t))
+        .p(px(4.0))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            div()
+                .id(id)
+                .max_h(px(320.0))
+                .overflow_y_scroll()
+                .child(
+                    v_flex().gap(px(2.0)).children(items.iter().enumerate().map(|(i, label)| {
+                        let is_selected = i == selected_idx;
+                        let is_highlighted = highlighted_idx == Some(i);
+                        let cb = on_select.clone();
+                        let hover_bg = t.subtle_fill_secondary;
+                        let active_bg = t.subtle_fill_tertiary;
+                        h_flex()
+                            .id((id, i))
+                            .relative()
+                            .w_full()
+                            .h(px(32.0))
+                            .pl(px(11.0))
+                            .pr(px(11.0))
+                            .items_center()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .when(is_selected || is_highlighted, |d| {
+                                d.bg(t.subtle_fill_secondary)
+                            })
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(active_bg))
+                            .on_click(move |_, window, cx| {
+                                cb(i, window, cx);
+                                cx.stop_propagation();
+                            })
+                            .when(is_selected, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(8.0))
+                                        .w(px(3.0))
+                                        .h(px(16.0))
+                                        .rounded(px(1.5))
+                                        .bg(t.accent_fill_default),
+                                )
+                            })
+                            .child(
+                                body(label.clone())
+                                    .text_color(t.text_primary)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap(),
+                            )
+                    })),
+                ),
+        )
+}
+
+// ---------------- FluentMenuFlyout (WinUI 3 MenuFlyout) ----------------
+
+pub type MenuActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub enum MenuFlyoutEntry {
+    Item {
+        id: &'static str,
+        label: SharedString,
+        glyph: &'static str,
+        accelerator: Option<&'static str>,
+        on_click: MenuActionHandler,
+    },
+    Separator,
+}
+
+/// WinUI 3 `MenuFlyoutPresenter` matching `launcher_menu.png` / `launcher_menu.json`:
+/// `302px` width including border, `CornerRadius=8`, `SolidBackgroundFillColorQuarternary` (dark)
+/// / `SolidBackgroundFillColorTertiary` (light), `SurfaceStrokeColorFlyout` border, `p=4`,
+/// `32px` row height (`2px` keyboard focus rectangle with transparent fill — no grey fill),
+/// `16px` icon, `12px` icon-to-text gap, full-width `1px` separator, right-aligned `Caption` accelerator.
+pub fn render_menu_flyout(
+    entries: Vec<MenuFlyoutEntry>,
+    highlighted_item_idx: Option<usize>,
+    show_focus_ring: bool,
+    t: &FluentTheme,
+) -> Div {
+    let mut item_counter = 0usize;
+    let hover_bg = t.subtle_fill_secondary;
+    let active_bg = t.subtle_fill_tertiary;
+    let text_primary = t.text_primary;
+    let text_secondary = t.text_secondary;
+    let focus_outline = t.focus_stroke_outer;
+    let transparent = t.subtle_fill_transparent;
+    let surface_bg = match t.variant {
+        ThemeVariant::Dark => t.solid_bg_quarternary,
+        ThemeVariant::Light => t.solid_bg_tertiary,
+        ThemeVariant::HighContrast => t.solid_bg_tertiary,
+    };
+    let divider_color = match t.variant {
+        ThemeVariant::Dark => hex_argb(0x1EFFFFFF),
+        ThemeVariant::Light => hex_argb(0x14000000),
+        ThemeVariant::HighContrast => t.divider_stroke_default,
+    };
+
+    v_flex()
+        .w(px(302.0))
+        .bg(surface_bg)
+        .border_1()
+        .border_color(t.surface_stroke_flyout)
+        .rounded(px(8.0))
+        .shadow(flyout_shadows(t))
+        .p(px(4.0))
+        .gap(px(2.0))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .children(entries.into_iter().map(move |entry| match entry {
+            MenuFlyoutEntry::Separator => div()
+                .mx(px(-4.0))
+                .h(px(1.0))
+                .my(px(4.0))
+                .bg(divider_color)
+                .into_any_element(),
+            MenuFlyoutEntry::Item {
+                id,
+                label,
+                glyph,
+                accelerator,
+                on_click,
+            } => {
+                let my_idx = item_counter;
+                item_counter += 1;
+                let is_hi = highlighted_item_idx == Some(my_idx);
+                let is_focused = is_hi && show_focus_ring;
+
+                // Use border_2() instead of BoxShadow so focused item has a crisp 2px rounded
+                // outline with transparent interior (no grey shadow fill). Unfocused items reserve
+                // the same 2px transparent border so icon/text columns align identically.
+                h_flex()
+                    .id(id)
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .gap(px(12.0))
+                    .items_center()
+                    .rounded(px(4.0))
+                    .border_2()
+                    .border_color(if is_focused {
+                        focus_outline
+                    } else {
+                        transparent
+                    })
+                    .cursor_pointer()
+                    .when(is_hi && !show_focus_ring, |d| d.bg(hover_bg))
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(active_bg))
+                    .on_click(move |_, window, cx| {
+                        on_click(window, cx);
+                        cx.stop_propagation();
+                    })
+                    .child(glyph_icon(glyph, 16.0).text_color(text_primary))
+                    .child(
+                        body(label)
+                            .text_color(text_primary)
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap(),
+                    )
+                    .when_some(accelerator, |d, accel| {
+                        d.child(
+                            caption(accel)
+                                .text_color(text_secondary)
+                                .ml(px(16.0))
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .into_any_element()
+            }
+        }))
+}
+
+// ---------------- FluentContentDialog (WinUI 3 ContentDialog) ----------------
+
+/// WinUI 3 `ContentDialog` modal overlay (`SmokeFillColorDefaultBrush` backdrop,
+/// `CornerRadius=8`, `24px` content padding, split footer bar with Primary + Close buttons).
+#[allow(clippy::too_many_arguments)]
+pub fn render_content_dialog(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    danger: bool,
+    primary_disabled: bool,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut primary_btn = FluentButton::new((id_prefix, 1usize))
+        .label(primary_label)
+        .disabled(primary_disabled)
+        .on_click(on_primary);
+    primary_btn = if danger {
+        primary_btn.danger()
+    } else {
+        primary_btn.accent()
+    };
+
+    let close_btn = FluentButton::new((id_prefix, 2usize))
+        .label(close_label)
+        .on_click(on_close);
+
+    div()
+        .id((id_prefix, 0usize))
+        .absolute()
+        .inset_0()
+        .bg(t.smoke_fill_default)
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            v_flex()
+                .min_w(px(340.0))
+                .max_w(px(548.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(t.surface_stroke_default)
+                .overflow_hidden()
+                .shadow(flyout_shadows(t))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .bg(t.solid_bg_tertiary)
+                        .p(px(24.0))
+                        .gap(px(12.0))
+                        .child(subtitle(title_text).text_color(t.text_primary))
+                        .child(body_el),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .bg(t.solid_bg_base)
+                        .border_t_1()
+                        .border_color(t.card_stroke_default)
+                        .p(px(24.0))
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(primary_btn))
+                        .child(div().flex_1().child(close_btn)),
+                ),
+        )
+        .into_any_element()
 }

@@ -38,6 +38,10 @@ pub const ROBOT: &str = "\u{E99A}"; // mcp.enabled
 pub const CHEVRON_RIGHT: &str = "\u{E76C}";
 pub const CHEVRON_DOWN: &str = "\u{E70D}";
 pub const DELETE: &str = "\u{E74D}";
+pub const MORE: &str = "\u{E712}";
+pub const COPY: &str = "\u{E8C8}";
+pub const SAVE_AS: &str = "\u{E792}";
+pub const GLOBE: &str = "\u{E774}";
 
 // InfoBar severity badge glyphs (inside 16x16 filled circle)
 pub const INFO_GLYPH: &str = "\u{E946}";

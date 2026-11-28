@@ -246,7 +246,9 @@ impl LaunchArgs {
                 }
                 "--mock-query" => {
                     args.mock = true;
-                    args.mock_query = Some(next_value("--mock-query", &mut it)?);
+                    let raw = next_value("--mock-query", &mut it)?;
+                    // Matches WinUI AppArgs.cs: e.Current.Trim().Trim('"')
+                    args.mock_query = Some(raw.trim().trim_matches('"').trim().to_string());
                 }
                 "--replays" => {
                     args.page = Page::Replays;
@@ -390,6 +392,10 @@ mod tests {
         let f = parse_slice(&["--mock-query", "invoice", "--mock-menu"]).unwrap();
         assert!(f.mock && f.mock_menu);
         assert_eq!(f.mock_query.as_deref(), Some("invoice"));
+
+        let g = parse_slice(&["--mock-query", " "]).unwrap();
+        assert!(g.mock);
+        assert_eq!(g.mock_query.as_deref(), Some(""));
     }
 
     #[test]

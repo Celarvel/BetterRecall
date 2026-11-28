@@ -79,7 +79,7 @@ Phase 1 of 5: Fluent foundation, MainWindow shell, Home page, MockAgent data lay
 
 ### Matches
 - `AgentApi` trait separates UI from transport so a real named-pipe client can drop in later.
-- `MockAgent` ports `MockAgent.cs` + `MockBench.cs` data, defaults (`ai.enabled = true`, `retention.days = 30`, `pending = 3`, `device = "NPU"`, `unlocked_until = now + 15m`, 3-day seeded capture stream, 4 replays + replay frames, 25 audit entries, 4 history items, sample chat, full hardware/inference/encoder benchmark report, models list, update status), and all commands (`pause`, `resume`, `lock`, `unlock`, `set_*_setting`, `search`, `timeline`, `replays`, etc.).
+- `MockAgent` ports `MockAgent.cs` + `MockBench.cs` data, defaults (`ai.enabled = true`, `retention.days = 30`, `pending = 3`, `device = "NPU"`, `unlocked_until = now + 15m`, 3-day seeded capture stream, 4 replays + replay frames, 25 audit entries, 4 history items, sample chat, full hardware/inference/encoder benchmark report, models list, update status), and all commands (`pause`, `resume`, `lock`, `unlock`, `set_*_setting`, `search`, `timeline`, `replays`, `history` add/delete/clear, `purge` preview/confirm, `describe` preview/send, etc.).
 - `LaunchArgs` supports all WinUI `AppArgs.cs` flags (`--mock`, `--mock-capturable`, `--mock-locked`, `--mock-password`, `--mock-passphrase`, `--mock-firstrun`, `--mock-storage`, `--mock-query`, `--mock-menu`, `--hidden`, `--page <...|settings[:group]>`, `--replays`, `--settings`) plus all existing `br-ui` extra flags and page names (`player`, `mcp`, `about`, `help`).
 
 ### Deviations
@@ -87,3 +87,32 @@ Phase 1 of 5: Fluent foundation, MainWindow shell, Home page, MockAgent data lay
   - *What*: Rust `MockAgent` uses SplitMix64 seeded with `42` rather than .NET `System.Random(42)` (Knuth subtractive generator).
   - *Why*: .NET's `System.Random` implementation is runtime-specific; the capture count already varies slightly (~820–823) by time-of-day even in WinUI.
   - *How close*: Produces the same ~820 captures (~32 MB, oldest 3 days ago) with identical app/title/transcript distributions.
+
+## Search Window / Launcher & Detail Pane (`src/views/launcher.rs`, `src/views/detail_pane.rs`, `src/views/templates.rs`)
+
+Phase 2 of 5: `LauncherWindow.xaml(.cs)`, `DetailPane.xaml(.cs)`, `Templates.xaml`, and launcher `ViewModels.cs` / `ViewHelpers.cs`.
+
+### Matches
+- **Window chrome & lifecycle**: Client `1204×732` DIPs (matching WinUI `1220×740` outer / `1204×732` client, min `720×480`), borderless client chrome with Windows 11 rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`), `WindowsWindowBackground::MicaBackdrop`, hidden from taskbar & Alt-Tab (`WS_EX_TOOLWINDOW`), `HWND_TOPMOST` honoring `ui.searchAlwaysOnTop`, positioned on the cursor monitor horizontally centered and 1/3 down (`CenterOnCursorMonitor`), `WDA_EXCLUDEFROMCAPTURE` before first show via `platform::show_hwnd`, hides and drops decrypted data on deactivation (except while dropdown/menu/dialog/lock is open), Escape, Close button, and Alt+F4.
+- **Search bar row (`Padding="16,16,16,8"`, `ColumnSpacing=8`)**: `45px`-tall `SearchBox` (`Segoe UI Variable Text 20/26`, focused `ControlFillColorInputActive` + 2px `AccentFillColorDefault` bottom border, clear `×` button when non-empty, `Busy` ProgressRing, full GPUI IME composition & caret candidate window, `BR_UI_TRACE_INPUT` UTF-16 stderr trace, `SelectAll` on show), `44×45` `AskToggle` (`\uE8BD`), `44×45` `CloseButton` (`\uE711`).
+- **Filter row (`Padding="16,0,16,8"`, `ColumnSpacing=8`)**: Four WinUI `ComboBox` dropdowns (`Any time`, `Screen and audio`, `All apps`, `All websites` with facet counts, min/max widths `150/130/150..240/150..240`, `32px` height, `\uE70D` chevron, popup with `3×16` accent selection indicator) and wrapping `"N results in M ms"` summary text.
+- **Grouped results & cards**: Sections in display order (`Text matches`, `Visual matches`, `Audio matches`, `Replay matches`) with `48px` header (`16px SemiBold`, count pill, `"Show all (N)"` HyperlinkButton expanding beyond 3), `264×178` `CornerRadius=8` cards with `4px` grid gap, `2px` accent selection outline, `"Found <q>  ·  <age>"` + `"..."` button, `142px` media box with demo PNGs from `assets\demo` (or WinUI-matching `RenderFallback` generator), audio microphone + transcript snippet, `"Weak match"` caution badge, and bottom-left source chip pill (`20×20` accent circle initial + domain/app).
+- **Empty & recent searches state (`--mock-query " "`)**: `HistoryPanel` (`420px` list, `"Recent searches"` + `"Clear history"`, `40px` rows with `\uE81C` icon and `32×28` remove button) and centered `EmptyHint` (`\uE721` 32px + prompt text) when history is empty.
+- **Card context menu (`--mock-menu`, `"..."`, right-click, `Shift+F10`)**: `MenuFlyoutPresenter` look (`CornerRadius=8`, `SolidBackgroundFillColorTertiary`, `SurfaceStrokeColorFlyout`, `29px` rows, `16px` icons, `"Copy image"`/`"Copy text"` + `Ctrl+C`, `"Save as…"` `\uE792`, separator, `"Delete"` + `Del`, `"Delete all from <app>"` `\uE74D`, `"Delete all from <site>"` `\uE774`, keyboard navigation & focus ring).
+- **Keyboard & clipboard**: `Ctrl+F`/`F3` focuses + selects search, `Down` moves into results/history, arrow keys navigate across sections (`Up` on top row returns to search), `Enter` commits history, `Del` opens Delete confirmation dialog, `Ctrl+C` copies PNG/text with clipboard history & cloud sync exclusion (`platform::clipboard`).
+- **Detail pane (`380px` wide / `280px` below `900px`)**: `LayerFillColorDefault` + 1px left border, `16px` padding, empty state (`"Select a result to see it here."`), 16:9 keyframe preview (or `40px` audio icon), multi-line OCR text (`BodyStrong`), `app  ·  site`, timestamp/duration, `"Open replay at m:ss"` and `"Describe"` buttons, Describe preview `ContentDialog` + result `InfoBar`, audio `Transcript` section.
+- **Footer bar (`45px`, `LayerFillColorDefault`, 1px top border)**: Full status line (`Capturing  ·  Unlocked until …  ·  Device: NPU  ·  3 waiting  ·  N captures, M MB`) and `Timeline` / `Replays` / `Settings` HyperlinkButtons activating MainWindow.
+
+### Deviations
+- **Card context menu (`MenuFlyout`) windowing**:
+  - *What*: WinUI 3 hosts `MenuFlyout` in a separate Win32 `PopupHost` HWND that can extend outside the launcher window bounds.
+  - *Why*: GPUI renders overlays inside the window's compositor root rather than spawning separate borderless popup HWNDs per menu.
+  - *How close*: Identical `MenuFlyoutPresenter` dimensions, colors, icons, accelerators, separator, focus visual, and shadow; positioned at the same anchor and clamped inside the launcher window so it never clips or deactivates the launcher.
+- **Save as… file picker**:
+  - *What*: WinUI 3 opens a WinRT `FileSavePicker` dialog.
+  - *Why*: `br-ui` builds without WinRT / `Win32_UI_Shell_Common` dialog dependencies in mock mode.
+  - *How close*: Writes the exact same `"BetterRecall yyyy-MM-dd HHmmss.{png|txt}"` decrypted file to the user's Downloads folder and displays the exact `"Saved <name>. The file is not encrypted."` message.
+- **Inline Ask chat (`AskToggle`) & Lock overlay (`UnlockPanel`)**:
+  - *What*: Toggling Ask on shows a basic prompt/reply view and locked state shows a simple Unlock button; full `ChatView` and `UnlockPanel` are scheduled for later phases.
+  - *Why*: Those controls are ported in Phases 3–4.
+  - *How close*: Toggling Ask hides filters/results and sends the search text on Enter; unlocking restores search and side data immediately.

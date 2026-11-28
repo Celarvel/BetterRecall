@@ -7,7 +7,7 @@
 pub mod agent;
 pub mod types;
 
-pub use agent::{MockAgent, MockOptions};
+pub use agent::{MockAgent, MockOptions, render_fallback_bgra};
 pub use types::*;
 
 use chrono::{DateTime, Utc};
@@ -83,6 +83,15 @@ pub trait AgentApi: Send + Sync {
         to: Option<DateTime<Utc>>,
     ) -> Result<FacetsReply, AgentError>;
     fn history(&self) -> Result<Vec<HistoryEntry>, AgentError>;
+    fn history_add(&self, q: &str) -> Result<(), AgentError>;
+    fn history_delete(&self, q: &str) -> Result<(), AgentError>;
+    fn history_clear(&self) -> Result<(), AgentError>;
+
+    fn purge_preview(&self, scope: PurgeScope) -> Result<PurgeConfirmReply, AgentError>;
+    fn purge_confirm(&self, token: &str) -> Result<usize, AgentError>;
+
+    fn describe_preview(&self, id: &str) -> Result<DescribePreview, AgentError>;
+    fn describe_send(&self, token: &str) -> Result<DescribeResult, AgentError>;
 
     fn replays(&self) -> Result<Vec<ReplayClip>, AgentError>;
     fn save_replay(&self) -> Result<ReplayClip, AgentError>;

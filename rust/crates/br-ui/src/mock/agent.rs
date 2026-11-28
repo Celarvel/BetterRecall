@@ -95,6 +95,10 @@ struct MockState {
     password_failures: i32,
     password_blocked_until: Option<DateTime<Utc>>,
     ai_key_set: bool,
+    last_unlock: Option<DateTime<Utc>>,
+    purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
+    describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
+    token_seq: u64,
 }
 
 pub struct MockAgent {
@@ -289,7 +293,10 @@ impl MockAgent {
                     let (app, titles) = APPS[rng.next_range(APPS.len())];
                     let title = titles[rng.next_range(titles.len())];
                     let monitor = rng.next_range(2) as i32;
-                    let has_thumb = rng.next_range(20) != 0;
+                    // Consume the RNG draw to keep mock stream parity, while ensuring every screen
+                    // capture renders its demo image or fallback preview (never a blank card).
+                    let _ = rng.next_range(20);
+                    let has_thumb = true;
                     let embedded = rng.next_range(30) != 0;
                     let site = if app == "chrome.exe" {
                         site_of(title).to_string()
@@ -494,6 +501,10 @@ impl MockAgent {
                 password_failures: 0,
                 password_blocked_until: None,
                 ai_key_set: true,
+                last_unlock: None,
+                purge_tokens: HashMap::new(),
+                describe_tokens: HashMap::new(),
+                token_seq: 1,
             }),
         }
     }
@@ -516,6 +527,83 @@ fn check_data_unlocked(st: &mut MockState, now: DateTime<Utc>) -> Result<(), Age
     } else {
         Ok(())
     }
+}
+
+fn matches_purge_scope(scope: &PurgeScope, m: &CaptureMeta, now: DateTime<Utc>) -> bool {
+    match scope {
+        PurgeScope::Id(id) => m.id == *id,
+        PurgeScope::App(app) => m.app.eq_ignore_ascii_case(app),
+        PurgeScope::Site(site) => !m.site.is_empty() && m.site.eq_ignore_ascii_case(site),
+        PurgeScope::Range { from, to } => m.ts >= *from && m.ts < *to,
+        PurgeScope::Last(secs) => m.ts >= now - Duration::seconds(i64::from(*secs)),
+        PurgeScope::All => true,
+    }
+}
+
+fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
+    let i = ((h * 6.0) as i32) % 6;
+    let f = h * 6.0 - (h * 6.0).floor();
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    let (r, g, b) = match i {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+/// Generate the exact fallback window thumbnail from `MockAgent.cs: RenderFallback`
+/// as BGRA8 pixels (`width * height * 4`) suitable for `gpui::RenderImage`.
+pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
+    let hash = stable_hash(app);
+    let hue = f64::from(hash & 0xFFFF) / 65535.0;
+    let (br, bg, bb) = hsv_to_rgb(hue, 0.35, 0.92);
+    let (tr, tg, tb) = hsv_to_rgb(hue, 0.55, 0.55);
+    let seed = stable_hash(id);
+    let bar = (h / 12).max(4) as i32;
+    let margin = (w / 24).max(3) as i32;
+    let line_h = (h / 28).max(2) as i32;
+    let w_i = w as i32;
+    let h_i = h as i32;
+
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h_i {
+        for x in 0..w_i {
+            let (r, g, b) = if y < bar {
+                (tr, tg, tb)
+            } else if x < margin || x > w_i - margin {
+                (br, bg, bb)
+            } else {
+                let rel_y = y - bar - margin;
+                let stride = line_h * 2;
+                let row = rel_y.div_euclid(stride);
+                if row < 0 || rel_y.rem_euclid(stride) >= line_h {
+                    (250, 250, 250)
+                } else {
+                    let row_u = row as u64;
+                    let mix = ((u64::from(seed) >> (row_u % 24)) ^ row_u.wrapping_mul(2_654_435_761)) & 0xFF;
+                    let len = (f64::from(w_i) * (0.35 + 0.55 * (mix as f64) / 255.0)) as i32;
+                    if x - margin < len {
+                        (br / 2, bg / 2, bb / 2)
+                    } else {
+                        (250, 250, 250)
+                    }
+                }
+            };
+            let idx = ((y as u32 * w + x as u32) * 4) as usize;
+            // GPUI RenderImage expects BGRA8 on Windows
+            out[idx] = b;
+            out[idx + 1] = g;
+            out[idx + 2] = r;
+            out[idx + 3] = 255;
+        }
+    }
+    out
 }
 
 impl AgentApi for MockAgent {
@@ -762,6 +850,7 @@ impl AgentApi for MockAgent {
         let mins = i64::from(st.settings.security.unlock_timeout_min.max(1));
         let until = now + Duration::minutes(mins);
         st.locked = false;
+        st.last_unlock = Some(now);
         st.unlocked_until = Some(until);
         Ok(until)
     }
@@ -1004,9 +1093,181 @@ impl AgentApi for MockAgent {
     fn history(&self) -> Result<Vec<HistoryEntry>, AgentError> {
         let mut st = self.state.lock().unwrap();
         check_data_unlocked(&mut st, Utc::now())?;
+        if !st.settings.privacy.search_history {
+            st.history.clear();
+        }
         let mut items = st.history.clone();
         items.sort_by_key(|i| std::cmp::Reverse(i.ts));
         Ok(items)
+    }
+
+    fn history_add(&self, q: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = Utc::now();
+        check_data_unlocked(&mut st, now)?;
+        let q = q.trim();
+        if q.is_empty() {
+            return Ok(());
+        }
+        if !st.settings.privacy.search_history {
+            st.history.clear();
+            return Ok(());
+        }
+        st.history.retain(|h| h.q != q);
+        st.history.push(HistoryEntry {
+            q: q.to_string(),
+            ts: now,
+        });
+        Ok(())
+    }
+
+    fn history_delete(&self, q: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        check_data_unlocked(&mut st, Utc::now())?;
+        st.history.retain(|h| h.q != q);
+        Ok(())
+    }
+
+    fn history_clear(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        check_data_unlocked(&mut st, Utc::now())?;
+        st.history.clear();
+        Ok(())
+    }
+
+    fn purge_preview(&self, scope: PurgeScope) -> Result<PurgeConfirmReply, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = Utc::now();
+        check_data_unlocked(&mut st, now)?;
+        if matches!(scope, PurgeScope::All) {
+            let ok = st
+                .last_unlock
+                .is_some_and(|u| (now - u).num_seconds() <= 60);
+            if !ok {
+                return Err(AgentError::server(
+                    "Unlock again to confirm, then retry.",
+                ));
+            }
+        }
+        let rows = match &scope {
+            PurgeScope::All => None,
+            other => Some(
+                st.rows
+                    .iter()
+                    .filter(|r| matches_purge_scope(other, &r.meta, now))
+                    .count(),
+            ),
+        };
+        st.token_seq += 1;
+        let token = format!("pt_{:08x}", st.token_seq);
+        st.purge_tokens
+            .insert(token.clone(), (scope, now + Duration::seconds(30)));
+        Ok(PurgeConfirmReply {
+            confirm: token,
+            rows,
+        })
+    }
+
+    fn purge_confirm(&self, token: &str) -> Result<usize, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = Utc::now();
+        check_data_unlocked(&mut st, now)?;
+        let Some((scope, expires)) = st.purge_tokens.remove(token) else {
+            return Err(AgentError::server("Invalid or expired token."));
+        };
+        if expires < now {
+            return Err(AgentError::server("Invalid or expired token."));
+        }
+        let purged = if matches!(scope, PurgeScope::All) {
+            let n = st.rows.len();
+            st.rows.clear();
+            st.replays.clear();
+            n
+        } else {
+            let before = st.rows.len();
+            st.rows.retain(|r| !matches_purge_scope(&scope, &r.meta, now));
+            before - st.rows.len()
+        };
+        Ok(purged)
+    }
+
+    fn describe_preview(&self, id: &str) -> Result<DescribePreview, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = Utc::now();
+        check_data_unlocked(&mut st, now)?;
+        if !st.settings.ai.enabled {
+            return Err(AgentError::server(
+                "Cloud describe is off. Turn it on in Settings > Cloud describe.",
+            ));
+        }
+        if !st.ai_key_set && st.settings.ai.provider != "openai-compatible" {
+            return Err(AgentError::server(
+                "No API key is set for this provider. Add one in Settings > Cloud describe.",
+            ));
+        }
+        let row = st
+            .rows
+            .iter()
+            .find(|r| r.meta.id == id)
+            .ok_or_else(|| AgentError::server("This capture has no image to describe."))?;
+        if !row.meta.has_thumb || row.meta.kind == CaptureKind::Audio {
+            return Err(AgentError::server(
+                "This capture has no image to describe.",
+            ));
+        }
+        let capture_id = row.meta.id.clone();
+        let capture_title = row.meta.title.clone();
+        let capture_app = row.meta.app.clone();
+        let provider = st.settings.ai.provider.clone();
+        let model = st.settings.ai.effective_model();
+        let endpoint = st.settings.ai.effective_endpoint();
+        st.token_seq += 1;
+        let token = format!("dt_{:08x}", st.token_seq);
+        st.describe_tokens
+            .insert(token.clone(), (capture_id.clone(), now + Duration::seconds(120)));
+        Ok(DescribePreview {
+            token,
+            provider,
+            model,
+            endpoint,
+            mime: "image/png".to_string(),
+            width: 960,
+            height: 540,
+            redacted: false,
+            capture_id,
+            capture_title,
+            capture_app,
+        })
+    }
+
+    fn describe_send(&self, token: &str) -> Result<DescribeResult, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = Utc::now();
+        check_data_unlocked(&mut st, now)?;
+        let Some((id, expires)) = st.describe_tokens.remove(token) else {
+            return Err(AgentError::server("Invalid or expired token."));
+        };
+        if expires <= now {
+            return Err(AgentError::server("Invalid or expired token."));
+        }
+        let (app, title) = st
+            .rows
+            .iter()
+            .find(|r| r.meta.id == id)
+            .map(|r| (r.meta.app.clone(), r.meta.title.clone()))
+            .unwrap_or_else(|| ("an app".to_string(), String::new()));
+        let provider = st.settings.ai.provider.clone();
+        let model = st.settings.ai.effective_model();
+        let app_clean = app_name(&app);
+        let text = format!(
+            "(Mock description) The screen shows {app_clean} with the window \"{title}\". The user appears to be reading and editing its content."
+        );
+        Ok(DescribeResult {
+            text,
+            provider,
+            model,
+            took_ms: 1200,
+        })
     }
 
     fn replays(&self) -> Result<Vec<ReplayClip>, AgentError> {
@@ -1567,5 +1828,76 @@ mod tests {
         assert_eq!(format_bytes(33_743_000), "32.2 MB");
         assert_eq!(format_int_commas(823), "823");
         assert_eq!(format_int_commas(1234567), "1,234,567");
+        assert_eq!(app_name("chrome.exe"), "chrome");
+        assert_eq!(app_name("WINWORD.EXE"), "WINWORD");
+        assert_eq!(app_name("Code"), "Code");
+        assert_eq!(format_duration(0), "0:00");
+        assert_eq!(format_duration(83_000), "1:23");
+        assert_eq!(format_duration(3_665_000), "1:01:05");
+        let now = Utc::now();
+        assert_eq!(format_relative_time(now - Duration::seconds(20), now), "just now");
+        assert_eq!(format_relative_time(now - Duration::minutes(15), now), "15m ago");
+        assert_eq!(format_relative_time(now - Duration::hours(3), now), "3h ago");
+        assert_eq!(format_relative_time(now - Duration::days(6), now), "6d ago");
+        assert_eq!(
+            demo_image_filename_for_title("Acme invoice 4471 - Gmail"),
+            Some("mail-invoice.png")
+        );
+    }
+
+    #[test]
+    fn invoice_search_groups_history_purge_and_describe_match_winui() {
+        let agent = MockAgent::new(MockOptions::default());
+        let resp = agent.search(&SearchQuery::simple("invoice")).unwrap();
+        assert!(resp.count > 10);
+        assert!((12..42).contains(&resp.took_ms));
+
+        let now = Utc::now();
+        let items: Vec<CaptureItem> = resp
+            .results
+            .iter()
+            .map(|h| CaptureItem::from_hit(h, "invoice", now))
+            .collect();
+        let mut groups = ResultGroup::build(items);
+        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Text));
+        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Visual));
+        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Audio));
+        // Preview shows at most 3 items per section before Show all
+        for g in &groups {
+            assert!(g.visible().len() <= ResultGroup::PREVIEW);
+        }
+        let first_total = groups[0].total();
+        groups[0].show_all();
+        assert_eq!(groups[0].visible().len(), first_total);
+        assert!(!groups[0].has_more());
+
+        // History add / delete / clear
+        assert_eq!(agent.history().unwrap().len(), 4);
+        agent.history_add("invoice").unwrap();
+        assert_eq!(agent.history().unwrap()[0].q, "invoice");
+        agent.history_delete("invoice").unwrap();
+        assert_eq!(agent.history().unwrap().len(), 4);
+        agent.history_clear().unwrap();
+        assert!(agent.history().unwrap().is_empty());
+
+        // Describe preview + send (one-shot token)
+        let first_screen = resp
+            .results
+            .iter()
+            .find(|h| h.kind == CaptureKind::Screen && h.has_thumb)
+            .unwrap();
+        let prev = agent.describe_preview(&first_screen.id).unwrap();
+        assert_eq!(prev.provider, "gemini");
+        let desc = agent.describe_send(&prev.token).unwrap();
+        assert!(desc.text.contains("(Mock description)"));
+        assert!(agent.describe_send(&prev.token).is_err());
+
+        // Purge preview + confirm single item
+        let purge = agent
+            .purge_preview(PurgeScope::Id(first_screen.id.clone()))
+            .unwrap();
+        assert_eq!(purge.rows, Some(1));
+        assert_eq!(agent.purge_confirm(&purge.confirm).unwrap(), 1);
+        assert!(agent.get_capture(&first_screen.id).is_err());
     }
 }

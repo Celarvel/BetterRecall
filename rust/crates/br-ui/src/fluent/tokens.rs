@@ -238,6 +238,10 @@ pub struct FluentTheme {
     pub solid_bg_secondary: Hsla,
     pub solid_bg_tertiary: Hsla,
     pub solid_bg_quarternary: Hsla,
+    /// `AcrylicInAppFillColorDefaultBrush` tint/opacity (source chip pill over thumbnails).
+    pub acrylic_in_app_fill_default: Hsla,
+    /// `SmokeFillColorDefaultBrush` modal dialog scrim.
+    pub smoke_fill_default: Hsla,
     /// Outer window background: transparent in Dark/Light so DWM Mica shows through,
     /// opaque `SystemColorWindowColor` in High Contrast.
     pub window_bg: Hsla,
@@ -411,6 +415,8 @@ impl FluentTheme {
             solid_bg_secondary: hex_argb(0xFF1C1C1C),
             solid_bg_tertiary: hex_argb(0xFF282828),
             solid_bg_quarternary: hex_argb(0xFF2C2C2C),
+            acrylic_in_app_fill_default: hex_argb(0xD92C2C2C),
+            smoke_fill_default: hex_argb(0x4D000000),
             window_bg: hex_argb(0x00000000),
 
             control_stroke_default,
@@ -574,6 +580,8 @@ impl FluentTheme {
             solid_bg_secondary: hex_argb(0xFFEEEEEE),
             solid_bg_tertiary: hex_argb(0xFFF9F9F9),
             solid_bg_quarternary: hex_argb(0xFFFFFFFF),
+            acrylic_in_app_fill_default: hex_argb(0xD9FCFCFC),
+            smoke_fill_default: hex_argb(0x4D000000),
             window_bg: hex_argb(0x00000000),
 
             control_stroke_default,
@@ -722,6 +730,8 @@ impl FluentTheme {
             solid_bg_secondary: hc.window,
             solid_bg_tertiary: hc.window,
             solid_bg_quarternary: hc.window,
+            acrylic_in_app_fill_default: hc.window,
+            smoke_fill_default: hex_argb(0x80000000),
             window_bg: hc.window,
 
             control_stroke_default: hc.button_text,

@@ -126,6 +126,367 @@ pub struct HistoryEntry {
     pub ts: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PurgeScope {
+    Id(String),
+    App(String),
+    Site(String),
+    Range { from: DateTime<Utc>, to: DateTime<Utc> },
+    Last(u32),
+    All,
+}
+
+#[derive(Debug, Clone)]
+pub struct PurgeConfirmReply {
+    pub confirm: String,
+    pub rows: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DescribePreview {
+    pub token: String,
+    pub provider: String,
+    pub model: String,
+    pub endpoint: String,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub redacted: bool,
+    pub capture_id: String,
+    pub capture_title: String,
+    pub capture_app: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DescribeResult {
+    pub text: String,
+    pub provider: String,
+    pub model: String,
+    pub took_ms: u64,
+}
+
+/// Launcher time range filter (`ViewModels.cs: TimeRange`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeRange {
+    Any,
+    LastHour,
+    Today,
+    Last7Days,
+    Last30Days,
+}
+
+impl TimeRange {
+    pub const ALL: [Self; 5] = [
+        Self::Any,
+        Self::LastHour,
+        Self::Today,
+        Self::Last7Days,
+        Self::Last30Days,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any time",
+            Self::LastHour => "Last hour",
+            Self::Today => "Today",
+            Self::Last7Days => "Last 7 days",
+            Self::Last30Days => "Last 30 days",
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(Self::Any)
+    }
+
+    pub fn bounds(self, now: DateTime<Utc>) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+        match self {
+            Self::Any => (None, None),
+            Self::LastHour => (Some(now - chrono::Duration::hours(1)), None),
+            Self::Today => {
+                let local = now.with_timezone(&Local);
+                let midnight = local
+                    .date_naive()
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|dt| dt.and_local_timezone(Local).earliest())
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|| now - chrono::Duration::hours(24));
+                (Some(midnight), None)
+            }
+            Self::Last7Days => (Some(now - chrono::Duration::days(7)), None),
+            Self::Last30Days => (Some(now - chrono::Duration::days(30)), None),
+        }
+    }
+}
+
+/// Launcher capture kind filter (`ViewModels.cs: KindFilter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KindFilter {
+    All,
+    Screen,
+    Audio,
+}
+
+impl KindFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Screen, Self::Audio];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Screen and audio",
+            Self::Screen => "Screen",
+            Self::Audio => "Audio",
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(Self::All)
+    }
+
+    pub fn capture_kinds(self) -> Option<Vec<CaptureKind>> {
+        match self {
+            Self::All => None,
+            Self::Screen => Some(vec![CaptureKind::Screen]),
+            Self::Audio => Some(vec![CaptureKind::Audio]),
+        }
+    }
+}
+
+/// Search result sections in display order (`ViewModels.cs: ResultGroupKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ResultGroupKind {
+    Text,
+    Visual,
+    Audio,
+    Replay,
+}
+
+impl ResultGroupKind {
+    pub fn of(kind: CaptureKind, text_match: bool) -> Self {
+        match kind {
+            CaptureKind::Audio => Self::Audio,
+            CaptureKind::Replay => Self::Replay,
+            CaptureKind::Screen => {
+                if text_match {
+                    Self::Text
+                } else {
+                    Self::Visual
+                }
+            }
+        }
+    }
+
+    pub fn header(self) -> &'static str {
+        match self {
+            Self::Text => "Text matches",
+            Self::Visual => "Visual matches",
+            Self::Audio => "Audio matches",
+            Self::Replay => "Replay matches",
+        }
+    }
+}
+
+/// Search hit / timeline tile view model (`ViewModels.cs: CaptureItem`).
+#[derive(Debug, Clone)]
+pub struct CaptureItem {
+    pub id: String,
+    pub ts: DateTime<Utc>,
+    pub kind: CaptureKind,
+    pub app: String,
+    pub title: String,
+    pub snippet: String,
+    pub has_thumb: bool,
+    pub duration_s: Option<i32>,
+    pub is_weak: bool,
+    pub site: String,
+    pub replay_id: Option<String>,
+    pub replay_offset_ms: Option<i32>,
+    pub text_match: bool,
+    pub query: String,
+    pub ago: String,
+}
+
+impl CaptureItem {
+    pub fn from_hit(h: &SearchHit, query: &str, now: DateTime<Utc>) -> Self {
+        Self {
+            id: h.id.clone(),
+            ts: h.ts,
+            kind: h.kind,
+            app: h.app.clone(),
+            title: h.title.clone(),
+            snippet: h.snippet.clone(),
+            has_thumb: h.has_thumb,
+            duration_s: h.duration_s,
+            is_weak: h.weak,
+            site: h.site.clone(),
+            replay_id: h.replay_id.clone(),
+            replay_offset_ms: h.replay_offset_ms,
+            text_match: h.text_match,
+            query: query.to_string(),
+            ago: format_relative_time(h.ts, now),
+        }
+    }
+
+    pub fn from_meta(m: &CaptureMeta, now: DateTime<Utc>) -> Self {
+        Self {
+            id: m.id.clone(),
+            ts: m.ts,
+            kind: m.kind,
+            app: m.app.clone(),
+            title: m.title.clone(),
+            snippet: String::new(),
+            has_thumb: m.has_thumb,
+            duration_s: (m.duration_ms > 0).then_some(((m.duration_ms as f64) / 1000.0).round() as i32),
+            is_weak: false,
+            site: m.site.clone(),
+            replay_id: m.replay_id.clone(),
+            replay_offset_ms: m.replay_offset_ms,
+            text_match: false,
+            query: String::new(),
+            ago: format_relative_time(m.ts, now),
+        }
+    }
+
+    pub fn group(&self) -> ResultGroupKind {
+        ResultGroupKind::of(self.kind, self.text_match)
+    }
+
+    pub fn is_audio(&self) -> bool {
+        self.kind == CaptureKind::Audio
+    }
+
+    pub fn is_replay(&self) -> bool {
+        self.kind == CaptureKind::Replay && self.replay_id.is_some()
+    }
+
+    pub fn has_site(&self) -> bool {
+        !self.site.is_empty()
+    }
+
+    pub fn has_image(&self) -> bool {
+        self.kind != CaptureKind::Audio && self.has_thumb
+    }
+
+    pub fn display_title(&self) -> &str {
+        if self.title.trim().is_empty() {
+            &self.app
+        } else {
+            &self.title
+        }
+    }
+
+    pub fn badge_text(&self) -> &str {
+        if !self.site.is_empty() {
+            &self.site
+        } else {
+            app_name(&self.app)
+        }
+    }
+
+    pub fn badge_initial(&self) -> String {
+        self.badge_text()
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string())
+    }
+
+    pub fn tile_text(&self) -> &str {
+        if self.is_audio() {
+            &self.snippet
+        } else {
+            ""
+        }
+    }
+
+    pub fn time_text(&self) -> String {
+        format_date_time_g(self.ts)
+    }
+
+    pub fn subtitle(&self) -> String {
+        if self.title.trim().is_empty() {
+            self.time_text()
+        } else {
+            format!("{} · {}", self.app, self.time_text())
+        }
+    }
+}
+
+/// One section of search results (`ViewModels.cs: ResultGroup`).
+#[derive(Debug, Clone)]
+pub struct ResultGroup {
+    pub kind: ResultGroupKind,
+    pub all: Vec<CaptureItem>,
+    pub visible_count: usize,
+}
+
+impl ResultGroup {
+    pub const PREVIEW: usize = 3;
+
+    pub fn new(kind: ResultGroupKind, all: Vec<CaptureItem>) -> Self {
+        let visible_count = all.len().min(Self::PREVIEW);
+        Self {
+            kind,
+            all,
+            visible_count,
+        }
+    }
+
+    pub fn build(items: Vec<CaptureItem>) -> Vec<Self> {
+        let mut buckets: [Vec<CaptureItem>; 4] = Default::default();
+        for item in items {
+            let idx = match item.group() {
+                ResultGroupKind::Text => 0,
+                ResultGroupKind::Visual => 1,
+                ResultGroupKind::Audio => 2,
+                ResultGroupKind::Replay => 3,
+            };
+            buckets[idx].push(item);
+        }
+        let kinds = [
+            ResultGroupKind::Text,
+            ResultGroupKind::Visual,
+            ResultGroupKind::Audio,
+            ResultGroupKind::Replay,
+        ];
+        kinds
+            .into_iter()
+            .zip(buckets)
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(k, list)| Self::new(k, list))
+            .collect()
+    }
+
+    pub fn visible(&self) -> &[CaptureItem] {
+        &self.all[..self.visible_count.min(self.all.len())]
+    }
+
+    pub fn total(&self) -> usize {
+        self.all.len()
+    }
+
+    pub fn has_more(&self) -> bool {
+        self.visible_count < self.all.len()
+    }
+
+    pub fn show_all(&mut self) {
+        self.visible_count = self.all.len();
+    }
+
+    pub fn remove_where<F: Fn(&CaptureItem) -> bool>(&mut self, pred: F) -> bool {
+        let before = self.all.len();
+        let was_expanded = self.visible_count > Self::PREVIEW;
+        self.all.retain(|i| !pred(i));
+        if self.all.len() == before {
+            return false;
+        }
+        if was_expanded {
+            self.visible_count = self.all.len();
+        } else {
+            self.visible_count = self.all.len().min(Self::PREVIEW);
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioState {
     pub system: bool,
@@ -1150,4 +1511,89 @@ pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
         ));
     }
     parts
+}
+
+/// All status parts joined with `"  ·  "` for `LauncherWindow` footer bar (`StatusText.Describe`).
+pub fn status_full_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
+    let mut parts = status_state_parts(st, now);
+    parts.extend(status_detail_parts(st, 2000.0));
+    parts
+}
+
+/// Strip trailing `.exe` (case-insensitive), matching `CaptureItem.AppName`.
+pub fn app_name(app: &str) -> &str {
+    if app.len() >= 4 && app[app.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &app[..app.len() - 4]
+    } else {
+        app
+    }
+}
+
+/// Short en-US date+time (`M/d/yyyy h:mm AM/PM`), matching `ToLocalTime().ToString("g")`.
+pub fn format_date_time_g(ts: DateTime<Utc>) -> String {
+    format!("{} {}", format_short_date(ts), format_short_time(ts))
+}
+
+/// Duration formatted as `m:ss` or `h:mm:ss`, matching `StatusText.FormatDuration`.
+pub fn format_duration(ms: i32) -> String {
+    let total_s = (ms.max(0) / 1000) as u64;
+    let h = total_s / 3600;
+    let m = (total_s % 3600) / 60;
+    let s = total_s % 60;
+    if h >= 1 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Relative time (`just now`, `5m ago`, `3h ago`, `6d ago`, else `M/d/yyyy`), matching `RelativeTime.Of`.
+pub fn format_relative_time(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let secs = (now - ts).num_seconds();
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else if secs < 30 * 86_400 {
+        format!("{}d ago", secs / 86_400)
+    } else {
+        format_short_date(ts)
+    }
+}
+
+/// Display name for AI provider (`Resources.resw: S_ai_provider_*`).
+pub fn provider_display_name(provider: &str) -> &str {
+    match provider {
+        "gemini" => "Google Gemini",
+        "openai-compatible" => "OpenAI-compatible",
+        "claude" => "Anthropic Claude",
+        other => other,
+    }
+}
+
+/// Map a mock capture title to its demo PNG filename in `assets\demo\index.json`.
+pub fn demo_image_filename_for_title(title: &str) -> Option<&'static str> {
+    Some(match title {
+        "Acme invoice 4471 - Gmail" => "mail-invoice.png",
+        "Quarterly planning - Google Docs" => "docs-planning.png",
+        "NavigationView class - Microsoft Learn" => "docs-navview.png",
+        "Flights Hanoi to Tokyo - Google Flights" => "flights-han-nrt.png",
+        "Pull request #12: replay export - GitHub" => "pr-replay-export.png",
+        "AgentClient.cs - BetterRecall - Visual Studio Code" => "code-agentclient.png",
+        "settings.json - BetterRecall - Visual Studio Code" => "code-settings.png",
+        "README.md - notes - Visual Studio Code" => "code-readme.png",
+        "Daily standup | Microsoft Teams" => "chat-standup.png",
+        "Chat | Design review | Microsoft Teams" => "chat-design-review.png",
+        "Downloads - File Explorer" => "explorer-downloads.png",
+        "Pictures - File Explorer" => "explorer-pictures.png",
+        "Thesis draft v3.docx - Word" => "word-thesis.png",
+        "Meeting notes 2026-11.docx - Word" => "word-meeting-notes.png",
+        "Budget 2026.xlsx - Excel" => "excel-budget.png",
+        "dotnet build - Windows Terminal" => "term-dotnet-build.png",
+        "git log - Windows Terminal" => "term-git-log.png",
+        "Spotify Premium" => "music-player.png",
+        _ => return None,
+    })
 }

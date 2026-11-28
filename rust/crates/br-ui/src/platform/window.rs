@@ -6,16 +6,22 @@ use std::mem::size_of;
 
 use gpui::{App, DisplayId, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    HWND_NOTOPMOST, HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 /// Extract the Win32 `HWND` from a GPUI `Window` via `HasWindowHandle`.
@@ -53,14 +59,30 @@ pub fn display_for_cursor(cx: &App) -> Option<DisplayId> {
 }
 
 /// Hide the launcher window from Alt-Tab and the taskbar by setting `WS_EX_TOOLWINDOW`
-/// and clearing `WS_EX_APPWINDOW`.
+/// and clearing `WS_EX_APPWINDOW`, strip `WS_SYSMENU`/`WS_MAXIMIZEBOX`/`WS_MINIMIZEBOX`
+/// so Windows DWM does not paint a ToolWindow red `[x]` caption button on top of Mica,
+/// and apply Windows 11 rounded corners (`DWMWCP_ROUND`).
 pub fn configure_launcher_hwnd(hwnd: HWND) {
     unsafe {
+        let mut frame_changed = false;
+
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let strip_mask = (WS_SYSMENU.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0) as isize;
+        let new_style = style & !strip_mask;
+        if new_style != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+            frame_changed = true;
+        }
+
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let new_style =
+        let new_ex_style =
             (ex_style | (WS_EX_TOOLWINDOW.0 as isize)) & !(WS_EX_APPWINDOW.0 as isize);
-        if new_style != ex_style {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
+        if new_ex_style != ex_style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex_style);
+            frame_changed = true;
+        }
+
+        if frame_changed {
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -71,21 +93,80 @@ pub fn configure_launcher_hwnd(hwnd: HWND) {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
+        let pref = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&pref as *const _) as *const c_void,
+            size_of::<u32>() as u32,
+        );
     }
 }
 
-/// Re-assert `HWND_TOPMOST` on the launcher without showing it prematurely.
-pub fn set_launcher_topmost(hwnd: HWND) {
+/// Set `HWND_TOPMOST` or `HWND_NOTOPMOST` on the launcher without showing it prematurely.
+pub fn set_launcher_topmost(hwnd: HWND, topmost: bool) {
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            Some(HWND_TOPMOST),
+            Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
             0,
             0,
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
+    }
+}
+
+/// Size the launcher to `client_width_dip × client_height_dip` (client DIPs) and position it
+/// on the monitor under the mouse cursor: centered horizontally, 1/3 down vertically
+/// (matches `WindowHelpers.CenterOnCursorMonitor`).
+pub fn center_launcher_on_cursor_monitor(
+    hwnd: HWND,
+    client_width_dip: f32,
+    client_height_dip: f32,
+    scale: f32,
+) {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return;
+        }
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_invalid() {
+            return;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return;
+        }
+        let work = mi.rcWork;
+        let work_w = (work.right - work.left).max(100);
+        let work_h = (work.bottom - work.top).max(100);
+
+        // Account for any non-client border so client canvas matches WinUI (1204×732 DIPs).
+        let mut wr = RECT::default();
+        let mut cr = RECT::default();
+        let (nc_w, nc_h) = if GetWindowRect(hwnd, &mut wr).is_ok()
+            && GetClientRect(hwnd, &mut cr).is_ok()
+        {
+            (
+                ((wr.right - wr.left) - (cr.right - cr.left)).max(0),
+                ((wr.bottom - wr.top) - (cr.bottom - cr.top)).max(0),
+            )
+        } else {
+            (0, 0)
+        };
+
+        let s = if scale > 0.0 { scale } else { 1.0 };
+        let w = ((client_width_dip * s).round() as i32 + nc_w).min(work_w - 32);
+        let h = ((client_height_dip * s).round() as i32 + nc_h).min(work_h - 32);
+        let x = work.left + (work_w - w) / 2;
+        let y = work.top + (work_h - h) / 3;
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
