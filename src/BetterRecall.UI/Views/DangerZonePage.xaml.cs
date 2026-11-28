@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+﻿// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 using System.Diagnostics;
 using System.Globalization;
@@ -236,7 +236,7 @@ public sealed partial class DangerZonePage : Page, IDataPage
         await Services.Current.RefreshStatusAsync();
     }
 
-    private void AllStart_Click(object sender, RoutedEventArgs e)
+    private async void AllStart_Click(object sender, RoutedEventArgs e)
     {
         AllStart.Visibility = Visibility.Collapsed;
         AllConfirm.Visibility = Visibility.Visible;
@@ -245,6 +245,21 @@ public sealed partial class DangerZonePage : Page, IDataPage
         AllPass.PlaceholderText = Loc.Get(mode == UnlockMode.Password ? "Unlock_PasswordHint" : "Unlock_PassphraseHint");
         AllPhrase.Text = "";
         AllPhrase.Focus(FocusState.Programmatic);
+        if (mode == UnlockMode.Hello) await ShowPassWithoutHelloAsync();
+    }
+
+    /// <summary>S8-6: on a PC without Windows Hello, ask for the unlock password (or passphrase) instead of a Hello prompt that cannot work.</summary>
+    private async Task ShowPassWithoutHelloAsync()
+    {
+        var r = await Services.Current.Api.PasswordStatusAsync();
+        if (!r.Ok || r.Value!.HelloAvailable || AllConfirm.Visibility != Visibility.Visible) return;
+        ShowPass();
+    }
+
+    private void ShowPass()
+    {
+        AllPass.PlaceholderText = Loc.Get("Unlock_PasswordHint");
+        AllPass.Visibility = Visibility.Visible;
     }
 
     private void AllCancel_Click(object sender, RoutedEventArgs e)
@@ -282,6 +297,14 @@ public sealed partial class DangerZonePage : Page, IDataPage
             if (_wipeOnly)
             {
                 AllGo.IsEnabled = PurgeFlow.PhraseMatches(AllPhrase.Text, Loc.Get("Danger_AllPhrase"));
+                return;
+            }
+            if (AllPass.Visibility != Visibility.Visible && r.Error is AgentErrors.UnlockRequired or AgentErrors.HelloMissing)
+            {
+                // S8-6: Hello could not unlock; keep the confirmation open and ask for the password.
+                ShowPass();
+                AllGo.IsEnabled = PurgeFlow.PhraseMatches(AllPhrase.Text, Loc.Get("Danger_AllPhrase"));
+                AllPass.Focus(FocusState.Programmatic);
                 return;
             }
             AllCancel_Click(sender, e);
