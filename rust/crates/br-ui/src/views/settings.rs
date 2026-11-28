@@ -1475,9 +1475,30 @@ impl SettingsShellView {
             String::new()
         };
 
-        // Appearance group has short labels so WinUI PageStackStyle sizes to ~641px (matching
-        // settings_appearance.png); other groups reach up to MaxWidth=1000.
-        let stack_max_w = if group == "appearance" { 689.0 } else { 1000.0 };
+        // WinUI `PageStackStyle` sets `HorizontalAlignment="Left"` and `MaxWidth="1000"`
+        // (`Padding="24,20,24,32"`), so each group's stack sizes to the natural width of its
+        // widest row (capped at 1000px including 48px horizontal padding). Matching those
+        // measured group widths lines up the right-hand control column with WinUI to the pixel
+        // while still shrinking smoothly on narrow viewports via `.w_full().max_w(...)`.
+        let stack_max_w = match group {
+            "appearance" => 689.0,
+            "capture" => 954.0,
+            "keyframes" => 856.0,
+            "replay" => 965.0,
+            "audio" => 558.0,
+            "privacy" => 982.0,
+            "ocr" => 990.0,
+            "index" => 986.0,
+            "inference" => 998.0,
+            "governance" => 530.0,
+            "security" => 987.0,
+            "ipc" => 960.0,
+            "storage" => 944.0,
+            "retention" => 972.0,
+            "log" => 314.0,
+            "ai" => 985.0,
+            _ => 1000.0,
+        };
 
         v_flex()
             .size_full()

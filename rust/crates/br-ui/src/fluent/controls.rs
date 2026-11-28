@@ -650,12 +650,13 @@ impl RenderOnce for FluentToggleSwitch {
         let shadows = focus_visual_shadows(&t);
         let anim_state_hover = anim_state.clone();
 
-        // WinUI ToggleSwitch hit container: 40px tall; when no on/off text, 52px min width
-        // matches HomePage UIA bounds (52x40 with 12px trailing space).
+        // WinUI ToggleSwitch hit container: 40px tall; 52px min width when no on/off text
+        // (HomePage UIA 52x40), 72px min width with "On"/"Off" text (Settings UIA 72x40).
         let switch_row = h_flex()
             .id(self.id)
             .h(px(40.0))
             .when(state_label.is_none(), |d| d.min_w(px(52.0)))
+            .when(state_label.is_some(), |d| d.min_w(px(72.0)))
             .items_center()
             .rounded(px(4.0))
             .when(!disabled, |d| {
@@ -794,7 +795,10 @@ impl RenderOnce for FluentInfoBar {
 
         let has_title = !self.title.is_empty();
         let has_msg = !self.message.is_empty();
-        let vertical = has_title && has_msg && (self.title.len() + self.message.len() > 64);
+        // WinUI InfoBar stacks vertically whenever both title+message exceed one line,
+        // and wraps single-field (title-only or message-only) text in a full-width column
+        // so long messages never overflow horizontally.
+        let inline_pair = has_title && has_msg && (self.title.len() + self.message.len() <= 56);
 
         let action_btn = self.action_label.map(|label| {
             let on_action = self.on_action;
@@ -805,30 +809,37 @@ impl RenderOnce for FluentInfoBar {
             btn
         });
 
-        let content_el: AnyElement = if vertical {
+        let content_el: AnyElement = if inline_pair {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_x(px(12.0))
+                .child(
+                    body_strong(self.title)
+                        .text_color(t.text_primary)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    body(self.message)
+                        .text_color(t.text_primary)
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .when_some(action_btn, |d, btn| d.child(btn))
+                .into_any_element()
+        } else {
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .gap(px(4.0))
-                .child(body_strong(self.title).text_color(t.text_primary))
-                .child(body(self.message).text_color(t.text_primary))
-                .when_some(action_btn, |d, btn| d.child(div().mt(px(4.0)).child(btn)))
-                .into_any_element()
-        } else {
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .flex_wrap()
-                .items_center()
-                .gap_x(px(12.0))
-                .gap_y(px(2.0))
                 .when(has_title, |d| {
-                    d.child(body_strong(self.title).text_color(t.text_primary))
+                    d.child(body_strong(self.title).w_full().text_color(t.text_primary))
                 })
                 .when(has_msg, |d| {
-                    d.child(body(self.message).text_color(t.text_primary))
+                    d.child(body(self.message).w_full().text_color(t.text_primary))
                 })
-                .when_some(action_btn, |d, btn| d.child(btn))
+                .when_some(action_btn, |d, btn| d.child(div().mt(px(4.0)).child(btn)))
                 .into_any_element()
         };
 
@@ -837,17 +848,15 @@ impl RenderOnce for FluentInfoBar {
             .w_full()
             .min_h(px(48.0))
             .pl(px(16.0))
-            .pr(if self.closable { px(4.0) } else { px(16.0) })
-            .py(if vertical { px(14.0) } else { px(8.0) })
-            .gap(px(12.0))
-            .when(vertical, |d| d.items_start())
-            .when(!vertical, |d| d.items_center())
+            .pr(if self.closable { px(5.0) } else { px(16.0) })
+            .gap(px(14.0))
+            .items_start()
             .bg(bg)
             .border_1()
             .border_color(t.card_stroke_default)
             .rounded(px(4.0))
-            .child(if vertical { badge.mt(px(2.0)) } else { badge })
-            .child(content_el)
+            .child(badge.mt(px(16.0)))
+            .child(div().flex_1().min_w_0().py(px(14.0)).child(content_el))
             .when(self.closable, |d| {
                 let on_close = self.on_close;
                 let mut close_btn = FluentButton::new((self.id.clone(), "close"))
@@ -858,7 +867,7 @@ impl RenderOnce for FluentInfoBar {
                 if let Some(cb) = on_close {
                     close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
                 }
-                d.child(close_btn)
+                d.child(div().mt(px(5.0)).flex_shrink_0().child(close_btn))
             })
     }
 }
