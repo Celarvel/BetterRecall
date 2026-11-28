@@ -206,6 +206,8 @@ pub struct AgentHost {
     loopback: Arc<LoopbackHub>,
     transcriber: Mutex<Option<Arc<Transcriber>>>,
     audio_sources: Mutex<AudioSourcesState>,
+    /// Serializes `sync_audio_sources` (S2-4).
+    audio_sync: Mutex<()>,
     save_lock: Mutex<()>,
     bench_lock: Mutex<()>,
     cts: CancelSource,
@@ -323,6 +325,7 @@ impl AgentHost {
                 system_retry: RetryBackoff::new(2000, 120_000),
                 mic_retry: RetryBackoff::new(2000, 120_000),
             }),
+            audio_sync: Mutex::new(()),
             save_lock: Mutex::new(()),
             bench_lock: Mutex::new(()),
             cts: CancelSource::new(),
@@ -1061,7 +1064,7 @@ impl AgentHost {
             cap.start();
         }
         ImageCodec::preload();
-        self.sync_audio_sources();
+        self.sync_audio_sources_async();
 
         let me = Arc::downgrade(self);
         let stop_pair = self.timer_stop.clone();
@@ -1093,10 +1096,23 @@ impl AgentHost {
             });
     }
 
+    /// Runs `sync_audio_sources` on its own thread. Use from the Win32 message thread: opening or
+    /// stopping WASAPI can block for seconds (S2-4).
+    fn sync_audio_sources_async(self: &Arc<Self>) {
+        let me = self.clone();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.AudioSync".to_string())
+            .spawn(move || me.sync_audio_sources());
+    }
+
+    /// Opens or closes the system and mic transcript sources to match settings. `audio_sync`
+    /// serializes callers; `audio_sources` is held only to read and install, never across the
+    /// blocking WASAPI open and stop calls, so lock, panic and `status` never wait on them (S2-4).
     fn sync_audio_sources(self: &Arc<Self>) {
         if !self.capture_started.load(Ordering::Acquire) {
             return;
         }
+        let _sync = self.audio_sync.lock().unwrap_or_else(|e| e.into_inner());
         let Some(guard) = self.guard() else {
             return;
         };
@@ -1108,95 +1124,95 @@ impl AgentHost {
         else {
             return;
         };
-        let mut st = self
-            .audio_sources
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let s = self.settings();
         let want_system = s.audio.system && s.capture.consented;
         let want_mic = s.audio.mic && s.capture.consented;
         let now = tick_count64();
 
-        if st.mic_audio.as_ref().is_some_and(|m| m.mic_lost()) {
-            AgentLog::info("microphone lost, reopening");
-            if let Some(old) = st.mic_audio.take() {
-                old.stop();
+        let mut to_stop = Vec::new();
+        let (open_system, open_mic) = {
+            let mut st = self
+                .audio_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if st.mic_audio.as_ref().is_some_and(|m| m.mic_lost()) {
+                AgentLog::info("microphone lost, reopening");
+                to_stop.extend(st.mic_audio.take());
             }
-        }
-
-        if want_system && st.system_audio.is_none() {
-            if st.system_retry.due(now) {
-                let me_s = Arc::downgrade(self);
-                let pause_c = self.pause.clone();
-                let g_c = guard.clone();
-                match TranscriptSource::new(
-                    "system",
-                    Some(self.loopback.clone()),
-                    Arc::new(move || me_s.upgrade().map(|h| h.settings()).unwrap_or_default()),
-                    Arc::new(move || pause_c.continuous_paused(true)),
-                    Arc::new(move || g_c.audio_now()),
-                ) {
-                    Ok(src) => {
-                        let tr = transcriber.clone();
-                        let src_bg = src.clone();
-                        let ct = self.cts.token();
-                        let _ = thread::Builder::new()
-                            .name("BetterRecall.TranscribeSystem".to_string())
-                            .spawn(move || tr.run(src_bg, &ct));
-                        st.system_audio = Some(src);
-                        st.system_retry.succeeded();
-                    }
-                    Err(e) => {
-                        let next_s = st.system_retry.failed(now) / 1000;
-                        AgentLog::warn_err(&format!("system audio (retry in {next_s} s)"), &e);
-                    }
-                }
+            if !want_system {
+                to_stop.extend(st.system_audio.take());
+                st.system_retry.succeeded();
             }
-        } else if !want_system
-            && let Some(old) = st.system_audio.take()
-        {
+            if !want_mic {
+                to_stop.extend(st.mic_audio.take());
+                st.mic_retry.succeeded();
+            }
+            (
+                want_system && st.system_audio.is_none() && st.system_retry.due(now),
+                want_mic && st.mic_audio.is_none() && st.mic_retry.due(now),
+            )
+        };
+        for old in to_stop {
             old.stop();
         }
 
-        if want_mic && st.mic_audio.is_none() {
-            if st.mic_retry.due(now) {
-                let me_s = Arc::downgrade(self);
-                let pause_c = self.pause.clone();
-                let g_c = guard.clone();
-                match TranscriptSource::new(
-                    "mic",
-                    None,
-                    Arc::new(move || me_s.upgrade().map(|h| h.settings()).unwrap_or_default()),
-                    Arc::new(move || pause_c.continuous_paused(true)),
-                    Arc::new(move || g_c.audio_now()),
-                ) {
-                    Ok(src) => {
-                        let tr = transcriber.clone();
-                        let src_bg = src.clone();
-                        let ct = self.cts.token();
-                        let _ = thread::Builder::new()
-                            .name("BetterRecall.TranscribeMic".to_string())
-                            .spawn(move || tr.run(src_bg, &ct));
-                        st.mic_audio = Some(src);
-                        st.mic_retry.succeeded();
-                    }
-                    Err(e) => {
-                        let next_s = st.mic_retry.failed(now) / 1000;
-                        AgentLog::warn_err(&format!("microphone (retry in {next_s} s)"), &e);
-                    }
+        let open = |name: &str, loopback: Option<Arc<LoopbackHub>>| {
+            let me_s = Arc::downgrade(self);
+            let pause_c = self.pause.clone();
+            let g_c = guard.clone();
+            TranscriptSource::new(
+                name,
+                loopback,
+                Arc::new(move || me_s.upgrade().map(|h| h.settings()).unwrap_or_default()),
+                Arc::new(move || pause_c.continuous_paused(true)),
+                Arc::new(move || g_c.audio_now()),
+            )
+        };
+        let start = |src: &Arc<TranscriptSource>, thread_name: &str| {
+            let tr = transcriber.clone();
+            let src_bg = src.clone();
+            let ct = self.cts.token();
+            let _ = thread::Builder::new()
+                .name(thread_name.to_string())
+                .spawn(move || tr.run(src_bg, &ct));
+        };
+
+        if open_system {
+            let res = open("system", Some(self.loopback.clone()));
+            let mut st = self
+                .audio_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match res {
+                Ok(src) => {
+                    start(&src, "BetterRecall.TranscribeSystem");
+                    st.system_audio = Some(src);
+                    st.system_retry.succeeded();
+                }
+                Err(e) => {
+                    let next_s = st.system_retry.failed(now) / 1000;
+                    AgentLog::warn_err(&format!("system audio (retry in {next_s} s)"), &e);
                 }
             }
-        } else if !want_mic
-            && let Some(old) = st.mic_audio.take()
-        {
-            old.stop();
         }
 
-        if !want_system {
-            st.system_retry.succeeded();
-        }
-        if !want_mic {
-            st.mic_retry.succeeded();
+        if open_mic {
+            let res = open("mic", None);
+            let mut st = self
+                .audio_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match res {
+                Ok(src) => {
+                    start(&src, "BetterRecall.TranscribeMic");
+                    st.mic_audio = Some(src);
+                    st.mic_retry.succeeded();
+                }
+                Err(e) => {
+                    let next_s = st.mic_retry.failed(now) / 1000;
+                    AgentLog::warn_err(&format!("microphone (retry in {next_s} s)"), &e);
+                }
+            }
         }
     }
 
@@ -1467,7 +1483,7 @@ impl AgentHost {
                 } else if let Some(c) = me.capture() {
                     c.apply_settings();
                 }
-                me.sync_audio_sources();
+                me.sync_audio_sources_async();
                 me.raise_status(true);
             });
         }
