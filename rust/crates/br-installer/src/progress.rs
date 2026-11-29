@@ -19,6 +19,8 @@ pub enum Step {
     Done = 10,
     DownloadingModels = 11,
     RemovingModels = 12,
+    /// Hardware check stage 2: the worker benchmarks the freshly downloaded models.
+    CheckingSpeed = 13,
 }
 
 impl Step {
@@ -37,6 +39,7 @@ impl Step {
             10 => Some(Self::Done),
             11 => Some(Self::DownloadingModels),
             12 => Some(Self::RemovingModels),
+            13 => Some(Self::CheckingSpeed),
             _ => None,
         }
     }
@@ -56,6 +59,8 @@ pub trait Progress {
     fn commit(&self) -> bool {
         !self.cancelled()
     }
+    /// Hardware check stage 2 finished with a verdict.
+    fn speed_checked(&self, _check: &crate::hwcheck::SpeedCheck) {}
     /// Returns `true` when the user asked to stop only the model download ("Stop download").
     fn stop_models_requested(&self) -> bool {
         self.cancelled()

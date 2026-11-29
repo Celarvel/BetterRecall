@@ -91,6 +91,8 @@ struct WizardState {
     /// System check page bullets (stage 1 hardware check); empty when the page is not shown.
     hw_lines: String,
     page_count: usize,
+    /// Hardware check stage 2 verdict, set by the worker thread.
+    speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
 }
 
 struct WizardProgress {
@@ -98,9 +100,16 @@ struct WizardProgress {
     gate: Arc<CancelGate>,
     bytes_done: Arc<AtomicU64>,
     bytes_total: Arc<AtomicU64>,
+    speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
 }
 
 impl Progress for WizardProgress {
+    fn speed_checked(&self, check: &hwcheck::SpeedCheck) {
+        if let Ok(mut s) = self.speed.lock() {
+            *s = Some(check.clone());
+        }
+    }
+
     fn step(&self, step: Step) {
         self.gate.on_step(step);
         let hwnd = HWND(self.hwnd as *mut c_void);
@@ -204,6 +213,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         exit_code: exit_code::CANCELLED,
         hw_lines,
         page_count: page_ids.len(),
+        speed: Arc::new(std::sync::Mutex::new(None)),
     });
 
     let hinstance = match unsafe { GetModuleHandleW(None) } {
@@ -687,8 +697,18 @@ unsafe extern "system" fn progress_proc(
                             } => exit_code::MODELS,
                             _ => exit_code::OK,
                         };
-                        state.finish_message =
-                            Some(format_finish_outcome(state.model.action, outcome));
+                        let mut msg = format_finish_outcome(state.model.action, outcome);
+                        if let Some(check) = state.speed.lock().ok().and_then(|s| s.clone())
+                            && check.weak
+                        {
+                            let note = strings::speed_weak_note(&check);
+                            msg.detail = if msg.detail.is_empty() {
+                                note
+                            } else {
+                                format!("{}\r\n\r\n{note}", msg.detail)
+                            };
+                        }
+                        state.finish_message = Some(msg);
                     }
                     Err(ref err) => {
                         state.exit_code = err.exit_code();
@@ -754,6 +774,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
     let gate = Arc::clone(&state.gate);
     let bytes_done = Arc::clone(&state.bytes_done);
     let bytes_total = Arc::clone(&state.bytes_total);
+    let speed = Arc::clone(&state.speed);
     let dev_catalog = state.dev_catalog.clone();
 
     let handle = thread::spawn(move || {
@@ -762,6 +783,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
             gate,
             bytes_done,
             bytes_total,
+            speed,
         };
         let result = match action {
             Action::Install => install_with_progress(

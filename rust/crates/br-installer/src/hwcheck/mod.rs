@@ -22,6 +22,7 @@
 //! more than [`GPU_SHARE`] of the GPU so the PC stays responsive: `0.16 / (0.25 * 0.2)` = 3.2 TFLOPS.
 
 mod gpu_table;
+pub mod speed;
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::System::SystemInformation::{
@@ -30,6 +31,7 @@ use windows::Win32::System::SystemInformation::{
 };
 
 pub use gpu_table::{theoretical_tflops, theoretical_tflops_with_vram};
+pub use speed::SpeedCheck;
 
 /// Fewest physical CPU cores that count as enough.
 pub const MIN_CORES: u32 = 6;

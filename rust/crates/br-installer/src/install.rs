@@ -625,12 +625,20 @@ where
         // C1: if any component was downloaded and the agent was started by this run, restart it
         // (holding SETUP_MUTEX only around close + start) so the worker loads the new models.
         // Checkpoint 5b C4: also after a Stop or failure that left newly completed components.
+        // 0.4.1 hardware check stage 2 runs only after a complete fresh download, with the agent
+        // (and its worker) closed so nothing else uses the device while it is measured.
+        let measure = downloaded_files > 0 && result == ModelsResult::Complete;
         if downloaded_files > 0 && agent_started {
             // Checkpoint 5 X1: leave DownloadingModels so "Stop download" no longer applies.
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
             let _ = close_running_hooked(ctx)?;
+            if measure {
+                check_speed(ctx, set == ModelSet::Full, progress);
+            }
             start_agent(ctx)?;
+        } else if measure {
+            check_speed(ctx, set == ModelSet::Full, progress);
         }
         result
     } else {
@@ -1262,6 +1270,41 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
     }
 
     Ok(())
+}
+
+/// Hardware check stage 2: benchmark the installed models and report the verdict. Never fails the
+/// install; a missing worker or a failed run is only logged.
+fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, whisper: bool, progress: &P) {
+    use crate::hwcheck::speed;
+    let worker = speed::worker_exe(&ctx.install_dir);
+    if !worker.is_file() {
+        return;
+    }
+    progress.step(Step::CheckingSpeed);
+    let tokens = configured_image_tokens(&ctx.home);
+    match speed::run_bench(&worker, &ctx.home, speed::BENCH_TIMEOUT) {
+        Ok(bench) => match speed::evaluate_speed(&bench, tokens, whisper) {
+            Some(check) => {
+                log_line(&ctx.home, &check.log_line());
+                progress.speed_checked(&check);
+            }
+            None => log_line(
+                &ctx.home,
+                &format!("hwcheck stage 2: no verdict (chosen={}, tokens={tokens})", bench.chosen),
+            ),
+        },
+        Err(e) => log_line(&ctx.home, &format!("hwcheck stage 2 skipped: {e}")),
+    }
+}
+
+/// `inference.imageTokens` from `settings.json`, or the default.
+fn configured_image_tokens(home: &Path) -> i32 {
+    fs::read_to_string(DataPaths::settings_file(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Settings>(&strip_jsonc(&raw)).ok())
+        .unwrap_or_default()
+        .inference
+        .image_tokens
 }
 
 fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {

@@ -179,6 +179,7 @@ def rust_crates(roots: tuple[str, ...] = RUST_BINARIES) -> dict[tuple[str, str],
         cwd=ROOT / "rust",
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     if r.returncode != 0:
         raise SystemExit(f"release layout: cargo metadata failed ({r.returncode}): {r.stderr.strip()}")
@@ -418,7 +419,7 @@ def _self_test() -> None:
         assert set(RUST_BINARIES) == {"br-agent", "br-worker", "br-cli", "br-mcp", "br-ui"}
         assert all(r in [p["name"] for p in json.loads(subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT / "rust", capture_output=True,
-            text=True, check=True).stdout)["packages"]] for r in RUST_BINARIES)
+            text=True, encoding="utf-8", check=True).stdout)["packages"]] for r in RUST_BINARIES)
         assert write_notices(layout, [assets], [], crates) == 4
         readme = (layout / THIRD_PARTY / "README.txt").read_text(encoding="utf-8")
         assert "demo-crate 1.2.3: MIT; https://example.test/demo" in readme, readme

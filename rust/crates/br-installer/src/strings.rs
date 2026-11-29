@@ -49,6 +49,17 @@ pub fn hw_issue_line(issue: &HwIssue) -> String {
     }
 }
 
+/// Finish page note when stage 2 found the PC too slow for the default settings.
+pub fn speed_weak_note(check: &crate::hwcheck::SpeedCheck) -> String {
+    format!(
+        "Measured on this PC: the AI would keep the {} about {:.0} % busy with the default settings \
+         (BetterRecall aims for {:.0} % or less). Expect a performance impact while it records and searches.",
+        check.device,
+        check.share * 100.0,
+        hwcheck::GPU_SHARE * 100.0
+    )
+}
+
 /// All bullet lines, one per issue.
 pub fn hw_issue_lines(issues: &[HwIssue]) -> String {
     issues.iter().map(hw_issue_line).collect::<Vec<_>>().join("\r\n")
@@ -287,6 +298,7 @@ pub fn step_label(step: Step) -> &'static str {
         Step::Registering => "Registering BetterRecall...",
         Step::DownloadingModels => "Downloading models...",
         Step::RemovingModels => "Removing unused models...",
+        Step::CheckingSpeed => "Measuring how fast this PC runs the AI models...",
         Step::SavingSettings => "Saving model selection...",
         Step::Unregistering => "Removing registration...",
         Step::RemovingFiles => "Removing installed files...",
