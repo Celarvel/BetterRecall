@@ -1652,11 +1652,17 @@ impl Render for SettingsShellView {
                                 div()
                                     .absolute()
                                     .bottom(px(0.0))
-                                    .left(px(16.0))
-                                    .right(px(16.0))
-                                    .h(px(3.0))
-                                    .rounded(px(1.5))
-                                    .bg(t.accent_fill_default),
+                                    .left_0()
+                                    .right_0()
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .w(px(20.0))
+                                            .h(px(3.0))
+                                            .rounded(px(1.5))
+                                            .bg(t.accent_fill_default),
+                                    ),
                             )
                         })
                         .into_any_element()

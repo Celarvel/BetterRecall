@@ -5,8 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::Instant;
 
-use chrono::{DateTime, Duration, Local, Timelike, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone as _, Timelike, Utc};
 
 use super::types::*;
 use super::{AgentApi, AgentError};
@@ -38,36 +39,95 @@ impl Default for MockOptions {
     }
 }
 
-/// Simple deterministic PRNG matching the seeded distribution of `MockAgent.Generate`.
-struct SimpleRng {
-    state: u64,
+/// Exact port of .NET `System.Random(int seed)` (`Net5CompatSeedImpl`, Knuth subtractive
+/// generator) so `MockAgent::with_now` generates the exact same capture stream, replay sizes,
+/// and audit entries as `src/BetterRecall.UI/Logic/Mock/MockAgent.cs`.
+struct DotNetRandom {
+    inext: usize,
+    inextp: usize,
+    seed_array: [i32; 56],
 }
 
-impl SimpleRng {
+impl DotNetRandom {
+    const MBIG: i32 = i32::MAX;
+    const MSEED: i32 = 161_803_398;
+
     fn new(seed: i32) -> Self {
-        let s = (seed as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        Self { state: if s == 0 { 0x9E37_79B9_7F4A_7C15 } else { s } }
+        let mut seed_array = [0i32; 56];
+        let subtraction = if seed == i32::MIN {
+            Self::MBIG
+        } else {
+            seed.abs()
+        };
+        let mut mj = Self::MSEED - subtraction;
+        seed_array[55] = mj;
+        let mut mk = 1i32;
+        let mut ii = 0usize;
+        for _ in 1..55 {
+            ii += 21;
+            if ii >= 55 {
+                ii -= 55;
+            }
+            seed_array[ii] = mk;
+            mk = mj - mk;
+            if mk < 0 {
+                mk += Self::MBIG;
+            }
+            mj = seed_array[ii];
+        }
+        for _ in 1..5 {
+            for i in 1..56 {
+                let mut n = i + 30;
+                if n >= 55 {
+                    n -= 55;
+                }
+                seed_array[i] = seed_array[i].wrapping_sub(seed_array[1 + n]);
+                if seed_array[i] < 0 {
+                    seed_array[i] = seed_array[i].wrapping_add(Self::MBIG);
+                }
+            }
+        }
+        Self {
+            inext: 0,
+            inextp: 21,
+            seed_array,
+        }
     }
 
-    fn next_u32(&mut self) -> u32 {
-        // SplitMix64 step
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 32) as u32
+    fn internal_sample(&mut self) -> i32 {
+        let mut loc_inext = self.inext + 1;
+        if loc_inext >= 56 {
+            loc_inext = 1;
+        }
+        let mut loc_inextp = self.inextp + 1;
+        if loc_inextp >= 56 {
+            loc_inextp = 1;
+        }
+        let mut ret = self.seed_array[loc_inext] - self.seed_array[loc_inextp];
+        if ret == Self::MBIG {
+            ret -= 1;
+        }
+        if ret < 0 {
+            ret += Self::MBIG;
+        }
+        self.seed_array[loc_inext] = ret;
+        self.inext = loc_inext;
+        self.inextp = loc_inextp;
+        ret
+    }
+
+    fn sample(&mut self) -> f64 {
+        f64::from(self.internal_sample()) * (1.0 / f64::from(Self::MBIG))
     }
 
     fn next_range(&mut self, max_exclusive: usize) -> usize {
-        if max_exclusive <= 1 {
-            return 0;
-        }
-        (self.next_u32() as usize) % max_exclusive
+        // Always consume one sample (matching .NET `Random.Next(1)` which still advances state).
+        (self.sample() * max_exclusive as f64) as usize
     }
 
     fn next_between(&mut self, min_inclusive: i64, max_exclusive: i64) -> i64 {
-        let span = (max_exclusive - min_inclusive).max(1) as usize;
-        min_inclusive + self.next_range(span) as i64
+        let span = (max_exclusive - min_inclusive).max(1);
+        (self.sample() * span as f64) as i64 + min_inclusive
     }
 }
 
@@ -78,6 +138,8 @@ struct MockRow {
 }
 
 struct MockState {
+    clock_base: DateTime<Utc>,
+    started_at: Instant,
     settings: Settings,
     rows: Vec<MockRow>,
     replays: Vec<ReplayClip>,
@@ -91,6 +153,7 @@ struct MockState {
     pause_reason: Option<String>,
     paused_until: Option<DateTime<Utc>>,
     pending: i32,
+    hello_available: bool,
     password_set: bool,
     password_failures: i32,
     password_blocked_until: Option<DateTime<Utc>>,
@@ -209,19 +272,113 @@ fn stable_hash(s: &str) -> u32 {
     h & 0x7FFF_FFFF
 }
 
-fn fake_sha256_hex(seed: usize) -> String {
-    let mut h = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+/// Standard FIPS 180-4 SHA-256 returning lowercase hex (matches .NET `SHA256.HashData`).
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
     let mut out = String::with_capacity(64);
-    for _ in 0..8 {
-        h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        out.push_str(&format!("{:08x}", (h >> 32) as u32));
+    for word in h {
+        out.push_str(&format!("{word:08x}"));
     }
     out
 }
 
+/// Deterministic reference mock clock (`2026-11-28 20:20:25` local time) matching the WinUI
+/// reference screenshots (823 captures / 32.2 MB, 191 timeline captures on 11/28/2026,
+/// identical replay timestamps and sizes, identical unlock time 8:35 PM).
+pub fn default_mock_now() -> DateTime<Utc> {
+    let naive = NaiveDate::from_ymd_opt(2026, 11, 28)
+        .unwrap()
+        .and_hms_opt(20, 20, 25)
+        .unwrap();
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(Utc::now)
+}
+
+impl MockState {
+    fn now(&self) -> DateTime<Utc> {
+        let elapsed = Duration::from_std(self.started_at.elapsed()).unwrap_or_default();
+        self.clock_base + elapsed
+    }
+}
+
 impl MockAgent {
     pub fn new(options: MockOptions) -> Self {
-        Self::with_now(options, Utc::now())
+        Self::with_now(options, default_mock_now())
     }
 
     pub fn with_now(options: MockOptions, now: DateTime<Utc>) -> Self {
@@ -257,7 +414,7 @@ impl MockAgent {
         let mut history = Vec::new();
         let mut chats = HashMap::new();
 
-        let mut rng = SimpleRng::new(options.seed);
+        let mut rng = DotNetRandom::new(options.seed);
         let mut t = now - Duration::days(3);
         let mut n: usize = 0;
 
@@ -295,10 +452,7 @@ impl MockAgent {
                     let (app, titles) = APPS[rng.next_range(APPS.len())];
                     let title = titles[rng.next_range(titles.len())];
                     let monitor = rng.next_range(2) as i32;
-                    // Consume the RNG draw to keep mock stream parity, while ensuring every screen
-                    // capture renders its demo image or fallback preview (never a blank card).
-                    let _ = rng.next_range(20);
-                    let has_thumb = true;
+                    let has_thumb = rng.next_range(20) != 0;
                     let embedded = rng.next_range(30) != 0;
                     let site = if app == "chrome.exe" {
                         site_of(title).to_string()
@@ -421,7 +575,7 @@ impl MockAgent {
                 verb: verb.to_string(),
                 result_count: count,
                 query_sha256: if verb == "search" {
-                    fake_sha256_hex(i)
+                    sha256_hex(&(i as i32).to_le_bytes())
                 } else {
                     String::new()
                 },
@@ -486,6 +640,8 @@ impl MockAgent {
 
         Self {
             state: Mutex::new(MockState {
+                clock_base: now,
+                started_at: Instant::now(),
                 settings,
                 rows,
                 replays,
@@ -499,6 +655,9 @@ impl MockAgent {
                 pause_reason,
                 paused_until: None,
                 pending: 3,
+                // `--mock-password` reproduces a PC where Windows Hello is unavailable and an
+                // unlock password is set (sweep finding S8-6).
+                hello_available: !options.password_unlock,
                 password_set: true,
                 password_failures: 0,
                 password_blocked_until: None,
@@ -585,8 +744,9 @@ pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
             } else {
                 let rel_y = y - bar - margin;
                 let stride = line_h * 2;
-                let row = rel_y.div_euclid(stride);
-                if row < 0 || rel_y.rem_euclid(stride) >= line_h {
+                // Match C# truncating `/` and `%` in MockAgent.cs: RenderFallback lines 889-891.
+                let row = rel_y / stride;
+                if row < 0 || (rel_y % stride) >= line_h {
                     (250, 250, 250)
                 } else {
                     let row_u = row as u64;
@@ -611,9 +771,13 @@ pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
 }
 
 impl AgentApi for MockAgent {
+    fn now(&self) -> DateTime<Utc> {
+        self.state.lock().unwrap().now()
+    }
+
     fn status(&self) -> AgentStatus {
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now();
+        let now = st.now();
         expire_unlock(&mut st, now);
         let consented = st.settings.capture.consented;
         let paused = st.paused || !consented;
@@ -814,9 +978,10 @@ impl AgentApi for MockAgent {
 
     fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
+        let now = st.now();
         st.paused = true;
         st.pause_reason = Some("user".to_string());
-        st.paused_until = seconds.map(|s| Utc::now() + Duration::seconds(i64::from(s)));
+        st.paused_until = seconds.map(|s| now + Duration::seconds(i64::from(s)));
         Ok(())
     }
 
@@ -837,17 +1002,24 @@ impl AgentApi for MockAgent {
 
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError> {
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now();
+        let now = st.now();
         let password_mode = st
             .settings
             .security
             .unlock_method
-            .eq_ignore_ascii_case("password");
+            .eq_ignore_ascii_case("password")
+            || (!st.hello_available && st.password_set);
         let pass_mode = st
             .settings
             .security
             .key_protection
             .eq_ignore_ascii_case("passphrase");
+
+        if !password_mode && !pass_mode && !st.hello_available {
+            return Err(AgentError::server(
+                "Windows Hello is not available on this PC. Set an unlock password in Settings > Security.",
+            ));
+        }
 
         if password_mode {
             if !st.password_set {
@@ -900,7 +1072,7 @@ impl AgentApi for MockAgent {
 
     fn search(&self, query: &SearchQuery) -> Result<SearchResponse, AgentError> {
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now();
+        let now = st.now();
         check_data_unlocked(&mut st, now)?;
         let q = query.q.trim();
         if q.is_empty() || q.len() > 1024 {
@@ -1015,7 +1187,7 @@ impl AgentApi for MockAgent {
                 client_image: r"C:\Program Files\BetterRecall\ui\BetterRecall.UI.exe".to_string(),
                 verb: "search".to_string(),
                 result_count: count as i32,
-                query_sha256: fake_sha256_hex(total),
+                query_sha256: sha256_hex(q.as_bytes()),
             },
         );
 
@@ -1030,7 +1202,8 @@ impl AgentApi for MockAgent {
 
     fn get_capture(&self, id: &str) -> Result<CaptureDetail, AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         let r = st
             .rows
             .iter()
@@ -1059,7 +1232,8 @@ impl AgentApi for MockAgent {
         limit: usize,
     ) -> Result<Vec<CaptureMeta>, AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         if from >= to {
             return Err(AgentError::server("Invalid from."));
         }
@@ -1079,7 +1253,8 @@ impl AgentApi for MockAgent {
         to: Option<DateTime<Utc>>,
     ) -> Result<FacetsReply, AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         let mut app_counts: HashMap<String, usize> = HashMap::new();
         let mut site_counts: HashMap<String, usize> = HashMap::new();
         for r in &st.rows {
@@ -1123,7 +1298,8 @@ impl AgentApi for MockAgent {
 
     fn history(&self) -> Result<Vec<HistoryEntry>, AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         if !st.settings.privacy.search_history {
             st.history.clear();
         }
@@ -1134,7 +1310,7 @@ impl AgentApi for MockAgent {
 
     fn history_add(&self, q: &str) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now();
+        let now = st.now();
         check_data_unlocked(&mut st, now)?;
         let q = q.trim();
         if q.is_empty() {
@@ -1154,21 +1330,23 @@ impl AgentApi for MockAgent {
 
     fn history_delete(&self, q: &str) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         st.history.retain(|h| h.q != q);
         Ok(())
     }
 
     fn history_clear(&self) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         st.history.clear();
         Ok(())
     }
 
     fn purge_preview(&self, scope: PurgeScope) -> Result<PurgeConfirmReply, AgentError> {
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now();
+        let now = st.now();
         check_data_unlocked(&mut st, now)?;
         if matches!(scope, PurgeScope::All) {
             let ok = st
@@ -1201,7 +1379,7 @@ impl AgentApi for MockAgent {
 
     fn purge_confirm(&self, token: &str) -> Result<usize, AgentError> {
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now();
+        let now = st.now();
         check_data_unlocked(&mut st, now)?;
         let Some((scope, expires)) = st.purge_tokens.remove(token) else {
             return Err(AgentError::server("Invalid or expired token."));
@@ -1222,9 +1400,96 @@ impl AgentApi for MockAgent {
         Ok(purged)
     }
 
+    fn export_captures(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<&str>,
+        _jpeg: bool,
+        _dry_run: bool,
+    ) -> Result<ExportResult, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if from >= to {
+            return Err(AgentError::server("The start must be before the end."));
+        }
+        let app_filter = app.map(str::trim).filter(|s| !s.is_empty());
+        let mut count = 0usize;
+        let mut images = 0usize;
+        for r in &st.rows {
+            if r.meta.ts < from || r.meta.ts > to {
+                continue;
+            }
+            if let Some(a) = app_filter {
+                let name = app_name(&r.meta.app);
+                if !r.meta.app.eq_ignore_ascii_case(a) && !name.eq_ignore_ascii_case(a) {
+                    continue;
+                }
+            }
+            count += 1;
+            if r.meta.has_thumb && r.meta.kind != CaptureKind::Audio {
+                images += 1;
+            }
+        }
+        Ok(ExportResult { count, images })
+    }
+
+    fn purge_all(
+        &self,
+        secret: Option<&str>,
+        wipe_locked: bool,
+    ) -> Result<PurgeAllResult, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        if !wipe_locked {
+            let pass_mode = st
+                .settings
+                .security
+                .key_protection
+                .eq_ignore_ascii_case("passphrase");
+            let password_mode = st
+                .settings
+                .security
+                .unlock_method
+                .eq_ignore_ascii_case("password")
+                || (!st.hello_available && st.password_set);
+
+            if pass_mode {
+                let pp = secret.unwrap_or("");
+                if pp.is_empty() || pp == WRONG_PASSPHRASE {
+                    return Err(AgentError::server("That passphrase is not correct."));
+                }
+            } else if password_mode {
+                if !st.password_set {
+                    return Err(AgentError::server("No password is set."));
+                }
+                let pw = secret.unwrap_or("");
+                if pw.is_empty() || pw == WRONG_PASSPHRASE {
+                    return Err(AgentError::server("That password is not correct."));
+                }
+            } else if !st.hello_available {
+                return Err(AgentError::server(
+                    "Windows Hello is not available on this PC. Set an unlock password in Settings > Security first.",
+                ));
+            }
+        }
+        let purged = st.rows.len();
+        st.rows.clear();
+        st.replays.clear();
+        st.chats.clear();
+        st.history.clear();
+        st.locked = false;
+        st.unlocked_until = Some(now + Duration::minutes(i64::from(st.settings.security.unlock_timeout_min.max(1))));
+        Ok(PurgeAllResult {
+            purged,
+            undeleted: 0,
+        })
+    }
+
     fn describe_preview(&self, id: &str) -> Result<DescribePreview, AgentError> {
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now();
+        let now = st.now();
         check_data_unlocked(&mut st, now)?;
         if !st.settings.ai.enabled {
             return Err(AgentError::server(
@@ -1273,7 +1538,7 @@ impl AgentApi for MockAgent {
 
     fn describe_send(&self, token: &str) -> Result<DescribeResult, AgentError> {
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now();
+        let now = st.now();
         check_data_unlocked(&mut st, now)?;
         let Some((id, expires)) = st.describe_tokens.remove(token) else {
             return Err(AgentError::server("Invalid or expired token."));
@@ -1303,7 +1568,8 @@ impl AgentApi for MockAgent {
 
     fn replays(&self) -> Result<Vec<ReplayClip>, AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         Ok(st.replays.clone())
     }
 
@@ -1312,7 +1578,7 @@ impl AgentApi for MockAgent {
         if !st.settings.replay.enabled {
             return Err(AgentError::server("Replay is off."));
         }
-        let ts = Utc::now();
+        let ts = st.now();
         let clip = ReplayClip {
             id: format!("r_{:03}", st.replays.len() + 100),
             ts,
@@ -1341,7 +1607,8 @@ impl AgentApi for MockAgent {
 
     fn replay_export(&self, id: &str, _path: &str) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         if !st.replays.iter().any(|r| r.id == id) {
             return Err(AgentError::server("Not found."));
         }
@@ -1350,12 +1617,21 @@ impl AgentApi for MockAgent {
 
     fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         Ok(st.audit.iter().take(limit.max(1)).cloned().collect())
     }
 
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError> {
         Ok(self.state.lock().unwrap().last_bench.clone())
+    }
+
+    fn bench_run(&self) -> Result<BenchReport, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        let rep = build_mock_bench(&st.settings, now, st.rows.len() as i64);
+        st.last_bench = Some(rep.clone());
+        Ok(rep)
     }
 
     fn bench_inference(&self) -> Result<BenchResult, AgentError> {
@@ -1364,7 +1640,8 @@ impl AgentApi for MockAgent {
 
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         let mut list: Vec<ChatSummary> = st.chats.values().map(|c| c.chat.clone()).collect();
         list.sort_by_key(|c| std::cmp::Reverse(c.updated));
         Ok(list)
@@ -1372,22 +1649,170 @@ impl AgentApi for MockAgent {
 
     fn chat_detail(&self, id: &str) -> Result<ChatDetail, AgentError> {
         let mut st = self.state.lock().unwrap();
-        check_data_unlocked(&mut st, Utc::now())?;
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         st.chats
             .get(id)
             .cloned()
             .ok_or_else(|| AgentError::server("Not found."))
     }
 
+    fn chat_send(&self, chat_id: Option<&str>, text: &str) -> Result<ChatDetail, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if !st.settings.ai.enabled {
+            return Err(AgentError::server(
+                "Cloud chat is off. Turning it on ends BetterRecall's no-network guarantee.",
+            ));
+        }
+        let q = text.trim();
+        if q.is_empty() {
+            return Err(AgentError::server("Question is empty."));
+        }
+        // Pick up to 2 matching screen captures as sources.
+        let q_lower = q.to_lowercase();
+        let tokens: Vec<&str> = q_lower.split_whitespace().collect();
+        let mut matched: Vec<ChatSource> = st
+            .rows
+            .iter()
+            .filter(|r| {
+                r.meta.kind == CaptureKind::Screen
+                    && tokens.iter().any(|tok| {
+                        tok.len() >= 3
+                            && (r.meta.title.to_lowercase().contains(tok)
+                                || r.text.to_lowercase().contains(tok))
+                    })
+            })
+            .take(2)
+            .map(|r| ChatSource {
+                id: r.meta.id.clone(),
+                ts: r.meta.ts,
+                kind: r.meta.kind,
+                app: r.meta.app.clone(),
+                title: r.meta.title.clone(),
+                site: r.meta.site.clone(),
+                replay_id: r.meta.replay_id.clone(),
+                replay_offset_ms: r.meta.replay_offset_ms,
+            })
+            .collect();
+        if matched.is_empty() {
+            matched = st
+                .rows
+                .iter()
+                .filter(|r| r.meta.kind == CaptureKind::Screen)
+                .take(2)
+                .map(|r| ChatSource {
+                    id: r.meta.id.clone(),
+                    ts: r.meta.ts,
+                    kind: r.meta.kind,
+                    app: r.meta.app.clone(),
+                    title: r.meta.title.clone(),
+                    site: r.meta.site.clone(),
+                    replay_id: r.meta.replay_id.clone(),
+                    replay_offset_ms: r.meta.replay_offset_ms,
+                })
+                .collect();
+        }
+        let reply_text = if let Some(first) = matched.first() {
+            format!(
+                "(Mock answer) Based on \"{}\" ({}), here is what matched \"{q}\" [S1].",
+                first.title,
+                app_name(&first.app)
+            )
+        } else {
+            format!("(Mock answer) I searched your history for \"{q}\" and found no matching captures.")
+        };
+
+        let id = if let Some(cid) = chat_id
+            && st.chats.contains_key(cid)
+        {
+            cid.to_string()
+        } else {
+            st.token_seq += 1;
+            let new_id = format!("mc_{:06}", st.token_seq);
+            let title: String = q.chars().take(48).collect();
+            st.chats.insert(
+                new_id.clone(),
+                ChatDetail {
+                    chat: ChatSummary {
+                        id: new_id.clone(),
+                        title,
+                        created: now,
+                        updated: now,
+                        messages: 0,
+                    },
+                    messages: Vec::new(),
+                    approved: true,
+                },
+            );
+            new_id
+        };
+
+        let detail = st.chats.get_mut(&id).unwrap();
+        let seq1 = detail.messages.len() + 1;
+        detail.messages.push(ChatMessage {
+            seq: seq1,
+            ts: now,
+            role: "user".to_string(),
+            text: q.to_string(),
+            sources: Vec::new(),
+        });
+        detail.messages.push(ChatMessage {
+            seq: seq1 + 1,
+            ts: now,
+            role: "assistant".to_string(),
+            text: reply_text,
+            sources: matched,
+        });
+        detail.chat.messages = detail.messages.len();
+        detail.chat.updated = now;
+        Ok(detail.clone())
+    }
+
+    fn chat_rename(&self, id: &str, title: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(AgentError::server("Title cannot be empty."));
+        }
+        let detail = st
+            .chats
+            .get_mut(id)
+            .ok_or_else(|| AgentError::server("Not found."))?;
+        detail.chat.title = trimmed.to_string();
+        detail.chat.updated = now;
+        Ok(())
+    }
+
+    fn chat_delete(&self, id: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.chats.remove(id);
+        Ok(())
+    }
+
+    fn chat_clear(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.chats.clear();
+        Ok(())
+    }
+
     fn password_status(&self) -> PasswordStatus {
         let st = self.state.lock().unwrap();
+        let now = st.now();
         let wait = st
             .password_blocked_until
-            .map(|u| (u - Utc::now()).num_seconds().max(0) as i32)
+            .map(|u| (u - now).num_seconds().max(0) as i32)
             .unwrap_or(0);
         PasswordStatus {
             set: st.password_set,
-            hello_available: true,
+            hello_available: st.hello_available,
             retry_after_s: wait,
         }
     }
@@ -1480,13 +1905,13 @@ impl AgentApi for MockAgent {
 
     fn update_check(&self) -> Result<UpdateStatus, AgentError> {
         let mut st = self.state.lock().unwrap();
-        st.update_last_check = Some(Utc::now());
+        st.update_last_check = Some(st.now());
         Ok(build_update_status(&st))
     }
 }
 
 fn build_ai_status(st: &MockState) -> AiStatus {
-    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let today = st.now().format("%Y-%m-%d").to_string();
     AiStatus {
         enabled: st.settings.ai.enabled,
         key_set: st.ai_key_set,
@@ -1802,6 +2227,15 @@ fn mock_encoders() -> Vec<EncoderBench> {
     list
 }
 
+fn format_one_decimal(v: f64) -> String {
+    let s = format!("{v:.1}");
+    if let Some(stripped) = s.strip_suffix(".0") {
+        stripped.to_string()
+    } else {
+        s
+    }
+}
+
 fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchReport {
     let inference = mock_bench_inference();
     let encoders = mock_encoders();
@@ -1812,6 +2246,37 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
         .find(|e| e.adapter == ARC && e.codec == "av1" && e.layout == "composited" && e.width == 6400 && e.fps == 60)
         .unwrap();
 
+    // Matches MockBench.cs Build(): 5 recommendations
+    let interval = f64::from(settings.capture.interval_ms.max(200));
+    let kps = 3.0 * 0.3 / (interval / 1000.0);
+    for tok in [280i32, 140, 70] {
+        if let Some(tb) = inference
+            .tokens
+            .iter()
+            .find(|x| x.device == "NPU" && x.image_tokens == tok)
+            && (tb.image_ms / 1000.0) * kps <= 0.5
+        {
+            if settings.inference.image_tokens != tok {
+                let kps_r = (kps * 1000.0).round() / 1000.0;
+                let load_r = ((tb.image_ms / 1000.0) * kps * 100.0 * 10.0).round() / 10.0;
+                recs.push(Recommendation {
+                    key: "inference.imageTokens".to_string(),
+                    value: tok.to_string(),
+                    current: settings.inference.image_tokens.to_string(),
+                    reason: "R_tokens_budget".to_string(),
+                    args: vec![
+                        tok.to_string(),
+                        format_one_decimal(tb.image_ms),
+                        format_one_decimal(kps_r),
+                        format_one_decimal(load_r),
+                    ],
+                });
+            }
+            break;
+        }
+    }
+
+    let frame_ms = format_one_decimal((1000.0_f64 / 60.0 * 10.0).round() / 10.0);
     if settings.replay.encoder != "av1" {
         recs.push(Recommendation {
             key: "replay.encoder".to_string(),
@@ -1821,8 +2286,22 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
             args: vec![
                 "AV1".to_string(),
                 ARC.to_string(),
-                format!("{:.1}", av1.encode_ms_p95),
-                format!("{:.1}", 1000.0 / 60.0),
+                format_one_decimal(av1.encode_ms_p95),
+                frame_ms.clone(),
+            ],
+        });
+    }
+    if settings.replay.encoder_adapter != ARC {
+        recs.push(Recommendation {
+            key: "replay.encoderAdapter".to_string(),
+            value: format!("\"{ARC}\""),
+            current: format!("\"{}\"", settings.replay.encoder_adapter),
+            reason: "R_encoder_realtime".to_string(),
+            args: vec![
+                "AV1".to_string(),
+                ARC.to_string(),
+                format_one_decimal(av1.encode_ms_p95),
+                frame_ms.clone(),
             ],
         });
     }
@@ -1834,9 +2313,24 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
             reason: "R_fps_headroom".to_string(),
             args: vec![
                 "60".to_string(),
-                format!("{:.1}", av1.encode_ms_p95),
-                format!("{:.1}", 1000.0 / 60.0),
-                format!("{:.1}", av1.cpu_percent),
+                format_one_decimal(av1.encode_ms_p95),
+                frame_ms,
+                format_one_decimal(av1.cpu_percent),
+            ],
+        });
+    }
+    if settings.replay.bitrate_kbps != 19_500 {
+        recs.push(Recommendation {
+            key: "replay.bitrateKbps".to_string(),
+            value: "19500".to_string(),
+            current: settings.replay.bitrate_kbps.to_string(),
+            reason: "R_bitrate_quality".to_string(),
+            args: vec![
+                "19500".to_string(),
+                "6400".to_string(),
+                "1440".to_string(),
+                "60".to_string(),
+                "0.035".to_string(),
             ],
         });
     }
@@ -1860,6 +2354,38 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
         }),
         recommendations: recs,
     }
+}
+
+/// Resolve the active unlock mode (`UnlockPanel` and `DangerZone` Purge All, including sweep S8-6):
+/// - `Passphrase` when `security.keyProtection == "passphrase"` or `status.unlock_needs == "passphrase"`.
+/// - `Password` when `security.unlockMethod == "password"`, `status.unlock_needs == "password"`,
+///   OR Windows Hello is unavailable while an unlock password is set (S8-6).
+/// - `Hello` otherwise.
+pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
+    let st = agent.status();
+    let settings = agent.settings();
+    let pw = agent.password_status();
+
+    if st.unlock_needs.eq_ignore_ascii_case("passphrase")
+        || settings
+            .security
+            .key_protection
+            .eq_ignore_ascii_case("passphrase")
+    {
+        return EffectiveUnlockMode::Passphrase;
+    }
+
+    if st.unlock_needs.eq_ignore_ascii_case("password")
+        || settings
+            .security
+            .unlock_method
+            .eq_ignore_ascii_case("password")
+        || (!pw.hello_available && pw.set)
+    {
+        return EffectiveUnlockMode::Password;
+    }
+
+    EffectiveUnlockMode::Hello
 }
 
 #[cfg(test)]
@@ -1942,7 +2468,7 @@ mod tests {
         assert!(!st.capturing);
         assert_eq!(st.pause_reason.as_deref(), Some("storage"));
         assert!(!is_user_paused(&st));
-        let parts = status_state_parts(&st, Utc::now());
+        let parts = status_state_parts(&st, agent.now());
         assert_eq!(parts[0], "Paused: storage limit");
     }
 
@@ -1996,7 +2522,7 @@ mod tests {
         assert!(resp.count > 10);
         assert!((12..42).contains(&resp.took_ms));
 
-        let now = Utc::now();
+        let now = agent.now();
         let items: Vec<CaptureItem> = resp
             .results
             .iter()
@@ -2043,5 +2569,65 @@ mod tests {
         assert_eq!(purge.rows, Some(1));
         assert_eq!(agent.purge_confirm(&purge.confirm).unwrap(), 1);
         assert!(agent.get_capture(&first_screen.id).is_err());
+    }
+
+    #[test]
+    fn password_mode_without_hello_requires_password_for_purge_all_s8_6() {
+        let agent = MockAgent::new(MockOptions {
+            password_unlock: true,
+            ..Default::default()
+        });
+        let pw = agent.password_status();
+        assert!(!pw.hello_available);
+        assert!(pw.set);
+        assert_eq!(effective_unlock_mode(&agent), EffectiveUnlockMode::Password);
+
+        // Even if unlock_method is flipped back to "hello", Hello is unavailable while a password
+        // is set, so S8-6 still resolves Password mode and never falls back to a broken Hello flow.
+        agent
+            .set_string_setting("security.unlockMethod", "hello".to_string())
+            .unwrap();
+        assert_eq!(effective_unlock_mode(&agent), EffectiveUnlockMode::Password);
+        assert!(agent.purge_all(None, false).is_err());
+        assert!(agent.purge_all(Some(WRONG_PASSPHRASE), false).is_err());
+        let res = agent.purge_all(Some("valid-pass"), false).unwrap();
+        assert!(res.purged > 0);
+        assert_eq!(agent.status().store.rows, 0);
+    }
+
+    #[test]
+    fn dotnet_random_sha256_and_reference_data_match_winui() {
+        // Matches MockAgent.cs SHA256.HashData(BitConverter.GetBytes(i))
+        assert!(sha256_hex(&4i32.to_le_bytes()).starts_with("fb5e512425fc9449"));
+        assert!(sha256_hex(&12i32.to_le_bytes()).starts_with("42f4aeb81c1ef81f"));
+
+        // Default mock clock (2026-11-28 20:20:25 local) matches WinUI ref captures & replays.
+        let agent = MockAgent::new(MockOptions::default());
+        let st = agent.status();
+        assert_eq!(st.store.rows, 823);
+        assert_eq!(format_bytes(st.store.bytes), "32.2 MB");
+
+        let today = agent.now().with_timezone(&Local).date_naive();
+        let start = Local
+            .from_local_datetime(&today.and_hms_opt(0, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
+        let end = Local
+            .from_local_datetime(&(today + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
+        let tl = agent.timeline(start, end, 5000).unwrap();
+        assert_eq!(tl.len(), 191);
+        assert_eq!(tl[0].title, "Acme invoice 4471 - Gmail");
+        assert_eq!(tl[1].title, "Budget 2026.xlsx - Excel");
+        assert_eq!(tl[2].title, "AgentClient.cs - BetterRecall - Visual Studio Code");
+
+        let replays = agent.replays().unwrap();
+        assert_eq!(replays.len(), 4);
+        assert_eq!(format_bytes(replays[0].bytes), "76.7 MB");
+        assert_eq!(format_bytes(replays[1].bytes), "75.3 MB");
+        assert_eq!(format_bytes(replays[2].bytes), "64.5 MB");
     }
 }

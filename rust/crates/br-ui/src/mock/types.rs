@@ -143,6 +143,25 @@ pub struct PurgeConfirmReply {
 }
 
 #[derive(Debug, Clone)]
+pub struct ExportResult {
+    pub count: usize,
+    pub images: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PurgeAllResult {
+    pub purged: usize,
+    pub undeleted: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveUnlockMode {
+    Hello,
+    Password,
+    Passphrase,
+}
+
+#[derive(Debug, Clone)]
 pub struct DescribePreview {
     pub token: String,
     pub provider: String,
@@ -1600,6 +1619,23 @@ pub fn app_name(app: &str) -> &str {
 /// Short en-US date+time (`M/d/yyyy h:mm AM/PM`), matching `ToLocalTime().ToString("g")`.
 pub fn format_date_time_g(ts: DateTime<Utc>) -> String {
     format!("{} {}", format_short_date(ts), format_short_time(ts))
+}
+
+/// Long-time en-US date+time (`M/d/yyyy h:mm:ss AM/PM`), matching `ToLocalTime().ToString("G")`.
+pub fn format_date_time_upper_g(ts: DateTime<Utc>) -> String {
+    let local = ts.with_timezone(&Local);
+    let (is_pm, h12) = local.hour12();
+    let ampm = if is_pm { "PM" } else { "AM" };
+    format!(
+        "{}/{}/{} {}:{:02}:{:02} {}",
+        local.month(),
+        local.day(),
+        local.year(),
+        h12,
+        local.minute(),
+        local.second(),
+        ampm
+    )
 }
 
 /// Duration formatted as `m:ss` or `h:mm:ss`, matching `StatusText.FormatDuration`.

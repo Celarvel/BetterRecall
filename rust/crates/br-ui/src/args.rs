@@ -26,40 +26,6 @@ pub enum Page {
 }
 
 impl Page {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Home => "Home",
-            Self::Timeline => "Timeline",
-            Self::Chat => "Ask",
-            Self::Replays => "Instant replays",
-            Self::Bench => "Benchmark",
-            Self::Danger => "Danger zone",
-            Self::Audit => "Audit log",
-            Self::Shortcuts => "Shortcuts",
-            Self::Consent => "Before BetterRecall starts",
-            Self::Settings => "Settings",
-            Self::Player => "Replay Player",
-            Self::Mcp => "MCP",
-            Self::About => "About",
-            Self::Help => "Help",
-        }
-    }
-
-    pub fn nav_id(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Home => "home",
-            Self::Timeline => "timeline",
-            Self::Chat => "chat",
-            Self::Replays => "replays",
-            Self::Bench => "bench",
-            Self::Danger => "danger",
-            Self::Audit => "audit",
-            Self::Shortcuts => "shortcuts",
-            Self::Settings => "settings",
-            _ => return None,
-        })
-    }
-
     pub fn from_nav_id(id: &str) -> Option<Self> {
         Some(match id {
             "home" => Self::Home,
@@ -314,34 +280,11 @@ impl LaunchArgs {
     }
 }
 
-/// Find `assets\demo` either from `--assets` or by walking up from the executable path.
+/// Return `--assets <dir>` when explicitly provided and valid.
+/// By default in mock mode returns `None`, matching WinUI `MockAgent.cs` (which has no
+/// embedded `demo/index.json` and renders deterministic `RenderFallback` window thumbnails).
 pub fn resolve_demo_assets_dir(explicit: Option<&PathBuf>) -> Option<PathBuf> {
-    if let Some(dir) = explicit
-        && dir.is_dir()
-    {
-        return Some(dir.clone());
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let mut cur = exe.parent();
-        while let Some(dir) = cur {
-            let candidate = dir.join("assets").join("demo");
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-            cur = dir.parent();
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        let mut cur = Some(cwd.as_path());
-        while let Some(dir) = cur {
-            let candidate = dir.join("assets").join("demo");
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-            cur = dir.parent();
-        }
-    }
-    None
+    explicit.filter(|dir| dir.is_dir()).cloned()
 }
 
 #[cfg(test)]

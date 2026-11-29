@@ -13,9 +13,11 @@ use gpui::{
     AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::controls::{FluentButton, fluent_card};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::platform;
 use crate::views::tip::render_tip;
 
@@ -515,26 +517,16 @@ impl McpView {
 
 impl Render for McpView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let card_bg = theme.group_box;
-        let border = theme.border;
-        let muted_fg = theme.muted_foreground;
-        let danger_fg = theme.danger;
-        let radius_lg = theme.radius_lg;
+        let t = FluentTheme::of(cx);
 
         let server_row = |label: &'static str, value: &'static str| {
             h_flex()
                 .w_full()
                 .justify_between()
                 .items_center()
-                .gap_4()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(label),
-                )
-                .child(div().text_sm().text_color(muted_fg).child(value))
+                .gap(px(16.0))
+                .child(body_strong(label).text_color(t.text_primary))
+                .child(body(value).text_color(t.text_secondary))
         };
 
         let busy_action = self.busy_action;
@@ -549,8 +541,6 @@ impl Render for McpView {
                 let is_file = matches!(client.kind, ClientKind::File { .. });
                 let add_label = add_or_update_label(client);
                 let is_present = is_file && matches!(client.state, EntryState::Present { .. });
-                // When only Add/Update OR only Remove is shown, both reuse the same primary id
-                // slot ("mcp-primary", idx) so keyboard focus stays on the replacing button.
                 let primary_is_remove = add_label.is_none() && is_present;
                 let show_secondary_remove = add_label.is_some() && is_present;
                 let detected_label = detected_status_label(client);
@@ -563,113 +553,110 @@ impl Render for McpView {
                 let remove_loading = busy_action == Some((id, BusyAction::Remove));
                 let remove_disabled = busy_any && !remove_loading;
 
-                v_flex()
-                    .id(("mcp-client-row", idx))
-                    .w_full()
-                    .p_4()
-                    .gap_2()
-                    .rounded(radius_lg)
-                    .border_1()
-                    .border_color(border)
-                    .bg(card_bg)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap_4()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        h_flex()
-                                            .gap_2()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .child(client.name),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted_fg)
-                                                    .child(format!(
+                fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
+                    v_flex()
+                        .id(("mcp-client-row", idx))
+                        .w_full()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .child(
+                                                    body_strong(client.name)
+                                                        .text_color(t.text_primary),
+                                                )
+                                                .child(
+                                                    caption(format!(
                                                         "{detected_label} · {state_label}"
-                                                    )),
-                                            ),
-                                    )
-                                    .children(target_hint.map(|hint| {
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted_fg)
-                                            .truncate()
-                                            .child(hint)
-                                    })),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .children(add_label.map(|label| {
-                                        Button::new(("mcp-primary", idx))
-                                            .primary()
-                                            .loading(primary_loading)
-                                            .disabled(primary_disabled)
-                                            .label(label)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.run_add(id, window, cx);
-                                            }))
-                                    }))
-                                    .children(primary_is_remove.then(|| {
-                                        Button::new(("mcp-primary", idx))
-                                            .danger()
-                                            .loading(primary_loading)
-                                            .disabled(primary_disabled)
-                                            .label("Remove")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.run_remove(
-                                                    id,
-                                                    BusyAction::Primary,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                    }))
-                                    .children(show_secondary_remove.then(|| {
-                                        Button::new(("mcp-remove", idx))
-                                            .danger()
-                                            .loading(remove_loading)
-                                            .disabled(remove_disabled)
-                                            .label("Remove")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.run_remove(
-                                                    id,
-                                                    BusyAction::Remove,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                    }))
-                                    .child(
-                                        Button::new(("mcp-copy", idx))
-                                            .secondary()
-                                            .label("Copy config")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.copy_config(id, cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .children(inline_msg.map(|(is_err, msg)| {
-                        div()
-                            .text_xs()
-                            .text_color(if is_err { danger_fg } else { muted_fg })
-                            .child(msg)
-                    }))
+                                                    ))
+                                                    .text_color(t.text_secondary),
+                                                ),
+                                        )
+                                        .children(target_hint.map(|hint| {
+                                            caption(hint)
+                                                .text_color(t.text_secondary)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                        })),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .children(add_label.map(|label| {
+                                            FluentButton::new(("mcp-primary", idx))
+                                                .accent()
+                                                .disabled(primary_disabled || primary_loading)
+                                                .label(if primary_loading { "..." } else { label })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.run_add(id, window, cx);
+                                                }))
+                                        }))
+                                        .children(primary_is_remove.then(|| {
+                                            FluentButton::new(("mcp-primary", idx))
+                                                .danger()
+                                                .disabled(primary_disabled || primary_loading)
+                                                .label(if primary_loading {
+                                                    "..."
+                                                } else {
+                                                    "Remove"
+                                                })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.run_remove(
+                                                        id,
+                                                        BusyAction::Primary,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }))
+                                        }))
+                                        .children(show_secondary_remove.then(|| {
+                                            FluentButton::new(("mcp-remove", idx))
+                                                .danger()
+                                                .disabled(remove_disabled || remove_loading)
+                                                .label(if remove_loading {
+                                                    "..."
+                                                } else {
+                                                    "Remove"
+                                                })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.run_remove(
+                                                        id,
+                                                        BusyAction::Remove,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }))
+                                        }))
+                                        .child(
+                                            FluentButton::new(("mcp-copy", idx))
+                                                .label("Copy config")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.copy_config(id, cx);
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .children(inline_msg.map(|(is_err, msg)| {
+                            caption(msg).text_color(if is_err {
+                                t.system_critical
+                            } else {
+                                t.text_secondary
+                            })
+                        })),
+                )
             })
             .collect();
 
@@ -678,7 +665,6 @@ impl Render for McpView {
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_y_scroll()
-            .p_6()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" && this.tip_visible {
                     this.tip_visible = false;
@@ -688,8 +674,12 @@ impl Render for McpView {
             }))
             .child(
                 v_flex()
-                    .max_w(px(860.0))
-                    .gap_4()
+                    .w_full()
+                    .max_w(px(900.0))
+                    .pt(px(8.0))
+                    .px(px(24.0))
+                    .pb(px(24.0))
+                    .gap(px(12.0))
                     .children(self.tip_visible.then(|| {
                         render_tip(
                             "mcp-tip-dismiss",
@@ -704,35 +694,21 @@ impl Render for McpView {
                         )
                     }))
                     .child(
-                        div()
-                            .text_xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("MCP"),
+                        title("MCP")
+                            .text_color(t.text_primary)
+                            .min_h(px(38.0)),
                     )
                     .child(
-                        v_flex()
-                            .p_4()
-                            .gap_2()
-                            .rounded(radius_lg)
-                            .border_1()
-                            .border_color(border)
-                            .bg(card_bg)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Server status"),
-                            )
-                            .child(server_row("MCP server", "On"))
-                            .child(server_row("Agent pipe", "Running"))
-                            .child(server_row("Relay", MOCK_RELAY_PATH)),
+                        fluent_card(&t).p(px(16.0)).child(
+                            v_flex()
+                                .gap(px(8.0))
+                                .child(body_strong("Server status").text_color(t.text_primary))
+                                .child(server_row("MCP server", "On"))
+                                .child(server_row("Agent pipe", "Running"))
+                                .child(server_row("Relay", MOCK_RELAY_PATH)),
+                        ),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Clients"),
-                    )
+                    .child(body_strong("Clients").text_color(t.text_primary))
                     .children(client_cards),
             )
     }

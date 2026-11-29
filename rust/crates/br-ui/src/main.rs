@@ -2,9 +2,6 @@
 // Copyright (c) BetterRecall contributors
 
 #![windows_subsystem = "windows"]
-// WinUI-parity port in progress: the Fluent kit and mock layer are ported whole and used page by page.
-// TODO(port phase 5): remove once every page uses them.
-#![allow(dead_code)]
 
 mod args;
 mod fluent;

@@ -56,11 +56,9 @@ struct CardMenuState {
 #[derive(Debug, Clone)]
 enum TimelineDialog {
     DeleteConfirm {
-        scope: PurgeScope,
         title: String,
         body: String,
         token: String,
-        count: usize,
     },
     DescribeConfirm {
         preview: DescribePreview,
@@ -145,7 +143,7 @@ impl TimelineView {
         on_navigate: TimelineNavigateCb,
         cx: &mut Context<Self>,
     ) -> Self {
-        let today = Local::now().date_naive();
+        let today = agent.now().with_timezone(&Local).date_naive();
         let focus_handle = cx.focus_handle().tab_stop(true);
         let mut view = Self {
             agent,
@@ -187,7 +185,7 @@ impl TimelineView {
     }
 
     fn set_day(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
-        let today = Local::now().date_naive();
+        let today = self.agent.now().with_timezone(&Local).date_naive();
         if day > today {
             return;
         }
@@ -223,7 +221,7 @@ impl TimelineView {
         let (from, to) = local_day_utc_bounds(self.day);
         match self.agent.timeline(from, to, MAX_TIMELINE_ITEMS) {
             Ok(metas) => {
-                let now = Utc::now();
+                let now = self.agent.now();
                 self.truncated = metas.len() >= MAX_TIMELINE_ITEMS;
                 self.all_items = metas
                     .iter()
@@ -374,11 +372,9 @@ impl TimelineView {
                     ),
                 };
                 self.dialog = Some(TimelineDialog::DeleteConfirm {
-                    scope,
                     title: title_s,
                     body: body_s,
                     token: preview.confirm,
-                    count,
                 });
                 cx.notify();
             }
@@ -888,7 +884,7 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let today = Local::now().date_naive();
+        let today = self.agent.now().with_timezone(&Local).date_naive();
         let ai_enabled = self.agent.settings().ai.enabled;
 
         // Estimate available page content width (from viewport minus expanded/compact nav pane).
@@ -1399,10 +1395,10 @@ mod tests {
     #[test]
     fn hour_counts_and_filter_match_local_hours() {
         let agent = MockAgent::new(MockOptions::default());
-        let today = Local::now().date_naive();
+        let today = agent.now().with_timezone(&Local).date_naive();
         let (from, to) = local_day_utc_bounds(today);
         let metas = agent.timeline(from, to, MAX_TIMELINE_ITEMS).unwrap();
-        let now = Utc::now();
+        let now = agent.now();
         let items: Vec<CaptureItem> = metas
             .iter()
             .map(|m| CaptureItem::from_meta(m, now))

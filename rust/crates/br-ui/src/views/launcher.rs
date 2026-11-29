@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::{Local, Utc};
+use chrono::Local;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement as _,
@@ -38,8 +38,10 @@ use crate::mock::{
     SearchQuery, TimeRange, app_name, provider_display_name, status_full_parts,
 };
 use crate::platform;
+use crate::views::chat_view::ChatView;
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::templates::{ThumbnailCache, capture_png_bytes, render_result_card};
+use crate::views::unlock::UnlockPanelView;
 
 pub type ShowMainCallback = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 
@@ -100,7 +102,8 @@ pub struct LauncherView {
 
     is_shown: bool,
     ask_mode: bool,
-    ask_messages: Vec<(String, String)>,
+    chat_view: Entity<ChatView>,
+    unlock_view: Entity<UnlockPanelView>,
 
     query_text: String,
     range: TimeRange,
@@ -187,22 +190,14 @@ impl LauncherView {
                 }
                 InputEvent::PressEnter { .. } => {
                     if this.ask_mode {
-                        if !this.agent.settings().ai.enabled {
-                            cx.notify();
-                            return;
-                        }
                         let q = this.query_text.trim().to_string();
-                        if !q.is_empty() {
-                            this.ask_messages.push((
-                                q,
-                                "Based on your recent activity, here is the information you requested."
-                                    .to_string(),
-                            ));
+                        if !q.is_empty() && this.agent.settings().ai.enabled {
                             this.query_text.clear();
                             this.search_input
                                 .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
-                            cx.notify();
+                            this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx));
                         }
+                        cx.notify();
                     } else if !this.agent.status().locked {
                         this.run_search(cx);
                         this.commit_history();
@@ -225,6 +220,76 @@ impl LauncherView {
             cx.notify();
         }));
 
+        let show_main_for_chat = show_main_cb.clone();
+        let weak_for_chat_hide = cx.entity().downgrade();
+        let weak_for_chat_src = cx.entity().downgrade();
+        let chat_view = cx.new(|cx| {
+            ChatView::new(
+                agent.clone(),
+                Rc::new(move |window, cx| {
+                    show_main_for_chat(Page::Settings, Some("ai".to_string()), window, cx);
+                    let _ = weak_for_chat_hide.update(cx, |this, cx| {
+                        this.hide_launcher(window, cx);
+                    });
+                }),
+                Some(Rc::new(move |src, _window, cx| {
+                    let _ = weak_for_chat_src.update(cx, |this, cx| {
+                        let meta = crate::mock::CaptureMeta {
+                            id: src.id.clone(),
+                            ts: src.ts,
+                            kind: src.kind,
+                            app: src.app,
+                            title: src.title,
+                            monitor: 0,
+                            duration_ms: 0,
+                            has_thumb: true,
+                            embedded: true,
+                            site: src.site,
+                            replay_id: src.replay_id,
+                            replay_offset_ms: src.replay_offset_ms,
+                        };
+                        let item = CaptureItem::from_meta(&meta, this.agent.now());
+                        let (text, err) = match this.agent.get_capture(&item.id) {
+                            Ok(d) => (d.text, None),
+                            Err(e) => (String::new(), Some(e.message)),
+                        };
+                        this.detail.set_item(Some(item), text, err);
+                        cx.notify();
+                    });
+                })),
+                None,
+                window,
+                cx,
+            )
+        });
+
+        let weak_for_unlock = cx.entity().downgrade();
+        let show_main_for_wipe = show_main_cb.clone();
+        let weak_for_wipe_hide = cx.entity().downgrade();
+        let unlock_view = cx.new(|cx| {
+            UnlockPanelView::new(
+                agent.clone(),
+                Rc::new(move |window, cx| {
+                    let _ = weak_for_unlock.update(cx, |this, cx| {
+                        this.load_side_data();
+                        this.focus_search(window, cx);
+                        if !this.query_text.trim().is_empty() {
+                            this.run_search(cx);
+                        }
+                        cx.notify();
+                    });
+                }),
+                Some(Rc::new(move |window, cx| {
+                    show_main_for_wipe(Page::Danger, Some("wipe".to_string()), window, cx);
+                    let _ = weak_for_wipe_hide.update(cx, |this, cx| {
+                        this.hide_launcher(window, cx);
+                    });
+                })),
+                window,
+                cx,
+            )
+        });
+
         let mut view = Self {
             agent,
             assets_dir,
@@ -236,7 +301,8 @@ impl LauncherView {
             history_focus,
             is_shown: false,
             ask_mode: false,
-            ask_messages: Vec::new(),
+            chat_view,
+            unlock_view,
             query_text: query_str.clone(),
             range: TimeRange::Any,
             kind: KindFilter::All,
@@ -282,6 +348,7 @@ impl LauncherView {
         if let Some(hwnd) = platform::hwnd_from_window(window) {
             platform::set_launcher_topmost(hwnd, settings.ui.search_always_on_top);
         }
+        self.chat_view.update(cx, |v, cx| v.refresh_ai_status(cx));
         cx.notify();
     }
 
@@ -373,13 +440,13 @@ impl LauncherView {
         }
         self.is_shown = false;
         window.set_visible(false);
+        self.chat_view.update(cx, |v, cx| v.reset(window, cx));
         self.drop_data();
         cx.notify();
     }
 
     pub fn drop_data(&mut self) {
         self.ask_mode = false;
-        self.ask_messages.clear();
         self.active_dropdown = None;
         self.card_menu = None;
         self.modal_dialog = None;
@@ -423,7 +490,7 @@ impl LauncherView {
     }
 
     fn load_facets(&mut self) {
-        let now = Utc::now();
+        let now = self.agent.now();
         let (from, to) = self.range.bounds(now);
         let to_eff = from.map(|_| to.unwrap_or_else(|| now + chrono::Duration::minutes(1)));
         if let Ok(f) = self.agent.facets(from, to_eff) {
@@ -465,7 +532,7 @@ impl LauncherView {
         }
 
         let q_text: String = trimmed.chars().take(1024).collect();
-        let now = Utc::now();
+        let now = self.agent.now();
         let (from, to) = self.range.bounds(now);
         let query = SearchQuery {
             q: q_text.clone(),
@@ -1374,17 +1441,15 @@ impl LauncherView {
                         this.detail.clear();
                         let ai_on = this.agent.settings().ai.enabled;
                         let q = this.query_text.trim().to_string();
-                        if ai_on && !q.is_empty() && this.ask_messages.is_empty() {
-                            this.ask_messages.push((
-                                q,
-                                "Based on your recent activity, here is the information you requested."
-                                    .to_string(),
-                            ));
+                        if ai_on && !q.is_empty() && this.chat_view.read(cx).chat_id().is_none() {
                             this.query_text.clear();
                             this.search_input
                                 .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                            this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx));
+                        } else {
+                            this.chat_view.update(cx, |v, cx| v.refresh_ai_status(cx));
                         }
-                        this.focus_search(window, cx);
+                        this.chat_view.update(cx, |v, cx| v.focus_input(window, cx));
                     } else {
                         this.focus_search(window, cx);
                         if !this.agent.status().locked && !this.query_text.trim().is_empty() {
@@ -1499,81 +1564,10 @@ impl LauncherView {
 
     fn render_results_area(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         if self.ask_mode {
-            let ai_enabled = self.agent.settings().ai.enabled;
-            if !ai_enabled {
-                let show_main = self.show_main_cb.clone();
-                let weak = cx.entity().downgrade();
-                return div()
-                    .id("launcher-ask-off")
-                    .size_full()
-                    .p(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        v_flex()
-                            .max_w(px(420.0))
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(glyph_icon(CHAT, 32.0).text_color(t.text_secondary))
-                            .child(
-                                body("Cloud chat is off. Turning it on ends BetterRecall's no-network guarantee.")
-                                    .text_color(t.text_secondary)
-                                    .text_center(),
-                            )
-                            .child(
-                                FluentButton::new("launcher-ask-open-ai-settings")
-                                    .accent()
-                                    .label("Open AI settings")
-                                    .on_click(move |_, window, cx| {
-                                        show_main(
-                                            Page::Settings,
-                                            Some("ai".to_string()),
-                                            window,
-                                            cx,
-                                        );
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.hide_launcher(window, cx);
-                                        });
-                                    }),
-                            ),
-                    )
-                    .into_any_element();
-            }
-
             return div()
                 .id("launcher-ask-pane")
                 .size_full()
-                .p(px(24.0))
-                .overflow_y_scroll()
-                .child(
-                    v_flex()
-                        .gap(px(12.0))
-                        .when(self.ask_messages.is_empty(), |d| {
-                            d.child(
-                                body("Ask a question about your captured history in the box above and press Enter.")
-                                    .text_color(t.text_secondary),
-                            )
-                        })
-                        .children(self.ask_messages.iter().flat_map(|(q, a)| {
-                            [
-                                div()
-                                    .p(px(12.0))
-                                    .rounded(px(8.0))
-                                    .bg(t.card_bg_default)
-                                    .border_1()
-                                    .border_color(t.card_stroke_default)
-                                    .child(body_strong(q.clone()).text_color(t.text_primary))
-                                    .into_any_element(),
-                                div()
-                                    .p(px(12.0))
-                                    .rounded(px(8.0))
-                                    .bg(t.layer_fill_default)
-                                    .child(body(a.clone()).text_color(t.text_primary))
-                                    .into_any_element(),
-                            ]
-                        })),
-                )
+                .child(self.chat_view.clone())
                 .into_any_element();
         }
 
@@ -1819,7 +1813,7 @@ impl LauncherView {
 
     fn render_footer_bar(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let st = self.agent.status();
-        let status_line = status_full_parts(&st, Utc::now()).join("  ·  ");
+        let status_line = status_full_parts(&st, self.agent.now()).join("  ·  ");
 
         let open_main = |page: Page, group: Option<&'static str>| {
             let show_main = self.show_main_cb.clone();
@@ -2143,43 +2137,14 @@ impl Render for LauncherView {
         let filter_row = show_filters.then(|| self.render_filter_row(&t, cx));
 
         let body_section = if locked {
+            // S8-9: sits below the search/close row so the top-right Close button stays
+            // uncovered, clickable, and ahead in Tab order.
             div()
                 .id("launcher-locked-panel")
                 .flex_1()
                 .min_h_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    v_flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .max_w(px(360.0))
-                        .child(
-                            body_strong("BetterRecall is locked")
-                                .text_color(t.text_primary),
-                        )
-                        .child(
-                            body("Your history is locked. Unlock to search and view it.")
-                                .text_color(t.text_secondary)
-                                .text_center(),
-                        )
-                        .child(
-                            FluentButton::new("launcher-unlock-btn")
-                                .accent()
-                                .label("Unlock")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.agent.unlock(Some("mock")).is_ok() {
-                                        this.load_side_data();
-                                        this.focus_search(window, cx);
-                                        if !this.query_text.trim().is_empty() {
-                                            this.run_search(cx);
-                                        }
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                )
+                .w_full()
+                .child(self.unlock_view.clone())
                 .into_any_element()
         } else {
             let left_area = self.render_results_area(&t, cx);

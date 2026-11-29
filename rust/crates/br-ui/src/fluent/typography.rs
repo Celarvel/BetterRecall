@@ -22,11 +22,8 @@ pub enum TypeStyle {
     Caption,
     Body,
     BodyStrong,
-    BodyLarge,
     Subtitle,
     Title,
-    TitleLarge,
-    Display,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,12 +55,6 @@ impl TypeStyle {
                 weight: FontWeight::SEMIBOLD,
                 font_family: FONT_TEXT,
             },
-            Self::BodyLarge => TypeSpec {
-                size_px: 18.0,
-                line_height_px: 24.0,
-                weight: FontWeight::NORMAL,
-                font_family: FONT_TEXT,
-            },
             Self::Subtitle => TypeSpec {
                 size_px: 20.0,
                 line_height_px: 28.0,
@@ -73,18 +64,6 @@ impl TypeStyle {
             Self::Title => TypeSpec {
                 size_px: 28.0,
                 line_height_px: 36.0,
-                weight: FontWeight::SEMIBOLD,
-                font_family: FONT_DISPLAY,
-            },
-            Self::TitleLarge => TypeSpec {
-                size_px: 40.0,
-                line_height_px: 52.0,
-                weight: FontWeight::SEMIBOLD,
-                font_family: FONT_DISPLAY,
-            },
-            Self::Display => TypeSpec {
-                size_px: 68.0,
-                line_height_px: 92.0,
                 weight: FontWeight::SEMIBOLD,
                 font_family: FONT_DISPLAY,
             },
@@ -135,11 +114,8 @@ mod tests {
             (TypeStyle::Caption, 12.0, 16.0, FONT_TEXT),
             (TypeStyle::Body, 14.0, 20.0, FONT_TEXT),
             (TypeStyle::BodyStrong, 14.0, 20.0, FONT_TEXT),
-            (TypeStyle::BodyLarge, 18.0, 24.0, FONT_TEXT),
             (TypeStyle::Subtitle, 20.0, 28.0, FONT_TEXT),
             (TypeStyle::Title, 28.0, 36.0, FONT_DISPLAY),
-            (TypeStyle::TitleLarge, 40.0, 52.0, FONT_DISPLAY),
-            (TypeStyle::Display, 68.0, 92.0, FONT_DISPLAY),
         ];
         for (style, size, lh, family) in cases {
             let spec = style.spec();

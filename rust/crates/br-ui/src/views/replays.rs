@@ -70,8 +70,6 @@ enum ReplayDialog {
         clip: ReplayClip,
     },
     InAppPlayer {
-        clip: ReplayClip,
-        offset_ms: i32,
         title: String,
         exported_path: String,
     },
@@ -318,8 +316,6 @@ impl ReplaysView {
         window.focus(&player_focus, cx);
 
         self.dialog = Some(ReplayDialog::InAppPlayer {
-            clip,
-            offset_ms,
             title: title_str,
             exported_path,
         });
@@ -470,7 +466,6 @@ impl ReplaysView {
             ReplayDialog::InAppPlayer {
                 title: dlg_title,
                 exported_path,
-                ..
             } => {
                 let full_win = self.in_app_player.read(cx).is_full_window();
                 if full_win {

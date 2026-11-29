@@ -17,7 +17,6 @@ use gpui::{
     canvas, div, ease_out_quint, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputState};
-use gpui_component::select::{Select, SelectDelegate, SelectState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::motion;
@@ -363,11 +362,6 @@ impl FluentHyperlinkButton {
 
     pub fn padding(mut self, top: Pixels, right: Pixels, bottom: Pixels, left: Pixels) -> Self {
         self.padding = (top, right, bottom, left);
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
         self
     }
 
@@ -870,59 +864,6 @@ impl RenderOnce for FluentInfoBar {
                 d.child(div().mt(px(5.0)).flex_shrink_0().child(close_btn))
             })
     }
-}
-
-// ---------------- TextBox & PasswordBox ----------------
-
-/// Style a `gpui_component::input::Input` to match WinUI 3 `TextBox` metrics:
-/// `MinHeight=32`, `CornerRadius=4`, `Padding=10,4,6,4`, `Segoe UI Variable Text 14/20`
-/// so ascenders, descenders, stacked Vietnamese marks ("Tiếng Việt đây", "Ổ"), Japanese,
-/// and emoji never clip.
-pub fn fluent_text_box(state: &Entity<InputState>, cx: &App) -> Input {
-    let t = FluentTheme::of(cx);
-    Input::new(state)
-        .font_family(SharedString::new_static(FONT_TEXT))
-        .text_size(px(14.0))
-        .line_height(px(20.0))
-        .h(px(32.0))
-        .min_h(px(32.0))
-        .pt(px(4.0))
-        .pb(px(4.0))
-        .pl(px(10.0))
-        .pr(px(6.0))
-        .rounded(px(4.0))
-        .bg(t.control_fill_default)
-        .border_t_1()
-        .border_l_1()
-        .border_r_1()
-        .border_b_1()
-        .border_color(t.text_control_border_default)
-}
-
-/// WinUI 3 `PasswordBox` (masked `Input` with reveal toggle and non-clipping 14/20 line height).
-pub fn fluent_password_box(state: &Entity<InputState>, cx: &App) -> Input {
-    fluent_text_box(state, cx).mask_toggle()
-}
-
-// ---------------- ComboBox ----------------
-
-/// Style a `gpui_component::select::Select` to match WinUI 3 `ComboBox` metrics:
-/// `MinHeight=32`, `CornerRadius=4`, `Segoe UI Variable Text 14/20`.
-pub fn fluent_combo_box<D>(state: &Entity<SelectState<D>>, cx: &App) -> Select<D>
-where
-    D: SelectDelegate + 'static,
-    <D::Item as gpui_component::select::SelectItem>::Value: PartialEq + Clone,
-{
-    let t = FluentTheme::of(cx);
-    Select::new(state)
-        .font_family(SharedString::new_static(FONT_TEXT))
-        .text_size(px(14.0))
-        .line_height(px(20.0))
-        .min_h(px(32.0))
-        .rounded(px(4.0))
-        .bg(t.control_fill_default)
-        .border_1()
-        .border_color(t.control_stroke_default)
 }
 
 // ---------------- ProgressRing ----------------
@@ -2504,4 +2445,124 @@ pub fn render_fluent_number_box(
                     t.text_control_border_bottom_rest
                 }),
         )
+}
+
+// ---------------- CheckBox ----------------
+
+/// WinUI 3 `CheckBox` (`20×20` rounded `4px` box, accent fill + checkmark when checked,
+/// optional `Body` label on the right).
+#[derive(IntoElement)]
+pub struct FluentCheckBox {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    label: Option<SharedString>,
+    on_toggle: Option<ToggleHandler>,
+}
+
+impl FluentCheckBox {
+    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+        Self {
+            id: id.into(),
+            checked,
+            disabled: false,
+            label: None,
+            on_toggle: None,
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentCheckBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "fluent-chk-focus".into(),
+                ),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+
+        let checked = self.checked;
+        let disabled = self.disabled;
+        let shadows = focus_visual_shadows(&t);
+        let on_click = self.on_toggle.clone();
+        let on_key = self.on_toggle;
+
+        let (box_bg, box_bd) = if checked {
+            if disabled {
+                (t.accent_fill_disabled, t.accent_fill_disabled)
+            } else {
+                (t.accent_fill_default, t.accent_fill_default)
+            }
+        } else if disabled {
+            (t.control_fill_disabled, t.control_stroke_default)
+        } else {
+            (t.control_alt_fill_secondary, t.control_strong_stroke_default)
+        };
+
+        let box_el = div()
+            .w(px(20.0))
+            .h(px(20.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(box_bd)
+            .bg(box_bg)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(checked, |d| {
+                d.child(glyph_icon(CHECKMARK_GLYPH, 12.0).text_color(if disabled {
+                    t.text_on_accent_disabled
+                } else {
+                    t.text_on_accent_primary
+                }))
+            });
+
+        h_flex()
+            .id(self.id)
+            .min_h(px(28.0))
+            .gap(px(8.0))
+            .items_center()
+            .rounded(px(4.0))
+            .when(!disabled, |d| {
+                d.cursor_pointer()
+                    .track_focus(&focus_handle)
+                    .focus_visible(move |s| s.shadow(shadows.clone()))
+                    .when_some(on_click, |d, cb| {
+                        d.on_click(move |_, window, cx| cb(!checked, window, cx))
+                    })
+                    .when_some(on_key, |d, cb| {
+                        d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                                cb(!checked, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+            })
+            .child(box_el)
+            .when_some(self.label, |d, lbl| {
+                d.child(body(lbl).text_color(if disabled {
+                    t.text_disabled
+                } else {
+                    t.text_primary
+                }))
+            })
+    }
 }

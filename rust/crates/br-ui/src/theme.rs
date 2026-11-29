@@ -13,7 +13,6 @@ use crate::fluent::typography::FONT_TEXT;
 pub struct NativeThemeInfo {
     pub is_dark: bool,
     pub high_contrast: bool,
-    pub font_family: SharedString,
 }
 
 impl Global for NativeThemeInfo {}
@@ -187,7 +186,6 @@ pub fn apply_fluent_mode(
     cx.set_global(NativeThemeInfo {
         is_dark,
         high_contrast,
-        font_family,
     });
 }
 

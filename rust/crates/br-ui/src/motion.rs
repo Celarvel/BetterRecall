@@ -31,14 +31,6 @@ impl MotionMode {
             Self::Limited => "Limited",
         }
     }
-
-    pub fn from_label(label: &str) -> Self {
-        match label {
-            "Full" => Self::Full,
-            "Limited" => Self::Limited,
-            _ => Self::System,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -53,19 +45,6 @@ pub fn init(mode: MotionMode, cx: &mut App) {
     let reduced = compute_reduced(mode);
     cx.set_global(MotionState { mode, reduced });
     cx.set_reduce_motion(reduced);
-}
-
-pub fn set_mode(mode: MotionMode, cx: &mut App) {
-    let reduced = compute_reduced(mode);
-    if cx.has_global::<MotionState>() {
-        let state = cx.global_mut::<MotionState>();
-        state.mode = mode;
-        state.reduced = reduced;
-    } else {
-        cx.set_global(MotionState { mode, reduced });
-    }
-    cx.set_reduce_motion(reduced);
-    cx.refresh_windows();
 }
 
 pub fn refresh_from_system(cx: &mut App) {

@@ -7,19 +7,14 @@
 pub mod agent;
 pub mod types;
 
-pub use agent::{MockAgent, MockOptions, render_fallback_bgra};
+pub use agent::{MockAgent, MockOptions, effective_unlock_mode, render_fallback_bgra};
 pub use types::*;
 
 use chrono::{DateTime, Utc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentErrorKind {
-    None,
-    NotRunning,
-    NotTrusted,
     Locked,
-    NotOpen,
-    Protocol,
     Server,
 }
 
@@ -56,6 +51,7 @@ impl std::error::Error for AgentError {}
 /// Trait hiding the agent transport so a real named-pipe client can replace `MockAgent` later.
 #[allow(dead_code)]
 pub trait AgentApi: Send + Sync {
+    fn now(&self) -> DateTime<Utc>;
     fn status(&self) -> AgentStatus;
     fn settings(&self) -> Settings;
     fn apply_settings(&self, next: Settings) -> Result<Settings, AgentError>;
@@ -90,6 +86,19 @@ pub trait AgentApi: Send + Sync {
 
     fn purge_preview(&self, scope: PurgeScope) -> Result<PurgeConfirmReply, AgentError>;
     fn purge_confirm(&self, token: &str) -> Result<usize, AgentError>;
+    fn export_captures(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<&str>,
+        jpeg: bool,
+        dry_run: bool,
+    ) -> Result<ExportResult, AgentError>;
+    fn purge_all(
+        &self,
+        secret: Option<&str>,
+        wipe_locked: bool,
+    ) -> Result<PurgeAllResult, AgentError>;
 
     fn describe_preview(&self, id: &str) -> Result<DescribePreview, AgentError>;
     fn describe_send(&self, token: &str) -> Result<DescribeResult, AgentError>;
@@ -101,10 +110,15 @@ pub trait AgentApi: Send + Sync {
 
     fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError>;
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError>;
+    fn bench_run(&self) -> Result<BenchReport, AgentError>;
     fn bench_inference(&self) -> Result<BenchResult, AgentError>;
 
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError>;
     fn chat_detail(&self, id: &str) -> Result<ChatDetail, AgentError>;
+    fn chat_send(&self, chat_id: Option<&str>, text: &str) -> Result<ChatDetail, AgentError>;
+    fn chat_rename(&self, id: &str, title: &str) -> Result<(), AgentError>;
+    fn chat_delete(&self, id: &str) -> Result<(), AgentError>;
+    fn chat_clear(&self) -> Result<(), AgentError>;
 
     fn password_status(&self) -> PasswordStatus;
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;

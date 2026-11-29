@@ -6,7 +6,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::Utc;
 use gpui::{
     App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -66,6 +65,7 @@ pub type RefreshFn = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 pub struct HomeCallbacks {
     pub on_navigate: NavigateFn,
     pub on_show_launcher: WindowFn,
+    pub on_show_unlock: WindowFn,
     pub on_refresh: RefreshFn,
     pub on_dismiss_error: WindowFn,
 }
@@ -83,7 +83,7 @@ pub fn render_home_page(
     let t = FluentTheme::of(cx);
     let st = agent.status();
     let settings = agent.settings();
-    let now = Utc::now();
+    let now = agent.now();
     let narrow = content_width < 820.0;
 
     // Status line text & dot color (HomePage.xaml.cs UpdateStatus)
@@ -107,6 +107,7 @@ pub fn render_home_page(
     // Lock / Unlock button action
     let agent_lock = agent.clone();
     let refresh_lock = callbacks.on_refresh.clone();
+    let show_unlock = callbacks.on_show_unlock.clone();
     let is_locked = st.locked;
 
     // Stats (6 when unlocked, 2 when locked — matching HomePage.xaml.cs lines 220-228)
@@ -213,12 +214,11 @@ pub fn render_home_page(
                                         .min_w(px(96.0))
                                         .label(if is_locked { "Unlock" } else { "Lock" })
                                         .on_click(move |_, window, cx| {
-                                            let res = if is_locked {
-                                                agent_lock.unlock(Some("mock")).map(|_| ())
-                                            } else {
-                                                agent_lock.lock()
-                                            };
-                                            let err = res.err().map(|e| e.message);
+                                            if is_locked {
+                                                show_unlock(window, cx);
+                                                return;
+                                            }
+                                            let err = agent_lock.lock().err().map(|e| e.message);
                                             refresh_lock(err, window, cx);
                                         }),
                                 ),
@@ -256,48 +256,43 @@ pub fn render_home_page(
                 .gap(px(8.0))
                 .child(body_strong("Quick access").text_color(t.text_primary))
                 .child(
-                    // VariableSizedWrapGrid lets the last tile's 8 px right margin overhang the card's content box;
-                    // without the -8 px the wide layout wraps after 3 tiles instead of WinUI's 4.
+                    // 4 tiles per row in wide (4*116 + 3*8 = 488px <= 495.5px) and 5 in narrow
+                    // (5*116 + 4*8 = 612px <= 669px), plus 8px bottom pad to match WinUI
+                    // VariableSizedWrapGrid's 8px bottom tile margin (Shortcuts card at y=563).
                     h_flex()
                         .w_full()
-                        .mr(px(-8.0))
                         .flex_wrap()
+                        .gap(px(8.0))
+                        .pb(px(8.0))
                         .children(TILES.iter().enumerate().map(|(idx, (glyph, label, target))| {
                             let nav = callbacks.on_navigate.clone();
                             let launch = callbacks.on_show_launcher.clone();
                             let target = *target;
-                            div()
-                                .w(px(124.0))
-                                .h(px(92.0))
-                                .pr(px(8.0))
-                                .pb(px(8.0))
-                                .child(
-                                    FluentButton::new(("home-tile", idx))
-                                        .subtle()
-                                        .size(px(116.0), px(84.0))
-                                        .padding(px(4.0), px(4.0), px(4.0), px(4.0))
-                                        .content(
-                                            v_flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    glyph_icon(glyph, 24.0)
-                                                        .text_color(t.accent_text_primary),
-                                                )
-                                                .child(
-                                                    body(*label)
-                                                        .text_color(t.text_primary)
-                                                        .max_w(px(108.0))
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap(),
-                                                ),
+                            FluentButton::new(("home-tile", idx))
+                                .subtle()
+                                .size(px(116.0), px(84.0))
+                                .padding(px(4.0), px(4.0), px(4.0), px(4.0))
+                                .content(
+                                    v_flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            glyph_icon(glyph, 24.0)
+                                                .text_color(t.accent_text_primary),
                                         )
-                                        .on_click(move |_, window, cx| match target {
-                                            Some(page) => nav(page, None, window, cx),
-                                            None => launch(window, cx),
-                                        }),
+                                        .child(
+                                            body(*label)
+                                                .text_color(t.text_primary)
+                                                .max_w(px(108.0))
+                                                .overflow_hidden()
+                                                .whitespace_nowrap(),
+                                        ),
                                 )
+                                .on_click(move |_, window, cx| match target {
+                                    Some(page) => nav(page, None, window, cx),
+                                    None => launch(window, cx),
+                                })
                         })),
                 ),
         );

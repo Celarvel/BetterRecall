@@ -180,7 +180,6 @@ impl HighContrastColors {
 #[derive(Debug, Clone)]
 pub struct FluentTheme {
     pub variant: ThemeVariant,
-    pub accent: AccentPalette,
 
     // ---- Text fills ----
     pub text_primary: Hsla,
@@ -210,11 +209,7 @@ pub struct FluentTheme {
     pub control_strong_fill_default: Hsla,
     pub control_strong_fill_disabled: Hsla,
 
-    pub control_alt_fill_transparent: Hsla,
     pub control_alt_fill_secondary: Hsla,
-    pub control_alt_fill_tertiary: Hsla,
-    pub control_alt_fill_quarternary: Hsla,
-    pub control_alt_fill_disabled: Hsla,
 
     // ---- Subtle fills ----
     pub subtle_fill_transparent: Hsla,
@@ -231,9 +226,7 @@ pub struct FluentTheme {
 
     // ---- Surface / Layer / Card / Solid background ----
     pub card_bg_default: Hsla,
-    pub card_bg_secondary: Hsla,
     pub layer_fill_default: Hsla,
-    pub layer_fill_alt: Hsla,
     pub solid_bg_base: Hsla,
     pub solid_bg_secondary: Hsla,
     pub solid_bg_tertiary: Hsla,
@@ -248,18 +241,11 @@ pub struct FluentTheme {
 
     // ---- Strokes & Elevation borders ----
     pub control_stroke_default: Hsla,
-    pub control_stroke_secondary: Hsla,
-    pub control_stroke_on_accent_default: Hsla,
-    pub control_stroke_on_accent_secondary: Hsla,
-    pub control_stroke_on_accent_tertiary: Hsla,
-    pub control_stroke_on_accent_disabled: Hsla,
     pub card_stroke_default: Hsla,
-    pub card_stroke_solid: Hsla,
     pub surface_stroke_default: Hsla,
     pub surface_stroke_flyout: Hsla,
     pub divider_stroke_default: Hsla,
     pub control_strong_stroke_default: Hsla,
-    pub control_strong_stroke_disabled: Hsla,
 
     /// ControlElevationBorderBrush: top edge vs bottom edge (WinUI 3 light-from-above bezel).
     pub control_elevation_top: Hsla,
@@ -281,13 +267,11 @@ pub struct FluentTheme {
     pub system_caution: Hsla,
     pub system_critical: Hsla,
     pub system_neutral: Hsla,
-    pub system_solid_neutral: Hsla,
     pub system_attention: Hsla,
 
     pub system_success_bg: Hsla,
     pub system_caution_bg: Hsla,
     pub system_critical_bg: Hsla,
-    pub system_neutral_bg: Hsla,
     pub system_attention_bg: Hsla,
 
     // ---- Control-specific overrides (primarily for High Contrast fidelity) ----
@@ -362,7 +346,6 @@ impl FluentTheme {
 
         Self {
             variant: ThemeVariant::Dark,
-            accent,
 
             text_primary,
             text_secondary,
@@ -390,11 +373,7 @@ impl FluentTheme {
             control_strong_fill_default: hex_argb(0x8BFFFFFF),
             control_strong_fill_disabled: hex_argb(0x3FFFFFFF),
 
-            control_alt_fill_transparent: hex_argb(0x00FFFFFF),
             control_alt_fill_secondary: hex_argb(0x19000000),
-            control_alt_fill_tertiary: hex_argb(0x0BFFFFFF),
-            control_alt_fill_quarternary: hex_argb(0x12FFFFFF),
-            control_alt_fill_disabled: hex_argb(0x00FFFFFF),
 
             subtle_fill_transparent: subtle_transparent,
             subtle_fill_secondary: subtle_secondary,
@@ -408,9 +387,7 @@ impl FluentTheme {
             accent_selected_text_bg: accent.base,
 
             card_bg_default: hex_argb(0x0DFFFFFF),
-            card_bg_secondary: hex_argb(0x08FFFFFF),
             layer_fill_default,
-            layer_fill_alt: hex_argb(0x0DFFFFFF),
             solid_bg_base: hex_argb(0xFF202020),
             solid_bg_secondary: hex_argb(0xFF1C1C1C),
             solid_bg_tertiary: hex_argb(0xFF282828),
@@ -420,18 +397,11 @@ impl FluentTheme {
             window_bg: hex_argb(0x00000000),
 
             control_stroke_default,
-            control_stroke_secondary,
-            control_stroke_on_accent_default,
-            control_stroke_on_accent_secondary,
-            control_stroke_on_accent_tertiary: hex_argb(0x37000000),
-            control_stroke_on_accent_disabled: hex_argb(0x33000000),
             card_stroke_default,
-            card_stroke_solid: hex_argb(0xFF1C1C1C),
             surface_stroke_default: hex_argb(0x66757575),
             surface_stroke_flyout: hex_argb(0x33000000),
             divider_stroke_default: hex_argb(0x15FFFFFF),
             control_strong_stroke_default,
-            control_strong_stroke_disabled: hex_argb(0x28FFFFFF),
 
             // Dark ControlElevationBorderBrush: top=Secondary (#18FFFFFF), bottom=Default (#12FFFFFF)
             control_elevation_top: control_stroke_secondary,
@@ -450,13 +420,11 @@ impl FluentTheme {
             system_caution: hex_argb(0xFFFCE100),
             system_critical: hex_argb(0xFFFF99A4),
             system_neutral: hex_argb(0x8BFFFFFF),
-            system_solid_neutral: hex_argb(0xFF9D9D9D),
             system_attention: accent_default,
 
             system_success_bg: hex_argb(0xFF393D1B),
             system_caution_bg: hex_argb(0xFF433519),
             system_critical_bg: hex_argb(0xFF442726),
-            system_neutral_bg: hex_argb(0x08FFFFFF),
             system_attention_bg: hex_argb(0x08FFFFFF),
 
             subtle_button_bg: subtle_transparent,
@@ -527,7 +495,6 @@ impl FluentTheme {
 
         Self {
             variant: ThemeVariant::Light,
-            accent,
 
             text_primary,
             text_secondary,
@@ -555,11 +522,7 @@ impl FluentTheme {
             control_strong_fill_default: hex_argb(0x72000000),
             control_strong_fill_disabled: hex_argb(0x51000000),
 
-            control_alt_fill_transparent: hex_argb(0x00FFFFFF),
             control_alt_fill_secondary: hex_argb(0x06000000),
-            control_alt_fill_tertiary: hex_argb(0x0F000000),
-            control_alt_fill_quarternary: hex_argb(0x18000000),
-            control_alt_fill_disabled: hex_argb(0x00FFFFFF),
 
             subtle_fill_transparent: subtle_transparent,
             subtle_fill_secondary: subtle_secondary,
@@ -573,9 +536,7 @@ impl FluentTheme {
             accent_selected_text_bg: accent.base,
 
             card_bg_default: hex_argb(0xB3FFFFFF),
-            card_bg_secondary: hex_argb(0x80F6F6F6),
             layer_fill_default,
-            layer_fill_alt: hex_argb(0xFFFFFFFF),
             solid_bg_base: hex_argb(0xFFF3F3F3),
             solid_bg_secondary: hex_argb(0xFFEEEEEE),
             solid_bg_tertiary: hex_argb(0xFFF9F9F9),
@@ -585,18 +546,11 @@ impl FluentTheme {
             window_bg: hex_argb(0x00000000),
 
             control_stroke_default,
-            control_stroke_secondary,
-            control_stroke_on_accent_default,
-            control_stroke_on_accent_secondary,
-            control_stroke_on_accent_tertiary: hex_argb(0x37000000),
-            control_stroke_on_accent_disabled: hex_argb(0x0F000000),
             card_stroke_default,
-            card_stroke_solid: hex_argb(0xFFEBEBEB),
             surface_stroke_default: hex_argb(0x66757575),
             surface_stroke_flyout: hex_argb(0x0F000000),
             divider_stroke_default: hex_argb(0x0F000000),
             control_strong_stroke_default,
-            control_strong_stroke_disabled: hex_argb(0x37000000),
 
             // Light ControlElevationBorderBrush (ScaleY=-1): top=Default (#0F000000), bottom=Secondary (#29000000)
             control_elevation_top: control_stroke_default,
@@ -614,13 +568,11 @@ impl FluentTheme {
             system_caution: hex_argb(0xFF9D5D00),
             system_critical: hex_argb(0xFFC42B1C),
             system_neutral: hex_argb(0x72000000),
-            system_solid_neutral: hex_argb(0xFF8A8A8A),
             system_attention: accent.base,
 
             system_success_bg: hex_argb(0xFFDFF6DD),
             system_caution_bg: hex_argb(0xFFFFF4CE),
             system_critical_bg: hex_argb(0xFFFDE7E9),
-            system_neutral_bg: hex_argb(0x06000000),
             system_attention_bg: hex_argb(0x80F6F6F6),
 
             subtle_button_bg: subtle_transparent,
@@ -664,20 +616,10 @@ impl FluentTheme {
 
     /// Construct the WinUI 3 High Contrast palette using Windows `GetSysColor` entries.
     pub fn high_contrast(hc: HighContrastColors) -> Self {
-        let accent = AccentPalette {
-            light3: hc.highlight,
-            light2: hc.highlight,
-            light1: hc.highlight,
-            base: hc.highlight,
-            dark1: hc.highlight,
-            dark2: hc.highlight,
-            dark3: hc.highlight,
-        };
         let transparent = hex_argb(0x00000000);
 
         Self {
             variant: ThemeVariant::HighContrast,
-            accent,
 
             text_primary: hc.window_text,
             text_secondary: hc.window_text,
@@ -705,11 +647,7 @@ impl FluentTheme {
             control_strong_fill_default: hc.button_text,
             control_strong_fill_disabled: hc.gray_text,
 
-            control_alt_fill_transparent: transparent,
             control_alt_fill_secondary: hc.button_face,
-            control_alt_fill_tertiary: hc.highlight,
-            control_alt_fill_quarternary: hc.highlight,
-            control_alt_fill_disabled: hc.window,
 
             subtle_fill_transparent: transparent,
             subtle_fill_secondary: hc.highlight,
@@ -723,9 +661,7 @@ impl FluentTheme {
             accent_selected_text_bg: hc.highlight,
 
             card_bg_default: hc.window,
-            card_bg_secondary: hc.window,
             layer_fill_default: hc.window,
-            layer_fill_alt: hc.window,
             solid_bg_base: hc.window,
             solid_bg_secondary: hc.window,
             solid_bg_tertiary: hc.window,
@@ -735,18 +671,11 @@ impl FluentTheme {
             window_bg: hc.window,
 
             control_stroke_default: hc.button_text,
-            control_stroke_secondary: hc.highlight,
-            control_stroke_on_accent_default: hc.button_text,
-            control_stroke_on_accent_secondary: hc.highlight_text,
-            control_stroke_on_accent_tertiary: hc.highlight_text,
-            control_stroke_on_accent_disabled: hc.gray_text,
             card_stroke_default: hc.window_text,
-            card_stroke_solid: hc.window_text,
             surface_stroke_default: hc.window_text,
             surface_stroke_flyout: hc.window_text,
             divider_stroke_default: hc.window_text,
             control_strong_stroke_default: hc.button_text,
-            control_strong_stroke_disabled: hc.gray_text,
 
             control_elevation_top: hc.button_text,
             control_elevation_bottom: hc.button_text,
@@ -763,13 +692,11 @@ impl FluentTheme {
             system_caution: hc.window_text,
             system_critical: hc.window_text,
             system_neutral: hc.window_text,
-            system_solid_neutral: hc.window_text,
             system_attention: hc.highlight,
 
             system_success_bg: hc.window,
             system_caution_bg: hc.window,
             system_critical_bg: hc.window,
-            system_neutral_bg: hc.window,
             system_attention_bg: hc.window,
 
             // App.xaml HighContrast SubtleButtonStyle: visible button edge
