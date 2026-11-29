@@ -912,3 +912,130 @@ fn gemini_cli_accepts_and_preserves_jsonc_comments() {
     assert!(after.contains("/* theme comment */"));
     assert!(after.contains("\"betterrecall\""));
 }
+
+#[test]
+fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
+    let tmp = new_test_dir("br-mcp-defhome-");
+    let env = env_in(tmp.path());
+    let custom_relay = PathBuf::from(r"K:\Custom Home\BetterRecall\app\bin\betterrecall-mcp.exe");
+    let default_relay = sample_relay();
+    let custom_env = Some(("BETTERRECALL_HOME", r"K:\Custom Home\BetterRecall"));
+
+    // 1. JSON (Cursor): set custom home + preserve user key, then switch back to default home.
+    let cursor_dir = env.home.join(".cursor");
+    fs::create_dir_all(&cursor_dir).unwrap();
+    let cursor_cfg = cursor_dir.join("mcp.json");
+    assert_eq!(
+        add(&env, "cursor", &custom_relay, custom_env).unwrap().kind,
+        ChangeKind::Added
+    );
+    // Inject an unrelated env key to make sure it is preserved when BETTERRECALL_HOME is removed.
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cursor_cfg).unwrap()).unwrap();
+    parsed["mcpServers"]["betterrecall"]["env"]["KEEP"] = serde_json::json!("yes");
+    fs::write(&cursor_cfg, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
+
+    // Even if command were already default_relay, stale BETTERRECALL_HOME must report matches=false.
+    assert_eq!(
+        add(&env, "cursor", &default_relay, custom_env).unwrap().kind,
+        ChangeKind::Updated
+    );
+    let st = list(&env, &default_relay, None)
+        .into_iter()
+        .find(|s| s.id == "cursor")
+        .unwrap();
+    assert_eq!(
+        st.state,
+        EntryState::Present {
+            command: Some(default_relay.to_string_lossy().into_owned()),
+            matches: false,
+        }
+    );
+
+    assert_eq!(
+        add(&env, "cursor", &default_relay, None).unwrap().kind,
+        ChangeKind::Updated
+    );
+    let after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cursor_cfg).unwrap()).unwrap();
+    assert!(
+        after["mcpServers"]["betterrecall"]["env"]
+            .get("BETTERRECALL_HOME")
+            .is_none()
+    );
+    assert_eq!(after["mcpServers"]["betterrecall"]["env"]["KEEP"], "yes");
+    assert_eq!(
+        add(&env, "cursor", &default_relay, None).unwrap().kind,
+        ChangeKind::Unchanged
+    );
+
+    // 2. JSON without extra env keys removes empty env object cleanly.
+    let claude_dir = env.appdata.join("Claude");
+    fs::create_dir_all(&claude_dir).unwrap();
+    let claude_cfg = claude_dir.join("claude_desktop_config.json");
+    assert_eq!(
+        add(&env, "claude-desktop", &default_relay, custom_env)
+            .unwrap()
+            .kind,
+        ChangeKind::Added
+    );
+    assert_eq!(
+        add(&env, "claude-desktop", &default_relay, None)
+            .unwrap()
+            .kind,
+        ChangeKind::Updated
+    );
+    let claude_after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
+    assert!(claude_after["mcpServers"]["betterrecall"].get("env").is_none());
+
+    // 3. TOML (Codex): reports matches=false when BETTERRECALL_HOME is present, removes it on add,
+    //    and preserves other env keys.
+    let codex_dir = env.home.join(".codex");
+    fs::create_dir_all(&codex_dir).unwrap();
+    let codex_cfg = codex_dir.join("config.toml");
+    let relay_esc = default_relay.to_string_lossy().replace('\\', "\\\\");
+    let toml_init = format!(
+        "[mcp_servers.betterrecall]\ncommand = \"{relay_esc}\"\nargs = []\nenv = {{ BETTERRECALL_HOME = \"K:\\\\Old\", OTHER = \"1\" }}\n"
+    );
+    fs::write(&codex_cfg, &toml_init).unwrap();
+
+    let codex_st = list(&env, &default_relay, None)
+        .into_iter()
+        .find(|s| s.id == "codex")
+        .unwrap();
+    assert_eq!(
+        codex_st.state,
+        EntryState::Present {
+            command: Some(default_relay.to_string_lossy().into_owned()),
+            matches: false,
+        }
+    );
+    assert_eq!(
+        add(&env, "codex", &default_relay, None).unwrap().kind,
+        ChangeKind::Updated
+    );
+    let toml_after = fs::read_to_string(&codex_cfg).unwrap();
+    assert!(!toml_after.contains("BETTERRECALL_HOME"));
+    assert!(toml_after.contains("OTHER = \"1\""));
+    assert_eq!(
+        add(&env, "codex", &default_relay, None).unwrap().kind,
+        ChangeKind::Unchanged
+    );
+
+    // 4. TOML with ONLY BETTERRECALL_HOME removes the empty env table as well.
+    fs::write(
+        &codex_cfg,
+        format!(
+            "[mcp_servers.betterrecall]\ncommand = \"{relay_esc}\"\nargs = []\nenv = {{ BETTERRECALL_HOME = \"K:\\\\Old\" }}\n"
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        add(&env, "codex", &default_relay, None).unwrap().kind,
+        ChangeKind::Updated
+    );
+    let toml_clean = fs::read_to_string(&codex_cfg).unwrap();
+    assert!(!toml_clean.contains("BETTERRECALL_HOME"));
+    assert!(!toml_clean.contains("env"));
+}

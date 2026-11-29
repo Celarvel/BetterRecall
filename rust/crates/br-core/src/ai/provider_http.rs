@@ -5,8 +5,8 @@
 //! error mapping, retry policy, and local daily AI budget (`ProviderHttp.cs`).
 
 use std::io::{self, Read};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use br_contracts::{AiSettings, AiUsage};
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
@@ -175,48 +175,79 @@ impl HttpTransport for UreqTransport {
         if ct.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
-        let agent = Self::build_agent(header_timeout);
-        let res = if req.method.eq_ignore_ascii_case("POST") {
-            let mut builder = agent.post(&req.url);
-            if let Some(ref ct_hdr) = req.content_type {
-                builder = builder.header("Content-Type", ct_hdr);
-            }
-            for (k, v) in &req.headers {
-                builder = builder.header(k.as_str(), v.as_str());
-            }
-            builder.send(req.body.as_slice())
-        } else {
-            let mut builder = agent.get(&req.url);
-            for (k, v) in &req.headers {
-                builder = builder.header(k.as_str(), v.as_str());
-            }
-            builder.call()
-        };
-
-        if ct.is_cancelled() {
-            return Err(TransportError::Cancelled);
+        let (tx, rx) = mpsc::sync_channel::<Result<HttpResponse, TransportError>>(1);
+        if let Err(e) = std::thread::Builder::new()
+            .name("BetterRecall.HttpSend".to_string())
+            .spawn(move || {
+                let agent = Self::build_agent(header_timeout);
+                let res = if req.method.eq_ignore_ascii_case("POST") {
+                    let mut builder = agent.post(&req.url);
+                    if let Some(ref ct_hdr) = req.content_type {
+                        builder = builder.header("Content-Type", ct_hdr);
+                    }
+                    for (k, v) in &req.headers {
+                        builder = builder.header(k.as_str(), v.as_str());
+                    }
+                    builder.send(req.body.as_slice())
+                } else {
+                    let mut builder = agent.get(&req.url);
+                    for (k, v) in &req.headers {
+                        builder = builder.header(k.as_str(), v.as_str());
+                    }
+                    builder.call()
+                };
+                let mapped = match res {
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        let headers = resp
+                            .headers()
+                            .iter()
+                            .filter_map(|(k, v)| {
+                                v.to_str()
+                                    .ok()
+                                    .map(|vs| (k.as_str().to_string(), vs.to_string()))
+                            })
+                            .collect();
+                        let reader = resp.into_body().into_reader();
+                        Ok(HttpResponse {
+                            status,
+                            headers,
+                            body: Box::new(reader),
+                        })
+                    }
+                    Err(ureq::Error::Timeout(_)) => Err(TransportError::Timeout),
+                    Err(e) => Err(TransportError::Offline(e.to_string())),
+                };
+                let _ = tx.send(mapped);
+            })
+        {
+            return Err(TransportError::Offline(e.to_string()));
         }
-        match res {
-            Ok(resp) => {
-                let status = resp.status().as_u16();
-                let headers = resp
-                    .headers()
-                    .iter()
-                    .filter_map(|(k, v)| {
-                        v.to_str()
-                            .ok()
-                            .map(|vs| (k.as_str().to_string(), vs.to_string()))
-                    })
-                    .collect();
-                let reader = resp.into_body().into_reader();
-                Ok(HttpResponse {
-                    status,
-                    headers,
-                    body: Box::new(reader),
-                })
+
+        let deadline = Instant::now() + header_timeout;
+        const POLL: Duration = Duration::from_millis(50);
+        loop {
+            if ct.is_cancelled() {
+                return Err(TransportError::Cancelled);
             }
-            Err(ureq::Error::Timeout(_)) => Err(TransportError::Timeout),
-            Err(e) => Err(TransportError::Offline(e.to_string())),
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(TransportError::Timeout);
+            }
+            match rx.recv_timeout(rem.min(POLL)) {
+                Ok(res) => {
+                    if ct.is_cancelled() {
+                        return Err(TransportError::Cancelled);
+                    }
+                    return res;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(TransportError::Offline(
+                        "HTTP send thread stopped unexpectedly".to_string(),
+                    ));
+                }
+            }
         }
     }
 }
@@ -375,14 +406,15 @@ impl ProviderErrors {
             "rate_limit_error" | "RESOURCE_EXHAUSTED" | "rate_limit_exceeded" => 429,
             "api_error" | "INTERNAL" | "server_error" => 500,
             "authentication_error" => 401,
-            "permission_error" => 403,
-            "not_found_error" => 404,
-            "invalid_request_error" => 400,
+            "permission_error" | "PERMISSION_DENIED" => 403,
+            "not_found_error" | "NOT_FOUND" => 404,
+            "invalid_request_error" | "INVALID_ARGUMENT" => 400,
             _ => 500,
         };
         let body = serde_json::json!({
             "error": {
                 "type": ex.error_type,
+                "status": ex.error_type,
                 "message": ex.message,
             }
         })
@@ -514,11 +546,12 @@ impl ProviderErrors {
             .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
             .map(|(_, v)| v.trim())?;
         if let Ok(secs) = val.parse::<i64>() {
-            let clamped = Self::clamp_chrono(ChronoDuration::seconds(secs));
+            let clamped = ChronoDuration::seconds(secs.clamp(0, 86_400));
             return Some(now + clamped);
         }
         if let Ok(dt) = DateTime::parse_from_rfc2822(val) {
-            return Some(dt.with_timezone(&Utc));
+            let diff = Self::clamp_chrono(dt.with_timezone(&Utc).signed_duration_since(now));
+            return Some(now + diff);
         }
         None
     }
@@ -683,9 +716,20 @@ impl ProviderHttp {
             }
             let status = resp.status;
             let headers = resp.headers;
-            let mut body_reader = resp.body;
-            let body = Self::read_capped(&mut body_reader, Self::MAX_ERROR_BODY_BYTES)
-                .unwrap_or_default();
+            let body = Self::read_capped_cancelable(
+                resp.body,
+                Self::MAX_ERROR_BODY_BYTES,
+                Self::HEADER_TIMEOUT,
+                ct,
+            )
+            .unwrap_or_default();
+            if ct.is_cancelled() {
+                return Err(ChatFailureError(ChatFailure::new(
+                    "cancelled",
+                    "Cancelled",
+                    None,
+                )));
+            }
             let failure =
                 ProviderErrors::from_http(status, &body, &headers, model, (self.now)(), api_key);
             Log::info(&format!(
@@ -723,6 +767,52 @@ impl ProviderHttp {
             }
         }
         Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
+    }
+
+    /// Like [`Self::read_capped`], but runs on a helper thread so `ct` and `timeout` are honoured
+    /// even when the underlying stream blocks.
+    pub fn read_capped_cancelable(
+        mut body: Box<dyn Read + Send>,
+        max_bytes: usize,
+        timeout: Duration,
+        ct: &CancelToken,
+    ) -> io::Result<String> {
+        if ct.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let (tx, rx) = mpsc::sync_channel::<io::Result<String>>(1);
+        std::thread::Builder::new()
+            .name("BetterRecall.HttpBody".to_string())
+            .spawn(move || {
+                let res = Self::read_capped(&mut body, max_bytes);
+                let _ = tx.send(res);
+            })?;
+        let deadline = Instant::now() + timeout;
+        const POLL: Duration = Duration::from_millis(50);
+        loop {
+            if ct.is_cancelled() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
+            }
+            match rx.recv_timeout(rem.min(POLL)) {
+                Ok(res) => {
+                    if ct.is_cancelled() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                    }
+                    return res;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "body reader stopped",
+                    ));
+                }
+            }
+        }
     }
 
     pub fn is_loopback(endpoint: &str) -> bool {

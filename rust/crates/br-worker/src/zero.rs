@@ -64,15 +64,46 @@ mod tests {
 
     #[test]
     fn frame_read_payload_is_zero_on_drop_e2() {
-        // Compile-time check that FrameRead::Frame carries ZeroOnDrop<Vec<u8>> as its payload.
-        let ctor: fn(Vec<u8>, ZeroOnDrop<Vec<u8>>) -> FrameRead = FrameRead::Frame;
-        let frame = ctor(b"{}".to_vec(), ZeroOnDrop::new(vec![1, 2, 3, 4]));
+        // Compile-time check that FrameRead::Frame carries ZeroOnDrop<Vec<u8>> for header & payload.
+        let ctor: fn(ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>) -> FrameRead = FrameRead::Frame;
+        let frame = ctor(
+            ZeroOnDrop::new(b"{}".to_vec()),
+            ZeroOnDrop::new(vec![1, 2, 3, 4]),
+        );
         match frame {
             FrameRead::Frame(h, p) => {
-                assert_eq!(h, b"{}");
+                assert_eq!(&*h, b"{}");
                 assert_eq!(&*p, &[1, 2, 3, 4]);
             }
             _ => panic!("expected Frame"),
         }
+    }
+
+    #[test]
+    fn rgb_image_host_tensor_and_headers_zero_s5_5() {
+        use crate::inference::HostTensor;
+        use crate::models::image_pipeline::RgbImage;
+
+        let mut img = RgbImage {
+            width: 2,
+            height: 2,
+            rgb: vec![0xAB; 12],
+        };
+        img.zeroize();
+        assert!(img.rgb.iter().all(|&b| b == 0));
+
+        let mut tf = HostTensor::f("in", vec![1.5, -2.25, 3.0], &[1, 3]);
+        tf.zeroize();
+        assert!(tf.floats.as_ref().unwrap().iter().all(|&v| v == 0.0));
+
+        let mut tl = HostTensor::l("ids", vec![42, 99], &[1, 2]);
+        tl.zeroize();
+        assert!(tl.longs.as_ref().unwrap().iter().all(|&v| v == 0));
+
+        let ctor: fn(ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>) -> FrameRead = FrameRead::Frame;
+        let _ = ctor(
+            ZeroOnDrop::new(b"{\"text\":\"secret\"}".to_vec()),
+            ZeroOnDrop::new(vec![9u8; 4]),
+        );
     }
 }

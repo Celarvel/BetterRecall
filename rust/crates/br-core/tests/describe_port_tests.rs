@@ -504,3 +504,37 @@ fn cloud_describer_parse_text_and_error_text_shapes() {
         CloudDescriber::error_text(500, "plain text", None)
     );
 }
+
+#[test]
+fn api_key_clear_reports_error_and_audits_zero_when_locked_s4_18() {
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    let (ok, _, _) = f.call(&mut ui_s, "ai setkey AIza-s4-18-test-key");
+    assert!(ok);
+    let key_file = DataPaths::ai_key_file(f.home.path());
+    assert!(key_file.exists());
+
+    // Mark the key file read-only so Windows remove_file fails.
+    let mut perms = fs::metadata(&key_file).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&key_file, perms).unwrap();
+
+    let (ok, _, err) = f.call(&mut ui_s, "ai clearkey");
+    assert!(!ok, "clearkey must fail when ai-key.bin cannot be deleted");
+    assert_eq!(Some(CommandProcessor::ERR_API_KEY_REMOVE.to_string()), err);
+    assert!(key_file.exists());
+    let audit = f.store.read_audit(20).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|a| a.verb == "ai clearkey" && a.result_count == 0)
+    );
+
+    // Clear read-only so cleanup and a subsequent clearkey succeed.
+    let mut perms = fs::metadata(&key_file).unwrap().permissions();
+    perms.set_readonly(false);
+    fs::set_permissions(&key_file, perms).unwrap();
+    let (ok, _, _) = f.call(&mut ui_s, "ai clearkey");
+    assert!(ok);
+    assert!(!key_file.exists());
+}

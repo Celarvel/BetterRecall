@@ -53,9 +53,13 @@ impl Recommender {
         let hw = &report.hardware;
 
         inference_rules(report, settings, &mut list);
-        replay_rules(report, settings, &mut list);
+        let replay_supported = replay_rules(report, settings, &mut list);
 
-        if hw.ram_mb > 0 && hw.ram_mb < Self::LOW_RAM_MB {
+        if hw.ram_mb > 0
+            && hw.ram_mb < Self::LOW_RAM_MB
+            && replay_supported
+            && settings.replay.seconds > 60
+        {
             add_int(
                 &mut list,
                 "replay.seconds",
@@ -65,7 +69,11 @@ impl Recommender {
                 &[hw.ram_mb.to_string()],
             );
         }
-        if hw.ram_mb > 0 && hw.ram_mb < Self::LOW_RAM_MB && settings.retention.days > 30 {
+        if hw.ram_mb > 0
+            && hw.ram_mb < Self::LOW_RAM_MB
+            && settings.retention.days > 30
+            && settings.index.dim > 512
+        {
             add_int(
                 &mut list,
                 "index.dim",
@@ -421,20 +429,22 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
                 <= Recommender::DUTY_LIMIT
         })
         .unwrap_or(*Recommender::INTERVAL_CHOICES.last().unwrap());
-    let k = Recommender::expected_keyframes_per_second(monitors, interval);
-    add_int(
-        list,
-        "capture.intervalMs",
-        interval,
-        s.capture.interval_ms,
-        Recommender::R_INTERVAL,
-        &[
-            interval.to_string(),
-            fmt_ms(t70.image_ms),
-            fmt_num(k),
-            fmt_pct(Recommender::duty(t70.image_ms, k)),
-        ],
-    );
+    if interval > s.capture.interval_ms {
+        let k = Recommender::expected_keyframes_per_second(monitors, interval);
+        add_int(
+            list,
+            "capture.intervalMs",
+            interval,
+            s.capture.interval_ms,
+            Recommender::R_INTERVAL,
+            &[
+                interval.to_string(),
+                fmt_ms(t70.image_ms),
+                fmt_num(k),
+                fmt_pct(Recommender::duty(t70.image_ms, k)),
+            ],
+        );
+    }
 }
 
 fn scaled(native: (i32, i32), height: i32) -> (i32, i32) {
@@ -448,7 +458,7 @@ fn scaled(native: (i32, i32), height: i32) -> (i32, i32) {
     }
 }
 
-fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
+fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -> bool {
     let rows = &r.encoders;
     if rows.is_empty() {
         add_bool(
@@ -459,7 +469,7 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
             Recommender::R_UNSUPPORTED,
             &["720p".to_string(), "15".to_string()],
         );
-        return;
+        return false;
     }
     let adapters = Recommender::adapter_order(r);
     let mut max_refresh = r
@@ -502,7 +512,7 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
             Recommender::R_UNSUPPORTED,
             &["720p".to_string(), "15".to_string()],
         );
-        return;
+        return false;
     }
 
     let mut steps = vec![
@@ -511,6 +521,9 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
     ];
     for (name, h) in Recommender::LOWER_RESOLUTIONS {
         steps.push(("composited", name, h));
+    }
+    for (name, h) in Recommender::LOWER_RESOLUTIONS {
+        steps.push(("perMonitor", name, h));
     }
 
     for base_fps in [30, 15] {
@@ -527,11 +540,12 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
                     passes(adapter, c, layout, size, base_fps, Recommender::REALTIME_SHARE)
                 }) {
                     emit_replay(list, s, rows, adapter, codec, layout, res, size, max_refresh);
-                    return;
+                    return true;
                 }
             }
         }
     }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]

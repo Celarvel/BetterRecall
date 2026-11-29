@@ -12,7 +12,10 @@ use std::time::Duration;
 use windows::Security::Credentials::UI::{
     UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
 };
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoGetActivationFactory, RoInitialize};
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::System::WinRT::{
+    RO_INIT_MULTITHREADED, RoGetActivationFactory, RoInitialize, RoUninitialize,
+};
 use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface};
 use windows_future::{AsyncStatus, IAsyncInfo, IAsyncOperation};
 
@@ -88,6 +91,35 @@ impl HelloInterop {
     }
 }
 
+struct RoGuard {
+    should_uninit: bool,
+}
+
+impl RoGuard {
+    fn init_mta() -> Option<Self> {
+        match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+            Ok(()) => Some(Self {
+                should_uninit: true,
+            }),
+            Err(e) if e.code() == RPC_E_CHANGED_MODE => Some(Self {
+                should_uninit: false,
+            }),
+            Err(e) => {
+                Log::warn(&format!("RoInitialize failed 0x{:08X}", e.code().0 as u32));
+                None
+            }
+        }
+    }
+}
+
+impl Drop for RoGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
 fn run_mta<F>(body: F) -> bool
 where
     F: FnOnce() -> bool + Send + 'static,
@@ -95,9 +127,9 @@ where
     thread::Builder::new()
         .name("BetterRecall.Hello".to_string())
         .spawn(move || {
-            unsafe {
-                let _ = RoInitialize(RO_INIT_MULTITHREADED);
-            }
+            let Some(_ro) = RoGuard::init_mta() else {
+                return false;
+            };
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_or_else(|_| {
                 Log::warn("Hello call failed");
                 false
@@ -182,4 +214,22 @@ fn wait_result(
     op.GetResults()
         .map(|r| r == UserConsentVerificationResult::Verified)
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_mta_balances_ro_initialize_and_handles_panic_s4_19() {
+        assert!(run_mta(|| {
+            // Inside run_mta, the thread is already initialized as MTA; a nested
+            // RoInitialize(RO_INIT_MULTITHREADED) succeeds and must be balanced.
+            let nested = RoGuard::init_mta().expect("nested MTA init");
+            assert!(nested.should_uninit);
+            drop(nested);
+            true
+        }));
+        assert!(!run_mta(|| panic!("simulated winrt panic")));
+    }
 }

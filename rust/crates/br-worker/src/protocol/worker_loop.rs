@@ -23,9 +23,10 @@ pub enum LoopExit {
 }
 
 /// Outcome of waiting for the next frame with an idle timeout.
-/// E2: payload is wrapped in `ZeroOnDrop` so raw screen frames and PCM audio are zeroized on drop.
+/// E2 / S5-5: header and payload are wrapped in `ZeroOnDrop` so queries, unredacted OCR/transcript
+/// text, raw screen frames, and PCM audio are zeroized on drop.
 pub enum FrameRead {
-    Frame(Vec<u8>, ZeroOnDrop<Vec<u8>>),
+    Frame(ZeroOnDrop<Vec<u8>>, ZeroOnDrop<Vec<u8>>),
     TimedOut,
     Eof,
 }
@@ -162,9 +163,10 @@ impl WorkerLoop {
                     handler.handle(&req_header, &req_payload)
                 };
 
-                let mut resp_header =
-                    serde_json::to_vec(&reply.header).expect("serialize worker response");
-                let mut resp_payload = reply.payload;
+                let mut resp_header = ZeroOnDrop::new(
+                    serde_json::to_vec(&reply.header).expect("serialize worker response"),
+                );
+                let mut resp_payload = ZeroOnDrop::new(reply.payload);
                 if resp_header.len() > BinaryFrame::MAX_HEADER_BYTES
                     || resp_payload.len() > BinaryFrame::MAX_PAYLOAD_BYTES
                 {
@@ -174,12 +176,14 @@ impl WorkerLoop {
                         resp_header.len(),
                         resp_payload.len()
                     ));
-                    resp_header = serde_json::to_vec(&WorkerResponse::err(
-                        reply.header.id,
-                        WorkerErrors::INTERNAL,
-                    ))
-                    .expect("serialize internal error response");
-                    resp_payload = Vec::new();
+                    resp_header = ZeroOnDrop::new(
+                        serde_json::to_vec(&WorkerResponse::err(
+                            reply.header.id,
+                            WorkerErrors::INTERNAL,
+                        ))
+                        .expect("serialize internal error response"),
+                    );
+                    resp_payload = ZeroOnDrop::new(Vec::new());
                 }
 
                 let write_res = {

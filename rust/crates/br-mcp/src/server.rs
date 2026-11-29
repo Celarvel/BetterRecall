@@ -66,7 +66,7 @@ where
          "from":{"type":"string","format":"date-time","description":"Only results at or after this ISO 8601 time."},
          "to":{"type":"string","format":"date-time","description":"Only results before this ISO 8601 time."},
          "app":{"type":"string","description":"Process image name, for example chrome.exe."},
-         "kind":{"type":"array","items":{"type":"string","enum":["screen","audio"]},"description":"Capture kinds to include."},
+         "kind":{"type":"array","items":{"type":"string","enum":["screen","audio","replay"]},"description":"Capture kinds to include."},
          "mode":{"type":"string","enum":["hybrid","text","vector"],"description":"Search mode, default hybrid."},
          "cursor":{"type":"string","description":"Opaque pagination cursor from a previous search_history nextCursor."}},
          "required":["q"],"additionalProperties":false},

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// The MCP server entry name registered in every client configuration.
 pub const SERVER_NAME: &str = "betterrecall";
+pub(crate) const MANAGED_HOME_ENV: &str = "BETTERRECALL_HOME";
 
 /// Injected environment paths used to locate MCP client configuration files.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7,7 +7,7 @@
 use jsonc_parser::ParseOptions;
 use jsonc_parser::cst::{CstInputValue, CstObject, CstObjectProp, CstRootNode};
 
-use crate::{ChangeKind, ConfigFormat, EntryState, SERVER_NAME};
+use crate::{ChangeKind, ConfigFormat, EntryState, MANAGED_HOME_ENV, SERVER_NAME};
 
 fn parse_options(format: ConfigFormat) -> ParseOptions {
     let mut opts = ParseOptions::default();
@@ -93,8 +93,8 @@ fn update_entry_object(
     if !empty_array_prop(obj, "args") {
         set_or_append_prop(obj, "args", CstInputValue::Array(Vec::new()));
     }
-    if let Some((ek, ev)) = server_env {
-        match obj.get("env") {
+    match server_env {
+        Some((ek, ev)) => match obj.get("env") {
             Some(env_prop) => {
                 if let Some(env_obj) = env_prop.object_value() {
                     if !string_prop_equals(&env_obj, ek, ev) {
@@ -112,6 +112,17 @@ fn update_entry_object(
                     "env",
                     CstInputValue::Object(vec![(ek.to_string(), cst_string(ev))]),
                 );
+            }
+        },
+        None => {
+            if let Some(env_prop) = obj.get("env")
+                && let Some(env_obj) = env_prop.object_value()
+                && let Some(home_prop) = env_obj.get(MANAGED_HOME_ENV)
+            {
+                home_prop.remove();
+                if env_obj.properties().is_empty() {
+                    env_prop.remove();
+                }
             }
         }
     }
@@ -146,12 +157,23 @@ fn entry_matches(
     {
         return false;
     }
-    if let Some((ek, ev)) = server_env {
-        let Some(env_obj) = obj.get("env").and_then(|p| p.object_value()) else {
-            return false;
-        };
-        if !string_prop_equals(&env_obj, ek, ev) {
-            return false;
+    match server_env {
+        Some((ek, ev)) => {
+            let Some(env_obj) = obj.get("env").and_then(|p| p.object_value()) else {
+                return false;
+            };
+            if !string_prop_equals(&env_obj, ek, ev) {
+                return false;
+            }
+        }
+        None => {
+            if obj
+                .get("env")
+                .and_then(|p| p.object_value())
+                .is_some_and(|env_obj| env_obj.get(MANAGED_HOME_ENV).is_some())
+            {
+                return false;
+            }
         }
     }
     true

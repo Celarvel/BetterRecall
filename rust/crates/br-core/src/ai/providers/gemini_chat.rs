@@ -22,7 +22,12 @@ impl ChatProvider for GeminiChat {
 
     fn build_request(&self, request: &ChatRequest) -> HttpRequest {
         let ep = request.endpoint.trim_end_matches('/');
-        let url = format!("{ep}/v1beta/models/{}:streamGenerateContent?alt=sse", request.model);
+        let path = if request.model.starts_with("models/") {
+            request.model.clone()
+        } else {
+            format!("models/{}", request.model)
+        };
+        let url = format!("{ep}/v1beta/{path}:streamGenerateContent?alt=sse");
         let root = json!({
             "systemInstruction": {
                 "parts": [{ "text": request.system }]

@@ -209,6 +209,7 @@ fn ort_and_openvino_cpu_agree_on_the_text_graph() {
         .remove("embedding")
         .unwrap()
         .floats
+        .take()
         .unwrap();
 
     let ov = OpenVinoBackend::try_create().expect("OpenVINO runtime available");
@@ -228,6 +229,7 @@ fn ort_and_openvino_cpu_agree_on_the_text_graph() {
         .remove("embedding")
         .unwrap()
         .floats
+        .take()
         .unwrap();
     assert_eq!(768, a.len());
     assert!(VectorMath::cosine(&a, &b).unwrap() > 0.99999);
@@ -1509,4 +1511,16 @@ fn vad_segmenter_rules() {
     let segs2 = SileroVad::segment_probs(&two, 80 * 512, 0.5, 250, 100, 30);
     assert_eq!(2, segs2.len());
     assert!(segs2[0].1 <= segs2[1].0);
+}
+
+#[test]
+fn silero_vad_segment_probs_handles_long_audio_without_overflow_s5_7() {
+    // 5000 windows * 512 samples = 2,560,000 samples (160 s > 134.2 s i32 overflow boundary).
+    let windows = 5000usize;
+    let total_samples = windows * SileroVad::WINDOW;
+    let mut probs = vec![0.0f32; windows];
+    // Speech from window 4500 (144,000 ms) to window 4600 (147,200 ms).
+    probs[4500..4600].fill(0.9);
+    let segs = SileroVad::segment_probs(&probs, total_samples, 0.5, 250, 100, 30);
+    assert_eq!(vec![(143_970, 147_230)], segs);
 }

@@ -727,49 +727,55 @@ pub fn hotkey_ok(h: &HotkeySettings, s: &str) -> bool {
     if s.is_empty() {
         return true;
     }
-    if !valid_hotkey(s) {
+    let Some(target) = canonical_hotkey(s) else {
         return false;
-    }
-    let target = s.trim();
+    };
     all_hotkeys(h)
         .into_iter()
-        .filter(|o| o.trim().eq_ignore_ascii_case(target))
+        .filter(|o| canonical_hotkey(o).as_ref() == Some(&target))
         .count()
         == 1
 }
 
 /// Hotkey grammar of `v1-design.md` section 5.
 pub fn valid_hotkey(s: &str) -> bool {
+    canonical_hotkey(s).is_some()
+}
+
+fn canonical_hotkey(s: &str) -> Option<(u8, String)> {
     if s.trim().is_empty() {
-        return false;
+        return None;
     }
     let parts: Vec<&str> = s.split('+').map(str::trim).collect();
     if parts.len() < 2 {
-        return false;
+        return None;
     }
-    let mods = &parts[..parts.len() - 1];
-    let mut seen = Vec::with_capacity(mods.len());
-    for &m in mods {
-        if !MODIFIERS.iter().any(|allowed| allowed.eq_ignore_ascii_case(m)) {
-            return false;
+    let mut mods: u8 = 0;
+    for &m in &parts[..parts.len() - 1] {
+        let bit = MODIFIERS
+            .iter()
+            .position(|allowed| allowed.eq_ignore_ascii_case(m))
+            .map(|i| 1u8 << i)?;
+        if (mods & bit) != 0 {
+            return None;
         }
-        if seen.iter().any(|prev: &&str| prev.eq_ignore_ascii_case(m)) {
-            return false;
-        }
-        seen.push(m);
+        mods |= bit;
     }
     let key = parts[parts.len() - 1];
-    if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
-        return true;
-    }
-    if (2..=3).contains(&key.len())
+    let canon_key = if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
+        key.to_ascii_lowercase()
+    } else if (2..=3).contains(&key.len())
         && (key.as_bytes()[0] == b'F' || key.as_bytes()[0] == b'f')
         && let Ok(f) = key[1..].parse::<i32>()
         && (1..=24).contains(&f)
     {
-        return true;
-    }
-    NAMED_KEYS.contains(&key.to_ascii_lowercase())
+        format!("f{f}")
+    } else if NAMED_KEYS.contains(&key.to_ascii_lowercase()) {
+        key.to_ascii_lowercase()
+    } else {
+        return None;
+    };
+    Some((mods, canon_key))
 }
 
 /// `"auto"`, or 1 to 16 comma-separated language codes (`"en"`, `"vi"`, `"zh-Hant"`).
@@ -820,7 +826,11 @@ pub fn valid_ai_endpoint(url: &str) -> bool {
         return false;
     }
     let t = url.trim();
-    if t.contains('?') || t.contains('#') {
+    if t.contains('?')
+        || t.contains('#')
+        || t.bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
         return false;
     }
     let Some((scheme_raw, after_scheme)) = t.split_once("://") else {
@@ -835,6 +845,7 @@ pub fn valid_ai_endpoint(url: &str) -> bool {
     if authority.is_empty() || authority.contains('@') {
         return false;
     }
+    let is_bracketed = authority.starts_with('[');
     let (host, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
         let Some((ipv6, after_bracket)) = rest.split_once(']') else {
             return false;
@@ -856,7 +867,7 @@ pub fn valid_ai_endpoint(url: &str) -> bool {
             None => (authority, None),
         }
     };
-    if host.is_empty() {
+    if host.is_empty() || (!is_bracketed && host.contains(':')) {
         return false;
     }
     if let Some(p) = port_opt
