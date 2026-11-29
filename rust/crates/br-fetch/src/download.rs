@@ -89,7 +89,17 @@ pub const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
 /// Sweep 9 E1: cross-process lock on one models folder (an exclusive byte-range lock on
 /// [`DOWNLOAD_LOCK_FILE`]; Windows drops it when the holder exits or crashes).
 pub struct ModelsDirLock {
-    _file: File,
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl Drop for ModelsDirLock {
+    /// O4: release the lock, then remove the lock file (best effort: another process that has
+    /// it open keeps it, and Windows refuses the delete).
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 impl ModelsDirLock {
@@ -107,7 +117,7 @@ impl ModelsDirLock {
             .open(&path)
             .map_err(|e| FetchError::io(format!("opening {}", path.display()), e))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
+            Ok(()) => Ok(Some(Self { file: Some(file), path })),
             Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(e)) => {
                 Err(FetchError::io(format!("locking {}", path.display()), e))
@@ -902,7 +912,8 @@ pub fn install_components(
                 continue;
             }
             let part_len = existing_part_len(&part_path(&dest))?;
-            let remaining = if part_len < file.size {
+            // O3: a full-length `.part` is only hashed and renamed, nothing left to fetch.
+            let remaining = if part_len <= file.size {
                 file.size - part_len
             } else {
                 file.size
@@ -1035,7 +1046,7 @@ pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -
                 return 0;
             }
             let part_len = fs::metadata(part_path(&dest)).map_or(0, |m| m.len());
-            if part_len < f.size {
+            if part_len <= f.size {
                 f.size - part_len
             } else {
                 f.size
