@@ -7,6 +7,7 @@ pub mod audio;
 pub mod clipboard;
 #[cfg(windows)]
 pub mod events;
+pub mod hotkey_probe;
 #[cfg(windows)]
 pub mod shell;
 #[cfg(windows)]

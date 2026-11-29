@@ -1556,6 +1556,34 @@ pub fn validate_descriptor(
 
 // ---------------- SettingsEditor ----------------
 
+/// Copies one setting's value from `from` into `to` (`SettingsSchema.Set(Working, k, Get(pending, k))`).
+pub fn copy_setting(from: &Settings, to: &mut Settings, d: &SettingDescriptor) {
+    match d.kind {
+        SettingKind::ReadOnlyBool => {}
+        SettingKind::Bool => set_bool(to, d.key, get_bool(from, d.key)),
+        SettingKind::Int | SettingKind::IntChoice => set_int(to, d.key, get_int(from, d.key)),
+        SettingKind::Double => set_double(to, d.key, get_double(from, d.key)),
+        SettingKind::Choice | SettingKind::Text | SettingKind::Path | SettingKind::Adapter => {
+            set_string(to, d.key, get_string(from, d.key));
+        }
+        SettingKind::StringList => set_string_list(to, d.key, get_string_list(from, d.key)),
+        SettingKind::IntList => set_int_list(to, d.key, get_int_list(from, d.key)),
+    }
+}
+
+/// `AgentErrors.InvalidKey` on an agent error message. A live error carries the friendly text
+/// ("Invalid value for capture.intervalMs."), a mock one the wire text ("Invalid capture.intervalMs."); both name the key.
+pub fn agent_invalid_key(message: &str) -> Option<&str> {
+    if let Some(rest) = message.strip_prefix("Invalid value for ")
+        && let Some(key) = rest.strip_suffix('.')
+        && !key.is_empty()
+        && !key.contains(' ')
+    {
+        return Some(key);
+    }
+    crate::mock::AgentErrors::invalid_key(Some(message))
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsEditor {
     pub original: Settings,
@@ -1586,6 +1614,32 @@ impl SettingsEditor {
         self.working = self.original.clone();
         self.raw_inputs.clear();
         self.errors.clear();
+    }
+
+    /// `SettingsEditor.Refresh`: fresh settings from the agent (Bench apply, Home switches, CLI, reconnect). Original
+    /// follows them and the working copy is rebuilt from them plus the user's pending edits, so a later save sends only
+    /// those edits and never reverts outside changes. Returns the pending keys that were kept.
+    pub fn refresh(&mut self, fresh: Settings) -> Vec<&'static str> {
+        let pending = self.changed_keys();
+        let old_working = std::mem::replace(&mut self.working, fresh.clone());
+        self.original = fresh;
+        for key in &pending {
+            if let Some(d) = find_descriptor(key) {
+                copy_setting(&old_working, &mut self.working, d);
+            }
+        }
+        // an error for a key that is no longer pending came from the old values
+        self.errors.retain(|k, _| pending.contains(k));
+        pending
+    }
+
+    /// `SaveAsync` / `SaveKeyAsync` on failure: an agent "Invalid key." error is kept as that key's inline error.
+    /// Returns the key when the error named one this editor knows.
+    pub fn note_agent_error(&mut self, message: &str) -> Option<&'static str> {
+        let key = agent_invalid_key(message)?;
+        let d = find_descriptor(key)?;
+        self.errors.insert(d.key, d.inline_error());
+        Some(d.key)
     }
 
     pub fn set_bool(&mut self, key: &'static str, v: bool) {

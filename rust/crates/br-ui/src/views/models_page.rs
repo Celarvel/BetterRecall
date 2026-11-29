@@ -21,7 +21,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
-use crate::mock::{AgentApi, ModelsList};
+use crate::mock::{AgentApi, AgentErrorKind, ModelsList, friendly_error_text};
 use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
 };
@@ -42,6 +42,8 @@ pub struct ModelsView {
     bytes_per_second: f64,
     download_cancel: Option<br_core::CancelSource>,
     result_banner: Option<(InfoBarSeverity, String)>,
+    /// Live: the last `models list` failed (WinUI `LoadAsync` error path); downloads stay disabled.
+    load_failed: bool,
     confirm_dialog: Option<DownloadConfirm>,
     focus_handle: FocusHandle,
 }
@@ -58,15 +60,59 @@ impl ModelsView {
             bytes_per_second: 0.0,
             download_cancel: None,
             result_banner: None,
+            load_failed: false,
             confirm_dialog: None,
             focus_handle: cx.focus_handle().tab_stop(true),
         }
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.list = self.agent.models_list();
-        self.busy = false;
+        if !self.agent.is_live() {
+            self.list = self.agent.models_list();
+            self.busy = false;
+            cx.notify();
+            return;
+        }
+        self.load_live(cx);
+    }
+
+    /// WinUI `LoadAsync`: re-runs `models list` off the UI thread (so manual installs show up),
+    /// then reads the refreshed list. A failed load shows `Loc.Error` and disables downloads.
+    fn load_live(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
         cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let (list, kind) = cx
+                .background_spawn(async move {
+                    agent.refresh_models_list();
+                    (agent.models_list(), agent.connection_state())
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                // `refresh_models_list` keeps the cached list on failure; the connection state
+                // carries the error kind. An empty models dir means no list was ever loaded.
+                if kind != AgentErrorKind::None || list.models_dir.is_empty() {
+                    this.load_failed = true;
+                    let kind = if kind == AgentErrorKind::None {
+                        AgentErrorKind::Server
+                    } else {
+                        kind
+                    };
+                    this.result_banner =
+                        Some((InfoBarSeverity::Error, friendly_error_text(kind, None)));
+                } else {
+                    this.load_failed = false;
+                    this.list = list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn request_download(&mut self, target: String, target_label: String, cx: &mut Context<Self>) {
@@ -174,7 +220,10 @@ impl ModelsView {
 impl Render for ModelsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let is_busy = self.busy || self.downloading || self.list.downloading;
+        let is_busy = self.busy || self.downloading || self.list.downloading || self.load_failed;
+        // WinUI `RenderList`: a set with nothing left to download stays disabled (S8-12).
+        let can_minimal = !is_busy && self.list.minimal_bytes > 0;
+        let can_full = !is_busy && self.list.full_bytes > 0;
         let progress = self.progress_text();
 
         let actions_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
@@ -188,7 +237,7 @@ impl Render for ModelsView {
                         .child(
                             FluentButton::new("models-dl-minimal")
                                 .accent()
-                                .disabled(is_busy)
+                                .disabled(!can_minimal)
                                 .label(format!(
                                     "Download Minimal ({})",
                                     format_decimal_size(self.list.minimal_bytes)
@@ -203,7 +252,7 @@ impl Render for ModelsView {
                         )
                         .child(
                             FluentButton::new("models-dl-full")
-                                .disabled(is_busy)
+                                .disabled(!can_full)
                                 .label(format!(
                                     "Download Full ({})",
                                     format_decimal_size(self.list.full_bytes)
@@ -353,6 +402,10 @@ impl Render for ModelsView {
                             FluentButton::new("models-open-folder")
                                 .label("Open folder")
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.agent.is_live() {
+                                        this.open_models_folder(cx);
+                                        return;
+                                    }
                                     this.result_banner = Some((
                                         InfoBarSeverity::Informational,
                                         format!(
@@ -445,6 +498,25 @@ impl Render for ModelsView {
 }
 
 impl ModelsView {
+    /// WinUI `OpenFolder_Click`: create the folder, then shell-open it.
+    fn open_models_folder(&mut self, cx: &mut Context<Self>) {
+        let path = self.list.models_dir.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        let dir = std::path::PathBuf::from(path);
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => cx.open_with_system(&dir),
+            Err(e) => {
+                self.result_banner = Some((
+                    InfoBarSeverity::Error,
+                    format!("Could not open folder: {e}"),
+                ));
+                cx.notify();
+            }
+        }
+    }
+
     /// Streams `models download` on its own connection with progress and Cancel (WinUI `ModelsDownloadService`).
     fn start_live_download(&mut self, target: String, cx: &mut Context<Self>) {
         if self.downloading {

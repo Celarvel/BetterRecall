@@ -221,12 +221,7 @@ impl SettingsShellView {
     pub fn reload_from_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Rebase original from agent while preserving pending edits when any exist.
         let fresh = self.agent.settings();
-        if self.editor.changed_keys().is_empty() {
-            self.editor.load(fresh);
-            self.sync_inputs_from_working(window, cx);
-        } else {
-            self.editor.original = fresh;
-        }
+        self.rebase_on(fresh, window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
         if self.agent.is_live() {
@@ -242,12 +237,7 @@ impl SettingsShellView {
                     .await;
                 let _ = weak.update_in(cx, |this, window, cx| {
                     if let Ok(fresh) = res {
-                        if this.editor.changed_keys().is_empty() {
-                            this.editor.load(fresh);
-                            this.sync_inputs_from_working(window, cx);
-                        } else {
-                            this.editor.original = fresh;
-                        }
+                        this.rebase_on(fresh, window, cx);
                     }
                     this.pw_status = this.agent.password_status();
                     this.ai_status = this.agent.ai_status();
@@ -331,8 +321,34 @@ impl SettingsShellView {
         }
     }
 
+    /// `SettingsEditor.Refresh` (S8-10): original := fresh, working := fresh + pending edits. Inputs of keys
+    /// without a pending edit show the fresh values; inputs the user is editing keep their text.
+    fn rebase_on(&mut self, fresh: crate::mock::Settings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.changed_keys().is_empty() {
+            self.editor.load(fresh);
+            self.sync_inputs_from_working(window, cx);
+        } else {
+            let pending = self.editor.refresh(fresh);
+            self.sync_inputs_skipping(&pending, window, cx);
+        }
+    }
+
     fn sync_inputs_from_working(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let keys: Vec<&'static str> = self.inputs.keys().copied().collect();
+        self.sync_inputs_skipping(&[], window, cx);
+    }
+
+    fn sync_inputs_skipping(
+        &mut self,
+        skip: &[&'static str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys: Vec<&'static str> = self
+            .inputs
+            .keys()
+            .copied()
+            .filter(|k| !skip.contains(k))
+            .collect();
         for key in keys {
             if let Some(d) = find_descriptor(key)
                 && let Some(ent) = self.inputs.get(key)
@@ -468,15 +484,27 @@ impl SettingsShellView {
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, "Settings saved.".to_string()));
             }
-            Err(err) if err.message == AgentErrors::PASSPHRASE_NEEDED => {
+            Err(err) if is_passphrase_needed(&err.message) => {
                 // SettingsSaveFlow.SaveWithPassphraseAsync: ask, verify, then the same Save again.
                 self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
             }
             Err(err) => {
-                self.save_bar = Some((
-                    InfoBarSeverity::Error,
-                    friendly_error_text(err.kind, Some(&err.message)),
-                ));
+                // SettingsEditor.SaveAsync: "Invalid key." lands on that key's field (Editor.Errors) and the bar
+                // says which groups to fix (SaveOutcome.Invalid); any other error is shown in the bar.
+                if let Some(bad) = self.editor.note_agent_error(&err.message) {
+                    let msg = match find_descriptor(bad) {
+                        Some(d) if d.group != self.active_group => {
+                            format!("Some values are not valid in: {}.", group_label(d.group))
+                        }
+                        _ => "Some values are not valid. Fix the highlighted settings.".to_string(),
+                    };
+                    self.save_bar = Some((InfoBarSeverity::Error, msg));
+                } else {
+                    self.save_bar = Some((
+                        InfoBarSeverity::Error,
+                        friendly_error_text(err.kind, Some(&err.message)),
+                    ));
+                }
             }
         }
         cx.notify();
@@ -1711,6 +1739,12 @@ impl SettingsShellView {
             })
             .into_any_element()
     }
+}
+
+/// PassphraseNeeded from Save: the mock agent keeps the wire text, the pipe agent the friendly text.
+fn is_passphrase_needed(message: &str) -> bool {
+    message == AgentErrors::PASSPHRASE_NEEDED
+        || message == crate::mock::friendly_server_error(Some(AgentErrors::PASSPHRASE_NEEDED))
 }
 
 fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {

@@ -27,14 +27,21 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::fluent::controls::InfoBarSeverity;
 use crate::mock::{
-    AgentApi, CaptureItem, ChatSource, ChatSummary, DescribePreview, format_date_time_g,
-    provider_display_name,
+    AgentApi, AgentError, AgentErrorKind, AgentErrors, CaptureItem, ChatSource, ChatSummary,
+    DescribePreview, format_date_time_g, friendly_server_error, provider_display_name,
 };
 use crate::views::templates::{CaptureImageSource, decode_wire_image};
 use crate::views::chat_view::ChatView;
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::settings::SettingsNavigateCb;
 use crate::views::templates::ThumbnailCache;
+
+/// `Not found.` from `chat get`: raw (mock) or already mapped by `AgentError::from_wire` (live).
+fn is_not_found(err: &AgentError) -> bool {
+    matches!(err.kind, AgentErrorKind::Server | AgentErrorKind::None)
+        && (err.message == AgentErrors::NOT_FOUND
+            || err.message == friendly_server_error(Some(AgentErrors::NOT_FOUND)))
+}
 
 #[derive(Debug, Clone)]
 enum ChatDialog {
@@ -154,18 +161,22 @@ impl ChatPageView {
     }
 
     fn apply_list(&mut self, res: Result<Vec<ChatSummary>, crate::mock::AgentError>, cx: &mut Context<Self>) {
-        if let Ok(list) = res {
-            self.saved = list;
-            let active = self.chat_view.read(cx).chat_id().map(str::to_string);
-            self.selected_id = active.filter(|id| self.saved.iter().any(|c| &c.id == id));
-        } else {
-            self.saved.clear();
-            self.selected_id = None;
-        }
+        // WinUI `ReloadListAsync`: a failed load keeps the list already shown.
+        let Ok(list) = res else {
+            if !self.agent.is_live() {
+                self.saved.clear();
+                self.selected_id = None;
+                cx.notify();
+            }
+            return;
+        };
+        self.saved = list;
+        let active = self.chat_view.read(cx).chat_id().map(str::to_string);
+        self.selected_id = active.filter(|id| self.saved.iter().any(|c| &c.id == id));
         cx.notify();
     }
 
-    fn select_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn select_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.agent.settings().ai.enabled {
             return;
         }
@@ -181,16 +192,30 @@ impl ChatPageView {
         let ticket = self.chat_view.update(cx, |v, _| v.begin_open());
         let agent = self.agent.clone();
         let id = id.to_string();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let fetch_id = id.clone();
             let res = cx.background_spawn(async move { agent.chat_detail(&fetch_id) }).await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Ok(detail) = res
-                    && this
-                        .chat_view
-                        .update(cx, |v, cx| v.load_detail_if_current(ticket, detail, cx))
-                {
-                    this.selected_id = Some(id);
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(detail) => {
+                        if this
+                            .chat_view
+                            .update(cx, |v, cx| v.load_detail_if_current(ticket, detail, cx))
+                        {
+                            this.selected_id = Some(id);
+                        }
+                    }
+                    // Deleted elsewhere (WinUI `SelectionChanged` NotFound): drop it and reload the list.
+                    Err(err) if is_not_found(&err) => {
+                        if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
+                            this.chat_view.update(cx, |v, cx| v.reset(window, cx));
+                        }
+                        if this.selected_id.as_deref() == Some(id.as_str()) {
+                            this.selected_id = None;
+                        }
+                        this.reload_list(cx);
+                    }
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -528,8 +553,8 @@ impl Render for ChatPageView {
                     .when(ai_on, |r| {
                         r.cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_chat(&id_click, cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_chat(&id_click, window, cx);
                             }))
                     })
                     .on_mouse_down(

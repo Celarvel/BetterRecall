@@ -417,6 +417,8 @@ impl MainShell {
             }
             Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
             Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
+            Page::Bench => self.bench_view.update(cx, |b, cx| b.on_leave(cx)),
+            Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(cx)),
             _ => {}
         }
         self.explicit_unlock_overlay = false;
@@ -510,6 +512,10 @@ impl MainShell {
             self.replays_view.update(cx, |r, cx| r.on_leave(cx));
         } else if prev == Page::Chat && page != Page::Chat {
             self.chat_view.update(cx, |c, cx| c.on_leave(window, cx));
+        } else if prev == Page::Bench && page != Page::Bench {
+            self.bench_view.update(cx, |b, cx| b.on_leave(cx));
+        } else if prev == Page::Danger && page != Page::Danger {
+            self.danger_view.update(cx, |d, cx| d.on_leave(cx));
         }
 
         self.active_page = page;

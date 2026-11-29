@@ -6,6 +6,7 @@
 //! recorder `ContentDialog` with clash validation), and trash Remove button.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::AppContext as _;
 use gpui::{
@@ -22,7 +23,8 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{DELETE, WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, title};
-use crate::mock::{AgentApi, Settings};
+use crate::mock::{AgentApi, Settings, friendly_error_text};
+use crate::platform::hotkey_probe;
 use crate::views::settings_schema::{
     SHORTCUT_SPECS, ShortcutSpec, hotkey_from_keystroke, shortcut_used_by,
 };
@@ -117,6 +119,10 @@ impl ShortcutsView {
         cx: &mut Context<Self>,
     ) {
         self.recorder = None;
+        if self.agent.is_live() {
+            self.save_shortcut_live(spec, combo, window, cx);
+            return;
+        }
         match self.agent.set_string_setting(spec.key, combo) {
             Ok(updated) => {
                 self.settings = updated;
@@ -129,6 +135,56 @@ impl ShortcutsView {
             }
         }
         cx.notify();
+    }
+
+    /// `ShortcutsPage.SaveAsync` (live): save the one key off the UI thread; the agent re-registers on its own
+    /// thread, so the status (`hotkeysFailed`) is read 300 ms later.
+    fn save_shortcut_live(
+        &mut self,
+        spec: ShortcutSpec,
+        combo: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn({
+                    let agent = agent.clone();
+                    async move { agent.set_string_setting(spec.key, combo) }
+                })
+                .await;
+            let saved = weak
+                .update_in(cx, |this, window, cx| {
+                    let ok = match res {
+                        Ok(updated) => {
+                            this.settings = updated;
+                            this.error_message = None;
+                            (this.on_settings_changed)(window, cx);
+                            true
+                        }
+                        Err(err) => {
+                            this.error_message =
+                                Some(friendly_error_text(err.kind, Some(&err.message)));
+                            false
+                        }
+                    };
+                    cx.notify();
+                    ok
+                })
+                .unwrap_or(false);
+            if !saved {
+                return;
+            }
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            cx.background_spawn(async move { agent.refresh_status() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.hotkeys_failed = this.agent.status().hotkeys_failed;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn handle_key_down(
@@ -182,6 +238,10 @@ impl ShortcutsView {
             rec.can_save = false;
         } else if let Some(other) = shortcut_used_by(&self.settings, rec.spec.action, &combo) {
             rec.message = format!("Already used by {}. Remove it there first.", other.label);
+            rec.can_save = false;
+        } else if self.agent.is_live() && !hotkey_probe::hotkey_free(&combo) {
+            // ShortcutsPage.Check: a RegisterHotKey probe; another app or Windows holds this combination.
+            rec.message = "Windows or another app already uses this combination.".to_string();
             rec.can_save = false;
         } else {
             rec.message = "Available.".to_string();

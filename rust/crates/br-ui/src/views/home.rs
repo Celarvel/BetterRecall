@@ -3,18 +3,19 @@
 
 //! WinUI 3 `HomePage` pixel-level port (`src/BetterRecall.UI/Views/HomePage.xaml(.cs)`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity,
-    fluent_card, fluent_keycap,
+    fluent_card, fluent_keycap, render_content_dialog,
 };
 use crate::fluent::icons::{
     CHEVRON_RIGHT, CODE_PROMPT, DIAGNOSTIC, HISTORY, MICROPHONE, MONITOR, PHOTO, ROBOT, SEARCH,
@@ -27,6 +28,13 @@ use crate::mock::{
     format_short_date, friendly_error_text, is_user_paused, pause_button_label,
     status_state_parts,
 };
+use crate::views::settings_schema::find_descriptor;
+
+thread_local! {
+    /// Feature switch whose `WarningKey` confirm is open (`Feature_Toggled`): the key to turn on after "Turn on".
+    /// Home is a render function without its own entity, so the open dialog lives here (UI thread only).
+    static PENDING_WARNING: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
 
 const TILES: [(&str, &str, Option<Page>); 7] = [
     (SEARCH, "Search", None),
@@ -78,7 +86,7 @@ pub fn render_home_page(
     content_width: f32,
     error_message: Option<&str>,
     callbacks: HomeCallbacks,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &App,
 ) -> impl IntoElement {
     let t = FluentTheme::of(cx);
@@ -420,6 +428,16 @@ pub fn render_home_page(
                             .child(
                                 FluentToggleSwitch::new(("home-feat-sw", idx), checked).on_toggle(
                                     move |next, window, cx| {
+                                        // HomePage.Feature_Toggled: turning on a key with a WarningKey asks first;
+                                        // the switch stays off (Cancel reverts it) until "Turn on" saves it.
+                                        if next
+                                            && agent_toggle.is_live()
+                                            && find_descriptor(key_owned).is_some_and(|d| d.warning.is_some())
+                                        {
+                                            PENDING_WARNING.with(|p| p.set(Some(key_owned)));
+                                            window.refresh();
+                                            return;
+                                        }
                                         let err = agent_toggle
                                             .set_bool_setting(key_owned, next)
                                             .err()
@@ -473,6 +491,46 @@ pub fn render_home_page(
 
     let dismiss_err = callbacks.on_dismiss_error;
 
+    // WarningKey confirm (WindowHelpers.Dialog: label as title, warning as body, "Turn on" / "Cancel").
+    let warning_dialog = PENDING_WARNING
+        .with(Cell::get)
+        .and_then(find_descriptor)
+        .and_then(|d| d.warning.map(|w| (d, w)))
+        .map(|(d, warning)| {
+            let key = d.key;
+            let agent_on = agent.clone();
+            let refresh_on = callbacks.on_refresh.clone();
+            let vp = window.viewport_size();
+            let dialog = render_content_dialog(
+                "home-warn-dlg",
+                d.label,
+                body(warning)
+                    .w_full()
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                "Turn on",
+                "Cancel",
+                false,
+                false,
+                &t,
+                move |_, window, cx| {
+                    PENDING_WARNING.with(|p| p.set(None));
+                    let err = agent_on.set_bool_setting(key, true).err().map(|e| e.message);
+                    refresh_on(err, window, cx);
+                },
+                |_, window, _cx| {
+                    PENDING_WARNING.with(|p| p.set(None));
+                    window.refresh();
+                },
+            );
+            deferred(
+                anchored()
+                    .position(point(px(0.0), px(0.0)))
+                    .child(div().relative().w(vp.width).h(vp.height).occlude().child(dialog)),
+            )
+            .priority(10)
+        });
+
     div()
         .id("home-scroll")
         .size_full()
@@ -506,4 +564,5 @@ pub fn render_home_page(
                 .child(status_card)
                 .child(lower_section),
         )
+        .when_some(warning_dialog, |d, dlg| d.child(dlg))
 }

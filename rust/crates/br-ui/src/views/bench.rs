@@ -6,6 +6,7 @@
 //! Raw results Expander (Inference 6-col table, Capture & search lines, Video encoders table).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::AppContext as _;
 use gpui::{
@@ -16,15 +17,19 @@ use gpui::{
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentInfoBar, InfoBarSeverity, fluent_card,
+    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{
-    AgentApi, BenchReport, Recommendation, format_date_time_g, format_int_commas,
+    AgentApi, BenchReport, Recommendation, Settings, format_date_time_g, format_int_commas,
+    friendly_error_text, friendly_server_error,
 };
-use crate::views::settings_schema::find_descriptor;
+use crate::views::settings_schema::{
+    SettingKind, agent_invalid_key, find_descriptor, set_bool, set_double, set_int, set_int_list,
+    set_string, set_string_list,
+};
 use crate::views::update_page::SettingsChangedCallback;
 
 #[derive(Debug, Clone)]
@@ -41,6 +46,12 @@ pub struct BenchView {
     recs: Vec<RecRow>,
     raw_expanded: bool,
     result_bar: Option<(InfoBarSeverity, String)>,
+    /// `BenchViewModel.IsRunning` (live runs only): Run disabled, Cancel shown, elapsed timer ticking.
+    running: bool,
+    run_cancel: Option<br_core::CancelSource>,
+    run_started: Option<Instant>,
+    /// Bumped per run so an old elapsed ticker stops when a new run starts.
+    run_gen: u64,
     focus_handle: FocusHandle,
 }
 
@@ -58,6 +69,10 @@ impl BenchView {
             recs: Vec::new(),
             raw_expanded: false,
             result_bar: None,
+            running: false,
+            run_cancel: None,
+            run_started: None,
+            run_gen: 0,
             focus_handle,
         };
         view.reload(cx);
@@ -69,6 +84,10 @@ impl BenchView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        // BenchPage.Reload: a running benchmark owns the page until it ends.
+        if self.running {
+            return;
+        }
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.bench_last() }).await;
@@ -94,7 +113,25 @@ impl BenchView {
         .detach();
     }
 
+    /// BenchPage `Unloaded`: leaving the page cancels a running benchmark (the agent stops when the run connection
+    /// closes). Call from the shell when navigating away from Bench or hiding the window.
+    #[allow(dead_code)]
+    pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+        self.cancel_run(cx);
+    }
+
+    fn cancel_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(src) = self.run_cancel.as_ref() {
+            src.cancel();
+        }
+        cx.notify();
+    }
+
     pub fn run_benchmark(&mut self, cx: &mut Context<Self>) {
+        if self.agent.is_live() {
+            self.start_live_run(cx);
+            return;
+        }
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.bench_run() }).await;
@@ -120,6 +157,77 @@ impl BenchView {
         .detach();
     }
 
+    /// `BenchPage.StartRun` + `BenchViewModel.RunAsync`: one run at a time, on its own connection, stopped by Cancel.
+    fn start_live_run(&mut self, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        let source = br_core::CancelSource::new();
+        let ct = source.token();
+        self.run_cancel = Some(source);
+        self.running = true;
+        self.run_started = Some(Instant::now());
+        self.run_gen = self.run_gen.wrapping_add(1);
+        self.result_bar = None;
+        cx.notify();
+
+        // DispatcherQueueTimer, 1 s: redraw the "Running... m:ss elapsed" line.
+        let gen_id = self.run_gen;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = weak.update(cx, |this, cx| {
+                    let on = this.running && this.run_gen == gen_id;
+                    if on {
+                        cx.notify();
+                    }
+                    on
+                });
+                if !matches!(alive, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let agent = self.agent.clone();
+        let ct_bg = ct.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.bench_run_ct(&ct_bg) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.running = false;
+                this.run_cancel = None;
+                this.run_started = None;
+                match res {
+                    Ok(rep) => {
+                        let empty_recs = rep.recommendations.is_empty();
+                        this.set_report(rep, true);
+                        if empty_recs {
+                            this.result_bar = Some((
+                                InfoBarSeverity::Informational,
+                                "Your settings already match the recommendations.".to_string(),
+                            ));
+                        }
+                    }
+                    Err(_) if ct.is_cancelled() => {
+                        this.result_bar = Some((
+                            InfoBarSeverity::Informational,
+                            "Benchmark cancelled.".to_string(),
+                        ));
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn set_report(&mut self, rep: BenchReport, clear_bar: bool) {
         self.recs = rep
             .recommendations
@@ -137,7 +245,85 @@ impl BenchView {
         }
     }
 
+    /// `BenchViewModel.ApplyAsync` (live): one settings update with the selected keys at their proposed values. On
+    /// success the applied rows go and the agent's settings are the new state; on "Invalid key." the error goes on
+    /// that row and nothing is saved. No benchmark runs again.
+    fn apply_selected_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for row in &mut self.recs {
+            row.error = None;
+        }
+        let patch: Vec<(String, String)> = self
+            .recs
+            .iter()
+            .filter(|r| r.selected)
+            .map(|r| (r.rec.key.clone(), r.rec.value.clone()))
+            .collect();
+        if patch.is_empty() {
+            self.result_bar = Some((
+                InfoBarSeverity::Informational,
+                "Select at least one recommendation.".to_string(),
+            ));
+            cx.notify();
+            return;
+        }
+        // A key this UI cannot carry would be refused by the agent as "Invalid key."; report it the same way.
+        let mut probe = self.agent.settings();
+        if let Some((bad, _)) = patch.iter().find(|(k, v)| !patch_setting(&mut probe, k, v)) {
+            let wire = format!("Invalid {bad}.");
+            if let Some(row) = self.recs.iter_mut().find(|r| &r.rec.key == bad) {
+                row.error = Some(wire.clone());
+            }
+            self.result_bar = Some((InfoBarSeverity::Error, friendly_server_error(Some(&wire))));
+            cx.notify();
+            return;
+        }
+        let applied = patch.len();
+        let applied_keys: Vec<String> = patch.iter().map(|(k, _)| k.clone()).collect();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    // fresh cache right before the send, so the diff holds only the selected keys
+                    let mut next = agent.settings();
+                    for (k, v) in &patch {
+                        patch_setting(&mut next, k, v);
+                    }
+                    agent.apply_settings(next)
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(_saved) => {
+                        this.recs.retain(|r| !applied_keys.contains(&r.rec.key));
+                        this.result_bar = Some((
+                            InfoBarSeverity::Success,
+                            format!("Applied {applied} settings."),
+                        ));
+                        (this.on_settings_changed)(window, cx);
+                    }
+                    Err(e) => {
+                        if let Some(key) = agent_invalid_key(&e.message)
+                            && let Some(row) = this.recs.iter_mut().find(|r| r.rec.key == key)
+                        {
+                            row.error = Some(format!("Invalid {key}."));
+                        }
+                        this.result_bar = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn apply_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent.is_live() {
+            self.apply_selected_live(window, cx);
+            return;
+        }
         let selected_indices: Vec<usize> = self
             .recs
             .iter()
@@ -212,6 +398,82 @@ impl BenchView {
             });
         })
         .detach();
+    }
+}
+
+/// `SettingsSchema.Set(patch, key, ParseLiteral(value))` on the typed settings: the recommendation value is a JSON
+/// literal (a bare string is tolerated). False when the key is unknown here or the value does not fit its type.
+fn patch_setting(s: &mut Settings, key: &str, literal: &str) -> bool {
+    let Some(d) = find_descriptor(key) else {
+        return false;
+    };
+    let v = serde_json::from_str::<serde_json::Value>(literal)
+        .unwrap_or_else(|_| serde_json::Value::String(literal.to_string()));
+    let as_int = |v: &serde_json::Value| -> Option<i64> {
+        v.as_i64()
+            .or_else(|| v.as_f64().filter(|x| x.fract() == 0.0).map(|x| x as i64))
+            .or_else(|| v.as_str().and_then(|t| t.trim().parse::<i64>().ok()))
+    };
+    match d.kind {
+        SettingKind::ReadOnlyBool => false,
+        SettingKind::Bool => match v.as_bool() {
+            Some(b) => {
+                set_bool(s, d.key, b);
+                true
+            }
+            None => false,
+        },
+        SettingKind::Int | SettingKind::IntChoice => match as_int(&v) {
+            Some(n) => {
+                set_int(s, d.key, n);
+                true
+            }
+            None => false,
+        },
+        SettingKind::Double => match v
+            .as_f64()
+            .or_else(|| v.as_str().and_then(|t| t.trim().parse::<f64>().ok()))
+            .filter(|x| x.is_finite())
+        {
+            Some(x) => {
+                set_double(s, d.key, x);
+                true
+            }
+            None => false,
+        },
+        SettingKind::Choice | SettingKind::Text | SettingKind::Path | SettingKind::Adapter => {
+            match v.as_str() {
+                Some(t) => {
+                    set_string(s, d.key, t.to_string());
+                    true
+                }
+                None => false,
+            }
+        }
+        SettingKind::StringList => match v.as_array() {
+            Some(items) if items.iter().all(serde_json::Value::is_string) => {
+                let list = items.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+                set_string_list(s, d.key, list);
+                true
+            }
+            _ => false,
+        },
+        SettingKind::IntList => match v.as_array() {
+            Some(items) => {
+                let list: Option<Vec<i32>> = items
+                    .iter()
+                    .map(|x| as_int(x).and_then(|n| i32::try_from(n).ok()))
+                    .collect();
+                match list {
+                    Some(l) => {
+                        set_int_list(s, d.key, l);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            None => false,
+        },
     }
 }
 
@@ -497,6 +759,7 @@ impl Render for BenchView {
                                     FluentButton::new("bench-apply-btn")
                                         .accent()
                                         .label("Apply selected")
+                                        .disabled(self.running)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.apply_selected(window, cx);
                                         })),
@@ -814,14 +1077,41 @@ impl Render for BenchView {
                             .text_color(t.text_secondary),
                     )
                     .child(
-                        h_flex().gap(px(8.0)).items_center().child(
-                            FluentButton::new("bench-run-btn")
-                                .accent()
-                                .label("Run benchmark")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_benchmark(cx);
-                                })),
-                        ),
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                FluentButton::new("bench-run-btn")
+                                    .accent()
+                                    .label("Run benchmark")
+                                    .disabled(self.running)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_benchmark(cx);
+                                    })),
+                            )
+                            .when(self.running, |row| {
+                                let elapsed_ms = self
+                                    .run_started
+                                    .map(|t| t.elapsed().as_millis() as i64)
+                                    .unwrap_or(0);
+                                row.child(
+                                    FluentButton::new("bench-cancel-btn")
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_run(cx);
+                                        })),
+                                )
+                                .child(FluentProgressRing::new("bench-busy").size(20.0))
+                                .child(
+                                    body(format!(
+                                        "Running\u{2026} {} elapsed. This can take a few minutes.",
+                                        format_elapsed(elapsed_ms)
+                                    ))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(t.text_secondary),
+                                )
+                            }),
                     )
                     .when_some(self.result_bar.clone(), |col, (sev, msg)| {
                         col.child(

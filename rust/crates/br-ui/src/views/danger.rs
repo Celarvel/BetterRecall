@@ -6,6 +6,7 @@
 //! - S8-6: Purge All asks for the unlock password whenever Hello is unavailable and a password
 //!   is set (never falling back to a Hello prompt that cannot succeed).
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,16 +20,16 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentInfoBar, InfoBarSeverity, fluent_card,
+    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
     render_content_dialog, render_fluent_text_box,
 };
 use crate::fluent::icons::{CALENDAR, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, title};
 use crate::mock::{
-    AgentApi, AgentError, EffectiveUnlockMode, FreshPurge, PURGE_CONFIRM_ROUNDS, PurgeScope,
-    effective_unlock_mode, format_date_time_g, purge_confirm_fresh,
-    format_int_commas,
+    AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, ExportResult, FreshPurge,
+    PURGE_CONFIRM_ROUNDS, PurgeScope, effective_unlock_mode, format_date_time_g,
+    format_int_commas, friendly_error_text, friendly_server_error, purge_confirm_fresh,
 };
 
 pub type DangerStatusCb = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -51,6 +52,24 @@ enum DangerDialog {
         scope: PurgeScope,
         round: u8,
     },
+}
+
+/// Button on the result bar (WinUI `ResultBar.ActionButton`), shown only while the bar still
+/// carries the message it was made for.
+#[derive(Debug, Clone)]
+enum DangerResultAction {
+    /// "Cancel" while a live export runs.
+    CancelExport,
+    /// "Show in folder" after a live export.
+    ShowInFolder(PathBuf),
+}
+
+/// S8-6: did Hello fail in a way the unlock password can fix? `PipeAgent` errors carry the
+/// friendly text, so both the wire string and its `friendly_server_error` text match.
+fn hello_could_not_unlock(e: &AgentError) -> bool {
+    [AgentErrors::UNLOCK_REQUIRED, AgentErrors::HELLO_MISSING]
+        .iter()
+        .any(|raw| e.message == *raw || e.message == friendly_server_error(Some(raw)))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +103,13 @@ pub struct DangerZoneView {
     on_wipe_cancelled: Option<DangerStatusCb>,
     wipe_only: bool,
     result_bar: Option<(InfoBarSeverity, String)>,
+    /// (message it belongs to, action): dropped as soon as `result_bar` shows anything else.
+    result_action: Option<(String, DangerResultAction)>,
+    /// Live export in flight: sequence number and Cancel source (WinUI `_exportCts`).
+    export_cancel: Option<(u64, br_core::CancelSource)>,
+    export_seq: u64,
+    /// S8-6 `ShowPass()`: Hello could not unlock, so the password box is shown.
+    force_pass: bool,
 
     export_from: DateTimeSelection,
     export_to: DateTimeSelection,
@@ -151,6 +177,10 @@ impl DangerZoneView {
             on_wipe_cancelled,
             wipe_only: false,
             result_bar: None,
+            result_action: None,
+            export_cancel: None,
+            export_seq: 0,
+            force_pass: false,
             export_from: start,
             export_to: end,
             export_app_input,
@@ -323,7 +353,11 @@ impl DangerZoneView {
     fn start_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.all_confirm_open = true;
         let mode = effective_unlock_mode(self.agent.as_ref());
-        let hint = if mode == EffectiveUnlockMode::Password {
+        // S8-6 `ShowPassWithoutHelloAsync`: no Windows Hello on this PC, ask for the password.
+        self.force_pass = self.agent.is_live()
+            && mode == EffectiveUnlockMode::Hello
+            && !self.agent.password_status().hello_available;
+        let hint = if mode == EffectiveUnlockMode::Password || self.force_pass {
             "Unlock password"
         } else {
             "Passphrase"
@@ -340,6 +374,7 @@ impl DangerZoneView {
 
     fn cancel_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.all_confirm_open = false;
+        self.force_pass = false;
         self.all_phrase_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.all_pass_input
@@ -358,10 +393,12 @@ impl DangerZoneView {
             return;
         }
         let mode = effective_unlock_mode(self.agent.as_ref());
-        let needs_secret = !self.wipe_only && mode != EffectiveUnlockMode::Hello;
+        let pass_shown = mode != EffectiveUnlockMode::Hello || self.force_pass;
+        let needs_secret = !self.wipe_only && pass_shown;
         let pass = if needs_secret {
             let v = self.all_pass_input.read(cx).value().to_string();
-            Some(v)
+            // WinUI sends no secret for an empty box (Hello path).
+            (!v.is_empty() || !self.force_pass).then_some(v)
         } else {
             None
         };
@@ -379,6 +416,7 @@ impl DangerZoneView {
                     Ok(res) => {
                         this.wipe_only = false;
                         this.all_confirm_open = false;
+                        this.force_pass = false;
                         this.all_phrase_input
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
                         let mut msg = format!(
@@ -402,13 +440,162 @@ impl DangerZoneView {
                         (this.on_status_changed)(window, cx);
                     }
                     Err(e) => {
+                        let fallback = !wipe_only && !pass_shown && hello_could_not_unlock(&e);
                         this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                        if fallback {
+                            // S8-6: Hello could not unlock; keep the confirmation open and ask for
+                            // the password (WinUI `ShowPass()`).
+                            this.force_pass = true;
+                            this.all_pass_input.update(cx, |i, cx| {
+                                i.set_placeholder("Unlock password", window, cx);
+                                i.focus(window, cx);
+                            });
+                        }
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// WinUI `Export_Click` after the warning: save picker (.zip, Documents); cancel = nothing.
+    fn start_live_export(
+        &mut self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<String>,
+        jpeg: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent.status().locked {
+            return;
+        }
+        let suggested_name = format!(
+            "BetterRecall-export-{}.zip",
+            from.with_timezone(&Local).format("%Y%m%d-%H%M")
+        );
+        let start_dir = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .map(|p| p.join("Documents"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let picked = cx.prompt_for_new_path(&start_dir, Some(&suggested_name));
+        cx.spawn(async move |weak, cx| {
+            let mut path = match picked.await {
+                Ok(Ok(Some(p))) => p,
+                // Cancelled, or the dialog failed: nothing is written (WinUI `picked is null`).
+                _ => return,
+            };
+            // FileSavePicker's single ".zip" choice always adds the extension.
+            if path.extension().is_none() {
+                path.set_extension("zip");
+            }
+            let _ = weak.update(cx, |this, cx| {
+                this.run_live_export(from, to, app, jpeg, path, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Export on its own connection with Cancel in the result bar (`Danger_Exporting`).
+    fn run_live_export(
+        &mut self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<String>,
+        jpeg: bool,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent.status().locked {
+            return;
+        }
+        let source = br_core::CancelSource::new();
+        let ct = source.token();
+        self.export_seq += 1;
+        let seq = self.export_seq;
+        self.export_cancel = Some((seq, source));
+        let msg = "Exporting\u{2026} You can keep using the app.".to_string();
+        self.result_action = Some((msg.clone(), DangerResultAction::CancelExport));
+        self.result_bar = Some((InfoBarSeverity::Informational, msg));
+        cx.notify();
+
+        let agent = self.agent.clone();
+        let path_str = path.display().to_string();
+        let out = path_str.clone();
+        let ct_bg = ct.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    agent.export_captures_to(from, to, app.as_deref(), jpeg, &out, &ct_bg)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.finish_live_export(seq, res, ct.is_cancelled(), path_str, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_live_export(
+        &mut self,
+        seq: u64,
+        res: Result<ExportResult, AgentError>,
+        cancelled: bool,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.export_cancel.as_ref().is_some_and(|(s, _)| *s == seq) {
+            self.export_cancel = None;
+        }
+        self.result_action = None;
+        if cancelled {
+            self.result_bar = Some((
+                InfoBarSeverity::Informational,
+                "Export cancelled. No file was kept.".to_string(),
+            ));
+            cx.notify();
+            return;
+        }
+        let r = match res {
+            Ok(r) => r,
+            Err(e) => {
+                self.result_bar = Some((
+                    InfoBarSeverity::Error,
+                    friendly_error_text(e.kind, Some(&e.message)),
+                ));
+                cx.notify();
+                return;
+            }
+        };
+        if self.agent.status().locked {
+            // Locked meanwhile: the "Exporting" bar is stale and nothing is offered.
+            self.result_bar = None;
+            cx.notify();
+            return;
+        }
+        let msg = format!(
+            "Exported {} captures to {path}. This copy is not encrypted.",
+            format_int_commas(r.count as i64)
+        );
+        if Path::new(&path).is_file() {
+            self.result_action = Some((msg.clone(), DangerResultAction::ShowInFolder(PathBuf::from(&path))));
+        }
+        self.result_bar = Some((InfoBarSeverity::Success, msg));
+        cx.notify();
+    }
+
+    /// Page left or window hidden: a running export stops (WinUI Unloaded cancels it).
+    pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+        self.cancel_export();
+        cx.notify();
+    }
+
+    fn cancel_export(&mut self) {
+        if let Some((_, source)) = &self.export_cancel {
+            source.cancel();
+        }
     }
 
     fn render_date_picker(
@@ -541,6 +728,10 @@ impl DangerZoneView {
 impl Render for DangerZoneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        // WinUI `OnLockedChanged`: locking stops a running export.
+        if self.export_cancel.is_some() && self.agent.status().locked {
+            self.cancel_export();
+        }
         let wipe = self.wipe_only && self.agent.status().locked;
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let stack_pickers = viewport_w < 880.0;
@@ -548,8 +739,8 @@ impl Render for DangerZoneView {
         // S8-6: Resolve effective unlock mode — if Hello is unavailable and a password is set,
         // Password mode is active so Purge All prompts for the password instead of broken Hello.
         let unlock_mode = effective_unlock_mode(self.agent.as_ref());
-        let show_pass_field = !wipe && unlock_mode != EffectiveUnlockMode::Hello;
-        let pass_header = if unlock_mode == EffectiveUnlockMode::Password {
+        let show_pass_field = !wipe && (unlock_mode != EffectiveUnlockMode::Hello || self.force_pass);
+        let pass_header = if unlock_mode == EffectiveUnlockMode::Password || self.force_pass {
             "Unlock password"
         } else {
             "Passphrase"
@@ -591,6 +782,11 @@ impl Render for DangerZoneView {
                     &t,
                     cx.listener(move |this, _, _, cx| {
                         this.dialog = None;
+                        if this.agent.is_live() {
+                            cx.notify();
+                            this.start_live_export(from, to, app.clone(), jpeg, cx);
+                            return;
+                        }
                         let path = format!(
                             r"C:\Users\you\Documents\BetterRecall-export-{}.zip",
                             from.format("%Y%m%d-%H%M")
@@ -711,14 +907,41 @@ impl Render for DangerZoneView {
                                     .mb(px(12.0)),
                             )
                             .when_some(self.result_bar.clone(), |col, (sev, msg)| {
-                                col.child(
-                                    FluentInfoBar::new("danger-result-bar", sev, "", msg)
-                                        .closable(true)
-                                        .on_close(cx.listener(|this, _, _, cx| {
-                                            this.result_bar = None;
-                                            cx.notify();
-                                        })),
-                                )
+                                let action = self
+                                    .result_action
+                                    .as_ref()
+                                    .filter(|(for_msg, _)| *for_msg == msg)
+                                    .map(|(_, a)| a.clone());
+                                let mut bar = FluentInfoBar::new("danger-result-bar", sev, "", msg)
+                                    .closable(true)
+                                    .on_close(cx.listener(|this, _, _, cx| {
+                                        this.result_bar = None;
+                                        this.result_action = None;
+                                        cx.notify();
+                                    }));
+                                match action {
+                                    Some(DangerResultAction::CancelExport) => {
+                                        bar = bar.action(
+                                            "Cancel",
+                                            cx.listener(|this, _, _, cx| {
+                                                this.cancel_export();
+                                                cx.notify();
+                                            }),
+                                        );
+                                    }
+                                    Some(DangerResultAction::ShowInFolder(path)) => {
+                                        bar = bar.action(
+                                            "Show in folder",
+                                            cx.listener(move |this, _, _, cx| {
+                                                if !this.agent.status().locked {
+                                                    cx.reveal_path(&path);
+                                                }
+                                            }),
+                                        );
+                                    }
+                                    None => {}
+                                }
+                                col.child(bar)
                             })
                             // 1. Panic flush
                             .when(!wipe, |col| {
@@ -883,13 +1106,23 @@ impl Render for DangerZoneView {
                                                 })
                                             })
                                             .child(
-                                                h_flex().child(
-                                                    FluentButton::new("danger-export-btn")
-                                                        .label("Export\u{2026}")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.start_export(cx);
-                                                        })),
-                                                ),
+                                                h_flex()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .child(
+                                                        FluentButton::new("danger-export-btn")
+                                                            .label("Export\u{2026}")
+                                                            .disabled(self.export_cancel.is_some())
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.start_export(cx);
+                                                            })),
+                                                    )
+                                                    .when(self.export_cancel.is_some(), |d| {
+                                                        d.child(
+                                                            FluentProgressRing::new("danger-export-busy")
+                                                                .size(20.0),
+                                                        )
+                                                    }),
                                             ),
                                     ),
                                 )

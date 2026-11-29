@@ -99,6 +99,8 @@ enum FocusRegion {
 
 pub struct LauncherView {
     agent: Arc<dyn AgentApi>,
+    /// Save picker is up (WinUI `_modal++`): deactivation must not hide the launcher.
+    save_picker_open: bool,
     assets_dir: Option<PathBuf>,
     show_main_cb: ShowMainCallback,
     on_visibility_changed: Option<VisibilityChangedCb>,
@@ -334,6 +336,7 @@ impl LauncherView {
             flat_results: Vec::new(),
             selected_index: None,
             message_text: String::new(),
+            save_picker_open: false,
             is_busy: false,
             detail: DetailState::default(),
             thumbs: ThumbnailCache::default(),
@@ -354,7 +357,10 @@ impl LauncherView {
     }
 
     fn has_modal_or_popup(&self) -> bool {
-        self.active_dropdown.is_some() || self.card_menu.is_some() || self.modal_dialog.is_some()
+        self.active_dropdown.is_some()
+            || self.card_menu.is_some()
+            || self.modal_dialog.is_some()
+            || self.save_picker_open
     }
 
     pub fn set_on_visibility_changed(&mut self, cb: VisibilityChangedCb) {
@@ -1095,6 +1101,10 @@ impl LauncherView {
             .to_string();
         let ext = if item.has_image() { "png" } else { "txt" };
         let file_name = format!("BetterRecall {stamp}.{ext}");
+        if self.agent.is_live() {
+            self.save_as_item_live(item, file_name, ext, cx);
+            return;
+        }
 
         let target_dir = std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
@@ -1140,6 +1150,71 @@ impl LauncherView {
                     Ok(()) => format!("Saved {file_name}. The file is not encrypted."),
                     Err(e) if is_live => e,
                     Err(_) => "Something went wrong in the agent.".to_string(),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// WinUI `SaveAsAsync`: save picker with the suggested name; cancel = nothing. Keyframe /
+    /// capture text errors show `Loc.Error` and write nothing.
+    fn save_as_item_live(
+        &mut self,
+        item: &CaptureItem,
+        file_name: String,
+        ext: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let start_dir = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .map(|p| p.join("Downloads"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let picked = cx.prompt_for_new_path(&start_dir, Some(&file_name));
+        self.save_picker_open = true;
+        let has_image = item.has_image();
+        let id = item.id.clone();
+        let agent = self.agent.clone();
+
+        cx.spawn(async move |weak, cx| {
+            let picked = picked.await;
+            let _ = weak.update(cx, |this, _| this.save_picker_open = false);
+            let mut path = match picked {
+                Ok(Ok(Some(p))) => p,
+                // Cancelled, or the dialog failed: nothing is written (WinUI `file is null`).
+                _ => return,
+            };
+            // FileSavePicker's single file type choice always adds the extension.
+            if path.extension().is_none() {
+                path.set_extension(ext);
+            }
+            let shown_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| file_name.clone());
+            let write_res: Result<(), String> = cx
+                .background_spawn(async move {
+                    if has_image {
+                        let raw = agent
+                            .keyframe(&id)
+                            .map_err(|e| friendly_error_text(e.kind, Some(&e.message)))?;
+                        let png = raw
+                            .and_then(|raw| wire_image_to_png(&raw))
+                            .ok_or_else(|| "Something went wrong in the agent.".to_string())?;
+                        std::fs::write(&path, png).map_err(|e| e.to_string())
+                    } else {
+                        let detail = agent
+                            .get_capture(&id)
+                            .map_err(|e| friendly_error_text(e.kind, Some(&e.message)))?;
+                        std::fs::write(&path, detail.text).map_err(|e| e.to_string())
+                    }
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.message_text = match write_res {
+                    Ok(()) => format!("Saved {shown_name}. The file is not encrypted."),
+                    Err(e) => e,
                 };
                 cx.notify();
             });
