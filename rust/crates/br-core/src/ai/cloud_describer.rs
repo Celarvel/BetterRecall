@@ -116,7 +116,9 @@ impl CloudDescriber {
                 return Err(DescribeError::Unreachable);
             }
         };
-        let cap = if resp.is_success() {
+        let status = resp.status;
+        let success = resp.is_success();
+        let cap = if success {
             ProviderHttp::MAX_BUFFERED_BYTES
         } else {
             ProviderHttp::MAX_ERROR_BODY_BYTES
@@ -137,10 +139,10 @@ impl CloudDescriber {
         Log::info(&format!(
             "cloud describe: {provider} {model}, {} KiB sent, HTTP {}, {elapsed_ms} ms",
             image.bytes.len() / 1024,
-            resp.status
+            status
         ));
-        if !resp.is_success() {
-            let mut err = Self::error_text(resp.status, &body, api_key);
+        if !success {
+            let mut err = Self::error_text(status, &body, api_key);
             if let Some(k) = api_key
                 && !k.is_empty()
             {

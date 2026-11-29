@@ -514,10 +514,12 @@ fn api_key_clear_reports_error_and_audits_zero_when_locked_s4_18() {
     let key_file = DataPaths::ai_key_file(f.home.path());
     assert!(key_file.exists());
 
-    // Mark the key file read-only so Windows remove_file fails.
-    let mut perms = fs::metadata(&key_file).unwrap().permissions();
-    perms.set_readonly(true);
-    fs::set_permissions(&key_file, perms).unwrap();
+    // Hold the key file open without FILE_SHARE_DELETE so remove_file fails (std now deletes
+    // read-only files on Windows, so the read-only attribute cannot force the failure).
+    let hold = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0x1).open(&key_file).unwrap()
+    };
 
     let (ok, _, err) = f.call(&mut ui_s, "ai clearkey");
     assert!(!ok, "clearkey must fail when ai-key.bin cannot be deleted");
@@ -530,10 +532,8 @@ fn api_key_clear_reports_error_and_audits_zero_when_locked_s4_18() {
             .any(|a| a.verb == "ai clearkey" && a.result_count == 0)
     );
 
-    // Clear read-only so cleanup and a subsequent clearkey succeed.
-    let mut perms = fs::metadata(&key_file).unwrap().permissions();
-    perms.set_readonly(false);
-    fs::set_permissions(&key_file, perms).unwrap();
+    // Release the handle so a second clearkey succeeds.
+    drop(hold);
     let (ok, _, _) = f.call(&mut ui_s, "ai clearkey");
     assert!(ok);
     assert!(!key_file.exists());

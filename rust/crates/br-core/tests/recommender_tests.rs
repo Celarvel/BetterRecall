@@ -853,7 +853,8 @@ fn per_monitor_downscales_to_720p_when_composited_fails_s4_12() {
     assert!(!r.contains_key("replay.enabled"));
     assert_eq!(r["replay.layout"].value, "\"perMonitor\"");
     assert_eq!(r["replay.resolution"].value, "\"720p\"");
-    assert_eq!(r["replay.fps"].value, "15");
+    // emit_replay picks the highest frame rate that still fits at 720p, as for composited.
+    assert_eq!(r["replay.fps"].value, "24");
 }
 
 #[test]

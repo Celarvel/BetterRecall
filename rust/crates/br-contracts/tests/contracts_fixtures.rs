@@ -451,9 +451,11 @@ fn envelope_parse_raw_keeps_data_text_exactly() {
 
 #[test]
 fn hotkey_ok_detects_reordered_and_spaced_duplicates_s6_9() {
-    let mut h = HotkeySettings::default();
-    h.pause = "Ctrl+Alt+P".to_string();
-    h.timeline = "Alt+Ctrl+P".to_string();
+    let mut h = HotkeySettings {
+        pause: "Ctrl+Alt+P".to_string(),
+        timeline: "Alt+Ctrl+P".to_string(),
+        ..HotkeySettings::default()
+    };
     assert!(!hotkey_ok(&h, &h.pause));
     assert!(!hotkey_ok(&h, &h.timeline));
 
