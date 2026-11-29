@@ -471,6 +471,7 @@ impl MainShell {
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         self.timeline_view.update(cx, |v, cx| v.on_removed(ev, cx));
+        self.chat_view.update(cx, |v, cx| v.on_removed(ev, cx));
         cx.notify();
     }
 

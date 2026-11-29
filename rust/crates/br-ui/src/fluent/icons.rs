@@ -48,6 +48,7 @@ pub const SAVE_AS: &str = "\u{E792}";
 pub const GLOBE: &str = "\u{E774}";
 pub const ADD: &str = "\u{E710}";
 pub const SEND: &str = "\u{E724}";
+pub const STOP: &str = "\u{E71A}";
 
 // SettingsShellPage group icons
 pub const COLOR_PALETTE: &str = "\u{E790}"; // appearance

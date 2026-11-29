@@ -25,9 +25,12 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{ADD, DELETE, DISMISS, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::controls::InfoBarSeverity;
 use crate::mock::{
-    AgentApi, CaptureItem, ChatSource, ChatSummary, format_date_time_g,
+    AgentApi, CaptureItem, ChatSource, ChatSummary, DescribePreview, format_date_time_g,
+    provider_display_name,
 };
+use crate::views::templates::{CaptureImageSource, decode_wire_image};
 use crate::views::chat_view::ChatView;
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::settings::SettingsNavigateCb;
@@ -38,6 +41,8 @@ enum ChatDialog {
     Rename { id: String },
     DeleteOne { id: String },
     DeleteAll,
+    /// Preview (provider, model, the exact image) and an explicit Send; nothing leaves the PC before Send.
+    DescribeConfirm { preview: Box<DescribePreview> },
 }
 
 #[derive(Debug, Clone)]
@@ -135,7 +140,21 @@ impl ChatPageView {
     }
 
     fn reload_list(&mut self, cx: &mut Context<Self>) {
-        if let Ok(list) = self.agent.chats() {
+        if !self.agent.is_live() {
+            let res = self.agent.chats();
+            self.apply_list(res, cx);
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.chats() }).await;
+            let _ = weak.update(cx, |this, cx| this.apply_list(res, cx));
+        })
+        .detach();
+    }
+
+    fn apply_list(&mut self, res: Result<Vec<ChatSummary>, crate::mock::AgentError>, cx: &mut Context<Self>) {
+        if let Ok(list) = res {
             self.saved = list;
             let active = self.chat_view.read(cx).chat_id().map(str::to_string);
             self.selected_id = active.filter(|id| self.saved.iter().any(|c| &c.id == id));
@@ -150,11 +169,111 @@ impl ChatPageView {
         if !self.agent.settings().ai.enabled {
             return;
         }
-        if let Ok(detail) = self.agent.chat_detail(id) {
-            self.selected_id = Some(id.to_string());
-            self.chat_view.update(cx, |v, cx| v.load_detail(detail, cx));
-            cx.notify();
+        if !self.agent.is_live() {
+            if let Ok(detail) = self.agent.chat_detail(id) {
+                self.selected_id = Some(id.to_string());
+                self.chat_view.update(cx, |v, cx| v.load_detail(detail, cx));
+                cx.notify();
+            }
+            return;
         }
+        // A fetch that returns late must not replace a chat opened since (sweep 3 C7).
+        let ticket = self.chat_view.update(cx, |v, _| v.begin_open());
+        let agent = self.agent.clone();
+        let id = id.to_string();
+        cx.spawn(async move |weak, cx| {
+            let fetch_id = id.clone();
+            let res = cx.background_spawn(async move { agent.chat_detail(&fetch_id) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Ok(detail) = res
+                    && this
+                        .chat_view
+                        .update(cx, |v, cx| v.load_detail_if_current(ticket, detail, cx))
+                {
+                    this.selected_id = Some(id);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A `removed` stream event: the chat resets when a capture it cites goes, and the shown source detail closes.
+    pub fn on_removed(&mut self, e: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        let matches = crate::agent::removed_match(e);
+        if self.detail.item.as_ref().is_some_and(|d| {
+            e.truncated || e.reason == "all" || matches(&d.id, d.ts)
+        }) {
+            self.detail.clear();
+            self.detail_open = false;
+        }
+        if self.chat_view.update(cx, |v, cx| v.apply_removed(e, cx)) {
+            self.selected_id = None;
+        }
+        cx.notify();
+    }
+
+    fn open_describe(&mut self, capture_id: String, cx: &mut Context<Self>) {
+        self.detail.describe_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let id = capture_id.clone();
+            let res = cx.background_spawn(async move { agent.describe_preview(&id) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.detail.describe_busy = false;
+                match res {
+                    Ok(preview) => {
+                        this.dialog = Some(ChatDialog::DescribeConfirm { preview: Box::new(preview) })
+                    }
+                    Err(err) => {
+                        this.detail.describe_banner = Some(DescribeBanner {
+                            capture_id,
+                            severity: InfoBarSeverity::Warning,
+                            title: String::new(),
+                            message: err.message,
+                        })
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_describe(&mut self, preview: DescribePreview, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.detail.describe_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let token = preview.token.clone();
+            let res = cx.background_spawn(async move { agent.describe_send(&token) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.detail.describe_busy = false;
+                // Selection moved on: the answer belongs to another capture.
+                if this.detail.item.as_ref().map(|i| i.id.as_str()) != Some(preview.capture_id.as_str()) {
+                    cx.notify();
+                    return;
+                }
+                this.detail.describe_banner = Some(match res {
+                    Ok(r) => DescribeBanner {
+                        capture_id: preview.capture_id.clone(),
+                        severity: InfoBarSeverity::Informational,
+                        title: format!("Description ({})", r.model),
+                        message: r.text,
+                    },
+                    Err(err) => DescribeBanner {
+                        capture_id: preview.capture_id.clone(),
+                        severity: InfoBarSeverity::Warning,
+                        title: String::new(),
+                        message: err.message,
+                    },
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -183,13 +302,37 @@ impl ChatPageView {
             replay_offset_ms: src.replay_offset_ms,
         };
         let item = CaptureItem::from_meta(&meta, now);
-        let (text, err) = match self.agent.get_capture(&item.id) {
-            Ok(d) => (d.text, None),
-            Err(e) => (String::new(), Some(e.message)),
-        };
-        self.detail.set_item(Some(item), text, err);
+        if !self.agent.is_live() {
+            let (text, err) = match self.agent.get_capture(&item.id) {
+                Ok(d) => (d.text, None),
+                Err(e) => (String::new(), Some(e.message)),
+            };
+            self.detail.set_item(Some(item), text, err);
+            self.detail_open = true;
+            cx.notify();
+            return;
+        }
+        let id = item.id.clone();
+        self.detail.set_item(Some(item), String::new(), None);
         self.detail_open = true;
         cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let fetch_id = id.clone();
+            let res = cx.background_spawn(async move { agent.get_capture(&fetch_id) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                let Some(shown) = this.detail.item.clone().filter(|i| i.id == id) else {
+                    return;
+                };
+                let (text, err) = match res {
+                    Ok(d) => (d.text, None),
+                    Err(e) => (String::new(), Some(e.message)),
+                };
+                this.detail.set_item(Some(shown), text, err);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_rename(&mut self, summary: &ChatSummary, window: &mut Window, cx: &mut Context<Self>) {
@@ -300,6 +443,57 @@ impl ChatPageView {
                     cx.notify();
                 }),
             )),
+            ChatDialog::DescribeConfirm { preview } => {
+                let send_preview = preview.clone();
+                let provider_name = provider_display_name(&preview.provider).to_string();
+                let mut info = v_flex().gap(px(8.0)).child(
+                    body(format!(
+                        "Send this screenshot to {} ({})? It will leave this PC.",
+                        provider_name, preview.model
+                    ))
+                    .text_color(t.text_primary),
+                );
+                if let Some(ref raw) = preview.bytes
+                    && let Some((img, _)) = decode_wire_image(raw)
+                {
+                    info = info.child(
+                        div()
+                            .w_full()
+                            .h(px(180.0))
+                            .rounded(px(6.0))
+                            .bg(t.subtle_fill_secondary)
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                CaptureImageSource::Fallback(img)
+                                    .into_img_element(gpui::ObjectFit::Contain)
+                                    .size_full(),
+                            ),
+                    );
+                }
+                info = info.child(
+                    caption(format!("Endpoint: {}", preview.endpoint)).text_color(t.text_secondary),
+                );
+                Some(render_content_dialog(
+                    "chat-desc-dlg",
+                    "Describe this capture with cloud AI?",
+                    info.into_any_element(),
+                    "Send",
+                    "Cancel",
+                    false,
+                    false,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.confirm_describe((*send_preview).clone(), cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
         }
     }
 }
@@ -488,19 +682,7 @@ impl Render for ChatPageView {
                     );
                 }),
                 on_describe: Rc::new(move |capture_id, _window, cx| {
-                    let _ = weak_desc.update(cx, |this, cx| {
-                        if let Ok(prev) = this.agent.describe_preview(&capture_id)
-                            && let Ok(res) = this.agent.describe_send(&prev.token)
-                        {
-                            this.detail.describe_banner = Some(DescribeBanner {
-                                capture_id,
-                                severity: crate::fluent::controls::InfoBarSeverity::Informational,
-                                title: format!("Description ({})", res.model),
-                                message: res.text,
-                            });
-                            cx.notify();
-                        }
-                    });
+                    let _ = weak_desc.update(cx, |this, cx| this.open_describe(capture_id, cx));
                 }),
                 on_close_describe: Rc::new(move |_, _window, cx| {
                     let _ = weak_close.update(cx, |this, cx| {

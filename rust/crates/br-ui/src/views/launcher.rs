@@ -412,6 +412,10 @@ impl LauncherView {
     }
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        // WinUI LauncherWindow.OnRemoved: the Ask chat drops a cited or pending capture too (B6).
+        self.chat_view.update(cx, |v, cx| {
+            v.apply_removed(ev, cx);
+        });
         // WinUI LauncherWindow.OnRemoved: too many to list runs the search again.
         if ev.truncated {
             self.detail.clear();

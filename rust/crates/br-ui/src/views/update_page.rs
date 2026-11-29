@@ -8,6 +8,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -21,7 +22,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
-use crate::mock::{AgentApi, UpdateStatus, format_date_time_g};
+use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
 use crate::views::settings_schema::format_decimal_size;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -61,7 +62,22 @@ impl UpdateView {
 
     fn check_now(&mut self, cx: &mut Context<Self>) {
         self.result_banner = None;
-        match self.agent.update_check() {
+        if !self.agent.is_live() {
+            let res = self.agent.update_check();
+            self.finish_check(res, cx);
+            return;
+        }
+        // The check goes to the release server: keep the UI thread free while it runs.
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.update_check() }).await;
+            let _ = weak.update(cx, |this, cx| this.finish_check(res, cx));
+        })
+        .detach();
+    }
+
+    fn finish_check(&mut self, res: Result<UpdateStatus, AgentError>, cx: &mut Context<Self>) {
+        match res {
             Ok(st) => {
                 self.status = st;
             }

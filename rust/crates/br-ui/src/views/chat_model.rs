@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! Port of `src/BetterRecall.UI/Logic/ChatViewModel.cs`: one chat's messages, the streamed turn in flight, and the
+//! approval card the agent raises before captures leave the PC.
+
+use std::sync::Arc;
+
+use br_contracts::{ChatApprovalItem, ChatEvent, RemovedEvent};
+use chrono::{DateTime, Utc};
+use gpui::RenderImage;
+
+use crate::agent::convert::{to_ui_ai_usage, to_ui_chat_source};
+use crate::mock::{AiUsage, ChatDetail, ChatMessage, format_short_time};
+
+/// One capture on the approval card; `include` is its check box.
+#[derive(Clone)]
+pub struct ApprovalRow {
+    pub item: ChatApprovalItem,
+    pub include: bool,
+    pub thumb: Option<Arc<RenderImage>>,
+}
+
+#[derive(Default)]
+pub struct ChatModel {
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub messages: Vec<ChatMessage>,
+    /// Status line under the last answer while the agent searches (`ChatBubble.Status`).
+    pub status: String,
+    pub busy: bool,
+    pub approval: Vec<ApprovalRow>,
+    pub approval_token: Option<String>,
+    pub approval_share: Option<String>,
+    pub approval_notice: Option<String>,
+    pub warning: Option<String>,
+    pub error_text: Option<String>,
+    pub error_code: Option<String>,
+    pub retry_at: Option<DateTime<Utc>>,
+    pub usage: Option<AiUsage>,
+    pub last_question: Option<String>,
+    /// Bumped by reset and load: events of a stream started before belong to a chat no longer shown.
+    pub generation: u64,
+    open_ticket: u64,
+    turn_open: bool,
+}
+
+impl ChatModel {
+    pub fn has_approval(&self) -> bool {
+        !self.approval.is_empty()
+    }
+
+    pub fn can_send(&self) -> bool {
+        !self.busy && !self.has_approval()
+    }
+
+    pub fn begin_send(&mut self, question: &str) {
+        self.warning = None;
+        self.clear_error();
+        self.last_question = Some(question.to_string());
+        let now = Utc::now();
+        self.messages.push(ChatMessage {
+            seq: self.messages.len() + 1,
+            ts: now,
+            role: "user".to_string(),
+            text: question.to_string(),
+            sources: Vec::new(),
+        });
+        self.messages.push(ChatMessage {
+            seq: self.messages.len() + 1,
+            ts: now,
+            role: "assistant".to_string(),
+            text: String::new(),
+            sources: Vec::new(),
+        });
+        self.status.clear();
+        self.turn_open = true;
+        self.busy = true;
+    }
+
+    fn last_assistant(&mut self) -> Option<&mut ChatMessage> {
+        self.messages.iter_mut().rev().find(|m| m.role == "assistant")
+    }
+
+    /// Handles an event of the stream started at `generation`; false (ignored) when the chat was reset or replaced
+    /// since, so a late event cannot bring dropped messages back.
+    pub fn handle_at(&mut self, generation: u64, e: &ChatEvent) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.handle(e);
+        true
+    }
+
+    pub fn handle(&mut self, e: &ChatEvent) {
+        match e.event_type.as_str() {
+            "start" => {
+                if let Some(id) = &e.chat_id {
+                    self.chat_id = Some(id.clone());
+                }
+            }
+            "search" => {
+                if self.last_assistant().is_some() {
+                    self.status = e.query.clone().unwrap_or_default();
+                }
+            }
+            "text" => {
+                let add = e.text.clone().unwrap_or_default();
+                if let Some(a) = self.last_assistant() {
+                    a.text.push_str(&add);
+                    self.status.clear();
+                }
+            }
+            "warning" => self.warning = e.text.clone(),
+            "approval" => {
+                self.approval = e
+                    .items
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|item| ApprovalRow { item, include: true, thumb: None })
+                    .collect();
+                self.approval_token = e.token.clone();
+                self.approval_share = e.share.clone();
+                self.approval_notice = e.text.clone();
+                self.busy = false;
+            }
+            "sources" => {
+                if let Some(srcs) = e.sources.clone()
+                    && let Some(a) = self.last_assistant()
+                {
+                    a.sources.extend(srcs.into_iter().map(to_ui_chat_source));
+                }
+            }
+            "done" => {
+                self.turn_open = false;
+                self.busy = false;
+                self.status.clear();
+                if let Some(u) = e.usage.clone() {
+                    self.usage = Some(to_ui_ai_usage(u));
+                }
+            }
+            "error" => {
+                self.busy = false;
+                self.status.clear();
+                self.error_text = e.text.clone();
+                self.error_code = e.code.clone();
+                self.retry_at = e.retry_at;
+                // A failed question leaves the saved chat as it was, so its bubbles go too; last_question keeps it.
+                self.drop_open_turn();
+                self.turn_open = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn drop_open_turn(&mut self) {
+        let n = self.messages.len();
+        if self.turn_open
+            && n >= 2
+            && self.messages[n - 1].role == "assistant"
+            && self.messages[n - 2].role == "user"
+        {
+            self.messages.truncate(n - 2);
+        }
+    }
+
+    /// The user pressed Stop: nothing more is shown for this question.
+    pub fn stopped(&mut self) {
+        self.busy = false;
+        self.turn_open = false;
+        self.status.clear();
+    }
+
+    pub fn removed_ids(&self) -> Vec<String> {
+        self.approval.iter().filter(|r| !r.include).map(|r| r.item.id.clone()).collect()
+    }
+
+    pub fn clear_approval(&mut self) {
+        self.approval.clear();
+        self.approval_token = None;
+        self.approval_share = None;
+        self.approval_notice = None;
+    }
+
+    pub fn clear_error(&mut self) {
+        self.error_text = None;
+        self.error_code = None;
+        self.retry_at = None;
+    }
+
+    pub fn load(&mut self, d: ChatDetail) {
+        self.generation += 1;
+        self.chat_id = Some(d.chat.id);
+        self.title = d.chat.title;
+        self.messages = d.messages;
+        self.clear_approval();
+        self.warning = None;
+        self.clear_error();
+        self.status.clear();
+        self.busy = false;
+        self.turn_open = false;
+    }
+
+    /// Starts opening a saved chat. A later `begin_open` or a `reset` makes the ticket stale, so a fetch that returns
+    /// late cannot replace what the user opened since (sweep 3 C7).
+    pub fn begin_open(&mut self) -> u64 {
+        self.open_ticket += 1;
+        self.open_ticket
+    }
+
+    pub fn load_if_current(&mut self, ticket: u64, d: ChatDetail) -> bool {
+        if ticket != self.open_ticket {
+            return false;
+        }
+        self.load(d);
+        true
+    }
+
+    pub fn reset(&mut self) {
+        self.open_ticket += 1;
+        self.generation += 1;
+        self.chat_id = None;
+        self.title.clear();
+        self.messages.clear();
+        self.clear_approval();
+        self.warning = None;
+        self.clear_error();
+        self.status.clear();
+        self.busy = false;
+        self.turn_open = false;
+        self.last_question = None;
+    }
+
+    /// Applies a `removed` stream event (B6): resets the chat when a cited capture or the whole store was deleted, or
+    /// clears an invalidated pending approval card so no stale capture or dead token stays on screen.
+    pub fn apply_removed(&mut self, e: &RemovedEvent) -> bool {
+        if e.truncated || e.reason == "all" {
+            let had = !self.messages.is_empty()
+                || self.has_approval()
+                || self.chat_id.is_some()
+                || self.busy;
+            self.reset();
+            return had;
+        }
+        let matches = crate::agent::removed_match(e);
+        if self.messages.iter().any(|m| m.sources.iter().any(|s| matches(&s.id, s.ts))) {
+            self.reset();
+            return true;
+        }
+        if !self.approval.iter().any(|a| matches(&a.item.id, a.item.ts)) {
+            return false;
+        }
+        self.clear_approval();
+        self.drop_open_turn();
+        self.turn_open = false;
+        self.busy = false;
+        true
+    }
+
+    /// Error bar title and message (`ChatView.UpdateBindings`): lock and stop events carry fixed English text from
+    /// the agent, so those show the UI's own message.
+    pub fn error_display(&self) -> Option<(String, String)> {
+        let text = self.error_text.as_deref().filter(|t| !t.is_empty())?;
+        let code = self.error_code.as_deref().unwrap_or("").to_ascii_lowercase();
+        let title = match code.as_str() {
+            "auth" => "Authentication failed",
+            "quota" => "Quota exceeded",
+            "rate" => "Rate limit reached",
+            "overloaded" => "Service overloaded",
+            "context" => "Context limit exceeded",
+            "model" => "Model error",
+            "offline" => "Provider unreachable",
+            "timeout" => "Request timed out",
+            "budget" => "Daily budget reached",
+            "refused" => "Request refused",
+            "locked" => "BetterRecall is locked",
+            "stopped" => "Answer stopped",
+            _ => "Chat error",
+        };
+        let mut msg = match code.as_str() {
+            "locked" => "Unlock BetterRecall, then ask again.".to_string(),
+            "stopped" => "The answer was stopped because BetterRecall was locked, captures it quoted were deleted, or AI was turned off.".to_string(),
+            _ => text.to_string(),
+        };
+        if let Some(r) = self.retry_at {
+            msg.push_str(&format!(" Try again after {}", format_short_time(r)));
+        }
+        Some((title.to_string(), msg))
+    }
+}
+
+/// Status line under an answer while the agent searches.
+pub fn status_text(query: &str) -> String {
+    if query.is_empty() { String::new() } else { format!("Searching your history for \"{query}\"") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(t: &str) -> ChatEvent {
+        serde_json::from_value(serde_json::json!({ "type": t })).unwrap()
+    }
+
+    fn ev_with(t: &str, extra: serde_json::Value) -> ChatEvent {
+        let mut v = serde_json::json!({ "type": t });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn streamed_turn_builds_the_answer_and_ends_on_done() {
+        let mut m = ChatModel::default();
+        m.begin_send("what did I read?");
+        assert!(m.busy && !m.can_send());
+        m.handle(&ev_with("start", serde_json::json!({"chatId": "c1"})));
+        m.handle(&ev_with("search", serde_json::json!({"query": "invoice"})));
+        assert_eq!(status_text(&m.status), "Searching your history for \"invoice\"");
+        m.handle(&ev_with("text", serde_json::json!({"text": "Acme "})));
+        m.handle(&ev_with("text", serde_json::json!({"text": "invoice"})));
+        assert!(m.status.is_empty());
+        m.handle(&ev("done"));
+        assert_eq!(m.chat_id.as_deref(), Some("c1"));
+        assert_eq!(m.messages.last().unwrap().text, "Acme invoice");
+        assert!(!m.busy && m.can_send());
+    }
+
+    #[test]
+    fn error_drops_the_open_turn_and_keeps_the_question() {
+        let mut m = ChatModel::default();
+        m.begin_send("q");
+        m.handle(&ev_with("error", serde_json::json!({"code": "locked", "text": "Store is locked."})));
+        assert!(m.messages.is_empty());
+        assert_eq!(m.last_question.as_deref(), Some("q"));
+        let (title, msg) = m.error_display().unwrap();
+        assert_eq!(title, "BetterRecall is locked");
+        assert_eq!(msg, "Unlock BetterRecall, then ask again.");
+    }
+
+    #[test]
+    fn approval_blocks_sending_and_reports_unticked_items() {
+        let mut m = ChatModel::default();
+        m.begin_send("q");
+        let items = serde_json::json!({
+            "token": "tok",
+            "share": "text",
+            "items": [
+                {"id": "a", "ts": "2026-11-28T08:00:00Z", "kind": "screen", "app": "x.exe", "title": "t", "site": "", "text": "hello"},
+                {"id": "b", "ts": "2026-11-28T08:01:00Z", "kind": "screen", "app": "x.exe", "title": "t", "site": "", "text": "world"}
+            ]
+        });
+        m.handle(&ev_with("approval", items));
+        assert!(m.has_approval() && !m.busy && !m.can_send());
+        m.approval[1].include = false;
+        assert_eq!(m.removed_ids(), vec!["b".to_string()]);
+    }
+
+    #[test]
+    fn late_events_of_a_reset_chat_are_ignored() {
+        let mut m = ChatModel::default();
+        m.begin_send("q");
+        let generation = m.generation;
+        m.reset();
+        assert!(!m.handle_at(generation, &ev_with("text", serde_json::json!({"text": "late"}))));
+        assert!(m.messages.is_empty());
+    }
+
+    #[test]
+    fn a_stale_open_does_not_replace_the_chat_opened_since() {
+        let mut m = ChatModel::default();
+        let first = m.begin_open();
+        let _second = m.begin_open();
+        let d = ChatDetail {
+            chat: crate::mock::ChatSummary {
+                id: "old".into(),
+                title: "old".into(),
+                created: Utc::now(),
+                updated: Utc::now(),
+                messages: 0,
+            },
+            messages: Vec::new(),
+            approved: true,
+        };
+        assert!(!m.load_if_current(first, d));
+        assert!(m.chat_id.is_none());
+    }
+}
