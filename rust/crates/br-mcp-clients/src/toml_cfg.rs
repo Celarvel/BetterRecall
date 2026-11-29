@@ -5,7 +5,7 @@
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
-use crate::{ChangeKind, EntryState, SERVER_NAME};
+use crate::{ChangeKind, EntryState, MANAGED_HOME_ENV, SERVER_NAME};
 
 const SERVERS_KEY: &str = "mcp_servers";
 
@@ -28,6 +28,19 @@ fn env_item_matches(item: Option<&Item>, ek: &str, ev: &str) -> bool {
     }
 }
 
+fn env_item_has_key(item: Option<&Item>, ek: &str) -> bool {
+    let Some(item) = item else {
+        return false;
+    };
+    if let Some(tbl) = item.as_table() {
+        tbl.contains_key(ek)
+    } else if let Some(inline) = item.as_inline_table() {
+        inline.contains_key(ek)
+    } else {
+        false
+    }
+}
+
 fn table_matches(tbl: &Table, relay_str: &str, server_env: Option<(&str, &str)>) -> bool {
     let cmd_ok = tbl.get("command").and_then(Item::as_str) == Some(relay_str);
     let args_ok = tbl
@@ -35,7 +48,7 @@ fn table_matches(tbl: &Table, relay_str: &str, server_env: Option<(&str, &str)>)
         .and_then(Item::as_array)
         .is_some_and(Array::is_empty);
     let env_ok = match server_env {
-        None => true,
+        None => !env_item_has_key(tbl.get("env"), MANAGED_HOME_ENV),
         Some((ek, ev)) => env_item_matches(tbl.get("env"), ek, ev),
     };
     cmd_ok && args_ok && env_ok
@@ -52,7 +65,10 @@ fn inline_table_matches(
         .and_then(Value::as_array)
         .is_some_and(Array::is_empty);
     let env_ok = match server_env {
-        None => true,
+        None => !tbl
+            .get("env")
+            .and_then(Value::as_inline_table)
+            .is_some_and(|e| e.contains_key(MANAGED_HOME_ENV)),
         Some((ek, ev)) => tbl
             .get("env")
             .and_then(Value::as_inline_table)
@@ -137,24 +153,45 @@ fn update_entry_table(tbl: &mut Table, relay_str: &str, server_env: Option<(&str
     {
         set_keep_key(tbl, "args", toml_edit::value(Array::new()));
     }
-    if let Some((ek, ev)) = server_env {
-        if let Some(env_item) = tbl.get_mut("env") {
-            if let Some(env_tbl) = env_item.as_table_mut() {
-                if env_tbl.get(ek).and_then(Item::as_str) != Some(ev) {
-                    env_tbl.insert(ek, toml_edit::value(ev));
-                }
-            } else if let Some(env_inline) = env_item.as_inline_table_mut() {
-                if env_inline.get(ek).and_then(Value::as_str) != Some(ev) {
-                    env_inline.insert(ek, Value::from(ev));
+    match server_env {
+        Some((ek, ev)) => {
+            if let Some(env_item) = tbl.get_mut("env") {
+                if let Some(env_tbl) = env_item.as_table_mut() {
+                    if env_tbl.get(ek).and_then(Item::as_str) != Some(ev) {
+                        env_tbl.insert(ek, toml_edit::value(ev));
+                    }
+                } else if let Some(env_inline) = env_item.as_inline_table_mut() {
+                    if env_inline.get(ek).and_then(Value::as_str) != Some(ev) {
+                        env_inline.insert(ek, Value::from(ev));
+                    }
+                } else {
+                    *env_item = Item::Value(Value::InlineTable(build_env_inline_table(ek, ev)));
                 }
             } else {
-                *env_item = Item::Value(Value::InlineTable(build_env_inline_table(ek, ev)));
+                tbl.insert(
+                    "env",
+                    Item::Value(Value::InlineTable(build_env_inline_table(ek, ev))),
+                );
             }
-        } else {
-            tbl.insert(
-                "env",
-                Item::Value(Value::InlineTable(build_env_inline_table(ek, ev))),
-            );
+        }
+        None => {
+            let remove_env = match tbl.get_mut("env") {
+                Some(env_item) => {
+                    if let Some(env_tbl) = env_item.as_table_mut() {
+                        env_tbl.remove(MANAGED_HOME_ENV);
+                        env_tbl.is_empty()
+                    } else if let Some(env_inline) = env_item.as_inline_table_mut() {
+                        env_inline.remove(MANAGED_HOME_ENV);
+                        env_inline.is_empty()
+                    } else {
+                        false
+                    }
+                }
+                None => false,
+            };
+            if remove_env {
+                tbl.remove("env");
+            }
         }
     }
 }
@@ -174,17 +211,31 @@ fn update_entry_inline_table(
     {
         tbl.insert("args", Value::Array(Array::new()));
     }
-    if let Some((ek, ev)) = server_env {
-        if let Some(env_val) = tbl.get_mut("env") {
-            if let Some(env_inline) = env_val.as_inline_table_mut() {
-                if env_inline.get(ek).and_then(Value::as_str) != Some(ev) {
-                    env_inline.insert(ek, Value::from(ev));
+    match server_env {
+        Some((ek, ev)) => {
+            if let Some(env_val) = tbl.get_mut("env") {
+                if let Some(env_inline) = env_val.as_inline_table_mut() {
+                    if env_inline.get(ek).and_then(Value::as_str) != Some(ev) {
+                        env_inline.insert(ek, Value::from(ev));
+                    }
+                } else {
+                    *env_val = Value::InlineTable(build_env_inline_table(ek, ev));
                 }
             } else {
-                *env_val = Value::InlineTable(build_env_inline_table(ek, ev));
+                tbl.insert("env", Value::InlineTable(build_env_inline_table(ek, ev)));
             }
-        } else {
-            tbl.insert("env", Value::InlineTable(build_env_inline_table(ek, ev)));
+        }
+        None => {
+            let remove_env = tbl
+                .get_mut("env")
+                .and_then(Value::as_inline_table_mut)
+                .is_some_and(|env_inline| {
+                    env_inline.remove(MANAGED_HOME_ENV);
+                    env_inline.is_empty()
+                });
+            if remove_env {
+                tbl.remove("env");
+            }
         }
     }
 }

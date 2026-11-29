@@ -220,12 +220,15 @@ impl PauseController {
     }
 
     pub fn has(&self, reason: &str) -> bool {
-        let has = {
+        let (expired, has) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            self.expire_locked(&mut st);
-            st.reasons.contains_key(reason)
+            let expired = self.expire_locked(&mut st);
+            (expired, st.reasons.contains_key(reason))
         };
         self.raise_expired();
+        if expired {
+            self.raise_changed();
+        }
         has
     }
 
@@ -234,17 +237,21 @@ impl PauseController {
     }
 
     pub fn continuous_paused(&self, during_fullscreen: bool) -> bool {
-        let paused = {
+        let (expired, paused) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            self.expire_locked(&mut st);
-            st.reasons.keys().any(|r| {
+            let expired = self.expire_locked(&mut st);
+            let paused = st.reasons.keys().any(|r| {
                 if r == "fullscreen" && during_fullscreen {
                     return false;
                 }
                 !matches!(r.as_str(), "battery" | "storage")
-            })
+            });
+            (expired, paused)
         };
         self.raise_expired();
+        if expired {
+            self.raise_changed();
+        }
         paused
     }
 

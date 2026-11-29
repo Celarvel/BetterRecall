@@ -368,6 +368,25 @@ public sealed class MockChatTests
         Assert.NotNull(s.Usage);
         Assert.False(s.Local);
     }
+
+    [Fact]
+    public async Task Transport_and_not_open_failures_map_to_specific_errors_not_internal_s8_11()
+    {
+        await using var absent = new AgentClient("BetterRecall.chat.absent." + Guid.NewGuid().ToString("N"), MockHarness.OwnProcessTrust(), TimeSpan.FromMilliseconds(200));
+        var offline = await AgentApi.ChatStreamAsync(absent, AgentApi.ChatSendLine(null, "hi"), _ => Assert.Fail("no events"));
+        Assert.False(offline.Ok);
+        Assert.Equal(AgentErrorKind.NotRunning, offline.Kind);
+        Assert.Null(offline.Error);
+        Assert.Equal("Err_NotRunning", SearchViewModel.ErrorText(offline.Kind, offline.Error).Key);
+        Assert.Equal("Chat_ErrOffline", ChatViewModel.ErrorTitleKey("offline"));
+
+        await using var srv = new FakeLineServer(_ => Envelope.Error("Store is not open."));
+        await using var client = new AgentClient(srv.Name, MockHarness.OwnProcessTrust());
+        var notOpen = await AgentApi.ChatStreamAsync(client, AgentApi.ChatSendLine(null, "hi"), _ => Assert.Fail("no events"));
+        Assert.False(notOpen.Ok);
+        Assert.Equal(AgentErrorKind.NotOpen, notOpen.Kind);
+        Assert.Equal("Err_NotOpen", SearchViewModel.ErrorText(notOpen.Kind, notOpen.Error).Key);
+    }
 }
 
 public sealed class ChatSettingsTests

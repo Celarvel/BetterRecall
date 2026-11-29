@@ -707,3 +707,49 @@ fn same_install_file_fixed_install_and_home_shim() {
         r"C:\other\app\0.2.3-dev-0123456789ab\betterrecall.exe"
     ));
 }
+
+#[test]
+fn pipe_stream_overlapped_read_cancellation_completes_cleanly_s3_12() {
+    use br_core::CancelSource;
+
+    let f = PipeFixture::new();
+    // An allowed client on the public pipe: the server sends nothing until a request arrives,
+    // so only the cancel can end the read.
+    let self_exe = ProcessInfo::current_image().unwrap();
+    f.set(serde_json::json!({"ipc": {"allowClients": [self_exe]}}));
+    let mut c = f.connect(PipeKind::Public);
+    let cts = CancelSource::new();
+    let tok = cts.token();
+    let killer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        cts.cancel();
+    });
+    let err = c
+        .read_line_timeout(Duration::from_secs(5), &tok)
+        .expect_err("cancelled overlapped read must return Err");
+    killer.join().unwrap();
+    assert!(
+        matches!(err, br_contracts::LineError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::Interrupted),
+        "expected Interrupted io error, got {err:?}"
+    );
+
+    // Connection remains usable after cancelled overlapped read.
+    let pong = c
+        .request("ping", &CancelToken::none())
+        .expect("ping io")
+        .expect("ping line");
+    assert!(Envelope::parse(&pong).unwrap().0);
+}
+
+#[test]
+fn audit_throttle_globally_capped_key_not_starved_next_window_s3_14() {
+    let t = AuditThrottle::new(Duration::from_secs(60), 2, 512);
+    let t0 = Instant::now();
+    assert_eq!(1, t.admit("k1", t0));
+    assert_eq!(1, t.admit("k2", t0));
+    // Window is now full; a new key arriving near the end of the window is suppressed.
+    assert_eq!(0, t.admit("evil.exe", t0 + Duration::from_secs(59)));
+    // Once the global window rolls over 2 seconds later, evil.exe must be admitted immediately
+    // with its merged count, rather than being trapped on a 60 s per-key cooldown.
+    assert_eq!(2, t.admit("evil.exe", t0 + Duration::from_secs(61)));
+}

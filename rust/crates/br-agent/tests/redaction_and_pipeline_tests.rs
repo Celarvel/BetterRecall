@@ -2698,3 +2698,146 @@ fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
         "normal pending request must not be cleared by bench cleanup"
     );
 }
+
+#[test]
+fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let masks = Arc::new(RedactionMasks::new());
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(SwitchReader::new()),
+        Some(masks.clone()),
+        None,
+    );
+
+    // Grab taken before rebuild / track_monitors (earlier stamp), with a secret box.
+    let mut stale = non_forced_grab(0, 64, 32, 200, true, false, None);
+    stale.request.secrets = Some(vec![Rect::new(0, 0, 32, 16)]);
+
+    // Simulate rebuild: track_monitors seeds from next_stamp(), and redactions are cleared.
+    pipe.track_monitors(&[0]);
+    masks.clear();
+    assert!(pipe.monitor_unchecked(0));
+    assert!(pipe.masks_unchecked());
+
+    pipe.post(stale);
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(
+        pipe.monitor_unchecked(0),
+        "pre-rebuild grab must not mark the rebuilt monitor checked"
+    );
+    assert!(
+        pipe.masks_unchecked(),
+        "masks_unchecked must stay true until a post-rebuild grab is checked"
+    );
+    assert!(
+        masks.all().is_empty(),
+        "pre-rebuild grab must not write old boxes onto the rebuilt monitor"
+    );
+
+    // A post-rebuild grab clears the unchecked state.
+    pipe.post(non_forced_grab(0, 64, 32, 120, true, false, None));
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    assert!(!pipe.monitor_unchecked(0));
+    pipe.stop();
+}
+
+#[test]
+fn input_burst_does_not_retrigger_while_idle_s1_14() {
+    let mut last_tick = 0u32;
+    let mut burst = false;
+    // Real user input at dw_time = 10_000.
+    assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 0));
+    assert!(burst);
+    // Still within 700 ms quiet period.
+    assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 500));
+    // Reaches 700 ms quiet threshold -> triggers once.
+    assert!(CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, 750));
+    assert!(!burst);
+    // Subsequent idle ticks with unchanged dw_time must never re-arm or trigger.
+    for idle in [1000u32, 1250, 1516, 5000, 60_000] {
+        assert!(!CaptureService::advance_input_burst(&mut last_tick, &mut burst, 10_000, idle));
+        assert!(!burst);
+    }
+}
+
+#[test]
+fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
+    use br_agent::capture::{GpuDeviceCache, OutputCapture, OutputInfo};
+
+    let out = OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: "D0".to_string(),
+            adapter_luid: 0,
+            vendor_id: 0,
+            adapter_name: "test".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        Arc::new(GpuDeviceCache::new()),
+        Arc::new(|_| {}),
+    );
+
+    // Sample + force request followed by normal keyframe trigger merges all flags.
+    let mut first = white_grab(0, 64, 64, None, 1, None).request.clone();
+    first.force = true;
+    first.keyframe = false;
+    first.replay_sample = true;
+    first.trigger = false;
+    first.mask_only = false;
+    out.set_pending_keyframe(Some(first));
+
+    let mut second = white_grab(0, 64, 64, None, 2, None).request.clone();
+    second.force = false;
+    second.keyframe = true;
+    second.replay_sample = false;
+    second.trigger = true;
+    second.mask_only = false;
+    second.app = "editor".to_string();
+    out.set_pending_keyframe(Some(second));
+
+    let merged = out.pending_keyframe().expect("merged pending");
+    assert!(merged.force);
+    assert!(merged.keyframe);
+    assert!(merged.replay_sample);
+    assert!(merged.trigger);
+    assert!(!merged.mask_only);
+    assert_eq!("editor", merged.app);
+
+    // Mask-only refresh arriving behind a full request preserves non-mask-only metadata.
+    let mut mask_req = white_grab(0, 64, 64, None, 3, None).request.clone();
+    mask_req.app = String::new();
+    mask_req.force = false;
+    mask_req.keyframe = false;
+    mask_req.replay_sample = true;
+    mask_req.mask_only = true;
+    out.set_pending_keyframe(Some(mask_req));
+
+    let kept = out.pending_keyframe().expect("kept pending");
+    assert!(!kept.mask_only);
+    assert!(kept.keyframe);
+    assert!(kept.replay_sample);
+    assert!(kept.force);
+    assert_eq!("editor", kept.app);
+
+    // Bench request stays separate and does not inherit normal flags.
+    let mut bench_req = white_grab(0, 64, 64, None, 4, None).request.clone();
+    bench_req.bench = true;
+    bench_req.force = false;
+    bench_req.replay_sample = false;
+    out.set_pending_keyframe(Some(bench_req));
+    let pending_bench = out.pending_keyframe().expect("bench pending");
+    assert!(pending_bench.bench);
+    assert!(!pending_bench.force);
+    assert!(!pending_bench.replay_sample);
+}

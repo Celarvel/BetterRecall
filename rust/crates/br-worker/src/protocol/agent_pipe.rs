@@ -405,7 +405,7 @@ impl PipeIo for AgentPipe {
                     self.read_exact_wait(&mut len_buf[first..])?;
                 }
                 let header_len = BinaryFrame::validate_header_len(u32::from_le_bytes(len_buf))?;
-                let mut header = vec![0u8; header_len];
+                let mut header = crate::ZeroOnDrop::new(vec![0u8; header_len]);
                 self.read_exact_wait(&mut header)?;
                 self.read_exact_wait(&mut len_buf)?;
                 let payload_len = BinaryFrame::validate_payload_len(u32::from_le_bytes(len_buf))?;

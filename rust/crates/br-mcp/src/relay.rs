@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use br_contracts::InstallLayout;
-use br_integrity::{CheckOutcome, INTEGRITY_EXIT_CODE, check_install};
+use br_contracts::{DataPaths, InstallLayout};
+use br_integrity::{CheckOutcome, INTEGRITY_EXIT_CODE, ProgramKind, check_install, log_failure_in};
 use serde_json::Value;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::System::Registry::{
@@ -34,6 +34,8 @@ use windows::core::PCWSTR;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_SUBKEY: &str = r"Software\BetterRecall";
 const INSTALL_PATH_VALUE: &str = "InstallPath";
+const REINIT_ID: &str = "__betterrecall_relay_reinit__";
+const REINIT_KEY: &str = "s:__betterrecall_relay_reinit__";
 
 /// Waiter handle for one spawned MCP server child.
 pub trait ChildWaiter: Send {
@@ -114,6 +116,7 @@ struct Pending {
     key: String,
     raw_id: String,
     line: Vec<u8>,
+    is_init: bool,
 }
 
 struct ChildStdinState {
@@ -222,6 +225,21 @@ pub fn read_registry_install_path() -> Option<PathBuf> {
     }
 }
 
+fn verify_install_outcome(
+    install_dir: &Path,
+    home: &Path,
+    outcome: CheckOutcome,
+) -> Result<(), StartError> {
+    if let CheckOutcome::Failed(err) = outcome {
+        log_failure_in(home, install_dir, ProgramKind::Headless, &err);
+        return Err(StartError::Integrity(format!(
+            "BetterRecall's files were changed or are damaged ({}). Reinstall BetterRecall.",
+            err.offending_path()
+        )));
+    }
+    Ok(())
+}
+
 /// Verifies `<install_dir>` has both executables and passes `br_integrity::check_install`, then
 /// spawns `<install_dir>\betterrecall-mcp.exe` with `BETTERRECALL_MCP_RELAY=1`.
 pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHandles, StartError> {
@@ -233,12 +251,7 @@ pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHan
             install_dir.display()
         )));
     }
-    if let CheckOutcome::Failed(err) = check_install(install_dir) {
-        return Err(StartError::Integrity(format!(
-            "BetterRecall's files were changed or are damaged ({}). Reinstall BetterRecall.",
-            err.offending_path()
-        )));
-    }
+    verify_install_outcome(install_dir, &DataPaths::home(), check_install(install_dir))?;
     let mut child = Command::new(&mcp_exe)
         .args(args)
         .env(InstallLayout::MCP_RELAY_ENV, "1")
@@ -287,6 +300,7 @@ where
 
     let gate = Arc::new(Mutex::new(ChildStdinState { stdin: None }));
     let pending_gate = Arc::new(Mutex::new(Vec::<Pending>::new()));
+    let protocol_version = Arc::new(Mutex::new(Option::<String>::None));
     let out_gate = Arc::new(Mutex::new(client_out));
     let client_ended = Arc::new(AtomicBool::new(false));
 
@@ -299,6 +313,7 @@ where
         let mut splitter = LineSplitter::new(client_in);
         while let Some(line) = splitter.read_line() {
             let id = message_id(&line, true);
+            let is_init = id.is_some() && is_initialize_request(&line);
             let mut st = gate_in.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((key, raw_id)) = id {
                 pending_in
@@ -308,16 +323,24 @@ where
                         key,
                         raw_id,
                         line: line.clone(),
+                        is_init,
                     });
             }
             if let Some(ref mut stdin) = st.stdin {
                 send_line(stdin, &line);
             }
         }
-        ended_in.store(true, Ordering::Release);
         let mut st = gate_in.lock().unwrap_or_else(|e| e.into_inner());
+        ended_in.store(true, Ordering::Release);
         st.stdin = None;
     });
+
+    let has_pending = || {
+        !pending_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    };
 
     let mut restarts_log: VecDeque<Instant> = VecDeque::new();
     let mut restarts = 0usize;
@@ -328,10 +351,11 @@ where
         if !wait_for_mutex_clear(
             &mutex_exists,
             &client_ended,
+            &has_pending,
             config.mutex_poll,
             config.mutex_max_wait,
         ) {
-            if client_ended.load(Ordering::Acquire) {
+            if client_ended.load(Ordering::Acquire) && !has_pending() {
                 return RelayOutcome {
                     exit_code: 0,
                     restarts,
@@ -352,7 +376,7 @@ where
             };
         }
 
-        if client_ended.load(Ordering::Acquire) {
+        if client_ended.load(Ordering::Acquire) && !has_pending() {
             return RelayOutcome {
                 exit_code: 0,
                 restarts,
@@ -388,40 +412,81 @@ where
         };
 
         let ChildHandles {
-            stdin,
+            mut stdin,
             stdout,
             mut waiter,
         } = child;
 
+        let mut reinit_pending = false;
         {
             let mut st = gate.lock().unwrap_or_else(|e| e.into_inner());
+            if !first
+                && let Some(ver) = protocol_version
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            {
+                let mut reinit_line = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": REINIT_ID,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": ver,
+                        "capabilities": {},
+                        "clientInfo": { "name": "betterrecall-relay", "version": "1" }
+                    }
+                })
+                .to_string()
+                .into_bytes();
+                reinit_line.push(b'\n');
+                send_line(&mut *stdin, &reinit_line);
+                reinit_pending = true;
+            }
+            let again: Vec<Pending> = pending_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            for p in &again {
+                send_line(&mut *stdin, &p.line);
+            }
             if client_ended.load(Ordering::Acquire) {
                 drop(stdin);
                 st.stdin = None;
             } else {
                 st.stdin = Some(stdin);
-                let again: Vec<Pending> = pending_gate
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if let Some(ref mut s) = st.stdin {
-                    for p in &again {
-                        send_line(s, &p.line);
-                    }
-                }
             }
         }
 
         let pending_pump = Arc::clone(&pending_gate);
+        let proto_pump = Arc::clone(&protocol_version);
         let out_pump = Arc::clone(&out_gate);
         let pump_handle = thread::spawn(move || {
             let mut splitter = LineSplitter::new(stdout);
             while let Some(line) = splitter.read_line() {
                 if let Some((key, _)) = message_id(&line, false) {
-                    pending_pump
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|p| p.key != key);
+                    if reinit_pending && key == REINIT_KEY {
+                        reinit_pending = false;
+                        continue;
+                    }
+                    let mut answered_init = false;
+                    {
+                        let mut guard = pending_pump.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.retain(|p| {
+                            if p.key == key {
+                                if p.is_init {
+                                    answered_init = true;
+                                }
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                    }
+                    if answered_init
+                        && let Some(ver) = extract_protocol_version(&line)
+                    {
+                        *proto_pump.lock().unwrap_or_else(|e| e.into_inner()) = Some(ver);
+                    }
                 }
                 write_client(&out_pump, &line);
             }
@@ -446,7 +511,7 @@ where
             st.stdin = None;
         }
 
-        if client_ended.load(Ordering::Acquire) {
+        if client_ended.load(Ordering::Acquire) && !has_pending() {
             return RelayOutcome {
                 exit_code: 0,
                 restarts,
@@ -501,17 +566,35 @@ where
 fn wait_for_mutex_clear(
     mutex_exists: &dyn Fn() -> bool,
     client_ended: &AtomicBool,
+    has_pending: &dyn Fn() -> bool,
     poll: Duration,
     max_wait: Duration,
 ) -> bool {
     let deadline = Instant::now() + max_wait;
     while mutex_exists() {
-        if client_ended.load(Ordering::Acquire) || Instant::now() >= deadline {
+        if (client_ended.load(Ordering::Acquire) && !has_pending()) || Instant::now() >= deadline {
             return false;
         }
         thread::sleep(poll);
     }
     true
+}
+
+fn is_initialize_request(line: &[u8]) -> bool {
+    let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
+    serde_json::from_slice::<Value>(json)
+        .ok()
+        .and_then(|v| v.get("method").and_then(Value::as_str).map(|m| m == "initialize"))
+        .unwrap_or(false)
+}
+
+fn extract_protocol_version(line: &[u8]) -> Option<String> {
+    let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
+    let root: Value = serde_json::from_slice(json).ok()?;
+    root.get("result")?
+        .get("protocolVersion")?
+        .as_str()
+        .map(String::from)
 }
 
 fn send_line(stdin: &mut dyn Write, line: &[u8]) {
@@ -622,5 +705,37 @@ impl<R: Read> LineSplitter<R> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use br_integrity::IntegrityError;
+
+    #[test]
+    fn verify_install_outcome_logs_to_integrity_log_s6_7() {
+        let dir = std::env::temp_dir().join(format!(
+            "br-mcp-s6-7-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let install = PathBuf::from(r"C:\fake\install");
+        let err = verify_install_outcome(
+            &install,
+            &dir,
+            CheckOutcome::Failed(IntegrityError::Changed("BetterRecall.Agent.exe".to_string())),
+        )
+        .expect_err("expected integrity error");
+        assert!(matches!(err, StartError::Integrity(_)));
+        let log_path = DataPaths::logs_dir(&dir).join("integrity.log");
+        let text = std::fs::read_to_string(&log_path).expect("integrity.log written");
+        assert!(text.contains("[headless]"));
+        assert!(text.contains("BetterRecall.Agent.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

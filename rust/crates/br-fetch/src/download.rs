@@ -326,13 +326,29 @@ impl Downloader {
                 }
                 match chunks.recv_timeout(Duration::from_millis(250)) {
                     Ok(Ok(chunk)) => {
+                        let Some(next_written) = written.checked_add(chunk.len() as u64) else {
+                            drop(chunks);
+                            drop(out);
+                            let _ = remove_file_if_exists(&part);
+                            return Err(FetchError::Verify {
+                                path: dest.to_path_buf(),
+                            });
+                        };
+                        if next_written > expected_size {
+                            drop(chunks);
+                            drop(out);
+                            let _ = remove_file_if_exists(&part);
+                            return Err(FetchError::Verify {
+                                path: dest.to_path_buf(),
+                            });
+                        }
                         last_data = Instant::now();
                         received_any_byte = true;
                         hasher.update(&chunk);
                         out.write_all(&chunk).map_err(|e| {
                             FetchError::io(format!("writing {}", part.display()), e)
                         })?;
-                        written = written.saturating_add(chunk.len() as u64);
+                        written = next_written;
                         progress.bytes(chunk.len() as u64);
                     }
                     Ok(Err(e)) => {
@@ -578,7 +594,7 @@ impl Downloader {
                         url: location.to_string(),
                     })
                 })?;
-                if !is_allowed_url(&next) {
+                if !is_allowed_redirect(&current, &next) {
                     return Err(SendErr::Fatal(FetchError::Http {
                         status,
                         url: next,
@@ -682,6 +698,17 @@ fn extract_authority_host(after_scheme: &str) -> &str {
     }
 }
 
+fn is_allowed_redirect(current: &str, next: &str) -> bool {
+    if !is_allowed_url(next) {
+        return false;
+    }
+    // Never downgrade an HTTPS request to cleartext HTTP (including loopback).
+    if current.starts_with("https://") && !next.starts_with("https://") {
+        return false;
+    }
+    true
+}
+
 fn resolve_redirect(base: &str, location: &str) -> Option<String> {
     if location.starts_with("http://") || location.starts_with("https://") {
         return Some(location.to_string());
@@ -692,12 +719,18 @@ fn resolve_redirect(base: &str, location: &str) -> Option<String> {
     if let Some(rest) = location.strip_prefix("//") {
         return Some(format!("{scheme}://{rest}"));
     }
-    let (authority, base_path) = match after_scheme.find('/') {
-        Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
-        None => (after_scheme, "/"),
+    let before_qf = after_scheme.split(['?', '#']).next().unwrap_or(after_scheme);
+    let (authority, base_path) = match before_qf.find('/') {
+        Some(idx) => (&before_qf[..idx], &before_qf[idx..]),
+        None => (before_qf, "/"),
     };
     if location.starts_with('/') {
         Some(format!("{scheme}://{authority}{location}"))
+    } else if location.starts_with('?') {
+        Some(format!("{scheme}://{authority}{base_path}{location}"))
+    } else if location.starts_with('#') {
+        let base_no_frag = base.split('#').next().unwrap_or(base);
+        Some(format!("{base_no_frag}{location}"))
     } else {
         let dir = match base_path.rfind('/') {
             Some(idx) => &base_path[..=idx],
@@ -1064,4 +1097,46 @@ fn sleep_cancellable(delay: Duration, cancel: &dyn Fn() -> bool) -> Result<(), F
         return Err(FetchError::Cancelled);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirect_downgrade_and_query_fragment_s7_7() {
+        assert!(!is_allowed_redirect(
+            "https://huggingface.co/a/b",
+            "http://127.0.0.1:8080/c"
+        ));
+        assert!(!is_allowed_redirect(
+            "https://huggingface.co/a/b",
+            "http://localhost:8080/c"
+        ));
+        assert!(is_allowed_redirect(
+            "https://huggingface.co/a/b",
+            "https://cdn.huggingface.co/c"
+        ));
+        assert!(is_allowed_redirect(
+            "http://127.0.0.1:8080/a",
+            "http://127.0.0.1:8080/b"
+        ));
+
+        assert_eq!(
+            resolve_redirect("https://example.com?foo=/bar", "/next").as_deref(),
+            Some("https://example.com/next")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b?q=1/2", "c.bin").as_deref(),
+            Some("https://example.com/a/c.bin")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b#frag/sub", "c.bin").as_deref(),
+            Some("https://example.com/a/c.bin")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b?q=1", "?q=2").as_deref(),
+            Some("https://example.com/a/b?q=2")
+        );
+    }
 }

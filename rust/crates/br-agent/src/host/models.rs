@@ -276,6 +276,18 @@ pub fn download_models(
         );
     }
 
+    let before: HashMap<String, ComponentState> = installed_state(ctx.models_dir, ctx.catalog)
+        .into_iter()
+        .collect();
+    let any_completed = || {
+        installed_state(ctx.models_dir, ctx.catalog)
+            .into_iter()
+            .any(|(id, state)| {
+                state == ComponentState::Complete
+                    && before.get(&id).copied() != Some(ComponentState::Complete)
+            })
+    };
+
     let cancel = || ct.is_cancelled();
     match install_components(ctx.models_dir, &components, &opts, &sink, &cancel) {
         Ok(report) => {
@@ -297,6 +309,9 @@ pub fn download_models(
         }
         Err(FetchError::Cancelled) => {
             AgentLog::info(&format!("models download cancelled: target={target}"));
+            if any_completed() {
+                on_fetched();
+            }
             let (done, total, file) = sink.snapshot();
             sink.emit_now(ModelsProgress {
                 phase: "cancelled".to_string(),
@@ -308,6 +323,9 @@ pub fn download_models(
         }
         Err(FetchError::Offline) => {
             AgentLog::warn(&format!("models download offline: target={target}"));
+            if any_completed() {
+                on_fetched();
+            }
             let (done, total, file) = sink.snapshot();
             sink.emit_now(ModelsProgress {
                 phase: "offline".to_string(),
@@ -322,6 +340,9 @@ pub fn download_models(
             AgentLog::warn(&format!(
                 "models download failed: target={target}, error={msg}"
             ));
+            if any_completed() {
+                on_fetched();
+            }
             let (done, total, file) = sink.snapshot();
             sink.emit_now(ModelsProgress {
                 phase: "failed".to_string(),

@@ -54,7 +54,7 @@ pub struct CoreHost {
     describe_redactor: Mutex<Option<Arc<dyn DescribeRedactor>>>,
     pipe_name_override: Mutex<Option<PipeNameFn>>,
     clients_changed: Mutex<Vec<ClientsChangedHandler>>,
-    purged_listeners: Mutex<Vec<(u64, PurgedHandler)>>,
+    purged_listeners: Arc<Mutex<Vec<(u64, PurgedHandler)>>>,
     next_purged_id: std::sync::atomic::AtomicU64,
     _settings_guard: ListenerGuard,
 }
@@ -120,7 +120,7 @@ impl CoreHost {
             describe_redactor: Mutex::new(None),
             pipe_name_override: Mutex::new(None),
             clients_changed: Mutex::new(Vec::new()),
-            purged_listeners: Mutex::new(Vec::new()),
+            purged_listeners: Arc::new(Mutex::new(Vec::new())),
             next_purged_id: std::sync::atomic::AtomicU64::new(1),
             _settings_guard: settings_guard,
         })
@@ -210,8 +210,12 @@ impl CoreHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((id, Arc::new(cb)));
-        // Safe to keep a weak/no-op if host drops; remove by scanning if needed.
-        ListenerGuard::noop()
+        let list = self.purged_listeners.clone();
+        ListenerGuard::new(move || {
+            list.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|(lid, _)| *lid != id);
+        })
     }
 
     fn on_store_purged(&self, notice: &PurgeNotice) {

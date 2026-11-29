@@ -98,8 +98,8 @@ public sealed partial class ModelsPage : Page
         }
         DownloadMinimalButton.Content = Loc.Format("ModelsPage_DownloadMinimal", ModelsFormat.FormatSize(list.MinimalBytes));
         DownloadFullButton.Content = Loc.Format("ModelsPage_DownloadFull", ModelsFormat.FormatSize(list.FullBytes));
-        DownloadMinimalButton.IsEnabled = !busy;
-        DownloadFullButton.IsEnabled = !busy;
+        DownloadMinimalButton.IsEnabled = !busy && list.MinimalBytes > 0;
+        DownloadFullButton.IsEnabled = !busy && list.FullBytes > 0;
         FolderPathText.Text = list.ModelsDir;
         ComponentsList.ItemsSource = list.Components.Select(c => new ModelComponentView(c, busy)).ToList();
     }
@@ -254,7 +254,7 @@ public sealed partial class ModelsPage : Page
         try
         {
             Directory.CreateDirectory(path);
-            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
         catch (Exception ex)
         {

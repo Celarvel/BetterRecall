@@ -4,7 +4,7 @@
 //! DPAPI-protected cloud API key store bound to provider and endpoint (`ApiKeyStore.cs`).
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -78,19 +78,29 @@ impl ApiKeyStore {
         Ok(())
     }
 
-    pub fn clear(&self) {
+    pub fn clear(&self) -> io::Result<()> {
         let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         if !self.file.exists() {
-            return;
+            return Ok(());
         }
         let len = fs::metadata(&self.file).map(|m| m.len() as usize).unwrap_or(16);
         let mut noise = vec![0u8; len.max(16)];
         win32::fill_random(&mut noise);
         if let Ok(mut f) = OpenOptions::new().write(true).open(&self.file) {
             let _ = f.write_all(&noise);
+            let _ = f.sync_all();
         }
-        let _ = fs::remove_file(&self.file);
+        if let Err(e) = fs::remove_file(&self.file)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            Log::warn_err(
+                "cloud describe API key delete failed",
+                &format!("{:?}", e.kind()),
+            );
+            return Err(e);
+        }
         Log::info("cloud describe API key removed");
+        Ok(())
     }
 
     /// The key for these AI settings, or `None` when none is stored, it was entered for another

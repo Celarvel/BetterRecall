@@ -522,6 +522,34 @@ fn passphrase_tries_are_throttled_like_the_unlock_password() {
     assert_eq!(0, vault.passphrase_retry_after_seconds());
 }
 
+#[test]
+fn key_vault_passphrase_lockout_caps_on_backward_clock_step_s4_15() {
+    let h = new_home();
+    let s = with_mode("passphrase");
+    {
+        let v = KeyVault::new(h.path(), settings_fn(&s), None, false);
+        assert!(v.unlock_with_passphrase("correct horse"));
+    }
+    let vault = KeyVault::new(h.path(), settings_fn(&s), None, false);
+    let now = Arc::new(Mutex::new(Utc::now()));
+    let now_c = now.clone();
+    vault.set_now_for_test(move || *now_c.lock().unwrap());
+    for i in 0..UnlockPassword::FREE_TRIES {
+        assert!(!vault.unlock_with_passphrase(&format!("wrong {i}")));
+    }
+    assert_eq!(30, vault.passphrase_retry_after_seconds());
+    // Step system clock backward by 3 hours: lockout must be capped at MAX_WAIT_SECONDS (900 s).
+    *now.lock().unwrap() -= ChronoDuration::hours(3);
+    assert_eq!(
+        UnlockPassword::MAX_WAIT_SECONDS,
+        vault.passphrase_retry_after_seconds()
+    );
+    assert!(!vault.unlock_with_passphrase("correct horse"));
+    *now.lock().unwrap() += ChronoDuration::seconds(i64::from(UnlockPassword::MAX_WAIT_SECONDS) + 1);
+    assert_eq!(0, vault.passphrase_retry_after_seconds());
+    assert!(vault.unlock_with_passphrase("correct horse"));
+}
+
 // ---- Sweep2Tests.cs ----
 
 #[test]

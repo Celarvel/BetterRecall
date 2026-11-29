@@ -1160,6 +1160,17 @@ fn lru_is_bounded_by_bytes_and_evicts_least_recent() {
 }
 
 #[test]
+fn put_after_a_clear_is_refused_s1_4() {
+    let c = ByteLruCache::<String>::new(1000);
+    let generation = c.generation();
+    c.clear();
+    assert!(!c.put_if_generation("a".to_string(), thumb_of("a", 10), generation));
+    assert!(c.try_get(&"a".to_string()).is_none());
+    assert!(c.put_if_generation("b".to_string(), thumb_of("b", 10), c.generation()));
+    assert!(c.try_get(&"b".to_string()).is_some());
+}
+
+#[test]
 fn clear_zeroes_cached_bytes() {
     let c = ByteLruCache::<String>::new(1000);
     c.put(

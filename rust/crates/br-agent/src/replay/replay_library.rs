@@ -372,22 +372,25 @@ impl ReplayLibrary {
                 return ms;
             }
         }
-        let ms = if encrypted {
+        let opened = if encrypted {
             self.cipher
                 .as_ref()
                 .and_then(|c| c.open_read(path).ok())
                 .map(|mut r| Self::read_mvhd_duration_ms(&mut r))
-                .unwrap_or(0)
         } else {
             File::open(path)
+                .ok()
                 .map(|mut f| Self::read_mvhd_duration_ms(&mut f))
-                .unwrap_or(0)
         };
-        self.durations
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(path.to_path_buf(), (length, ms));
-        ms
+        if let Some(ms) = opened {
+            self.durations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(path.to_path_buf(), (length, ms));
+            ms
+        } else {
+            0
+        }
     }
 
     /// Walks top-level boxes to `moov`/`mvhd`. Reads at most the first 64 KiB.
@@ -488,7 +491,9 @@ impl ReplayLibrary {
                 .token()
         };
         if self.is_purging() {
-            return Err(AgentError::NotFound);
+            return Err(AgentError::InvalidOperation(
+                "Purge all is running.".to_string(),
+            ));
         }
         if self.is_locked() {
             return Err(AgentError::InvalidOperation("Store is locked.".to_string()));
@@ -515,7 +520,9 @@ impl ReplayLibrary {
             };
 
             if self.is_purging() {
-                return Err(AgentError::NotFound);
+                return Err(AgentError::InvalidOperation(
+                    "Purge all is running.".to_string(),
+                ));
             }
             if self.is_locked() {
                 return Err(AgentError::InvalidOperation("Store is locked.".to_string()));
@@ -543,7 +550,9 @@ impl ReplayLibrary {
                 }
                 if purge.is_cancelled() {
                     AgentLog::info("replay export aborted: purge all ran during it");
-                    return Err(AgentError::NotFound);
+                    return Err(AgentError::InvalidOperation(
+                        "Purge all is running.".to_string(),
+                    ));
                 }
                 if self.is_locked() {
                     return Err(AgentError::InvalidOperation("Store is locked.".to_string()));
@@ -568,7 +577,9 @@ impl ReplayLibrary {
                 }
                 if purge.is_cancelled() {
                     AgentLog::info("replay export aborted: purge all ran during it");
-                    return Err(AgentError::NotFound);
+                    return Err(AgentError::InvalidOperation(
+                        "Purge all is running.".to_string(),
+                    ));
                 }
                 if self.is_locked() {
                     return Err(AgentError::InvalidOperation("Store is locked.".to_string()));

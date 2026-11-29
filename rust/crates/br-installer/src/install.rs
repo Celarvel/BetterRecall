@@ -6,6 +6,7 @@
 use std::cmp::Ordering;
 use std::env;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -15,9 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use br_contracts::{DataPaths, InstallLayout, PipeNames, Settings, full_path, strip_jsonc};
 use br_fetch::{
-    Catalog, FetchError, FetchProgress, InstallOptions, ModelSet, install_components,
-    remove_components_from_catalog,
+    Catalog, ComponentState, FetchError, FetchProgress, InstallOptions, ModelSet,
+    install_components, remove_components_from_catalog,
 };
+use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -30,7 +32,7 @@ use windows::core::{GUID, PCWSTR};
 use crate::InstallError;
 use crate::ctx::Ctx;
 use crate::extract::{
-    available_disk_space, extract_to_staging_with_progress_and_extra, read_install_marker,
+    available_disk_space, extract_to_staging_with_progress_and_spaces, read_install_marker,
 };
 use crate::log::log_line;
 use crate::payload::{
@@ -236,6 +238,74 @@ pub fn resolve_models_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| DataPaths::models_dir(home, &Settings::default()))
 }
 
+fn remaining_model_bytes(models_dir: &Path, cat: &Catalog, set: ModelSet) -> u64 {
+    let states = br_fetch::installed_state(models_dir, cat);
+    cat.components_for(set)
+        .into_iter()
+        .map(|c| {
+            let state = states
+                .iter()
+                .find(|(id, _)| id == &c.id)
+                .map(|(_, st)| *st)
+                .unwrap_or(ComponentState::Missing);
+            match state {
+                ComponentState::Complete => 0,
+                ComponentState::Missing => c.bytes,
+                ComponentState::Partial => remaining_bytes_for_component(models_dir, c),
+            }
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
+fn remaining_bytes_for_component(models_dir: &Path, comp: &br_fetch::Component) -> u64 {
+    let comp_dir = models_dir.join(&comp.id);
+    let mut remaining = 0u64;
+    for f in &comp.files {
+        let dest = comp_dir.join(&f.path);
+        if file_matches_sha(&dest, f.size, &f.sha256) {
+            continue;
+        }
+        let mut part_os = dest.as_os_str().to_os_string();
+        part_os.push(".part");
+        let part_len = fs::metadata(PathBuf::from(part_os)).map_or(0, |m| m.len());
+        let file_rem = if part_len < f.size {
+            f.size - part_len
+        } else {
+            f.size
+        };
+        remaining = remaining.saturating_add(file_rem);
+    }
+    remaining
+}
+
+fn file_matches_sha(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != expected_size {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    let digest = hasher.finalize();
+    let mut actual_hex = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut actual_hex, "{b:02x}");
+    }
+    actual_hex.eq_ignore_ascii_case(expected_sha256)
+}
+
 /// C2: Full-only components (catalog set `full` minus `minimal`) that have a complete install
 /// on disk (`manifest.json` present).
 pub fn installed_full_only_components<'a>(
@@ -318,7 +388,46 @@ pub fn install_with_progress<F>(
 where
     F: FnOnce(&Path) -> Result<u64, InstallError>,
 {
-    let outcome = install_with_progress_inner(ctx, exe, opts, free_space, progress);
+    install_with_spaces(ctx, exe, opts, free_space, available_disk_space, progress)
+}
+
+fn install_with_spaces<F, M>(
+    ctx: &Ctx,
+    exe: &Path,
+    opts: &InstallOpts,
+    free_space: F,
+    model_free_space: M,
+    progress: &dyn Progress,
+) -> Result<Outcome, InstallError>
+where
+    F: FnOnce(&Path) -> Result<u64, InstallError>,
+    M: FnOnce(&Path) -> Result<u64, InstallError>,
+{
+    // B1 / C1: take SETUP_LOCK for installer-vs-installer exclusion; SETUP_MUTEX is taken
+    // only right before closing the running app so refused runs never signal an update.
+    // Sweep 8 S7-14: hold _lock across report_last_install and skip reporting AlreadyRunning
+    // so a refused concurrent instance never clobbers the active installer's report.
+    let _lock = match acquire_setup_lock(&ctx.home) {
+        Ok(lock) => lock,
+        Err(e @ InstallError::AlreadyRunning) => {
+            log_line(
+                &ctx.home,
+                &format!("install failed (exit {}): {e}", e.exit_code()),
+            );
+            return Err(e);
+        }
+        Err(e) => {
+            let code = e.exit_code();
+            log_line(&ctx.home, &format!("install failed (exit {code}): {e}"));
+            let version = read_trailer(exe)
+                .and_then(|t| read_setup_manifest(exe, &t))
+                .map(|m| m.version)
+                .unwrap_or_default();
+            report_last_install(&ctx.home, &version, code);
+            return Err(e);
+        }
+    };
+    let outcome = install_with_progress_inner(ctx, exe, opts, free_space, model_free_space, progress);
     let exit_code = match &outcome {
         Ok(_) => crate::error::exit_code::OK,
         Err(e) => {
@@ -340,19 +449,18 @@ where
     outcome
 }
 
-fn install_with_progress_inner<F>(
+fn install_with_progress_inner<F, M>(
     ctx: &Ctx,
     exe: &Path,
     opts: &InstallOpts,
     free_space: F,
+    model_free_space: M,
     progress: &dyn Progress,
 ) -> Result<Outcome, InstallError>
 where
     F: FnOnce(&Path) -> Result<u64, InstallError>,
+    M: FnOnce(&Path) -> Result<u64, InstallError>,
 {
-    // B1 / C1: take SETUP_LOCK for installer-vs-installer exclusion; SETUP_MUTEX is taken
-    // only right before closing the running app so refused runs never signal an update.
-    let _lock = acquire_setup_lock(&ctx.home)?;
     log_line(
         &ctx.home,
         &format!(
@@ -401,26 +509,19 @@ where
             None => None,
         }
     };
-    let extra_model_bytes = model_plan.as_ref().map_or(0, |(cat, set)| {
-        // F2: count only components of the set that are not already installed and complete
-        let models_dir = resolve_models_dir(&ctx.home);
-        let states = br_fetch::installed_state(&models_dir, cat);
-        cat.components_for(*set)
-            .into_iter()
-            .filter(|c| {
-                !states
-                    .iter()
-                    .any(|(id, st)| id == &c.id && *st == br_fetch::ComponentState::Complete)
-            })
-            .fold(0u64, |acc, c| acc.saturating_add(c.bytes))
-    });
+    let models_dir = resolve_models_dir(&ctx.home);
+    let extra_model_bytes = model_plan
+        .as_ref()
+        .map_or(0, |(cat, set)| remaining_model_bytes(&models_dir, cat, *set));
 
-    let staged = extract_to_staging_with_progress_and_extra(
+    let staged = extract_to_staging_with_progress_and_spaces(
         ctx,
         exe,
         &trailer,
         extra_model_bytes,
+        Some(&models_dir),
         free_space,
+        model_free_space,
         progress,
     )?;
     let version = staged.manifest.version.clone();
@@ -1019,8 +1120,12 @@ fn download_models_set(
             (ModelsResult::Complete, report.downloaded_files as u64)
         }
         Err(FetchError::Offline) => {
-            log_line(home, "model download skipped: offline");
-            (ModelsResult::Offline, 0)
+            let n = newly_complete();
+            log_line(
+                home,
+                &format!("model download skipped: offline ({n} components completed first)"),
+            );
+            (ModelsResult::Offline, n)
         }
         Err(FetchError::Cancelled) => {
             let n = newly_complete();
@@ -1113,6 +1218,8 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
         DataPaths::settings_file(home),
         home.join("settings.json.bad"), // C8
         home.join("exports.pending"),   // C8
+        home.join("capture-monitors.txt"),
+        home.join("capture-monitors.txt.tmp"),
         DataPaths::agent_pid_file(home),
     ];
     for file in files {
@@ -1560,5 +1667,95 @@ impl Drop for OwnedMutex {
         if self.is_setup_mutex {
             record_hook(TestHookEvent::ReleaseSetupMutex);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payload::{SETUP_JSON, SetupManifest, append_payload};
+    use zip::CompressionMethod;
+    use zip::write::{SimpleFileOptions, ZipWriter};
+
+    #[test]
+    fn separate_volume_models_dir_checks_each_volume_s7_8() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .filter(|v| !v.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"K:\scratch\br-rust\test-tmp"));
+        let root = base.join(format!("s7-8-vol-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        let ctx = Ctx::for_test(&root, &format!(r"Software\BetterRecallTests\s7-8-{}", std::process::id()));
+        let stub = root.join("stub.exe");
+        let zip_path = root.join("payload.zip");
+        let exe = root.join("setup.exe");
+        fs::write(&stub, b"MZ-STUB").unwrap();
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut w = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            let manifest = SetupManifest {
+                version: "0.3.0-dev".to_string(),
+                files: 1,
+                bytes: 100,
+            };
+            w.start_file(SETUP_JSON, opts).unwrap();
+            w.write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
+                .unwrap();
+            w.start_file(InstallLayout::AGENT_EXE, opts).unwrap();
+            w.write_all(&[b'A'; 100]).unwrap();
+            w.finish().unwrap();
+        }
+        let trailer = append_payload(&stub, &zip_path, &exe).unwrap();
+
+        let other_drive = ['Z', 'Y', 'X', 'W', 'Q']
+            .into_iter()
+            .map(|d| PathBuf::from(format!("{d}:\\nonexistent-s7-8\\models")))
+            .find(|p| !Path::new(&format!("{}:\\", p.to_string_lossy().chars().next().unwrap())).exists())
+            .expect("find unused drive letter");
+
+        // App volume has 2000 B (enough for 110 B app, less than 100_000 B models);
+        // model volume has 50_000 B -> must fail on the model volume with needed == 100_000.
+        let err = extract_to_staging_with_progress_and_spaces(
+            &ctx,
+            &exe,
+            &trailer,
+            100_000,
+            Some(&other_drive),
+            |_| Ok(2000),
+            |_| Ok(50_000),
+            &NoProgress,
+        )
+        .expect_err("insufficient space on model volume must fail");
+        assert!(matches!(
+            err,
+            InstallError::NotEnoughSpace {
+                needed: 100_000,
+                available: 50_000
+            }
+        ));
+
+        // Model volume has 200_000 B while app volume still has 2000 B -> must succeed.
+        let staged = extract_to_staging_with_progress_and_spaces(
+            &ctx,
+            &exe,
+            &trailer,
+            100_000,
+            Some(&other_drive),
+            |_| Ok(2000),
+            |_| Ok(200_000),
+            &NoProgress,
+        )
+        .expect("sufficient space on each separate volume must succeed");
+        let _ = fs::remove_dir_all(&staged.dir);
     }
 }

@@ -125,6 +125,7 @@ impl PipeStream {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
         let io_ev = EventHandle::new_manual()?;
+        let cancel_ev = Arc::new(EventHandle::new_manual()?);
         let mut ov = OVERLAPPED {
             hEvent: io_ev.0,
             ..Default::default()
@@ -133,7 +134,8 @@ impl PipeStream {
             Ok(()) => Ok(()),
             Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => Ok(()),
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
-                self.wait_overlapped(&io_ev, &ov, None, ct).map(|_| ())
+                self.wait_overlapped(&io_ev, cancel_ev, &ov, None, ct)
+                    .map(|_| ())
             }
             Err(e) => Err(win32_to_io(e)),
         }
@@ -149,6 +151,7 @@ impl PipeStream {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
         let io_ev = EventHandle::new_manual()?;
+        let cancel_ev = Arc::new(EventHandle::new_manual()?);
         let mut ov = OVERLAPPED {
             hEvent: io_ev.0,
             ..Default::default()
@@ -163,7 +166,7 @@ impl PipeStream {
                 }
             }
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
-                match self.wait_overlapped(&io_ev, &ov, timeout, ct) {
+                match self.wait_overlapped(&io_ev, cancel_ev, &ov, timeout, ct) {
                     Ok(n) => Ok(n as usize),
                     Err(err) if is_eof_io(&err) => Ok(0),
                     Err(err) => Err(err),
@@ -181,6 +184,7 @@ impl PipeStream {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
             }
             let io_ev = EventHandle::new_manual()?;
+            let cancel_ev = Arc::new(EventHandle::new_manual()?);
             let mut ov = OVERLAPPED {
                 hEvent: io_ev.0,
                 ..Default::default()
@@ -193,7 +197,7 @@ impl PipeStream {
                     n as usize
                 }
                 Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
-                    self.wait_overlapped(&io_ev, &ov, timeout, ct)? as usize
+                    self.wait_overlapped(&io_ev, cancel_ev, &ov, timeout, ct)? as usize
                 }
                 Err(e) => return Err(win32_to_io(e)),
             };
@@ -216,11 +220,11 @@ impl PipeStream {
     fn wait_overlapped(
         &self,
         io_ev: &EventHandle,
+        cancel_ev: Arc<EventHandle>,
         ov: &OVERLAPPED,
         timeout: Option<Duration>,
         ct: &CancelToken,
     ) -> io::Result<u32> {
-        let cancel_ev = Arc::new(EventHandle::new_manual()?);
         let cancel_ev_cb = cancel_ev.clone();
         let _reg = ct.on_cancel(move || cancel_ev_cb.signal());
 

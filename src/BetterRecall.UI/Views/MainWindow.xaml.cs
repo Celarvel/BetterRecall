@@ -87,7 +87,7 @@ public sealed partial class MainWindow : Window
         Win32.SetForegroundWindow(_hwnd);
     }
 
-    private void HideMain()
+    public void HideMain()
     {
         if (Content?.XamlRoot is { } root) Services.Current.SensitiveDialogs.HideAll(d => d.Hide(), root);   // C2
         AppWindow.Hide();

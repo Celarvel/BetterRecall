@@ -805,3 +805,87 @@ fn every_reason_code_is_covered_by_a_profile() {
     .collect();
     assert_eq!(seen, expected);
 }
+
+#[test]
+fn per_monitor_downscales_to_720p_when_composited_fails_s4_12() {
+    let rep = report(
+        HardwareInfo {
+            cpu: "cpu".to_string(),
+            cores: 8,
+            threads: 8,
+            ram_mb: 16384,
+            has_battery: false,
+            gpus: vec![GpuInfo {
+                name: "iGPU".to_string(),
+                vendor: "Intel".to_string(),
+                integrated: true,
+                vram_mb: 0,
+                luid: "0x1".to_string(),
+                driver: "1".to_string(),
+                codecs: vec!["hevc".into()],
+            }],
+            npu: None,
+            monitors: vec![
+                MonitorInfo {
+                    index: 0,
+                    width: 2560,
+                    height: 1440,
+                    refresh_hz: 60,
+                    adapter: "iGPU".to_string(),
+                },
+                MonitorInfo {
+                    index: 1,
+                    width: 2560,
+                    height: 1440,
+                    refresh_hz: 60,
+                    adapter: "iGPU".to_string(),
+                },
+            ],
+            os: "Windows 11".to_string(),
+        },
+        None,
+        vec![
+            enc("iGPU", "hevc", "composited", 5120, 1440, 30, 0.0, 0.0, false),
+            enc("iGPU", "hevc", "perMonitor", 2560, 1440, 15, 80.0, 1.0, true),
+        ],
+    );
+    let r = run(&rep, None);
+    assert!(!r.contains_key("replay.enabled"));
+    assert_eq!(r["replay.layout"].value, "\"perMonitor\"");
+    assert_eq!(r["replay.resolution"].value, "\"720p\"");
+    // emit_replay picks the highest frame rate that still fits at 720p, as for composited.
+    assert_eq!(r["replay.fps"].value, "24");
+}
+
+#[test]
+fn more_conservative_user_settings_are_not_worsened_s4_14() {
+    // Low RAM + already lower replay.seconds (30) and index.dim (256) must not be raised.
+    let mut s = Settings::default();
+    s.retention.days = 90;
+    s.replay.seconds = 30;
+    s.index.dim = 256;
+    let r = run(&amd_laptop(), Some(&s));
+    assert!(!r.contains_key("replay.seconds"));
+    assert!(!r.contains_key("index.dim"));
+
+    // Low RAM + replay unsupported must not recommend replay.seconds.
+    let mut no_enc = no_encoder();
+    no_enc.hardware.ram_mb = 4096;
+    let r_no_enc = run(&no_enc, None);
+    assert_eq!(r_no_enc["replay.enabled"].value, "false");
+    assert!(!r_no_enc.contains_key("replay.seconds"));
+
+    // Slow inference + already slower capture.intervalMs (15000) must not shorten to 10000.
+    let mut slow_s = Settings::default();
+    slow_s.capture.interval_ms = 15000;
+    let mut slow_rep = old_intel();
+    if let Some(ref mut inf) = slow_rep.inference {
+        inf.tokens = Some(vec![
+            tok("GPU", 280, 30000.0),
+            tok("GPU", 140, 20000.0),
+            tok("GPU", 70, 15000.0),
+        ]);
+    }
+    let r_slow = run(&slow_rep, Some(&slow_s));
+    assert!(!r_slow.contains_key("capture.intervalMs"));
+}

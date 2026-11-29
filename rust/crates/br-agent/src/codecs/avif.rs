@@ -10,6 +10,7 @@ use libloading::Library;
 use zeroize::Zeroize;
 
 use crate::codecs::{find_agent_native_dll, load_native_library, resolve_sym};
+use crate::util::AlignedBuf;
 
 const RESULT_OK: c_int = 0;
 const PIXEL_YUV420: c_int = 3;
@@ -205,7 +206,7 @@ impl Avif {
             return Err("avifImageCreate failed.".to_string());
         }
 
-        let mut rgb = [0u8; RGB_IMAGE_SIZE];
+        let mut rgb = AlignedBuf::<RGB_IMAGE_SIZE>::new();
         unsafe {
             (a.rgb_set_defaults)(rgb.as_mut_ptr(), image.1);
             *rgb.as_mut_ptr().add(RGB_FORMAT).cast::<c_int>() = RGB_FORMAT_BGRA;
@@ -267,7 +268,7 @@ impl Avif {
             return Err("AVIF size.".to_string());
         }
         let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
-        let mut rgb = [0u8; RGB_IMAGE_SIZE];
+        let mut rgb = AlignedBuf::<RGB_IMAGE_SIZE>::new();
         let status = unsafe {
             (a.rgb_set_defaults)(rgb.as_mut_ptr(), image.1);
             *rgb.as_mut_ptr().add(RGB_DEPTH).cast::<c_uint>() = 8;

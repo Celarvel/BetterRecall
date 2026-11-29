@@ -187,7 +187,8 @@ impl KeyVault {
 
     /// Seconds until the next passphrase try is accepted, `0` when tries are open.
     pub fn passphrase_retry_after_seconds(&self) -> i32 {
-        let st = self.gate.lock().expect("vault gate");
+        let mut st = self.gate.lock().expect("vault gate");
+        cap_pass_lockout_locked(&mut st);
         let wait_ms = st.pass_locked_until_ms - (st.now)().timestamp_millis();
         if wait_ms > 0 {
             ((wait_ms as f64) / 1000.0).ceil() as i32
@@ -317,6 +318,7 @@ impl KeyVault {
             return false;
         }
         let mut st = self.gate.lock().expect("vault gate");
+        cap_pass_lockout_locked(&mut st);
         if (st.now)().timestamp_millis() < st.pass_locked_until_ms {
             return false;
         }
@@ -724,6 +726,17 @@ impl KeyVault {
         payload.extend_from_slice(&(wrapped.len() as i32).to_le_bytes());
         payload.extend_from_slice(&wrapped);
         Ok(payload)
+    }
+}
+
+fn cap_pass_lockout_locked(st: &mut VaultState) {
+    if st.pass_locked_until_ms == 0 {
+        return;
+    }
+    let cap = ((st.now)() + ChronoDuration::seconds(UnlockPassword::MAX_WAIT_SECONDS as i64))
+        .timestamp_millis();
+    if st.pass_locked_until_ms > cap {
+        st.pass_locked_until_ms = cap;
     }
 }
 

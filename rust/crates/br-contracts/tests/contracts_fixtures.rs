@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use br_contracts::{
     AgentStatus, BenchDevice, BenchResult, BinaryFrame, DataPaths, Envelope, ErrorReply,
-    FrameError, InstallLayout, LineError, LineProtocol, LineReader, McpToolList, ModelsList,
-    ModelsProgress, OcrEntity, OcrLine, OcrResult, PipeNames, PurgeResult, SearchResponse,
-    Settings, ThumbData, TokenBench, TranscribeResult, TranscriptSegment, UpdateProgress,
-    UpdateStatus, WhisperLanguages, WorkerHello, WorkerRequest, WorkerResponse, full_path,
-    to_json_string,
+    FrameError, HotkeySettings, InstallLayout, LineError, LineProtocol, LineReader, McpToolList,
+    ModelsList, ModelsProgress, OcrEntity, OcrLine, OcrResult, PipeNames, PurgeResult,
+    SearchResponse, Settings, ThumbData, TokenBench, TranscribeResult, TranscriptSegment,
+    UpdateProgress, UpdateStatus, WhisperLanguages, WorkerHello, WorkerRequest, WorkerResponse,
+    full_path, hotkey_ok, to_json_string, valid_ai_endpoint,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -447,4 +447,35 @@ fn envelope_parse_raw_keeps_data_text_exactly() {
     assert!(ok);
     assert_eq!(data.as_deref(), Some("null"));
     assert!(Envelope::parse_raw("not json").is_err());
+}
+
+#[test]
+fn hotkey_ok_detects_reordered_and_spaced_duplicates_s6_9() {
+    let mut h = HotkeySettings {
+        pause: "Ctrl+Alt+P".to_string(),
+        timeline: "Alt+Ctrl+P".to_string(),
+        ..HotkeySettings::default()
+    };
+    assert!(!hotkey_ok(&h, &h.pause));
+    assert!(!hotkey_ok(&h, &h.timeline));
+
+    h.timeline = "Ctrl + Alt + p".to_string();
+    assert!(!hotkey_ok(&h, &h.pause));
+    assert!(!hotkey_ok(&h, &h.timeline));
+
+    h.timeline = "Alt+Shift+P".to_string();
+    assert!(hotkey_ok(&h, &h.pause));
+    assert!(hotkey_ok(&h, &h.timeline));
+}
+
+#[test]
+fn valid_ai_endpoint_rejects_path_whitespace_control_and_unbracketed_colons_s6_11() {
+    assert!(!valid_ai_endpoint("https://api.example.com/v1 /chat"));
+    assert!(!valid_ai_endpoint("https://api.example.com/v1\t/chat"));
+    assert!(!valid_ai_endpoint("https://api.example.com/v1\n/chat"));
+    assert!(!valid_ai_endpoint("https://a:b:443"));
+    assert!(!valid_ai_endpoint("https://foo:bar:8443/v1"));
+    assert!(valid_ai_endpoint("https://api.example.com:443/v1"));
+    assert!(valid_ai_endpoint("https://[::1]:8443/v1"));
+    assert!(valid_ai_endpoint("http://[::1]:8080/v1"));
 }

@@ -286,11 +286,30 @@ impl OutputCapture {
     }
 
     pub fn set_pending_keyframe(&self, req: Option<KeyframeRequest>) {
-        *self
+        let mut slot = self
             .shared
             .pending_keyframe
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = req;
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = match (slot.take(), req) {
+            (Some(mut prev), Some(mut next)) if !prev.bench && !next.bench => {
+                if !prev.mask_only && next.mask_only {
+                    prev.force |= next.force;
+                    prev.keyframe |= next.keyframe;
+                    prev.replay_sample |= next.replay_sample;
+                    prev.trigger |= next.trigger;
+                    Some(prev)
+                } else {
+                    next.force |= prev.force;
+                    next.keyframe |= prev.keyframe;
+                    next.replay_sample |= prev.replay_sample;
+                    next.trigger |= prev.trigger;
+                    next.mask_only &= prev.mask_only;
+                    Some(next)
+                }
+            }
+            (_, req) => req,
+        };
     }
 
     pub fn pending_keyframe(&self) -> Option<KeyframeRequest> {

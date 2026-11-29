@@ -127,6 +127,8 @@ public partial class App : Application
 
     public void ShowUnlock() => _main?.ShowUnlock();
 
+    public void HideMain() => _main?.HideMain();
+
     public void ShowMain(string page)
     {
         _main ??= new MainWindow();

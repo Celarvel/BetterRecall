@@ -23,6 +23,13 @@ impl zeroize::Zeroize for RgbImage {
     }
 }
 
+impl Drop for RgbImage {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.zeroize();
+    }
+}
+
 /// Patch form tensors for a Gemma 4 / EmbeddingGemma 2 vision pass.
 #[derive(Debug, Clone)]
 pub struct PatchInput {

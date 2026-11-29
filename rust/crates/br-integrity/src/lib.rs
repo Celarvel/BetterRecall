@@ -503,6 +503,17 @@ pub fn check_install(root: &Path) -> CheckOutcome {
     }
 }
 
+/// Appends one failure line to `<home>\logs\integrity.log` (ignoring log I/O errors).
+pub fn log_failure(root: &Path, kind: ProgramKind, err: &IntegrityError) {
+    let home = DataPaths::home();
+    log_failure_in(&home, root, kind, err);
+}
+
+/// Appends one failure line to `home\logs\integrity.log` (ignoring log I/O errors).
+pub fn log_failure_in(home: &Path, root: &Path, kind: ProgramKind, err: &IntegrityError) {
+    append_integrity_log(home, root, kind, err);
+}
+
 /// Enforces install integrity at program start.
 ///
 /// In dev/test builds (no `BR_RELEASE_PUBKEY`), returns immediately. On failure in a release build:
@@ -517,7 +528,7 @@ pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
         "BetterRecall's files were changed or are damaged ({}). Reinstall BetterRecall.",
         err.offending_path()
     );
-    append_integrity_log(root, kind, &err);
+    log_failure(root, kind, &err);
 
     match kind {
         ProgramKind::Gui => show_error_dialog(&msg),
@@ -766,9 +777,8 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-fn append_integrity_log(root: &Path, kind: ProgramKind, err: &IntegrityError) {
-    let home = DataPaths::home();
-    let logs_dir = DataPaths::logs_dir(&home);
+fn append_integrity_log(home: &Path, root: &Path, kind: ProgramKind, err: &IntegrityError) {
+    let logs_dir = DataPaths::logs_dir(home);
     let _ = fs::create_dir_all(&logs_dir);
     let log_path = logs_dir.join("integrity.log");
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {

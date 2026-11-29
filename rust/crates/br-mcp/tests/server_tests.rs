@@ -851,3 +851,22 @@ fn legacy_2024_11_05_call_omits_structured_content() {
         serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text_json["count"].as_u64(), Some(2));
 }
+
+#[test]
+fn search_history_input_schema_includes_replay_kind_s6_10() {
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let mut s = make_server(true, r#"{"pong":true}"#, sent);
+    let r = parse(s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let search = tools
+        .iter()
+        .find(|t| t["name"].as_str() == Some("search_history"))
+        .expect("search_history tool");
+    let kinds: Vec<&str> = search["inputSchema"]["properties"]["kind"]["items"]["enum"]
+        .as_array()
+        .expect("kind enum")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(kinds, vec!["screen", "audio", "replay"]);
+}

@@ -5,19 +5,20 @@
 
 mod common;
 
-use std::io::Cursor;
-use std::sync::Arc;
+use std::io::{self, Cursor, Read};
+use std::net::TcpListener;
+use std::sync::{Arc, mpsc};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use br_contracts::{AiUsage, dotnet_base64};
+use br_contracts::{AiSettings, AiUsage, dotnet_base64};
 use br_core::{
-    AiBudget, CancelToken, ChatProvider, ChatProviders, ChatRequest, ClaudeChat, CloudDescriber,
-    GeminiChat, HttpRequest, OpenAiChat, OutgoingImage, ProviderErrors, ProviderHttp,
-    ProviderStreamError, ProviderTurn, SseReadError, SseReader, ToolOutput, ToolSpec,
-    TransportError,
+    AiBudget, CancelSource, CancelToken, ChatProvider, ChatProviders, ChatRequest, ClaudeChat,
+    CloudDescriber, DescribeError, GeminiChat, HttpRequest, HttpResponse, HttpTransport,
+    OpenAiChat, OutgoingImage, ProviderErrors, ProviderHttp, ProviderStreamError, ProviderTurn,
+    SseReadError, SseReader, ToolOutput, ToolSpec, TransportError, UreqTransport,
 };
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, Utc};
 use common::a3::MockTransport;
 use serde_json::{Map, Value, json};
 
@@ -793,4 +794,202 @@ fn provider_http_retries_twice_then_fails_and_no_retry_for_auth_or_long_wait() {
     assert!(ProviderHttp::is_loopback("http://localhost:11434/v1"));
     assert!(ProviderHttp::is_loopback("http://[::1]:8080/v1"));
     assert!(!ProviderHttp::is_loopback("https://api.openai.com/v1"));
+}
+
+#[test]
+fn build_request_gemini_does_not_double_models_prefix_s4_8() {
+    let provider = GeminiChat;
+    let req = ChatRequest {
+        endpoint: "https://generativelanguage.googleapis.com".to_string(),
+        model: "models/gemini-2.5-flash".to_string(),
+        api_key: Some("k".to_string()),
+        system: "sys".to_string(),
+        transcript: vec![json!({ "role": "user", "parts": [{ "text": "hi" }] })],
+        tool: history_tool(),
+        max_tokens: 128,
+    };
+    let http_req = provider.build_request(&req);
+    assert_eq!(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+        http_req.url
+    );
+}
+
+#[test]
+fn retry_after_clamps_huge_integers_and_http_dates_s4_13() {
+    let now = Utc::now();
+    // Huge integer seconds that previously panicked ChronoDuration::seconds.
+    let huge = ProviderErrors::retry_after(
+        &[("Retry-After".to_string(), "99999999999999999".to_string())],
+        now,
+    )
+    .expect("clamped huge int");
+    assert_eq!(now + ChronoDuration::days(1), huge);
+
+    // Negative integer seconds clamps to now.
+    let neg = ProviderErrors::retry_after(
+        &[("Retry-After".to_string(), "-99999999999999999".to_string())],
+        now,
+    )
+    .expect("clamped negative int");
+    assert_eq!(now, neg);
+
+    // Far-future HTTP-date clamps to now + 1 day.
+    let far_future = (now + ChronoDuration::days(30)).to_rfc2822();
+    let clamped_future = ProviderErrors::retry_after(
+        &[("Retry-After".to_string(), far_future)],
+        now,
+    )
+    .expect("clamped future date");
+    assert_eq!(now + ChronoDuration::days(1), clamped_future);
+
+    // Past HTTP-date clamps to now.
+    let past = (now - ChronoDuration::hours(2)).to_rfc2822();
+    let clamped_past = ProviderErrors::retry_after(
+        &[("Retry-After".to_string(), past)],
+        now,
+    )
+    .expect("clamped past date");
+    assert_eq!(now, clamped_past);
+}
+
+#[test]
+fn from_stream_maps_gemini_status_codes_s4_17() {
+    let now = Utc::now();
+    let quota = ProviderErrors::from_stream(
+        &ProviderStreamError::new("RESOURCE_EXHAUSTED", "Quota exceeded for quota metric"),
+        "gemini-2.5-flash",
+        now,
+        None,
+    );
+    assert_eq!("quota", quota.code);
+
+    let forbidden = ProviderErrors::from_stream(
+        &ProviderStreamError::new("PERMISSION_DENIED", "access denied"),
+        "gemini-2.5-flash",
+        now,
+        None,
+    );
+    assert_eq!("forbidden", forbidden.code);
+
+    let not_found = ProviderErrors::from_stream(
+        &ProviderStreamError::new("NOT_FOUND", "model missing"),
+        "gemini-2.5-flash",
+        now,
+        None,
+    );
+    assert_eq!("model", not_found.code);
+
+    let invalid = ProviderErrors::from_stream(
+        &ProviderStreamError::new("INVALID_ARGUMENT", "bad param"),
+        "gemini-2.5-flash",
+        now,
+        None,
+    );
+    assert_eq!("bad_request", invalid.code);
+}
+
+#[test]
+fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
+    // 1) UreqTransport::send cancels promptly while waiting for headers from a stalling server.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let srv = std::thread::spawn(move || {
+        if let Ok((_stream, _)) = listener.accept() {
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        }
+    });
+    let cs = CancelSource::new();
+    let ct = cs.token();
+    let cancel_thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        cs.cancel();
+    });
+    let started = Instant::now();
+    let res = UreqTransport.send(
+        HttpRequest::post_json(format!("http://{addr}/v1"), b"{}".to_vec()),
+        Duration::from_secs(30),
+        &ct,
+    );
+    let elapsed = started.elapsed();
+    let _ = done_tx.send(());
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = cancel_thread.join();
+    let _ = srv.join();
+    assert!(matches!(res, Err(TransportError::Cancelled)), "got {res:?}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "cancel waited too long: {elapsed:?}"
+    );
+
+    // 2) CloudDescriber::describe cancels promptly when the response body stalls.
+    struct BlockingReader {
+        rx: mpsc::Receiver<()>,
+    }
+    impl Read for BlockingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            let _ = self.rx.recv_timeout(Duration::from_secs(5));
+            Ok(0)
+        }
+    }
+    let (body_tx, body_rx) = mpsc::channel::<()>();
+    let rx_slot = std::sync::Mutex::new(Some(body_rx));
+    let blocking_transport = Arc::new(MockTransport::new(move |_, _, _| {
+        let rx = rx_slot.lock().unwrap().take().unwrap();
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: Box::new(BlockingReader { rx }),
+        })
+    }));
+    let describer = CloudDescriber::with_transport(blocking_transport);
+    let ai = AiSettings::default();
+    let img = OutgoingImage {
+        bytes: vec![1, 2, 3],
+        mime: "image/png".to_string(),
+        width: 1,
+        height: 1,
+        redacted: true,
+    };
+    let cs2 = CancelSource::new();
+    let ct2 = cs2.token();
+    let cancel_thread2 = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        cs2.cancel();
+    });
+    let started2 = Instant::now();
+    let desc_res = describer.describe(&ai, Some("k"), &img, &ct2);
+    let elapsed2 = started2.elapsed();
+    let _ = body_tx.send(());
+    let _ = cancel_thread2.join();
+    assert!(
+        matches!(desc_res, Err(DescribeError::Cancelled)),
+        "got {desc_res:?}"
+    );
+    assert!(
+        elapsed2 < Duration::from_secs(3),
+        "describe body cancel waited too long: {elapsed2:?}"
+    );
+
+    // 3) CloudDescriber::describe maps body read TimedOut to DescribeError::Timeout.
+    struct TimedOutReader;
+    impl Read for TimedOutReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::TimedOut, "socket timed out"))
+        }
+    }
+    let timeout_transport = Arc::new(MockTransport::new(|_, _, _| {
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: Box::new(TimedOutReader),
+        })
+    }));
+    let describer_to = CloudDescriber::with_transport(timeout_transport);
+    let to_res = describer_to.describe(&ai, Some("k"), &img, &CancelToken::none());
+    assert!(
+        matches!(to_res, Err(DescribeError::Timeout)),
+        "expected Timeout, got {to_res:?}"
+    );
 }

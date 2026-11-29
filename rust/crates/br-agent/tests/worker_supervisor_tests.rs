@@ -622,3 +622,64 @@ fn agent_launcher_hands_its_settings_to_the_real_worker() {
             .any(|a| a.contains("Models dir") || a.contains('{'))
     );
 }
+
+#[test]
+fn hello_failure_accumulates_backoff_and_crash_counts_once_s2_12() {
+    // Part 1: repeated hello errors must accumulate failures (not reset to 0 on dispose).
+    let launcher = FakeWorker::new();
+    launcher.set_handler(|req, _| {
+        if req.op == "hello" {
+            Some((resp_err(req.id, "hello rejected"), Vec::new()))
+        } else {
+            None
+        }
+    });
+    let sup = WorkerSupervisor::with_options(
+        launcher.clone(),
+        PathBuf::from("x"),
+        || 120,
+        SupervisorOptions {
+            backoff_base_ms: 40,
+            ..Default::default()
+        },
+    );
+    let client = WorkerClient::new(sup.clone());
+    let ct = cancel_after(Duration::from_secs(30));
+
+    let err1 = client.prewarm(&ct.token()).expect_err("first hello fails");
+    assert!(err1.message().contains("hello rejected"), "{}", err1.message());
+    assert_eq!(1, sup.failures());
+
+    // Wait past the 40 ms first backoff and retry; failures must increment to 2.
+    thread::sleep(Duration::from_millis(80));
+    let err2 = client.prewarm(&ct.token()).expect_err("second hello fails");
+    assert!(err2.message().contains("hello rejected"), "{}", err2.message());
+    assert_eq!(2, sup.failures());
+    sup.dispose();
+
+    // Part 2: crashing mid-hello must count once, not twice.
+    let crash_launcher = FakeWorker::new();
+    crash_launcher
+        .state
+        .crash_on_next
+        .store(true, Ordering::Release);
+    let sup2 = WorkerSupervisor::with_options(
+        crash_launcher.clone(),
+        PathBuf::from("x"),
+        || 120,
+        SupervisorOptions {
+            backoff_base_ms: 500,
+            ..Default::default()
+        },
+    );
+    let client2 = WorkerClient::new(sup2.clone());
+    let _ = client2
+        .prewarm(&ct.token())
+        .expect_err("crash during hello must fail");
+    assert_eq!(
+        1,
+        sup2.failures(),
+        "mid-hello crash must increment failure count exactly once"
+    );
+    sup2.dispose();
+}

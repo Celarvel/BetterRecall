@@ -1440,8 +1440,8 @@ fn c1_purge_all_cancels_a_running_replay_export_and_deletes_the_copy() {
     assert!(!target.exists());
 
     lib.on_purge_all();
-    let err = handle.join().unwrap().expect_err("expected NotFound");
-    assert!(matches!(err, AgentError::NotFound));
+    let err = handle.join().unwrap().expect_err("expected purge refusal");
+    assert!(matches!(err, AgentError::InvalidOperation(ref m) if m == "Purge all is running."));
     assert!(!target.exists());
     assert!(!partial.exists());
     assert!(!ExportJournal::path_for(dir.path()).exists());
@@ -1532,8 +1532,8 @@ fn c1_purge_all_through_the_agent_stops_a_replay_export_and_empties_replays() {
     assert!(until(|| cipher.started.load(Ordering::Acquire), Duration::from_secs(5)));
     host.purge_all(&CancelToken::none());
 
-    let err = handle.join().unwrap().expect_err("expected NotFound");
-    assert!(matches!(err, AgentError::NotFound));
+    let err = handle.join().unwrap().expect_err("expected purge refusal");
+    assert!(matches!(err, AgentError::InvalidOperation(ref m) if m == "Purge all is running."));
     assert!(!target.exists());
     assert!(!dir.path().join("out").join("seam.mp4.partial").exists());
     let replays_left = fs::read_dir(DataPaths::replays_dir(dir.path()))
@@ -1569,8 +1569,8 @@ fn c1_save_and_export_are_refused_while_purge_all_runs() {
     let target = dir.path().join("out").join("refused.mp4");
     let err = lib
         .export(&id, &target, &CancelToken::none())
-        .expect_err("expected NotFound");
-    assert!(matches!(err, AgentError::NotFound));
+        .expect_err("expected purge refusal");
+    assert!(matches!(err, AgentError::InvalidOperation(ref m) if m == "Purge all is running."));
     assert!(!target.exists());
 }
 
@@ -1608,8 +1608,8 @@ fn c1_export_whose_source_opened_as_purge_all_began_writes_nothing() {
     let target = dir.path().join("out").join("late.mp4");
     let err = lib
         .export(&id, &target, &CancelToken::none())
-        .expect_err("expected NotFound");
-    assert!(matches!(err, AgentError::NotFound));
+        .expect_err("expected purge refusal");
+    assert!(matches!(err, AgentError::InvalidOperation(ref m) if m == "Purge all is running."));
     assert!(!target.exists());
     assert!(!dir.path().join("out").join("late.mp4.partial").exists());
     assert!(!ExportJournal::path_for(dir.path()).exists());
@@ -2209,4 +2209,89 @@ fn pre_pause_gop_is_not_kept_after_a_long_pause_s1_2() {
     assert_eq!(Some(resume), ring.oldest_pts());
     let snap = ring.snapshot(resume + 2 * SEC - 10 * SEC);
     assert_eq!(resume, snap.packets()[0].pts);
+}
+
+/// Sweep 8 S1-12: `ReplayLibrary::export` started during `purge all` returns a purge refusal
+/// matching `CommandProcessor::REPLAY_PURGE_REFUSALS` instead of `AgentError::NotFound`.
+#[test]
+fn export_during_purge_all_returns_purge_refusal_s1_12() {
+    let dir = TempDir::new("s1_12");
+    let purging = Arc::new(AtomicBool::new(true));
+    let lib = ReplayLibrary::new(
+        dir.path().to_path_buf(),
+        Arc::new(Settings::default),
+        Some(Arc::new(FakeCipher)),
+    );
+    let p_cb = purging.clone();
+    lib.set_purging_all(Some(Arc::new(move || p_cb.load(Ordering::Acquire))));
+
+    let id = new_clip(dir.path());
+    let target = dir.path().join("out").join("clip.mp4");
+    let err = lib
+        .export(&id, &target, &CancelToken::none())
+        .expect_err("expected purge refusal");
+    assert!(
+        matches!(err, AgentError::InvalidOperation(ref m) if br_core::CommandProcessor::REPLAY_PURGE_REFUSALS.contains(&m.as_str())),
+        "expected purge refusal, got {err:?}"
+    );
+    assert!(!target.exists());
+}
+
+/// Sweep 8 S1-16: transient open failure in `ReplayLibrary::duration` must not permanently cache 0 ms.
+#[test]
+fn duration_not_cached_on_transient_open_failure_s1_16() {
+    struct FlakyCipher {
+        calls: AtomicI32,
+        mp4: Vec<u8>,
+    }
+
+    impl ReplayBlobCipher for FlakyCipher {
+        fn open_write(&self, _path: &Path) -> Result<Box<dyn ReplayBlobWriter>, String> {
+            Err("unsupported".to_string())
+        }
+        fn open_read(&self, _path: &Path) -> Result<Box<dyn Read + Send>, String> {
+            if self.calls.fetch_add(1, Ordering::AcqRel) == 0 {
+                return Err("temporarily locked".to_string());
+            }
+            Ok(Box::new(Cursor::new(self.mp4.clone())))
+        }
+    }
+
+    // Minimal `moov` containing a version-0 `mvhd` with timescale=1000, duration=5000 (5000 ms).
+    let mut mvhd = vec![0u8; 32];
+    mvhd[0..4].copy_from_slice(&(32u32).to_be_bytes());
+    mvhd[4..8].copy_from_slice(b"mvhd");
+    mvhd[20..24].copy_from_slice(&(1000u32).to_be_bytes());
+    mvhd[24..28].copy_from_slice(&(5000u32).to_be_bytes());
+    let mut moov = Vec::new();
+    moov.extend_from_slice(&((8 + mvhd.len()) as u32).to_be_bytes());
+    moov.extend_from_slice(b"moov");
+    moov.extend_from_slice(&mvhd);
+
+    let dir = TempDir::new("s1_16");
+    let id = new_clip(dir.path());
+    let cipher = Arc::new(FlakyCipher {
+        calls: AtomicI32::new(0),
+        mp4: moov,
+    });
+    let lib = ReplayLibrary::new(
+        dir.path().to_path_buf(),
+        Arc::new(Settings::default),
+        Some(cipher.clone()),
+    );
+
+    // First read fails transiently -> returns 0, does not cache.
+    let first = lib.find(&id).expect("clip listed");
+    assert_eq!(0, first.duration_ms);
+    assert_eq!(1, cipher.calls.load(Ordering::Acquire));
+
+    // Second read succeeds -> returns 5000 ms and caches it.
+    let second = lib.find(&id).expect("clip listed");
+    assert_eq!(5000, second.duration_ms);
+    assert_eq!(2, cipher.calls.load(Ordering::Acquire));
+
+    // Third read hits the cache -> no extra open_read call.
+    let third = lib.find(&id).expect("clip listed");
+    assert_eq!(5000, third.duration_ms);
+    assert_eq!(2, cipher.calls.load(Ordering::Acquire));
 }

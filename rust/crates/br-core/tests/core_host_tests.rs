@@ -368,3 +368,44 @@ fn pipe_manager_stops_all_three_pipes_and_core_host_dedupes_in_flight_stop() {
     }
     host.shutdown();
 }
+
+#[test]
+fn on_purged_guard_unregisters_listener_on_drop_s3_13() {
+    let h = TempHome::new(Some("dpapi"));
+    let host = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: h.path().to_path_buf(),
+            install_dir: h.path().to_path_buf(),
+        },
+        false,
+    );
+    host.open_store(&CancelToken::none()).expect("open store");
+    host.store()
+        .unwrap()
+        .add_audio_capture(&audio(Utc::now(), "hello", ""))
+        .expect("add audio");
+
+    let count1 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count2 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c1 = count1.clone();
+    let c2 = count2.clone();
+    let g1 = host.on_purged(move |_| {
+        c1.fetch_add(1, Ordering::AcqRel);
+    });
+    let _g2 = host.on_purged(move |_| {
+        c2.fetch_add(1, Ordering::AcqRel);
+    });
+    drop(g1);
+
+    host.store()
+        .unwrap()
+        .purge(&PurgeScope::last(chrono::Duration::minutes(5)))
+        .expect("purge");
+    assert_eq!(
+        0,
+        count1.load(Ordering::Acquire),
+        "dropped ListenerGuard must unregister its on_purged callback"
+    );
+    assert_eq!(1, count2.load(Ordering::Acquire));
+    host.shutdown();
+}

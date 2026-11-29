@@ -3,6 +3,7 @@
 
 //! Cloud screenshot describer and image redaction hook (`CloudDescriber.cs`).
 
+use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -106,7 +107,7 @@ impl CloudDescriber {
         let endpoint = AiDefaults::effective_endpoint(ai);
         let req = Self::build_request(provider, &endpoint, &model, api_key, image, Self::PROMPT);
         let started = Instant::now();
-        let mut resp = match self.transport.send(req, Self::TIMEOUT, ct) {
+        let resp = match self.transport.send(req, Self::TIMEOUT, ct) {
             Ok(r) => r,
             Err(TransportError::Timeout) => return Err(DescribeError::Timeout),
             Err(TransportError::Cancelled) => return Err(DescribeError::Cancelled),
@@ -115,26 +116,33 @@ impl CloudDescriber {
                 return Err(DescribeError::Unreachable);
             }
         };
-        let cap = if resp.is_success() {
+        let status = resp.status;
+        let success = resp.is_success();
+        let cap = if success {
             ProviderHttp::MAX_BUFFERED_BYTES
         } else {
             ProviderHttp::MAX_ERROR_BODY_BYTES
         };
-        let body = ProviderHttp::read_capped(&mut resp.body, cap).map_err(|_| {
-            if ct.is_cancelled() {
-                DescribeError::Cancelled
-            } else {
-                DescribeError::Unreachable
-            }
-        })?;
+        let remaining = Self::TIMEOUT.saturating_sub(started.elapsed());
+        let body = ProviderHttp::read_capped_cancelable(resp.body, cap, remaining, ct).map_err(
+            |e| {
+                if ct.is_cancelled() || e.kind() == io::ErrorKind::Interrupted {
+                    DescribeError::Cancelled
+                } else if e.kind() == io::ErrorKind::TimedOut {
+                    DescribeError::Timeout
+                } else {
+                    DescribeError::Unreachable
+                }
+            },
+        )?;
         let elapsed_ms = started.elapsed().as_millis() as i64;
         Log::info(&format!(
             "cloud describe: {provider} {model}, {} KiB sent, HTTP {}, {elapsed_ms} ms",
             image.bytes.len() / 1024,
-            resp.status
+            status
         ));
-        if !resp.is_success() {
-            let mut err = Self::error_text(resp.status, &body, api_key);
+        if !success {
+            let mut err = Self::error_text(status, &body, api_key);
             if let Some(k) = api_key
                 && !k.is_empty()
             {

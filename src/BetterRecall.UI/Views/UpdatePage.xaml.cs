@@ -14,6 +14,7 @@ public sealed partial class UpdatePage : Page
     private UpdateStatus? _status;
     private bool _checking;
     private bool _applying;
+    private bool _polling;
     private bool _wasDownloading;
     private bool _syncingToggle;
 
@@ -50,6 +51,8 @@ public sealed partial class UpdatePage : Page
         }
         _status = r.Value;
         RenderStatus();
+        if (_status.State == "applying")
+            _ = PollWhileApplyingAsync();
     }
 
     private void RenderStatus()
@@ -70,6 +73,9 @@ public sealed partial class UpdatePage : Page
         CheckButton.IsEnabled = !busy;
 
         var kind = UpdateLogic.Classify(st);
+        if (kind == UpdateStatusKind.Error && !string.IsNullOrWhiteSpace(st?.Error))
+            ShowResult(InfoBarSeverity.Error, st!.Error!);
+
         switch (kind)
         {
             case UpdateStatusKind.Applying:
@@ -78,6 +84,7 @@ public sealed partial class UpdatePage : Page
                 break;
             case UpdateStatusKind.Ready:
             case UpdateStatusKind.Available:
+            case UpdateStatusKind.Error when st is { Available: true }:
                 StatusHeadlineText.Text = Loc.Format("UpdatePage_Available", st!.LatestVersion ?? "");
                 if (st.InstallerBytes is { } bytes and > 0)
                 {
@@ -92,12 +99,6 @@ public sealed partial class UpdatePage : Page
             case UpdateStatusKind.UpToDate:
                 StatusHeadlineText.Text = Loc.Get("UpdatePage_UpToDate");
                 StatusDetailText.Visibility = Visibility.Collapsed;
-                break;
-            case UpdateStatusKind.Error:
-                StatusHeadlineText.Text = "";
-                StatusDetailText.Visibility = Visibility.Collapsed;
-                if (!string.IsNullOrWhiteSpace(st?.Error))
-                    ShowResult(InfoBarSeverity.Error, st!.Error!);
                 break;
             default:
                 StatusHeadlineText.Text = "";
@@ -124,7 +125,7 @@ public sealed partial class UpdatePage : Page
 
         _syncingToggle = true;
         AutoToggle.IsOn = st?.Auto ?? false;
-        AutoToggle.IsEnabled = UpdateLogic.CanToggleAuto(st) && !_applying;
+        AutoToggle.IsEnabled = UpdateLogic.CanToggleAuto(st) && !_applying && kind != UpdateStatusKind.Applying;
         _syncingToggle = false;
     }
 
@@ -202,16 +203,47 @@ public sealed partial class UpdatePage : Page
         StatusHeadlineText.Text = Loc.Get("UpdatePage_Installing");
         RenderStatus();
 
-        var r = await Services.Current.Api.UpdateApplyAsync();
-        if (!r.Ok || r.Value is null)
+        try
+        {
+            var r = await Services.Current.Api.UpdateApplyAsync();
+            if (!r.Ok || r.Value is null)
+            {
+                ShowResult(InfoBarSeverity.Error, Loc.Error(r.Kind, r.Error));
+                await LoadStatusAsync();
+                return;
+            }
+            _status = r.Value;
+            if (_status.State == "applying")
+                _ = PollWhileApplyingAsync();
+        }
+        finally
         {
             _applying = false;
-            ShowResult(InfoBarSeverity.Error, Loc.Error(r.Kind, r.Error));
-            await LoadStatusAsync();
-            return;
+            RenderStatus();
         }
-        _status = r.Value;
-        RenderStatus();
+    }
+
+    private async Task PollWhileApplyingAsync()
+    {
+        if (_polling) return;
+        _polling = true;
+        try
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                await Task.Delay(1000);
+                if (!IsLoaded || _status?.State != "applying") return;
+                var r = await Services.Current.Api.UpdateStatusAsync();
+                if (!IsLoaded || !r.Ok || r.Value is null) return;
+                _status = r.Value;
+                RenderStatus();
+                if (_status.State != "applying") return;
+            }
+        }
+        finally
+        {
+            _polling = false;
+        }
     }
 
     private void ShowResult(InfoBarSeverity severity, string message)
@@ -249,6 +281,8 @@ public sealed partial class UpdatePage : Page
         }
         _status = r.Value;
         RenderStatus();
+        if (_status.State == "applying")
+            _ = PollWhileApplyingAsync();
     }
 
     private async void Download_Click(object sender, RoutedEventArgs e)
@@ -293,10 +327,12 @@ public sealed partial class UpdatePage : Page
 
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         ResultBar.IsOpen = false;
-        // Already downloaded (page was left during the download, or auto-update fetched it):
+        // Already downloaded (page was left during the download, auto-update fetched it, or an earlier apply failed):
         // install directly; the agent re-verifies signature, size and hash before it runs.
-        if (UpdateLogic.Classify(_status) == UpdateStatusKind.Ready
-            && string.Equals(_status?.DownloadedVersion, version, StringComparison.Ordinal))
+        if (_status is { Available: true }
+            && _status.State != "applying"
+            && !string.IsNullOrWhiteSpace(version)
+            && string.Equals(_status.DownloadedVersion, version, StringComparison.Ordinal))
         {
             _ = ApplyAfterDownloadAsync();
             return;

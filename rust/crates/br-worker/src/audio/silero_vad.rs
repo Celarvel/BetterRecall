@@ -124,19 +124,19 @@ impl SileroVad {
         min_silence_ms: i32,
         speech_pad_ms: i32,
     ) -> Vec<(i32, i32)> {
-        const SR: i32 = 16_000;
-        let total = total_samples as i32;
+        const SR: i64 = 16_000;
+        let total = total_samples as i64;
         let neg = (threshold - 0.15).max(0.01);
-        let min_speech = SR * min_speech_ms / 1000;
-        let min_silence = SR * min_silence_ms / 1000;
-        let pad = SR * speech_pad_ms / 1000;
+        let min_speech = SR * i64::from(min_speech_ms) / 1000;
+        let min_silence = SR * i64::from(min_silence_ms) / 1000;
+        let pad = SR * i64::from(speech_pad_ms) / 1000;
 
         let mut raw = Vec::new();
         let mut triggered = false;
-        let mut start = 0i32;
-        let mut temp_end = 0i32;
+        let mut start = 0i64;
+        let mut temp_end = 0i64;
         for (i, &p) in probs.iter().enumerate() {
-            let cur = (i * Self::WINDOW) as i32;
+            let cur = (i * Self::WINDOW) as i64;
             if p >= threshold && temp_end != 0 {
                 temp_end = 0;
             }
@@ -164,7 +164,11 @@ impl SileroVad {
         }
 
         raw.into_iter()
-            .map(|(s, e)| ((s - pad).max(0) * 1000 / SR, total.min(e + pad) * 1000 / SR))
+            .map(|(s, e)| {
+                let s_ms = ((s - pad).max(0) * 1000 / SR).min(i64::from(i32::MAX)) as i32;
+                let e_ms = (total.min(e + pad) * 1000 / SR).min(i64::from(i32::MAX)) as i32;
+                (s_ms, e_ms)
+            })
             .collect()
     }
 }

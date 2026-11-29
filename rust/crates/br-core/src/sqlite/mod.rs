@@ -162,8 +162,24 @@ impl Connection {
     /// Executes one or more semicolon-separated SQL statements with no bound parameters.
     pub fn exec_batch(&self, sql: &str) -> Result<(), SqliteError> {
         let c_sql = CString::new(sql).map_err(|_| SqliteError::NulByte)?;
+        self.exec_batch_cstr(c_sql.as_ptr())
+    }
+
+    /// Like [`Self::exec_batch`], but zeroes the temporary NUL-terminated SQL buffer before
+    /// freeing it (e.g. for `PRAGMA key="x'...'"`).
+    pub fn exec_batch_sensitive(&self, sql: &str) -> Result<(), SqliteError> {
+        if sql.as_bytes().contains(&0) {
+            return Err(SqliteError::NulByte);
+        }
+        let mut buf = zeroize::Zeroizing::new(Vec::with_capacity(sql.len() + 1));
+        buf.extend_from_slice(sql.as_bytes());
+        buf.push(0);
+        self.exec_batch_cstr(buf.as_ptr().cast::<std::ffi::c_char>())
+    }
+
+    fn exec_batch_cstr(&self, c_sql: *const std::ffi::c_char) -> Result<(), SqliteError> {
         let mut errmsg: *mut std::ffi::c_char = ptr::null_mut();
-        let rc = unsafe { (self.api.exec)(self.db, c_sql.as_ptr(), None, ptr::null_mut(), &mut errmsg) };
+        let rc = unsafe { (self.api.exec)(self.db, c_sql, None, ptr::null_mut(), &mut errmsg) };
         if rc != SQLITE_OK {
             let msg = if !errmsg.is_null() {
                 let s = unsafe { CStr::from_ptr(errmsg) }.to_string_lossy().into_owned();

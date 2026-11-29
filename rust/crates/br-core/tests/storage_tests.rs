@@ -694,3 +694,25 @@ fn durable_move_replaces_the_target() {
     assert_eq!("new", fs::read_to_string(&b).unwrap());
     assert!(win32::move_durable(&a, &b).is_err());
 }
+
+#[test]
+fn replace_file_and_move_replace_preserve_io_error_kind_s3_18() {
+    let h = TempHome::new(None);
+    let missing = h.path().join("does-not-exist.tmp");
+    let target = h.path().join("target.bin");
+    fs::write(&target, "existing").unwrap();
+
+    let err_replace = win32::replace_file(&missing, &target).expect_err("replace missing");
+    assert_eq!(
+        std::io::ErrorKind::NotFound,
+        err_replace.kind(),
+        "replace_file must preserve Win32 ErrorKind (got {err_replace:?})"
+    );
+
+    let err_move = win32::move_replace(&missing, &target).expect_err("move missing");
+    assert_eq!(
+        std::io::ErrorKind::NotFound,
+        err_move.kind(),
+        "move_replace must preserve Win32 ErrorKind (got {err_move:?})"
+    );
+}

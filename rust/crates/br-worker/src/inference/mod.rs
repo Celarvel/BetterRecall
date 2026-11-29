@@ -130,6 +130,13 @@ impl zeroize::Zeroize for HostTensor {
     }
 }
 
+impl Drop for HostTensor {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.zeroize();
+    }
+}
+
 pub trait IInferenceSession: Send + Sync {
     fn device(&self) -> &DeviceInfo;
     fn inputs(&self) -> &[TensorSpec];

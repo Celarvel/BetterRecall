@@ -12,8 +12,8 @@ use std::time::Duration;
 use br_contracts::InstallLayout;
 use br_integrity::INTEGRITY_EXIT_CODE;
 use br_mcp::{
-    ChildHandles, ChildWaiter, RelayConfig, RelayDeps, StartError, message_id, resolve_install_dir,
-    run_relay,
+    ChildHandles, ChildWaiter, McpServer, PipeAnswer, RelayConfig, RelayDeps, StartError,
+    message_id, resolve_install_dir, run_relay,
 };
 use serde_json::Value;
 
@@ -546,4 +546,150 @@ fn integrity_failure_exits_86_with_stderr_line() {
     let err = String::from_utf8(stderr).unwrap();
     assert!(err.starts_with("betterrecall-mcp: "));
     assert!(err.contains("tampered file"));
+}
+
+#[test]
+fn piped_requests_before_eof_are_answered_even_if_child_starts_slowly_s6_2() {
+    let (mut client_w, relay_in) = mem_pipe();
+    let (relay_out, client_r) = mem_pipe();
+    let mut client_reader = io::BufReader::new(client_r);
+
+    // Client writes two requests and immediately closes stdin before the relay starts any child.
+    writeln!(client_w, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
+    writeln!(client_w, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
+    drop(client_w);
+
+    let generation = Arc::new(Mutex::new(0usize));
+    let relay_thread = thread::spawn(move || {
+        let mut stderr = Vec::new();
+        run_relay(RelayDeps {
+            client_in: relay_in,
+            client_out: relay_out,
+            stderr: &mut stderr,
+            install_dir: PathBuf::from(r"C:\fake\install"),
+            mutex_exists: || false,
+            start_child: move |_: &Path| {
+                // Delay startup so stdin thread definitely hits EOF before child stdin attaches.
+                thread::sleep(Duration::from_millis(80));
+                let mut g = generation.lock().unwrap();
+                *g += 1;
+                if *g == 1 {
+                    // Child 1 answers id 1 then exits 75 before answering id 2.
+                    Ok(script_child(|line| {
+                        let v: Value = serde_json::from_str(line).unwrap();
+                        let id = v["id"].as_i64().unwrap();
+                        if id == 1 {
+                            (
+                                Some(r#"{"jsonrpc":"2.0","id":1,"result":{"gen":1}}"#.to_string()),
+                                None,
+                            )
+                        } else {
+                            (None, Some(InstallLayout::MCP_RESTART_EXIT_CODE))
+                        }
+                    }))
+                } else {
+                    Ok(script_child(|line| {
+                        let v: Value = serde_json::from_str(line).unwrap();
+                        let id = v["id"].as_i64().unwrap();
+                        (
+                            Some(format!(
+                                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"gen":2}}}}"#
+                            )),
+                            None,
+                        )
+                    }))
+                }
+            },
+            config: fast_config(),
+        })
+    });
+
+    let r1 = read_json_line(&mut client_reader);
+    assert_eq!(r1["id"].as_i64(), Some(1));
+    assert_eq!(r1["result"]["gen"].as_i64(), Some(1));
+
+    let r2 = read_json_line(&mut client_reader);
+    assert_eq!(r2["id"].as_i64(), Some(2));
+    assert_eq!(r2["result"]["gen"].as_i64(), Some(2));
+
+    let outcome = relay_thread.join().unwrap();
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(outcome.restarts, 1);
+}
+
+#[test]
+fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
+    let (mut client_w, relay_in) = mem_pipe();
+    let (relay_out, client_r) = mem_pipe();
+    let mut client_reader = io::BufReader::new(client_r);
+
+    let generation = Arc::new(Mutex::new(0usize));
+    let relay_thread = thread::spawn(move || {
+        let mut stderr = Vec::new();
+        run_relay(RelayDeps {
+            client_in: relay_in,
+            client_out: relay_out,
+            stderr: &mut stderr,
+            install_dir: PathBuf::from(r"C:\fake\install"),
+            mutex_exists: || false,
+            start_child: move |_: &Path| {
+                let mut g = generation.lock().unwrap();
+                *g += 1;
+                let cur = *g;
+                let mut srv = McpServer::new(|_cmd| {
+                    PipeAnswer::ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#)
+                });
+                Ok(script_child(move |line| {
+                    let v: Value = serde_json::from_str(line).unwrap();
+                    if cur == 1 && v.get("id").and_then(Value::as_i64) == Some(2) {
+                        // Simulate upgrade exit 75 right when tools/list arrives on child 1.
+                        return (None, Some(InstallLayout::MCP_RESTART_EXIT_CODE));
+                    }
+                    (srv.handle(line), None)
+                }))
+            },
+            config: fast_config(),
+        })
+    });
+
+    // Negotiate legacy 2024-11-05 on child 1.
+    writeln!(
+        client_w,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"t","version":"1"}}}}}}"#
+    )
+    .unwrap();
+    let init = read_json_line(&mut client_reader);
+    assert_eq!(init["id"].as_i64(), Some(1));
+    assert_eq!(init["result"]["protocolVersion"].as_str(), Some("2024-11-05"));
+
+    // Request 2 triggers exit 75 on child 1 and is answered by child 2: must omit outputSchema
+    // and must NOT leak any duplicate initialize response to the client.
+    writeln!(
+        client_w,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#
+    )
+    .unwrap();
+    let list = read_json_line(&mut client_reader);
+    assert_eq!(list["id"].as_i64(), Some(2));
+    for tool in list["result"]["tools"].as_array().unwrap() {
+        assert!(
+            tool.get("outputSchema").is_none(),
+            "2024-11-05 must not emit outputSchema after restart"
+        );
+    }
+
+    // Request 3 (tools/call on child 2) must omit structuredContent.
+    writeln!(
+        client_w,
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"search_history","arguments":{{"q":"hello"}}}}}}"#
+    )
+    .unwrap();
+    let call = read_json_line(&mut client_reader);
+    assert_eq!(call["id"].as_i64(), Some(3));
+    assert!(call["result"].get("structuredContent").is_none());
+
+    drop(client_w);
+    let outcome = relay_thread.join().unwrap();
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(outcome.restarts, 1);
 }

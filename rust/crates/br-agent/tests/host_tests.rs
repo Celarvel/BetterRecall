@@ -1220,3 +1220,137 @@ fn d1_try_lock_recover_handles_poison_and_preserves_would_block() {
         42
     );
 }
+
+#[test]
+fn session_lock_clears_thumbnail_cache_when_lock_on_session_lock_enabled_s2_11() {
+    use br_contracts::ThumbData;
+
+    const WTS_SESSION_LOCK: i32 = 7;
+
+    // Default settings have security.lock_on_session_lock = true.
+    let dir = TempDir::new("s2-11-on");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    agent.thumbs().cache().put(
+        ("cap-1".to_string(), 320),
+        ThumbData {
+            id: "cap-1".to_string(),
+            mime: "image/webp".to_string(),
+            width: 320,
+            height: 180,
+            bytes: vec![0xAA; 256],
+        },
+    );
+    assert_eq!(1, agent.thumbs().cache().count());
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    assert_eq!(
+        0,
+        agent.thumbs().cache().count(),
+        "session lock must clear cached decrypted thumbnails when lock_on_session_lock is enabled"
+    );
+    assert_eq!(0, agent.thumbs().cache().bytes());
+    agent.shutdown();
+    core.shutdown();
+
+    // When lock_on_session_lock is false, session lock does not close the gate or wipe thumbnails.
+    let dir2 = TempDir::new("s2-11-off");
+    fs::write(
+        DataPaths::settings_file(dir2.path()),
+        r#"{"security":{"lockOnSessionLock":false}}"#,
+    )
+    .unwrap();
+    let core2 = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir2.path().to_path_buf(),
+            install_dir: dir2.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent2 = AgentHost::new(
+        core2.clone(),
+        AgentOptions {
+            install_dir: dir2.path().to_path_buf(),
+            home: dir2.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    agent2.thumbs().cache().put(
+        ("cap-2".to_string(), 320),
+        ThumbData {
+            id: "cap-2".to_string(),
+            mime: "image/webp".to_string(),
+            width: 320,
+            height: 180,
+            bytes: vec![0xBB; 256],
+        },
+    );
+    agent2.on_session_changed(WTS_SESSION_LOCK);
+    assert_eq!(1, agent2.thumbs().cache().count());
+    agent2.shutdown();
+    core2.shutdown();
+}
+
+#[test]
+fn expired_timed_pause_raises_changed_from_has_and_continuous_s2_14() {
+    for via in ["has", "continuous"] {
+        let now = Arc::new(Mutex::new(DateTime::<Utc>::UNIX_EPOCH));
+        let n = now.clone();
+        let p = PauseController::with_clock(move || *n.lock().unwrap());
+        let changes = Arc::new(AtomicI32::new(0));
+        let c = changes.clone();
+        p.on_changed(move || {
+            c.fetch_add(1, Ordering::AcqRel);
+        });
+        let until = *now.lock().unwrap() + ChronoDuration::minutes(15);
+        p.set("ipc", Some(until));
+        assert_eq!(1, changes.load(Ordering::Acquire));
+
+        *now.lock().unwrap() += ChronoDuration::minutes(16);
+        match via {
+            "has" => assert!(!p.has("ipc")),
+            _ => assert!(!p.continuous_paused(true)),
+        }
+        assert_eq!(
+            2,
+            changes.load(Ordering::Acquire),
+            "expiry via {via} must notify on_changed listeners"
+        );
+    }
+}
+
+#[test]
+fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
+    use std::ffi::c_void;
+    use br_agent::host::MessageWindow;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    let win = MessageWindow::new().expect("create MessageWindow");
+    let raw = win.handle();
+    assert_ne!(0, raw);
+    let tid_before = unsafe { GetWindowThreadProcessId(HWND(raw as *mut c_void), None) };
+    assert_ne!(0, tid_before, "window must exist before run exits");
+
+    win.quit();
+    win.run();
+
+    assert_eq!(0, win.handle(), "run exit must dispose MessageWindow");
+    let tid_after = unsafe { GetWindowThreadProcessId(HWND(raw as *mut c_void), None) };
+    assert_eq!(
+        0, tid_after,
+        "HWND must be destroyed on the creator thread when run exits"
+    );
+}

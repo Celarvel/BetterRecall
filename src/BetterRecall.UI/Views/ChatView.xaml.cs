@@ -218,9 +218,15 @@ public sealed partial class ChatView : UserControl
         }
         else if (!res.Ok)
         {
-            var msg = Loc.Text(SearchViewModel.ServerError(res.Error));
+            var msg = Loc.Text(SearchViewModel.ErrorText(res.Kind, res.Error));
             if (string.IsNullOrWhiteSpace(msg)) msg = res.Error ?? Loc.Get("Chat_ErrGeneric");
-            OnEvent(gen, new ChatEvent("error", Code: res.Kind == AgentErrorKind.Locked ? "locked" : "generic", Text: msg));
+            var code = res.Kind switch
+            {
+                AgentErrorKind.Locked => "locked",
+                AgentErrorKind.NotRunning => "offline",
+                _ => "generic",
+            };
+            OnEvent(gen, new ChatEvent("error", Code: code, Text: msg));
         }
         else _ = RefreshStatusAsync();
         UpdateBindings();

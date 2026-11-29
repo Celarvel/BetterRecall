@@ -57,6 +57,45 @@ def start_agent(out: Path) -> None:
     print(f"started {exe} with BETTERRECALL_HOME={home}")
 
 
+def strip_release_pubkey_env(env: dict[str, str]) -> dict[str, str]:
+    """Return a copy of `env` with ambient release pubkey vars removed (case-insensitive for Windows)."""
+    targets = {"BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY"}
+    return {k: v for k, v in env.items() if k.upper() not in targets}
+
+
+def clean_layout_dir(out: Path, has_only_filter: bool) -> None:
+    """Remove stale root files before a full build (partial `--only` builds keep existing files)."""
+    if not has_only_filter and out.exists():
+        shutil.rmtree(out)
+
+
+def _self_test() -> None:
+    import tempfile
+
+    # S7-12: ambient release pubkey vars stripped regardless of Windows upper-casing.
+    cleaned = strip_release_pubkey_env({
+        "PATH": "C:\\Windows",
+        "BR_RELEASE_PUBKEY": "k.pem",
+        "BETTERRECALLRELEASEPUBKEY": "k.pem",
+        "BetterRecallReleasePubKey": "k.pem",
+    })
+    assert list(cleaned.keys()) == ["PATH"], f"unexpected keys: {cleaned}"
+
+    # S7-17: full build cleans root, `--only` build preserves existing files.
+    scratch = Path(r"K:\scratch")
+    tmp_parent = scratch if scratch.is_dir() else None
+    with tempfile.TemporaryDirectory(dir=tmp_parent) as td:
+        layout = Path(td) / "layout"
+        layout.mkdir()
+        stale = layout / "stale.dll"
+        stale.write_bytes(b"old")
+        clean_layout_dir(layout, has_only_filter=True)
+        assert stale.exists()
+        clean_layout_dir(layout, has_only_filter=False)
+        assert not layout.exists()
+    print("dev_build self-test ok")
+
+
 def run(cmd: list[str], env: dict, cwd: Path = ROOT) -> None:
     print(">", " ".join(cmd), flush=True)
     r = subprocess.run(cmd, cwd=cwd, env=env)
@@ -74,7 +113,12 @@ def main() -> None:
     ap.add_argument("--run-only", action="store_true", help="start the dev agent without building")
     ap.add_argument("--release", action="store_true", help="release layout: no dev marker, licence notices, no pdb/lib/createdump")
     ap.add_argument("--release-pubkey", default="", help="embed ECDSA P-256 public key PEM (sets BR_RELEASE_PUBKEY and BetterRecallReleasePubKey)")
+    ap.add_argument("--self-test", action="store_true", help="run build script self-tests")
     a = ap.parse_args()
+
+    if a.self_test:
+        _self_test()
+        return
 
     env = os.environ.copy()
     if VSWHERE_DIR not in env.get("PATH", ""):
@@ -92,12 +136,13 @@ def main() -> None:
     if a.test:
         if not shutil.which("cargo"):
             sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
-        rust_env = env.copy()
+        rust_env = strip_release_pubkey_env(env)
         if not rust_env.get("CARGO_TARGET_DIR"):
             rust_env["CARGO_TARGET_DIR"] = str(ROOT / "artifacts" / "cargo")
         run(["cargo", "test", "--workspace", "-j", "4"], rust_env, cwd=ROOT / "rust")
+        test_env = strip_release_pubkey_env(env)
         for t in TESTS:
-            run(["dotnet", "test", t, "-c", a.config], env)
+            run(["dotnet", "test", t, "-c", a.config], test_env)
 
     publish_env = env.copy()
     publish_extra: list[str] = []
@@ -107,6 +152,10 @@ def main() -> None:
             sys.exit(f"--release-pubkey not found: {pubkey}")
         publish_env["BR_RELEASE_PUBKEY"] = str(pubkey)
         publish_extra.append(f"-p:BetterRecallReleasePubKey={pubkey}")
+    else:
+        publish_env = strip_release_pubkey_env(publish_env)
+
+    clean_layout_dir(out, bool(a.only))
 
     for p in only:
         dest = out / LAYOUT[p] if LAYOUT[p] else out

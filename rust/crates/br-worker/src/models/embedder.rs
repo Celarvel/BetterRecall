@@ -412,7 +412,7 @@ impl Embedder {
             let seq = self.fusion_seq(f, n);
             let sequ = seq as usize;
             let ids = vec![self.tokenizer.pad_id(); sequ];
-            let mut emb = vec![0.0f32; sequ * dim];
+            let mut emb = crate::ZeroOnDrop::new(vec![0.0f32; sequ * dim]);
             table
                 .gather(&f.prefix_ids, &mut emb)
                 .map_err(WorkerError::Internal)?;
@@ -432,7 +432,7 @@ impl Embedder {
             mask[..len].fill(1);
             let mut feed = vec![HostTensor::f(
                 embeds_name.clone(),
-                emb,
+                std::mem::take(&mut *emb),
                 &[1, seq as i64, dim as i64],
             )];
             if let Some(ref mask_name) = f.attention_mask_input {
