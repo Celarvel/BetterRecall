@@ -161,32 +161,14 @@ pub enum ProgramKind {
 impl IntegrityManifest {
     /// Parses and strictly validates `integrity.json` bytes (UTF-8, no BOM).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, IntegrityError> {
-        if bytes.starts_with(&UTF8_BOM) {
-            return Err(IntegrityError::BadManifest(
-                "manifest must not have a UTF-8 BOM".to_string(),
-            ));
-        }
-        let text = std::str::from_utf8(bytes)
-            .map_err(|e| IntegrityError::BadManifest(format!("invalid UTF-8: {e}")))?;
-        let manifest: Self = serde_json::from_str(text)
-            .map_err(|e| IntegrityError::BadManifest(format!("invalid JSON: {e}")))?;
+        let manifest: Self = parse_manifest_json(bytes, "manifest must not have a UTF-8 BOM")?;
         manifest.validate()?;
         Ok(manifest)
     }
 
     /// Validates all invariants on the manifest.
     pub fn validate(&self) -> Result<(), IntegrityError> {
-        if self.format != MANIFEST_FORMAT {
-            return Err(IntegrityError::BadManifest(format!(
-                "unsupported format {} (expected {MANIFEST_FORMAT})",
-                self.format
-            )));
-        }
-        if self.version.trim().is_empty() {
-            return Err(IntegrityError::BadManifest(
-                "version must not be empty".to_string(),
-            ));
-        }
+        validate_header(self.format, &self.version)?;
         let mut prev_path: Option<&str> = None;
         for entry in &self.files {
             validate_relative_path(&entry.path)?;
@@ -227,42 +209,21 @@ impl IntegrityManifest {
     /// Serializes the manifest deterministically as compact UTF-8 JSON (no BOM, trailing LF).
     pub fn to_bytes(&self) -> Result<Vec<u8>, IntegrityError> {
         self.validate()?;
-        let mut bytes = serde_json::to_vec(self)
-            .map_err(|e| IntegrityError::BadManifest(format!("serialize failed: {e}")))?;
-        bytes.push(b'\n');
-        Ok(bytes)
+        manifest_json_bytes(self)
     }
 }
 
 impl UpdateManifest {
     /// Parses and strictly validates `update.json` bytes (UTF-8, no BOM).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, IntegrityError> {
-        if bytes.starts_with(&UTF8_BOM) {
-            return Err(IntegrityError::BadManifest(
-                "update manifest must not have a UTF-8 BOM".to_string(),
-            ));
-        }
-        let text = std::str::from_utf8(bytes)
-            .map_err(|e| IntegrityError::BadManifest(format!("invalid UTF-8: {e}")))?;
-        let manifest: Self = serde_json::from_str(text)
-            .map_err(|e| IntegrityError::BadManifest(format!("invalid JSON: {e}")))?;
+        let manifest: Self = parse_manifest_json(bytes, "update manifest must not have a UTF-8 BOM")?;
         manifest.validate()?;
         Ok(manifest)
     }
 
     /// Validates all invariants on the update manifest.
     pub fn validate(&self) -> Result<(), IntegrityError> {
-        if self.format != MANIFEST_FORMAT {
-            return Err(IntegrityError::BadManifest(format!(
-                "unsupported format {} (expected {MANIFEST_FORMAT})",
-                self.format
-            )));
-        }
-        if self.version.trim().is_empty() {
-            return Err(IntegrityError::BadManifest(
-                "version must not be empty".to_string(),
-            ));
-        }
+        validate_header(self.format, &self.version)?;
         validate_single_filename(&self.installer)?;
         if self.size == 0 {
             return Err(IntegrityError::BadManifest(
@@ -280,10 +241,7 @@ impl UpdateManifest {
     /// Serializes the update manifest deterministically as compact UTF-8 JSON (no BOM, trailing LF).
     pub fn to_bytes(&self) -> Result<Vec<u8>, IntegrityError> {
         self.validate()?;
-        let mut bytes = serde_json::to_vec(self)
-            .map_err(|e| IntegrityError::BadManifest(format!("serialize failed: {e}")))?;
-        bytes.push(b'\n');
-        Ok(bytes)
+        manifest_json_bytes(self)
     }
 
     /// Builds an [`UpdateManifest`] by hashing `installer_path` on disk.
@@ -476,34 +434,8 @@ pub fn check_single_file(
     rel_path: &str,
 ) -> Result<(), IntegrityError> {
     let manifest = read_and_verify_manifest(root, public_key_pem)?;
-    let entry = manifest
-        .files
-        .iter()
-        .find(|f| f.path.eq_ignore_ascii_case(rel_path))
-        .ok_or_else(|| IntegrityError::Unlisted(rel_path.to_string()))?;
-
-    let full = root.join(&entry.path);
-    let meta = match fs::metadata(&full) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(IntegrityError::Missing(entry.path.clone()));
-        }
-        Err(e) => {
-            return Err(IntegrityError::Io {
-                path: entry.path.clone(),
-                source: e,
-            });
-        }
-    };
-    if !meta.is_file() || meta.len() != entry.size {
-        return Err(IntegrityError::Changed(entry.path.clone()));
-    }
-    let mut buf = vec![0u8; HASH_BUF_LEN];
-    let actual = hash_file(&full, &entry.path, &mut buf)?;
-    if actual != entry.sha256 {
-        return Err(IntegrityError::Changed(entry.path.clone()));
-    }
-    Ok(())
+    let entry = find_entry(&manifest, rel_path)?;
+    check_file_matches(&root.join(&entry.path), &entry.path, entry)
 }
 
 /// Sweep 9 F4: verifies the signed manifest in `root` and that `copy` (a file outside `root`,
@@ -516,32 +448,8 @@ pub fn check_copy_of(
     copy: &Path,
 ) -> Result<(), IntegrityError> {
     let manifest = read_and_verify_manifest(root, public_key_pem)?;
-    let entry = manifest
-        .files
-        .iter()
-        .find(|f| f.path.eq_ignore_ascii_case(rel_path))
-        .ok_or_else(|| IntegrityError::Unlisted(rel_path.to_string()))?;
-    let label = copy.display().to_string();
-    let meta = match fs::metadata(copy) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(IntegrityError::Missing(label));
-        }
-        Err(e) => {
-            return Err(IntegrityError::Io {
-                path: label,
-                source: e,
-            });
-        }
-    };
-    if !meta.is_file() || meta.len() != entry.size {
-        return Err(IntegrityError::Changed(label));
-    }
-    let mut buf = vec![0u8; HASH_BUF_LEN];
-    if hash_file(copy, &label, &mut buf)? != entry.sha256 {
-        return Err(IntegrityError::Changed(label));
-    }
-    Ok(())
+    let entry = find_entry(&manifest, rel_path)?;
+    check_file_matches(copy, &copy.display().to_string(), entry)
 }
 
 /// Checks `root` using the compile-time embedded release key, or returns [`CheckOutcome::Skipped`] in dev/test builds.
@@ -603,6 +511,78 @@ pub fn failure_message_for(rel_path: &str) -> String {
 /// Shows the integrity error box (`MB_OK | MB_ICONERROR`, title "BetterRecall"); blocks until closed.
 pub fn show_failure_dialog(msg: &str) {
     show_error_dialog(msg);
+}
+
+/// Parses manifest JSON: no UTF-8 BOM (`bom_msg` names which manifest), valid UTF-8, valid JSON.
+fn parse_manifest_json<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    bom_msg: &str,
+) -> Result<T, IntegrityError> {
+    if bytes.starts_with(&UTF8_BOM) {
+        return Err(IntegrityError::BadManifest(bom_msg.to_string()));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| IntegrityError::BadManifest(format!("invalid UTF-8: {e}")))?;
+    serde_json::from_str(text).map_err(|e| IntegrityError::BadManifest(format!("invalid JSON: {e}")))
+}
+
+/// Compact UTF-8 JSON with a trailing LF.
+fn manifest_json_bytes<T: serde::Serialize>(manifest: &T) -> Result<Vec<u8>, IntegrityError> {
+    let mut bytes = serde_json::to_vec(manifest)
+        .map_err(|e| IntegrityError::BadManifest(format!("serialize failed: {e}")))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Format and version checks shared by both manifests.
+fn validate_header(format: u32, version: &str) -> Result<(), IntegrityError> {
+    if format != MANIFEST_FORMAT {
+        return Err(IntegrityError::BadManifest(format!(
+            "unsupported format {format} (expected {MANIFEST_FORMAT})"
+        )));
+    }
+    if version.trim().is_empty() {
+        return Err(IntegrityError::BadManifest(
+            "version must not be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// The manifest entry for `rel_path` (case-insensitive), or `Unlisted`.
+fn find_entry<'a>(
+    manifest: &'a IntegrityManifest,
+    rel_path: &str,
+) -> Result<&'a ManifestFile, IntegrityError> {
+    manifest
+        .files
+        .iter()
+        .find(|f| f.path.eq_ignore_ascii_case(rel_path))
+        .ok_or_else(|| IntegrityError::Unlisted(rel_path.to_string()))
+}
+
+/// Size and SHA-256 check of `path` against `entry`; every error names `label`.
+fn check_file_matches(path: &Path, label: &str, entry: &ManifestFile) -> Result<(), IntegrityError> {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(IntegrityError::Missing(label.to_string()));
+        }
+        Err(e) => {
+            return Err(IntegrityError::Io {
+                path: label.to_string(),
+                source: e,
+            });
+        }
+    };
+    if !meta.is_file() || meta.len() != entry.size {
+        return Err(IntegrityError::Changed(label.to_string()));
+    }
+    let mut buf = vec![0u8; HASH_BUF_LEN];
+    if hash_file(path, label, &mut buf)? != entry.sha256 {
+        return Err(IntegrityError::Changed(label.to_string()));
+    }
+    Ok(())
 }
 
 fn read_and_verify_manifest(

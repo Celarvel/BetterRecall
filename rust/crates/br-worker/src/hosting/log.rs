@@ -5,9 +5,9 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::SystemTime;
 
 use br_contracts::full_path;
+use br_contracts::logfiles::{self, pick_log_path, prune_logs};
 use chrono::{DateTime, FixedOffset, Local};
 
 /// Rolling daily log in `<home>\logs\worker-YYYYMMDD.log`. Never logs captured content, titles,
@@ -119,7 +119,7 @@ impl LogSink {
             || self.current_day.as_deref() != Some(day.as_str())
             || self.current_path.as_deref().is_some_and(is_over_limit);
         if need_pick {
-            self.current_path = Some(pick_path(dir, &day, now));
+            self.current_path = Some(pick_log_path(dir, "worker", &day, now, is_over_limit));
             self.current_day = Some(day);
         }
         if let Some(ref path) = self.current_path
@@ -133,90 +133,12 @@ impl LogSink {
     }
 
     fn prune_locked(&self) {
-        let Some(ref dir) = self.dir else {
-            return;
-        };
-        let current_name = self
-            .current_path
-            .as_deref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned());
-
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-
-        struct LogEntry {
-            path: PathBuf,
-            name: String,
-            is_current: bool,
-            modified: SystemTime,
-        }
-
-        let mut files: Vec<LogEntry> = entries
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if !is_worker_log_name(&name) {
-                    return None;
-                }
-                let meta = e.metadata().ok()?;
-                if !meta.is_file() {
-                    return None;
-                }
-                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                let is_current = current_name
-                    .as_deref()
-                    .is_some_and(|c| name.eq_ignore_ascii_case(c));
-                Some(LogEntry {
-                    path: e.path(),
-                    name,
-                    is_current,
-                    modified,
-                })
-            })
-            .collect();
-
-        // Sort descending: current file first, then newest mtime, then ordinal name descending.
-        files.sort_by(|a, b| {
-            b.is_current
-                .cmp(&a.is_current)
-                .then_with(|| b.modified.cmp(&a.modified))
-                .then_with(|| b.name.cmp(&a.name))
-        });
-
-        for f in files.into_iter().skip(Log::KEEP_FILES) {
-            let _ = fs::remove_file(f.path);
+        if let Some(ref dir) = self.dir {
+            prune_logs(dir, "worker", self.current_path.as_deref(), Log::KEEP_FILES);
         }
     }
-}
-
-fn is_worker_log_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("worker-") && lower.ends_with(".log")
 }
 
 fn is_over_limit(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|m| m.is_file() && m.len() >= Log::MAX_FILE_BYTES)
-        .unwrap_or(false)
-}
-
-fn pick_path(dir: &Path, day: &str, now: DateTime<FixedOffset>) -> PathBuf {
-    let base = dir.join(format!("worker-{day}.log"));
-    if !is_over_limit(&base) {
-        return base;
-    }
-    let stamp = now.format("%H%M%S");
-    let candidate = dir.join(format!("worker-{day}-{stamp}.log"));
-    if !is_over_limit(&candidate) {
-        return candidate;
-    }
-    for i in 1usize.. {
-        let next = dir.join(format!("worker-{day}-{stamp}-{i}.log"));
-        if !is_over_limit(&next) {
-            return next;
-        }
-    }
-    unreachable!()
+    logfiles::is_over_limit(path, Log::MAX_FILE_BYTES, true)
 }

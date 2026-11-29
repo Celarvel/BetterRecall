@@ -278,12 +278,7 @@ impl Downloader {
                 // Previous run finished writing `.part` before renaming.
                 let actual = hash_file(&part, cancel)?;
                 if ct_eq_32(&actual, &expected_hash) {
-                    fs::rename(&part, dest).map_err(|e| {
-                        FetchError::io(
-                            format!("renaming {} to {}", part.display(), dest.display()),
-                            e,
-                        )
-                    })?;
+                    rename_part(&part, dest)?;
                     return Ok(());
                 }
                 remove_file_if_exists(&part)?;
@@ -309,17 +304,13 @@ impl Downloader {
                     if !received_any_byte && attempt == 0 {
                         return Err(FetchError::Offline);
                     }
-                    if let Some(&delay) = self.retry_delays.get(attempt) {
-                        sleep_cancellable(delay, cancel)?;
-                        attempt += 1;
+                    if self.backoff(&mut attempt, cancel)? {
                         continue;
                     }
                     return Err(FetchError::Offline);
                 }
                 Err(SendErr::Transient(msg)) => {
-                    if let Some(&delay) = self.retry_delays.get(attempt) {
-                        sleep_cancellable(delay, cancel)?;
-                        attempt += 1;
+                    if self.backoff(&mut attempt, cancel)? {
                         continue;
                     }
                     return Err(FetchError::io(
@@ -337,9 +328,7 @@ impl Downloader {
                 continue;
             }
             if (500..600).contains(&status) {
-                if let Some(&delay) = self.retry_delays.get(attempt) {
-                    sleep_cancellable(delay, cancel)?;
-                    attempt += 1;
+                if self.backoff(&mut attempt, cancel)? {
                     continue;
                 }
                 return Err(FetchError::Http {
@@ -367,13 +356,7 @@ impl Downloader {
                     .append(true)
                     .share_mode(FILE_SHARE_READ.0)
                     .open(&part)
-                    .map_err(|e| {
-                        if is_in_use_error(&e) {
-                            FetchError::InUse
-                        } else {
-                            FetchError::io(format!("opening {}", part.display()), e)
-                        }
-                    })?
+                    .map_err(|e| open_part_err(e, "opening", &part))?
             } else {
                 // C2: Deny other writers via FILE_SHARE_READ
                 OpenOptions::new()
@@ -382,13 +365,7 @@ impl Downloader {
                     .truncate(true)
                     .share_mode(FILE_SHARE_READ.0)
                     .open(&part)
-                    .map_err(|e| {
-                        if is_in_use_error(&e) {
-                            FetchError::InUse
-                        } else {
-                            FetchError::io(format!("creating {}", part.display()), e)
-                        }
-                    })?
+                    .map_err(|e| open_part_err(e, "creating", &part))?
             };
 
             // The body is read on its own thread so a stalled connection cannot block this loop:
@@ -455,9 +432,7 @@ impl Downloader {
 
             if let Some(err) = transfer_err {
                 // Keep `.part` for resume on the next retry or caller invocation.
-                if let Some(&delay) = self.retry_delays.get(attempt) {
-                    sleep_cancellable(delay, cancel)?;
-                    attempt += 1;
+                if self.backoff(&mut attempt, cancel)? {
                     continue;
                 }
                 return Err(FetchError::io(format!("downloading {url}"), err));
@@ -471,14 +446,19 @@ impl Downloader {
                 });
             }
 
-            fs::rename(&part, dest).map_err(|e| {
-                FetchError::io(
-                    format!("renaming {} to {}", part.display(), dest.display()),
-                    e,
-                )
-            })?;
+            rename_part(&part, dest)?;
             return Ok(());
         }
+    }
+
+    /// Sleeps the next retry delay and counts the attempt; false when the retries are used up.
+    fn backoff(&self, attempt: &mut usize, cancel: &dyn Fn() -> bool) -> Result<bool, FetchError> {
+        let Some(&delay) = self.retry_delays.get(*attempt) else {
+            return Ok(false);
+        };
+        sleep_cancellable(delay, cancel)?;
+        *attempt += 1;
+        Ok(true)
     }
 
     /// Performs a bounded GET request, returning at most `max_bytes` of body bytes.
@@ -527,17 +507,13 @@ impl Downloader {
                     if attempt == 0 {
                         return Err(FetchError::Offline);
                     }
-                    if let Some(&delay) = self.retry_delays.get(attempt) {
-                        sleep_cancellable(delay, cancel)?;
-                        attempt += 1;
+                    if self.backoff(&mut attempt, cancel)? {
                         continue;
                     }
                     return Err(FetchError::Offline);
                 }
                 Err(SendErr::Transient(msg)) => {
-                    if let Some(&delay) = self.retry_delays.get(attempt) {
-                        sleep_cancellable(delay, cancel)?;
-                        attempt += 1;
+                    if self.backoff(&mut attempt, cancel)? {
                         continue;
                     }
                     return Err(FetchError::io(
@@ -554,9 +530,7 @@ impl Downloader {
 
             let status = resp.status().as_u16();
             if (500..600).contains(&status) {
-                if let Some(&delay) = self.retry_delays.get(attempt) {
-                    sleep_cancellable(delay, cancel)?;
-                    attempt += 1;
+                if self.backoff(&mut attempt, cancel)? {
                     continue;
                 }
                 return Err(FetchError::Http {
@@ -599,9 +573,7 @@ impl Downloader {
                 }
             }
             if let Some(e) = read_err {
-                if let Some(&delay) = self.retry_delays.get(attempt) {
-                    sleep_cancellable(delay, cancel)?;
-                    attempt += 1;
+                if self.backoff(&mut attempt, cancel)? {
                     continue;
                 }
                 return Err(FetchError::io(format!("reading response from {url}"), e));
@@ -1232,6 +1204,24 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
         diff |= a[i] ^ b[i];
     }
     diff == 0
+}
+
+fn rename_part(part: &Path, dest: &Path) -> Result<(), FetchError> {
+    fs::rename(part, dest).map_err(|e| {
+        FetchError::io(
+            format!("renaming {} to {}", part.display(), dest.display()),
+            e,
+        )
+    })
+}
+
+/// `InUse` when another process holds the `.part` file, else an I/O error naming `verb` and the path.
+fn open_part_err(e: io::Error, verb: &str, part: &Path) -> FetchError {
+    if is_in_use_error(&e) {
+        FetchError::InUse
+    } else {
+        FetchError::io(format!("{verb} {}", part.display()), e)
+    }
 }
 
 fn sleep_cancellable(delay: Duration, cancel: &dyn Fn() -> bool) -> Result<(), FetchError> {
