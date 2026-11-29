@@ -67,6 +67,7 @@ struct CardMenuState {
     y: f32,
     highlighted: Option<usize>,
     show_focus_ring: bool,
+    compact: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -417,18 +418,18 @@ impl LauncherView {
         }
 
         if open_menu && let Some(first) = self.flat_results.first().cloned() {
-            // Matches LauncherWindow.xaml.cs line 67: Placement = RightEdgeAlignedTop on first card
-            // Card 0 is at client (12, 157), width 264 -> right edge at 276 + 4px gap = 280, y = 157.
-            // Opening the flyout moves focus off the search box (so query text is unselected)
-            // and places the keyboard focus rectangle on the first menu item ("Copy image").
+            // Matches LauncherWindow.xaml.cs line 67: Placement = RightEdgeAlignedTop on first card.
+            // `--mock-menu` opens in mouse mode (`compact = false`, relaxed ~41px row pitch, no
+            // keyboard focus rectangle on item 0), matching WinUI's mouse-opened MenuFlyout.
             self.focus_region = FocusRegion::Results;
             window.focus(&self.root_focus, cx);
             self.card_menu = Some(CardMenuState {
                 item: first,
                 x: 282.0,
-                y: 158.0,
-                highlighted: Some(0),
-                show_focus_ring: true,
+                y: 162.0,
+                highlighted: None,
+                show_focus_ring: false,
+                compact: false,
             });
         } else {
             self.focus_search_and_select_all(window, cx);
@@ -1004,9 +1005,10 @@ impl LauncherView {
         self.card_menu = Some(CardMenuState {
             item,
             x,
-            y,
+            y: if show_focus_ring { y } else { y + 4.0 },
             highlighted: show_focus_ring.then_some(0),
             show_focus_ring,
+            compact: show_focus_ring,
         });
         cx.notify();
     }
@@ -1227,7 +1229,7 @@ impl LauncherView {
                     }
                     cx.stop_propagation();
                 }
-                "f10" if shift => {
+                key if (shift && key == "f10") || key == "menu" || key == "contextmenu" => {
                     let (ax, ay) = self.card_anchor_for_index(cur);
                     self.open_card_menu(cur, ax + 268.0, ay, true, window, cx);
                     cx.stop_propagation();
@@ -1987,11 +1989,17 @@ impl LauncherView {
         }
 
         let est_w = 280.0f32;
-        let est_h = 172.0f32;
+        let est_h = if menu.compact { 172.0f32 } else { 208.0f32 };
         let clamped_x = menu.x.clamp(8.0, (self.last_viewport_w - est_w - 8.0).max(8.0));
         let clamped_y = menu.y.clamp(8.0, (self.last_viewport_h - est_h - 8.0).max(8.0));
 
-        let flyout = render_menu_flyout(entries, menu.highlighted, menu.show_focus_ring, t);
+        let flyout = render_menu_flyout(
+            entries,
+            menu.highlighted,
+            menu.show_focus_ring,
+            menu.compact,
+            t,
+        );
 
         Some(
             div()

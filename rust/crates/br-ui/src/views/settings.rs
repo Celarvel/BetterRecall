@@ -1721,7 +1721,7 @@ impl Render for SettingsShellView {
                             .top(px(48.0))
                             .right(px(12.0))
                             .max_h(px(460.0))
-                            .child(render_menu_flyout(entries, None, false, &t)),
+                            .child(render_menu_flyout(entries, None, false, false, &t)),
                     )
             });
 

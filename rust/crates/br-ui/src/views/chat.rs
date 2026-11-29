@@ -588,7 +588,7 @@ impl Render for ChatPageView {
                         .absolute()
                         .left(px((cm.x - 260.0).max(8.0)))
                         .top(px((cm.y - 48.0).max(8.0)))
-                        .child(render_menu_flyout(entries, None, false, &t)),
+                        .child(render_menu_flyout(entries, None, false, false, &t)),
                 )
         });
 

@@ -386,7 +386,7 @@ impl ReplaysView {
             },
         ];
 
-        let flyout = render_menu_flyout(entries, None, false, t);
+        let flyout = render_menu_flyout(entries, None, false, false, t);
         let left_x = f32::from(menu.anchor.x).max(8.0);
         let top_y = f32::from(menu.anchor.y).max(8.0);
         Some(

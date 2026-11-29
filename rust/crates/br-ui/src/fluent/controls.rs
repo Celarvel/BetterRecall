@@ -117,7 +117,6 @@ pub struct FluentButton {
     height: Option<Pixels>,
     padding: Option<(Pixels, Pixels, Pixels, Pixels)>, // top, right, bottom, left
     focus_handle: Option<FocusHandle>,
-    show_focus_ring_when_focused: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -135,7 +134,6 @@ impl FluentButton {
             height: None,
             padding: None,
             focus_handle: None,
-            show_focus_ring_when_focused: false,
             on_click: None,
         }
     }
@@ -192,11 +190,6 @@ impl FluentButton {
         self
     }
 
-    pub fn show_focus_ring_when_focused(mut self, show: bool) -> Self {
-        self.show_focus_ring_when_focused = show;
-        self
-    }
-
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
         self
@@ -220,9 +213,6 @@ impl RenderOnce for FluentButton {
                 .read(cx)
                 .clone(),
         };
-        let force_focus_ring = self.show_focus_ring_when_focused
-            && window.is_window_active()
-            && focus_handle.is_focused(window);
 
         let (bg, bg_hover, bg_active, bg_dis, fg, fg_hover, fg_active, fg_dis, bd, bd_hover, bd_active, bd_dis) =
             match self.kind {
@@ -333,11 +323,9 @@ impl RenderOnce for FluentButton {
         base = apply_type_style(base, TypeStyle::Body);
 
         if !disabled {
-            let shadows_now = shadows.clone();
             base = base
                 .cursor_pointer()
                 .track_focus(&focus_handle)
-                .when(force_focus_ring, |d| d.shadow(shadows_now))
                 .focus_visible(move |s| s.shadow(shadows.clone()))
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover).text_color(fg_hover))
                 .active(move |s| {
@@ -888,6 +876,8 @@ impl RenderOnce for FluentInfoBar {
             + if has_action { 16.0 + action_w } else { 0.0 };
         let single_row = inline_needed_w <= content_avail_w;
 
+        let single_row_min_h = if has_action { 50.0 } else { 53.0 };
+
         let action_btn = self.action_label.map(|label| {
             let on_action = self.on_action;
             let mut btn = FluentButton::new((self.id.clone(), "action")).label(label);
@@ -954,7 +944,7 @@ impl RenderOnce for FluentInfoBar {
             .id(self.id.clone())
             .w_full()
             .min_w_0()
-            .min_h(px(53.0))
+            .min_h(px(single_row_min_h))
             .pl(px(16.0))
             .pr(if self.closable { px(5.0) } else { px(16.0) })
             .gap(px(14.0))
@@ -1434,6 +1424,7 @@ pub fn render_menu_flyout(
     entries: Vec<MenuFlyoutEntry>,
     highlighted_item_idx: Option<usize>,
     show_focus_ring: bool,
+    compact: bool,
     t: &FluentTheme,
 ) -> Div {
     let mut item_counter = 0usize;
@@ -1454,6 +1445,12 @@ pub fn render_menu_flyout(
         ThemeVariant::HighContrast => t.divider_stroke_default,
     };
 
+    let (row_h, list_gap, sep_my) = if compact {
+        (32.0, 1.0, 0.0)
+    } else {
+        (37.0, 4.0, -2.0)
+    };
+
     v_flex()
         .w(px(280.0))
         .bg(surface_bg)
@@ -1462,7 +1459,7 @@ pub fn render_menu_flyout(
         .rounded(px(8.0))
         .shadow(flyout_shadows(t))
         .p(px(2.0))
-        .gap(px(1.0))
+        .gap(px(list_gap))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -1470,7 +1467,7 @@ pub fn render_menu_flyout(
             MenuFlyoutEntry::Separator => div()
                 .mx(px(-2.0))
                 .h(px(1.0))
-                .my(px(0.0))
+                .my(px(sep_my))
                 .bg(divider_color)
                 .into_any_element(),
             MenuFlyoutEntry::Item {
@@ -1491,7 +1488,7 @@ pub fn render_menu_flyout(
                 h_flex()
                     .id(id)
                     .w_full()
-                    .h(px(32.0))
+                    .h(px(row_h))
                     .px(px(10.0))
                     .gap(px(12.0))
                     .items_center()

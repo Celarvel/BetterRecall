@@ -165,7 +165,6 @@ impl Render for ConsentView {
                                     FluentButton::new("consent-agree-btn")
                                         .accent()
                                         .focus_handle(self.agree_focus_handle.clone())
-                                        .show_focus_ring_when_focused(true)
                                         .label("I agree, start capturing")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             match this.agent.consent() {

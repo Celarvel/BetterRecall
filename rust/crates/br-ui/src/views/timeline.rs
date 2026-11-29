@@ -660,7 +660,13 @@ impl TimelineView {
         }
 
         let _ = idx;
-        let flyout = render_menu_flyout(entries, Some(menu.highlighted), menu.keyboard, t);
+        let flyout = render_menu_flyout(
+            entries,
+            menu.keyboard.then_some(menu.highlighted),
+            menu.keyboard,
+            menu.keyboard,
+            t,
+        );
         let left_x = f32::from(menu.anchor.x).max(8.0);
         let top_y = f32::from(menu.anchor.y).max(8.0);
 
@@ -843,7 +849,7 @@ impl TimelineView {
             return;
         }
 
-        if shift && key == "f10" {
+        if (shift && key == "f10") || key == "menu" || key == "contextmenu" {
             if let Some(idx) = self.selected_index() {
                 let cols = self.last_grid_cols.max(1);
                 let col = idx % cols;

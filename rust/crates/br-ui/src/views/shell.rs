@@ -763,7 +763,7 @@ impl Render for MainShell {
             .min_h_0()
             .when(show_storage_bar, |d| {
                 d.child(
-                    div().pt(px(8.0)).px(px(24.0)).child(
+                    div().pt(px(9.0)).px(px(24.0)).child(
                         FluentInfoBar::new(
                             "main-storage-bar",
                             InfoBarSeverity::Warning,
@@ -792,7 +792,7 @@ impl Render for MainShell {
             })
             .when_some(action_bar, |d, (sev, msg)| {
                 d.child(
-                    div().pt(px(8.0)).px(px(24.0)).child(
+                    div().pt(px(9.0)).px(px(24.0)).child(
                         FluentInfoBar::new("main-action-bar", sev, "", msg)
                             .closable(true)
                             .available_width(bar_avail_w)
@@ -816,7 +816,7 @@ impl Render for MainShell {
             footer_item,
             content_host,
         )
-        .toggle_focus(self.nav_toggle_focus.clone(), true)
+        .toggle_focus(self.nav_toggle_focus.clone(), false)
         .on_select(move |id, window, cx| {
             if let Some(page) = Page::from_nav_id(id) {
                 let _ = entity_select.update(cx, |this, cx| {
