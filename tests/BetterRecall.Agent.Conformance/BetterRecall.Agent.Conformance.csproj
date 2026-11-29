@@ -12,10 +12,10 @@
     <None Remove="UiDriver\**" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The UI's own pipe client and server trust check (Harness\PipeClient.cs wraps them). -->
-    <Compile Include="..\..\src\BetterRecall.UI\Logic\AgentClient.cs" Link="UiLogic\AgentClient.cs" />
-    <Compile Include="..\..\src\BetterRecall.UI\Logic\AgentResult.cs" Link="UiLogic\AgentResult.cs" />
-    <Compile Include="..\..\src\BetterRecall.UI\Logic\ServerTrust.cs" Link="UiLogic\ServerTrust.cs" />
+    <!-- The UI driver's pipe client and server trust check, kept from the removed WinUI app (Harness\PipeClient.cs wraps them). -->
+    <Compile Include="UiDriver\UiLogic\AgentClient.cs" Link="UiLogic\AgentClient.cs" />
+    <Compile Include="UiDriver\UiLogic\AgentResult.cs" Link="UiLogic\AgentResult.cs" />
+    <Compile Include="UiDriver\UiLogic\ServerTrust.cs" Link="UiLogic\ServerTrust.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
