@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! Installer hardware check, stage 1 (0.4.1 plan): CPU cores, installed RAM, and the best discrete
-//! GPU's theoretical FP32 TFLOPS against the limits below. Stage 2 (a measured run of the app's own
-//! models after they are downloaded) decides for GPUs this stage does not know.
+//! Installer hardware check, stage 1 (0.4.1 plan): CPU cores, installed RAM, and the AI accelerator
+//! against the limits below. The accelerator is an Intel NPU (Core Ultra; the worker runs the
+//! models on it through OpenVINO, so it needs no GPU) or else the best discrete GPU, judged by its
+//! theoretical FP32 TFLOPS. Other NPUs are not used by the worker yet and do not count. Stage 2 (a
+//! measured run of the app's own models after they are downloaded) decides for GPUs this stage
+//! does not know, and measures the NPU.
+//!
+//! The README's minimum (4 cores, 8 GB) is what the app runs on at all; the limits here are where
+//! Setup starts warning that the experience is not guaranteed.
 //!
 //! # Where the GPU limit comes from
 //!
@@ -22,6 +28,7 @@
 //! more than [`GPU_SHARE`] of the GPU so the PC stays responsive: `0.16 / (0.25 * 0.2)` = 3.2 TFLOPS.
 
 mod gpu_table;
+mod npu;
 pub mod speed;
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -74,13 +81,15 @@ pub struct HwInfo {
     /// Installed RAM in MB (0 when unknown).
     pub ram_mb: u64,
     pub gpus: Vec<GpuInfo>,
+    /// Name of an NPU the worker uses (Intel AI Boost), when present.
+    pub npu: Option<String>,
 }
 
 /// One reason the PC is below the limits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HwIssue {
-    /// Only integrated or no hardware GPUs.
-    NoDiscreteGpu,
+    /// No Intel NPU, and only integrated or no hardware GPUs.
+    NoAccelerator,
     /// Best discrete GPU is known and below [`WEAK_GPU_TFLOPS`].
     WeakGpu {
         name: String,
@@ -111,9 +120,10 @@ impl HwVerdict {
             None => "none".to_string(),
         };
         format!(
-            "hwcheck: cores={} ramMb={} dGPU={gpu} weak={} issues={:?}",
+            "hwcheck: cores={} ramMb={} npu={} dGPU={gpu} weak={} issues={:?}",
             hw.cores,
             hw.ram_mb,
+            hw.npu.as_deref().unwrap_or("none"),
             self.is_weak(),
             self.issues
         )
@@ -135,13 +145,16 @@ pub fn evaluate(hw: &HwInfo) -> HwVerdict {
         let kb = b.1.unwrap_or(f64::INFINITY);
         ka.total_cmp(&kb)
     });
-    match best {
-        None => issues.push(HwIssue::NoDiscreteGpu),
-        Some((g, Some(t))) if *t < WEAK_GPU_TFLOPS => issues.push(HwIssue::WeakGpu {
-            name: g.name.clone(),
-            tflops: *t,
-        }),
-        _ => {}
+    // An Intel NPU carries the AI work, so the GPU does not matter then.
+    if hw.npu.is_none() {
+        match best {
+            None => issues.push(HwIssue::NoAccelerator),
+            Some((g, Some(t))) if *t < WEAK_GPU_TFLOPS => issues.push(HwIssue::WeakGpu {
+                name: g.name.clone(),
+                tflops: *t,
+            }),
+            _ => {}
+        }
     }
     if hw.cores > 0 && hw.cores < MIN_CORES {
         issues.push(HwIssue::FewCores(hw.cores));
@@ -161,6 +174,7 @@ pub fn probe() -> HwInfo {
         cores: probe_cores(),
         ram_mb: probe_ram_mb(),
         gpus: probe_gpus(),
+        npu: npu::probe_npu(),
     }
 }
 
@@ -271,6 +285,7 @@ mod tests {
             cores,
             ram_mb: ram_gb * 1024,
             gpus,
+            npu: None,
         }
     }
 
@@ -298,12 +313,27 @@ mod tests {
         assert_eq!(
             v.issues,
             vec![
-                HwIssue::NoDiscreteGpu,
+                HwIssue::NoAccelerator,
                 HwIssue::FewCores(4),
                 HwIssue::LowRam(8 * 1024)
             ]
         );
         assert_eq!(v.best_gpu, None);
+    }
+
+    #[test]
+    fn intel_npu_counts_as_the_accelerator() {
+        // Core Ultra laptop: integrated graphics only, the NPU runs the models.
+        let mut h = hw(16, 32, vec![gpu("Intel(R) Arc(TM) Graphics", 0)]);
+        h.npu = Some("Intel(R) AI Boost".into());
+        let v = evaluate(&h);
+        assert!(!v.is_weak(), "{:?}", v.issues);
+        // A weak discrete GPU next to the NPU does not matter either.
+        h.gpus.push(gpu("NVIDIA GeForce GTX 1650", 4));
+        assert!(!evaluate(&h).is_weak());
+        // Cores and RAM still count.
+        h.ram_mb = 8 * 1024;
+        assert_eq!(evaluate(&h).issues, vec![HwIssue::LowRam(8 * 1024)]);
     }
 
     #[test]

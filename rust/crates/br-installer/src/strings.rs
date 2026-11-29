@@ -29,8 +29,8 @@ pub const SYSCHECK_NOTE: &str = "You can still install BetterRecall, but the exp
 /// One bullet line of the System check page.
 pub fn hw_issue_line(issue: &HwIssue) -> String {
     match issue {
-        HwIssue::NoDiscreteGpu => {
-            "\u{2022} No dedicated graphics card. The AI would run on the CPU or the built-in graphics."
+        HwIssue::NoAccelerator => {
+            "\u{2022} No Intel NPU and no dedicated graphics card. The AI would run on the CPU or the built-in graphics."
                 .to_string()
         }
         HwIssue::WeakGpu { name, tflops } => format!(
