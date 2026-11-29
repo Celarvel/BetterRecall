@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! Pipe client tests ported from `tests/BetterRecall.UI.Tests/AgentClientTests.cs`, run against a fake line server
+//! (br-core `PipeServer` on a unique test pipe, like `TestPipes.cs` `FakeLineServer`).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use br_contracts::{Envelope, LineProtocol};
+use br_core::{CancelToken, PipeKind, PipeLineReader, PipeServer};
+
+use super::client::{AgentClient, OneShotClient, PipeTrust, WireAgentApi};
+use crate::mock::AgentErrorKind;
+
+type Answer = dyn Fn(&str) -> Option<String> + Send + Sync;
+
+/// Answers each request line with `answer(line)`; `None` closes the connection without a reply.
+struct FakeLineServer {
+    name: String,
+    server: PipeServer,
+    connections: Arc<AtomicUsize>,
+    received: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeLineServer {
+    fn new(answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+        let name = format!("BetterRecall.uitest.{:x}{:x}", std::process::id(), rand_suffix());
+        let answer: Arc<Answer> = Arc::new(answer);
+        let connections = Arc::new(AtomicUsize::new(0));
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let (conns, recv) = (connections.clone(), received.clone());
+        let server = PipeServer::new(
+            &name,
+            PipeKind::Ui,
+            |_| true,
+            move |conn, ct| {
+                conns.fetch_add(1, Ordering::SeqCst);
+                let writer = conn.stream.clone();
+                let mut reader = PipeLineReader::new(conn.stream, 4096);
+                while let Ok(Some(line)) =
+                    reader.read_line(LineProtocol::MAX_UI_REQUEST_BYTES, None, &ct)
+                {
+                    recv.lock().unwrap().push(line.clone());
+                    match answer(&line) {
+                        Some(reply) => {
+                            if writer.write_line(&reply, None, &ct).is_err() {
+                                return;
+                            }
+                        }
+                        None => {
+                            writer.close();
+                            return;
+                        }
+                    }
+                }
+            },
+            None,
+        );
+        server.start().expect("start fake server");
+        Self { name, server, connections, received }
+    }
+
+    /// Closes every live connection, simulating an agent restart.
+    fn restart(&self) {
+        self.server.drop_where(|_| true);
+        // Let the handler threads see the close before the next request.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    fn received(&self) -> Vec<String> {
+        self.received.lock().unwrap().clone()
+    }
+
+    fn client(&self) -> AgentClient {
+        AgentClient::new(self.name.clone(), PipeTrust::OwnProcess)
+    }
+}
+
+impl Drop for FakeLineServer {
+    fn drop(&mut self) {
+        self.server.stop();
+    }
+}
+
+fn rand_suffix() -> u128 {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    t ^ ((N.fetch_add(1, Ordering::SeqCst) as u128) << 64)
+}
+
+fn ok(data: &str) -> Option<String> {
+    Some(Envelope::ok_raw(data))
+}
+
+fn none() -> CancelToken {
+    CancelToken::none()
+}
+
+#[test]
+fn read_only_lines_match_winui() {
+    for (line, ro) in [
+        ("status", true),
+        ("search {}", true),
+        ("timeline a b", true),
+        ("chat get 12", true),
+        ("settings get", true),
+        ("update status", true),
+        ("history", true),
+        ("history clear", false),
+        ("settings set {}", false),
+        ("pause", false),
+        ("purge confirm abc", false),
+        ("update check", false),
+    ] {
+        assert_eq!(AgentClient::is_read_only(line), ro, "{line}");
+    }
+}
+
+#[test]
+fn no_server_is_not_running() {
+    let c = AgentClient::with_timeout(
+        format!("BetterRecall.nobody.{:x}", rand_suffix()),
+        PipeTrust::OwnProcess,
+        100,
+    );
+    let r = c.send("status", &none());
+    assert!(!r.ok);
+    assert_eq!(r.kind, AgentErrorKind::NotRunning);
+}
+
+#[test]
+fn error_envelopes_map_to_winui_kinds() {
+    let server = FakeLineServer::new(|line| match line {
+        "a" => Some(Envelope::error("Store is locked.")),
+        "b" => Some(Envelope::error("boom")),
+        _ => Some("not json".to_string()),
+    });
+    let c = server.client();
+    assert_eq!(c.send("a", &none()).kind, AgentErrorKind::Locked);
+    let b = c.send("b", &none());
+    assert_eq!(b.kind, AgentErrorKind::Server);
+    assert_eq!(b.error.as_deref(), Some("boom"));
+    assert_eq!(c.send("c", &none()).kind, AgentErrorKind::Protocol);
+}
+
+/// C20/D30: first request after an agent restart is resent on a fresh connection.
+#[test]
+fn first_request_after_an_agent_restart_is_sent_again_on_a_fresh_connection() {
+    let server = FakeLineServer::new(|line| ok(&format!("\"{}\"", line.split(' ').next().unwrap())));
+    let c = server.client();
+    assert!(c.send("status", &none()).ok);
+    server.restart();
+    let r = c.send("timeline 2026-11-15T00:00:00Z 2026-11-16T00:00:00Z", &none());
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(server.connections(), 2);
+}
+
+/// A change the agent read but did not answer is never sent twice.
+#[test]
+fn a_change_the_agent_read_is_not_resent() {
+    let server = FakeLineServer::new(|line| if line == "pause" { None } else { ok("{}") });
+    let c = server.client();
+    assert!(c.send("status", &none()).ok);
+    let r = c.send("pause", &none());
+    assert_eq!(r.kind, AgentErrorKind::NotRunning);
+    assert_eq!(server.received().iter().filter(|l| *l == "pause").count(), 1);
+}
+
+/// S8-13: `update status` is read-only, so a dropped reply on a reused connection is retried.
+#[test]
+fn update_status_is_read_only_and_retries_after_agent_restart_s8_13() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c2 = calls.clone();
+    let server = FakeLineServer::new(move |line| match line {
+        "status" => ok("{}"),
+        "update status" => {
+            if c2.fetch_add(1, Ordering::SeqCst) == 0 {
+                None
+            } else {
+                ok(r#"{"currentVersion":"0.3.0-dev","available":false,"canInstall":true,"state":"idle","auto":false}"#)
+            }
+        }
+        _ => Some(Envelope::error("unexpected")),
+    });
+    let c = server.client();
+    assert!(c.send("status", &none()).ok);
+    let r = WireAgentApi::new(&c).update_status(&none()).expect("retried");
+    assert_eq!(r.current_version, "0.3.0-dev");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+/// M1: read-only one-shot falls back to the main connection when the pipe is busy; writes never resend.
+#[test]
+fn one_shot_falls_back_to_the_main_connection_when_the_pipe_is_busy() {
+    let server = FakeLineServer::new(|_| ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#));
+    let main = Arc::new(server.client());
+    let classified = Arc::new(Mutex::new(Vec::new()));
+    let cl = classified.clone();
+    let busy = OneShotClient::new(
+        || {
+            AgentClient::with_timeout(
+                format!("BetterRecall.nobody.{:x}", rand_suffix()),
+                PipeTrust::OwnProcess,
+                100,
+            )
+        },
+        Some(main),
+    )
+    .with_classified_cb(Arc::new(move |k| cl.lock().unwrap().push(k)));
+    assert!(busy.send("search {}", &none()).ok);
+    assert!(classified.lock().unwrap().is_empty());
+    assert_eq!(busy.send("pause", &none()).kind, AgentErrorKind::NotRunning);
+    assert!(!server.received().iter().any(|l| l == "pause"));
+}
+
+/// Status replies parse through the same contract types the agent serializes.
+#[test]
+fn status_reply_parses_into_the_ui_status() {
+    let status: br_contracts::AgentStatus = serde_json::from_value(serde_json::json!({
+        "capturing": false,
+        "paused": true,
+        "pauseReason": "keylost",
+        "locked": false,
+        "audio": {"system": false, "mic": false},
+        "queue": {"pending": 3},
+        "device": "NPU",
+        "store": {"rows": 823, "bytes": 1, "thumbBytes": 0, "pendingEmbeddings": 0, "vectors": 0},
+        "retentionDays": 30,
+        "warnings": ["ocr-failing"],
+        "userPaused": false
+    }))
+    .expect("contract status");
+    let line = Envelope::ok(&status).unwrap();
+    let server = FakeLineServer::new(move |_| Some(line.clone()));
+    let c = server.client();
+    let st = WireAgentApi::new(&c).status(&none()).expect("status");
+    assert!(st.paused);
+    assert_eq!(st.pause_reason.as_deref(), Some("keylost"));
+    assert_eq!(st.queue.pending, 3);
+    assert_eq!(st.store.rows, 823);
+    assert_eq!(st.warnings, vec!["ocr-failing".to_string()]);
+}
+
+#[test]
+fn removed_match_covers_ids_and_the_purged_window() {
+    use chrono::TimeZone;
+    let t = |h| chrono::Utc.with_ymd_and_hms(2026, 11, 28, h, 0, 0).unwrap();
+    let e: br_contracts::RemovedEvent = serde_json::from_value(serde_json::json!({
+        "event": "removed",
+        "reason": "range",
+        "ids": ["a"],
+        "from": "2026-11-28T08:00:00Z",
+        "to": "2026-11-28T10:00:00Z"
+    }))
+    .expect("removed event");
+    let m = super::removed_match(&e);
+    assert!(m("a", t(20)));
+    assert!(m("b", t(9)));
+    assert!(m("b", t(10)));
+    assert!(!m("b", t(11)));
+}

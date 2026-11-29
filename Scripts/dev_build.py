@@ -25,7 +25,8 @@ import release_layout  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 VSWHERE_DIR = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer"
 
-# project -> subfolder of the install dir
+# project -> subfolder of the install dir. UI is the Rust crate br-ui (GPUI), built by build_ui(); the others are
+# src/BetterRecall.<name> projects that ship Rust exes (one cargo run, rust/cargo.proj) with their NuGet native DLLs.
 LAYOUT = {
     "Agent": "",
     "Cli": "",
@@ -35,9 +36,9 @@ LAYOUT = {
 }
 TESTS = [
     "tests/BetterRecall.Worker.Tests",
-    "tests/BetterRecall.UI.Tests",
     "tests/BetterRecall.Agent.Conformance",
 ]
+UI_EXE = "BetterRecall.UI.exe"  # InstallLayout.UiExe; the agent trusts and starts ui\BetterRecall.UI.exe
 DEV_MARKER = release_layout.DEV_MARKER  # InstallLayout.DevBuildMarker
 
 
@@ -94,6 +95,25 @@ def _self_test() -> None:
         clean_layout_dir(layout, has_only_filter=False)
         assert not layout.exists()
     print("dev_build self-test ok")
+
+
+def crt_static_target_dir(env: dict[str, str]) -> Path:
+    """Own target dir for static-CRT builds (RUSTFLAGS differ, so sharing would rebuild everything each time)."""
+    base = Path(env["CARGO_TARGET_DIR"]) if env.get("CARGO_TARGET_DIR") else (ROOT / "artifacts" / "cargo")
+    return base.resolve() / "crt-static"
+
+
+def build_ui(dest: Path, config: str, env: dict[str, str]) -> None:
+    """br-ui with a static CRT: the UI then starts on a PC without the VC++ runtime (docs/gpui-spike-report.md)."""
+    if not shutil.which("cargo"):
+        sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
+    ui_env = strip_release_pubkey_env(env)
+    ui_env["RUSTFLAGS"] = (ui_env.get("RUSTFLAGS", "").strip() + " -C target-feature=+crt-static").strip()
+    target = crt_static_target_dir(env)
+    release = config.lower() == "release"
+    run(["cargo", "build", "-p", "br-ui", "-j", "4", "--target-dir", str(target), *(["--release"] if release else [])],
+        ui_env, cwd=ROOT / "rust")
+    shutil.copy2(target / ("release" if release else "debug") / "br-ui.exe", dest / UI_EXE)
 
 
 def run(cmd: list[str], env: dict, cwd: Path = ROOT) -> None:
@@ -162,6 +182,9 @@ def main() -> None:
         if LAYOUT[p] and dest.exists():
             shutil.rmtree(dest)  # subfolder belongs to one project only
         dest.mkdir(parents=True, exist_ok=True)
+        if p == "UI":
+            build_ui(dest, a.config, env)
+            continue
         run(["dotnet", "publish", f"src/BetterRecall.{p}", "-c", a.config, "-o", str(dest), *publish_extra], publish_env)
 
     if a.release or (ROOT / "artifacts" / "release") in out.parents:

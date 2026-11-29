@@ -957,6 +957,8 @@ name = "br-ui"
 version = "0.4.0-dev"
 dependencies = [
  "async-channel",
+ "br-contracts",
+ "br-core",
  "br-mcp-clients",
  "chrono",
  "gpui-ce",
@@ -965,6 +967,8 @@ dependencies = [
  "image",
  "native-theme",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "smallvec",
  "windows 0.62.2",
 ]

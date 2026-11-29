@@ -577,6 +577,7 @@ impl Render for PlayerView {
                             .items_center()
                             .child(
                                 FluentButton::new("player-skip-back")
+                .accessible_name("Back 10 seconds")
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -594,6 +595,7 @@ impl Render for PlayerView {
                             )
                             .child(
                                 FluentButton::new("player-play-pause")
+                .accessible_name("Play or pause")
                                     .subtle()
                                     .size(px(40.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -615,6 +617,7 @@ impl Render for PlayerView {
                             )
                             .child(
                                 FluentButton::new("player-skip-forward")
+                .accessible_name("Forward 10 seconds")
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -650,6 +653,7 @@ impl Render for PlayerView {
                             .items_center()
                             .child(
                                 FluentButton::new("player-mute-btn")
+                .accessible_name("Mute")
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -685,6 +689,7 @@ impl Render for PlayerView {
                             })
                             .child(
                                 FluentButton::new("player-full-window")
+                .accessible_name("Full window")
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))

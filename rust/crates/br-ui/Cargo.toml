@@ -11,14 +11,18 @@ path = "src/main.rs"
 
 [dependencies]
 async-channel = "2"
+br-contracts = { path = "../br-contracts" }
+br-core = { path = "../br-core" }
 br-mcp-clients = { path = "../br-mcp-clients" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 gpui = { package = "gpui-ce", version = "=0.3.0" }
 gpui_component = { package = "gpui_ce_components", version = "=0.3.0" }
 gpui_platform = { package = "gpui_ce_platform", version = "=0.3.0" }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 native-theme = { version = "=0.7.2", features = ["windows", "watch"] }
 raw-window-handle = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 smallvec = "1"
 
 [target.'cfg(windows)'.dependencies.windows]

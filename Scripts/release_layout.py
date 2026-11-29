@@ -167,7 +167,7 @@ def parse_cargo_metadata(data: dict, root_name: str = "br-worker") -> dict[tuple
     return found
 
 
-RUST_BINARIES = ("br-agent", "br-worker", "br-cli", "br-mcp")  # shipped in the install layout
+RUST_BINARIES = ("br-agent", "br-worker", "br-cli", "br-mcp", "br-ui")  # shipped in the install layout
 
 
 def rust_crates(roots: tuple[str, ...] = RUST_BINARIES) -> dict[tuple[str, str], tuple[str, Path, list[str], str]]:
@@ -415,7 +415,7 @@ def _self_test() -> None:
         }
         crates = parse_cargo_metadata(meta)
         assert list(crates) == [("demo-crate", "1.2.3")], crates
-        assert set(RUST_BINARIES) == {"br-agent", "br-worker", "br-cli", "br-mcp"}
+        assert set(RUST_BINARIES) == {"br-agent", "br-worker", "br-cli", "br-mcp", "br-ui"}
         assert all(r in [p["name"] for p in json.loads(subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT / "rust", capture_output=True,
             text=True, check=True).stdout)["packages"]] for r in RUST_BINARIES)

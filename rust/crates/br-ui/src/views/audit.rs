@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use gpui::AppContext as _;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -46,17 +47,38 @@ impl AuditView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        match self.agent.audit(500) {
-            Ok(list) => {
-                self.entries = list;
-                self.error = None;
+        if !self.agent.is_live() {
+            match self.agent.audit(500) {
+                Ok(list) => {
+                    self.entries = list;
+                    self.error = None;
+                }
+                Err(e) => {
+                    self.entries.clear();
+                    self.error = Some(e.message);
+                }
             }
-            Err(e) => {
-                self.entries.clear();
-                self.error = Some(e.message);
-            }
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.audit(500) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(list) => {
+                        this.entries = list;
+                        this.error = None;
+                    }
+                    Err(e) => {
+                        this.entries.clear();
+                        this.error = Some(e.message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 

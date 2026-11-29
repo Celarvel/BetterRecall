@@ -10,22 +10,27 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentInfoBar, InfoBarSeverity, render_fluent_text_box,
+    FluentButton, FluentCheckBox, FluentInfoBar, InfoBarSeverity, render_fluent_text_box,
 };
-use crate::fluent::icons::{CHAT, HISTORY, SEND, glyph_icon};
+use crate::fluent::icons::{CHAT, HISTORY, SEND, STOP, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, caption};
+use crate::fluent::typography::{body, body_strong, caption};
+use br_contracts::ChatEvent;
+use br_core::CancelSource;
+
 use crate::mock::{
-    AgentApi, AiUsage, ChatDetail, ChatMessage, ChatSource, app_name, format_int_commas,
-    format_short_time,
+    AgentApi, AgentErrorKind, AiUsage, ChatDetail, ChatSource, app_name, format_date_time_g,
+    format_int_commas, format_short_time, provider_display_name,
 };
+use crate::views::chat_model::{ChatModel, status_text};
+use crate::views::templates::decode_wire_image;
 
 pub type ChatOpenSettingsCb = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type ChatSourceCb = Rc<dyn Fn(ChatSource, &mut Window, &mut App)>;
@@ -33,21 +38,24 @@ pub type ChatTurnDoneCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct ChatView {
     agent: Arc<dyn AgentApi>,
-    chat_id: Option<String>,
-    title: String,
-    messages: Vec<ChatMessage>,
-    usage: Option<AiUsage>,
+    m: ChatModel,
     local_endpoint: bool,
     ai_enabled: bool,
-    warning: Option<String>,
-    error: Option<(String, String)>,
-    last_question: Option<String>,
     input: Entity<InputState>,
     on_open_settings: ChatOpenSettingsCb,
     on_source: Option<ChatSourceCb>,
     on_turn_done: Option<ChatTurnDoneCb>,
+    /// Cancels the running stream (Stop, launcher hidden, page left).
+    stream_cancel: Option<CancelSource>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Which chat request a stream runs (`ChatView.RunAsync` lines).
+enum StreamRequest {
+    Send { chat_id: Option<String>, text: String },
+    Approve { token: String, remove: Vec<String> },
+    Deny { token: String },
 }
 
 impl ChatView {
@@ -74,21 +82,18 @@ impl ChatView {
 
         let ai = agent.ai_status();
         let focus_handle = cx.focus_handle().tab_stop(true);
+        let mut m = ChatModel::default();
+        m.usage = ai.usage;
         Self {
             agent,
-            chat_id: None,
-            title: String::new(),
-            messages: Vec::new(),
-            usage: ai.usage,
+            m,
             local_endpoint: ai.local,
             ai_enabled: ai.enabled,
-            warning: None,
-            error: None,
-            last_question: None,
             input,
             on_open_settings,
             on_source,
             on_turn_done,
+            stream_cancel: None,
             focus_handle,
             _subscriptions: vec![sub],
         }
@@ -99,11 +104,11 @@ impl ChatView {
     }
 
     pub fn chat_id(&self) -> Option<&str> {
-        self.chat_id.as_deref()
+        self.m.chat_id.as_deref()
     }
 
     pub fn set_title(&mut self, title: String, cx: &mut Context<Self>) {
-        self.title = title;
+        self.m.title = title;
         cx.notify();
     }
 
@@ -111,29 +116,53 @@ impl ChatView {
         let ai = self.agent.ai_status();
         self.ai_enabled = ai.enabled;
         self.local_endpoint = ai.local;
-        self.usage = ai.usage;
+        if ai.usage.is_some() {
+            self.m.usage = ai.usage;
+        }
         cx.notify();
     }
 
+    /// Ticket for opening a saved chat; see `ChatModel::begin_open`.
+    pub fn begin_open(&mut self) -> u64 {
+        self.m.begin_open()
+    }
+
+    pub fn load_detail_if_current(&mut self, ticket: u64, detail: ChatDetail, cx: &mut Context<Self>) -> bool {
+        self.stop();
+        let loaded = self.m.load_if_current(ticket, detail);
+        cx.notify();
+        loaded
+    }
+
     pub fn load_detail(&mut self, detail: ChatDetail, cx: &mut Context<Self>) {
-        self.chat_id = Some(detail.chat.id);
-        self.title = detail.chat.title;
-        self.messages = detail.messages;
-        self.warning = None;
-        self.error = None;
+        self.stop();
+        self.m.load(detail);
         cx.notify();
     }
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat_id = None;
-        self.title.clear();
-        self.messages.clear();
-        self.warning = None;
-        self.error = None;
-        self.last_question = None;
+        self.stop();
+        self.m.reset();
         self.input
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
         self.refresh_ai_status(cx);
+    }
+
+    /// Stops showing the running answer (Stop button, launcher hidden, Ask turned off).
+    pub fn stop(&mut self) {
+        if let Some(c) = self.stream_cancel.take() {
+            c.cancel();
+        }
+    }
+
+    /// A `removed` stream event; true when the shown chat changed (WinUI `ChatViewModel.ApplyRemoved`).
+    pub fn apply_removed(&mut self, e: &br_contracts::RemovedEvent, cx: &mut Context<Self>) -> bool {
+        let changed = self.m.apply_removed(e);
+        if changed {
+            self.stop();
+            cx.notify();
+        }
+        changed
     }
 
     pub fn send_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -141,37 +170,181 @@ impl ChatView {
         if !self.ai_enabled {
             return;
         }
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() || !self.m.can_send() {
             return;
         }
-        self.last_question = Some(trimmed.to_string());
-        self.error = None;
         self.input
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
 
-        match self.agent.chat_send(self.chat_id.as_deref(), trimmed) {
-            Ok(detail) => {
-                self.chat_id = Some(detail.chat.id);
-                self.title = detail.chat.title;
-                self.messages = detail.messages;
-                let ai = self.agent.ai_status();
-                self.usage = ai.usage;
-                self.local_endpoint = ai.local;
-                if let Some(cb) = &self.on_turn_done {
-                    cb(window, cx);
+        if !self.agent.is_live() {
+            // Mock: one synchronous reply, so screenshots stay deterministic.
+            self.m.last_question = Some(trimmed.clone());
+            self.m.clear_error();
+            match self.agent.chat_send(self.m.chat_id.as_deref(), &trimmed) {
+                Ok(detail) => {
+                    self.m.load(detail);
+                    let ai = self.agent.ai_status();
+                    self.m.usage = ai.usage;
+                    self.local_endpoint = ai.local;
+                    if let Some(cb) = &self.on_turn_done {
+                        cb(window, cx);
+                    }
+                }
+                Err(err) => {
+                    self.m.error_text = Some(err.message);
+                    self.m.error_code = Some("generic".to_string());
+                    self.input.update(cx, |inp, cx| {
+                        if inp.value().is_empty() {
+                            inp.set_value(trimmed.clone(), window, cx);
+                        }
+                    });
                 }
             }
-            Err(err) => {
-                self.error = Some(("Chat error".to_string(), err.message));
-                self.input.update(cx, |inp, cx| {
-                    if inp.value().is_empty() {
-                        inp.set_value(trimmed.to_string(), window, cx);
-                    }
-                });
+            cx.notify();
+            return;
+        }
+
+        self.m.begin_send(&trimmed);
+        let chat_id = self.m.chat_id.clone();
+        self.run_stream(StreamRequest::Send { chat_id, text: trimmed }, window, cx);
+    }
+
+    fn allow_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(token) = self.m.approval_token.clone().filter(|t| !t.is_empty()) else {
+            return;
+        };
+        let remove = self.m.removed_ids();
+        self.m.clear_approval();
+        self.m.busy = true;
+        self.run_stream(StreamRequest::Approve { token, remove }, window, cx);
+    }
+
+    fn dont_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(token) = self.m.approval_token.clone().filter(|t| !t.is_empty()) else {
+            return;
+        };
+        self.m.clear_approval();
+        self.m.busy = true;
+        self.run_stream(StreamRequest::Deny { token }, window, cx);
+    }
+
+    /// Streams one chat request on its own connection (`ChatView.RunAsync`). Stop cancels it; the agent then
+    /// finishes or drops the turn on its side.
+    fn run_stream(&mut self, req: StreamRequest, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop();
+        let source = CancelSource::new();
+        let ct = source.token();
+        self.stream_cancel = Some(source);
+        let generation = self.m.generation;
+        let agent = self.agent.clone();
+        let (tx, rx) = async_channel::unbounded::<ChatEvent>();
+        let ct_bg = ct.clone();
+        let work = cx.background_spawn(async move {
+            let on_event = move |e: ChatEvent| {
+                let _ = tx.send_blocking(e);
+            };
+            match req {
+                StreamRequest::Send { chat_id, text } => {
+                    agent.chat_send_stream(chat_id.as_deref(), &text, &on_event, &ct_bg)
+                }
+                StreamRequest::Approve { token, remove } => {
+                    agent.chat_approve_stream(&token, &remove, &on_event, &ct_bg)
+                }
+                StreamRequest::Deny { token } => agent.chat_deny_stream(&token, &on_event, &ct_bg),
             }
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |weak, cx| {
+            let mut saw_error = false;
+            while let Ok(e) = rx.recv().await {
+                saw_error |= e.event_type == "error";
+                let alive = weak.update_in(cx, |this, window, cx| {
+                    this.on_event(generation, &e, window, cx);
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            let res = work.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                if generation != this.m.generation {
+                    cx.notify();
+                    return;
+                }
+                if ct.is_cancelled() {
+                    this.m.stopped();
+                } else if let Err(err) = res {
+                    // The stream's own error event already explains a failed turn.
+                    if !saw_error {
+                        let code = match err.kind {
+                            AgentErrorKind::Locked => "locked",
+                            AgentErrorKind::NotRunning => "offline",
+                            _ => "generic",
+                        };
+                        let e: ChatEvent = serde_json::from_value(serde_json::json!({
+                            "type": "error",
+                            "code": code,
+                            "text": err.message,
+                        }))
+                        .expect("chat error event");
+                        this.on_event(generation, &e, window, cx);
+                    }
+                } else {
+                    this.refresh_ai_status(cx);
+                }
+                this.stream_cancel = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn on_event(&mut self, generation: u64, e: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.m.handle_at(generation, e) {
+            return;
+        }
+        if e.event_type == "error"
+            && let Some(q) = self.m.last_question.clone()
+        {
+            self.input.update(cx, |inp, cx| {
+                if inp.value().is_empty() {
+                    inp.set_value(q, window, cx);
+                }
+            });
+        }
+        if e.event_type == "approval" {
+            self.decode_approval_thumbs(cx);
         }
         cx.notify();
+        if matches!(e.event_type.as_str(), "done" | "approval")
+            && let Some(cb) = &self.on_turn_done
+        {
+            cb(window, cx);
+        }
+    }
+
+    fn decode_approval_thumbs(&mut self, cx: &mut Context<Self>) {
+        let generation = self.m.generation;
+        for (i, row) in self.m.approval.iter().enumerate() {
+            let Some(bytes) = row.item.image.clone().filter(|b| !b.is_empty()) else {
+                continue;
+            };
+            let id = row.item.id.clone();
+            cx.spawn(async move |weak, cx| {
+                let decoded = cx.background_spawn(async move { decode_wire_image(&bytes) }).await;
+                let _ = weak.update(cx, |this, cx| {
+                    if this.m.generation == generation
+                        && let Some(r) = this.m.approval.get_mut(i)
+                        && r.item.id == id
+                    {
+                        r.thumb = decoded.map(|(img, _)| img);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn send_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,13 +386,14 @@ impl Render for ChatView {
         self.ai_enabled = ai_on;
         self.local_endpoint = ai_status.local;
         if let Some(u) = ai_status.usage {
-            self.usage = Some(u);
+            self.m.usage = Some(u);
         }
 
         let input_text = self.input.read(cx).value().to_string();
-        let can_send = ai_on && !input_text.trim().is_empty();
+        let can_send = ai_on && self.m.can_send() && !input_text.trim().is_empty();
+        let busy = self.m.busy;
         let usage_text = if ai_on {
-            self.usage.as_ref().map(format_usage).unwrap_or_default()
+            self.m.usage.as_ref().map(format_usage).unwrap_or_default()
         } else {
             String::new()
         };
@@ -237,18 +411,18 @@ impl Render for ChatView {
                 .into_any_element(),
             );
         }
-        if let Some(warn) = self.warning.clone() {
+        if let Some(warn) = self.m.warning.clone().filter(|w| !w.is_empty()) {
             top_bars.push(
                 FluentInfoBar::new("chat-warn-bar", InfoBarSeverity::Warning, "", warn)
                     .closable(true)
                     .on_close(cx.listener(|this, _, _, cx| {
-                        this.warning = None;
+                        this.m.warning = None;
                         cx.notify();
                     }))
                     .into_any_element(),
             );
         }
-        if let Some((err_title, err_msg)) = self.error.clone() {
+        if let Some((err_title, err_msg)) = self.m.error_display() {
             let mut bar = FluentInfoBar::new(
                 "chat-err-bar",
                 InfoBarSeverity::Error,
@@ -257,13 +431,15 @@ impl Render for ChatView {
             )
             .closable(true)
             .on_close(cx.listener(|this, _, _, cx| {
-                this.error = None;
+                this.m.clear_error();
                 cx.notify();
             }));
-            if let Some(q) = self.last_question.clone() {
+            if let Some(q) = self.m.last_question.clone() {
                 bar = bar.action(
                     "Try again",
                     cx.listener(move |this, _, window, cx| {
+                        this.input
+                            .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
                         this.send_text(&q, window, cx);
                     }),
                 );
@@ -301,7 +477,7 @@ impl Render for ChatView {
                         ),
                 )
                 .into_any_element()
-        } else if self.messages.is_empty() {
+        } else if self.m.messages.is_empty() {
             div()
                 .id("chat-scroll-empty")
                 .flex_1()
@@ -320,7 +496,10 @@ impl Render for ChatView {
                 )
                 .into_any_element()
         } else {
+            let last_idx = self.m.messages.len().saturating_sub(1);
+            let status_line = status_text(&self.m.status);
             let bubbles: Vec<AnyElement> = self
+                .m
                 .messages
                 .iter()
                 .enumerate()
@@ -410,6 +589,13 @@ impl Render for ChatView {
                                     .border_1()
                                     .border_color(t.card_stroke_default)
                                     .child(body(msg.text.clone()).text_color(t.text_primary))
+                                    .when(idx == last_idx && !status_line.is_empty(), |col| {
+                                        col.child(
+                                            body(status_line.clone())
+                                                .italic()
+                                                .text_color(t.text_secondary),
+                                        )
+                                    })
                                     .when(!source_chips.is_empty(), |col| {
                                         col.child(
                                             h_flex()
@@ -462,6 +648,7 @@ impl Render for ChatView {
             )
             .child(
                 FluentButton::new("chat-send-btn")
+                .accessible_name("Send")
                     .accent()
                     .disabled(!can_send)
                     .size(px(38.0), px(36.0))
@@ -474,7 +661,22 @@ impl Render for ChatView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.send_current(window, cx);
                     })),
-            );
+            )
+            .when(busy, |row| {
+                row.child(
+                    FluentButton::new("chat-stop-btn")
+                .accessible_name("Stop")
+                        .size(px(38.0), px(36.0))
+                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                        .content(glyph_icon(STOP, 14.0).text_color(t.text_primary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.stop();
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let approval_panel = self.render_approval(&t, cx);
 
         v_flex()
             .id("chat-view-root")
@@ -493,6 +695,7 @@ impl Render for ChatView {
                 col.child(v_flex().w_full().gap(px(4.0)).children(top_bars))
             })
             .child(middle)
+            .when_some(approval_panel, |col, panel| col.child(panel))
             .child(
                 v_flex()
                     .w_full()
@@ -508,5 +711,127 @@ impl Render for ChatView {
                         )
                     }),
             )
+    }
+}
+
+impl ChatView {
+    /// Approval card (`ChatView.xaml` ApprovalPanel): the captures the agent wants to send, each with a check box.
+    fn render_approval(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.m.has_approval() {
+            return None;
+        }
+        let provider = self.agent.settings().ai.provider.clone();
+        let provider_name = provider_display_name(&provider).to_string();
+        let view = cx.entity().downgrade();
+        let mut body_text =
+            "Only what is listed below is sent, for this chat only. Untick anything you do not want to share."
+                .to_string();
+        if let Some(n) = self.m.approval_notice.as_deref().filter(|n| !n.is_empty()) {
+            body_text.push_str("\n\n");
+            body_text.push_str(n);
+        }
+        let rows: Vec<AnyElement> = self
+            .m
+            .approval
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let header = source_header(&r.item.app, &r.item.site);
+                let when = format_date_time_g(r.item.ts);
+                h_flex()
+                    .w_full()
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .my(px(2.0))
+                    .gap(px(10.0))
+                    .items_center()
+                    .rounded(px(6.0))
+                    .bg(t.subtle_fill_secondary)
+                    .child({
+                        let view = view.clone();
+                        FluentCheckBox::new(("chat-approval-check", i), r.include).on_toggle(
+                            move |on, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if let Some(row) = this.m.approval.get_mut(i) {
+                                        row.include = on;
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        )
+                    })
+                    .when_some(r.thumb.clone(), |row, img| {
+                        row.child(
+                            gpui::img(img)
+                                .w(px(100.0))
+                                .h(px(60.0))
+                                .object_fit(gpui::ObjectFit::Cover),
+                        )
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(
+                                h_flex()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(caption(header).font_weight(gpui::FontWeight::SEMIBOLD).text_color(t.text_primary))
+                                    .child(caption(" · ").text_color(t.text_tertiary))
+                                    .child(caption(when).text_color(t.text_secondary)),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(11.0))
+                                    .line_clamp(3)
+                                    .text_color(t.text_secondary)
+                                    .child(r.item.text.clone()),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            v_flex()
+                .w_full()
+                .my(px(4.0))
+                .p(px(12.0))
+                .gap(px(8.0))
+                .rounded(px(8.0))
+                .bg(t.layer_fill_default)
+                .border_1()
+                .border_color(t.card_stroke_default)
+                .child(body_strong(format!("Share these captures with {provider_name}?")).text_color(t.text_primary))
+                .child(body(body_text).text_color(t.text_secondary))
+                .child(
+                    div()
+                        .id("chat-approval-list")
+                        .max_h(px(220.0))
+                        .overflow_y_scroll()
+                        .child(v_flex().w_full().children(rows)),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .mt(px(4.0))
+                        .gap(px(8.0))
+                        .justify_end()
+                        .child(
+                            FluentButton::new("chat-allow")
+                                .accent()
+                                .label("Allow for this chat")
+                                .on_click(cx.listener(|this, _, window, cx| this.allow_chat(window, cx))),
+                        )
+                        .child(
+                            FluentButton::new("chat-deny")
+                                .label("Don't share")
+                                .on_click(cx.listener(|this, _, window, cx| this.dont_share(window, cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 }

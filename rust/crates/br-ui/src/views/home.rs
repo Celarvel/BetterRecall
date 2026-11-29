@@ -3,18 +3,19 @@
 
 //! WinUI 3 `HomePage` pixel-level port (`src/BetterRecall.UI/Views/HomePage.xaml(.cs)`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity,
-    fluent_card, fluent_keycap,
+    fluent_card, fluent_keycap, render_content_dialog,
 };
 use crate::fluent::icons::{
     CHEVRON_RIGHT, CODE_PROMPT, DIAGNOSTIC, HISTORY, MICROPHONE, MONITOR, PHOTO, ROBOT, SEARCH,
@@ -23,9 +24,17 @@ use crate::fluent::icons::{
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
-    AgentApi, device_display_text, format_bytes, format_int_commas, format_short_date,
-    is_user_paused, pause_button_label, status_state_parts,
+    AgentApi, AgentErrorKind, device_display_text, format_bytes, format_int_commas,
+    format_short_date, friendly_error_text, is_user_paused, pause_button_label,
+    status_state_parts,
 };
+use crate::views::settings_schema::find_descriptor;
+
+thread_local! {
+    /// Feature switch whose `WarningKey` confirm is open (`Feature_Toggled`): the key to turn on after "Turn on".
+    /// Home is a render function without its own entity, so the open dialog lives here (UI thread only).
+    static PENDING_WARNING: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
 
 const TILES: [(&str, &str, Option<Page>); 7] = [
     (SEARCH, "Search", None),
@@ -77,7 +86,7 @@ pub fn render_home_page(
     content_width: f32,
     error_message: Option<&str>,
     callbacks: HomeCallbacks,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &App,
 ) -> impl IntoElement {
     let t = FluentTheme::of(cx);
@@ -85,13 +94,25 @@ pub fn render_home_page(
     let settings = agent.settings();
     let now = agent.now();
     let narrow = content_width < 820.0;
+    let conn = agent.connection_state();
+    let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
+    let is_connecting = !is_offline && !agent.has_status();
 
     // Status line text & dot color (HomePage.xaml.cs UpdateStatus)
-    let mut state_line = status_state_parts(&st, now).join("  ·  ");
-    if settings.ai.enabled {
-        state_line.push_str("  ·  No-network guarantee off: cloud describe is on.");
-    }
-    let dot_color = if st.paused {
+    let state_line = if is_offline {
+        friendly_error_text(conn, None)
+    } else if is_connecting {
+        "Connecting to BetterRecall…".to_string()
+    } else {
+        let mut s = status_state_parts(&st, now).join("  ·  ");
+        if settings.ai.enabled {
+            s.push_str("  ·  No-network guarantee off: cloud describe is on.");
+        }
+        s
+    };
+    let dot_color = if is_offline || is_connecting {
+        t.system_neutral
+    } else if st.paused {
         t.system_caution
     } else if st.capturing {
         t.system_success
@@ -198,6 +219,7 @@ pub fn render_home_page(
                                     FluentButton::new("home-pause-btn")
                                         .accent()
                                         .min_w(px(96.0))
+                                        .disabled(is_offline || is_connecting)
                                         .label(pause_button_label(&st))
                                         .on_click(move |_, window, cx| {
                                             let res = if user_paused {
@@ -212,6 +234,7 @@ pub fn render_home_page(
                                 .child(
                                     FluentButton::new("home-lock-btn")
                                         .min_w(px(96.0))
+                                        .disabled(is_offline || is_connecting)
                                         .label(if is_locked { "Unlock" } else { "Lock" })
                                         .on_click(move |_, window, cx| {
                                             if is_locked {
@@ -269,6 +292,7 @@ pub fn render_home_page(
                             let launch = callbacks.on_show_launcher.clone();
                             let target = *target;
                             FluentButton::new(("home-tile", idx))
+                                .accessible_name(*label)
                                 .subtle()
                                 .size(px(116.0), px(84.0))
                                 .padding(px(4.0), px(4.0), px(4.0), px(4.0))
@@ -403,8 +427,20 @@ pub fn render_home_page(
                                     .whitespace_nowrap(),
                             )
                             .child(
-                                FluentToggleSwitch::new(("home-feat-sw", idx), checked).on_toggle(
+                                FluentToggleSwitch::new(("home-feat-sw", idx), checked)
+                                    .accessible_name(*label)
+                                    .on_toggle(
                                     move |next, window, cx| {
+                                        // HomePage.Feature_Toggled: turning on a key with a WarningKey asks first;
+                                        // the switch stays off (Cancel reverts it) until "Turn on" saves it.
+                                        if next
+                                            && agent_toggle.is_live()
+                                            && find_descriptor(key_owned).is_some_and(|d| d.warning.is_some())
+                                        {
+                                            PENDING_WARNING.with(|p| p.set(Some(key_owned)));
+                                            window.refresh();
+                                            return;
+                                        }
                                         let err = agent_toggle
                                             .set_bool_setting(key_owned, next)
                                             .err()
@@ -415,6 +451,10 @@ pub fn render_home_page(
                             )
                             .child(
                                 FluentButton::new(("home-feat-open", idx))
+                                    .accessible_name(format!(
+                                        "Open {} settings",
+                                        crate::views::settings_schema::group_label(group)
+                                    ))
                                     .subtle()
                                     .size(px(34.0), px(30.0))
                                     .padding(px(8.0), px(10.0), px(8.0), px(10.0))
@@ -458,6 +498,46 @@ pub fn render_home_page(
 
     let dismiss_err = callbacks.on_dismiss_error;
 
+    // WarningKey confirm (WindowHelpers.Dialog: label as title, warning as body, "Turn on" / "Cancel").
+    let warning_dialog = PENDING_WARNING
+        .with(Cell::get)
+        .and_then(find_descriptor)
+        .and_then(|d| d.warning.map(|w| (d, w)))
+        .map(|(d, warning)| {
+            let key = d.key;
+            let agent_on = agent.clone();
+            let refresh_on = callbacks.on_refresh.clone();
+            let vp = window.viewport_size();
+            let dialog = render_content_dialog(
+                "home-warn-dlg",
+                d.label,
+                body(warning)
+                    .w_full()
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                "Turn on",
+                "Cancel",
+                false,
+                false,
+                &t,
+                move |_, window, cx| {
+                    PENDING_WARNING.with(|p| p.set(None));
+                    let err = agent_on.set_bool_setting(key, true).err().map(|e| e.message);
+                    refresh_on(err, window, cx);
+                },
+                |_, window, _cx| {
+                    PENDING_WARNING.with(|p| p.set(None));
+                    window.refresh();
+                },
+            );
+            deferred(
+                anchored()
+                    .position(point(px(0.0), px(0.0)))
+                    .child(div().relative().w(vp.width).h(vp.height).occlude().child(dialog)),
+            )
+            .priority(10)
+        });
+
     div()
         .id("home-scroll")
         .size_full()
@@ -491,4 +571,5 @@ pub fn render_home_page(
                 .child(status_card)
                 .child(lower_section),
         )
+        .when_some(warning_dialog, |d, dlg| d.child(dlg))
 }

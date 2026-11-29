@@ -2,7 +2,8 @@
 
 Shots: search (dark), home and timeline (dark), settings and home (light), plus the banner built from the search shot.
 Windows are captured with PrintWindow and cropped to the DWM frame (the window rect includes the invisible resize
-border, which showed up as black bars). Needs the UI built in Debug (or Release with -p:BrDemoAssets=true) and Python with pillow + uiautomation.
+border, which showed up as black bars). Needs br-ui (python Scripts/dev_build.py --only UI) and Python with pillow + uiautomation. The
+navigation steps use UI Automation, which br-ui answers only once its AccessKit support is back (docs/rust-port.md).
 
 usage: python Scripts/readme_images.py [--exe PATH] [--out docs/images] [--only search,home,timeline,light,banner]
 """
@@ -178,13 +179,13 @@ def banner(out_dir):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--exe", default=os.path.join(ROOT, "artifacts", "bin", "BetterRecall.UI", "debug_win-x64", "BetterRecall.UI.exe"))
+    ap.add_argument("--exe", default=os.path.join(ROOT, "artifacts", "dev", "ui", "BetterRecall.UI.exe"))
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "images"))
     ap.add_argument("--only", default="search,home,timeline,light,banner")
     a = ap.parse_args()
     steps = set(a.only.split(","))
     if not os.path.isfile(a.exe):
-        sys.exit(f"UI exe not found: {a.exe} (build src/BetterRecall.UI first)")
+        sys.exit(f"UI exe not found: {a.exe} (build it: python Scripts/dev_build.py --only UI)")
     os.makedirs(a.out, exist_ok=True)
     if "search" in steps:
         search_shot(a.exe, os.path.join(a.out, "search-dark.png"))

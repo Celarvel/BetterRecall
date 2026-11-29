@@ -4,6 +4,8 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
+use std::path::PathBuf;
+
 use gpui::{App, DisplayId, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -170,15 +172,26 @@ pub fn center_launcher_on_cursor_monitor(
     }
 }
 
-/// Apply `WDA_EXCLUDEFROMCAPTURE` unless `capturable` is true.
-/// Called before the window's first show so no frame can be captured.
+/// Apply `WDA_EXCLUDEFROMCAPTURE` unless `capturable` is true (clears exclusion when `capturable`).
+/// Called before the window's first show so no frame can be captured, and when
+/// `security.exclude_own_windows` changes at runtime.
 pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
-    if capturable {
-        return;
-    }
+    let affinity = if capturable {
+        windows::Win32::UI::WindowsAndMessaging::WINDOW_DISPLAY_AFFINITY(0)
+    } else {
+        WDA_EXCLUDEFROMCAPTURE
+    };
     unsafe {
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        let _ = SetWindowDisplayAffinity(hwnd, affinity);
     }
+}
+
+/// Directory containing the current `br-ui` executable (`AppContext.BaseDirectory` parity).
+pub fn current_exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Show a window that GPUI created hidden (`show: false`) and bring it to the foreground.

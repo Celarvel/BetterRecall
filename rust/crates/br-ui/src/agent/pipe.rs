@@ -1,0 +1,1621 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! Live named-pipe `PipeAgent: AgentApi`, `AgentExitWatch`, `UiExitPolicy`, and `AgentStart`.
+
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
+
+use br_contracts as c;
+use br_contracts::{DataPaths, PipeNames};
+use br_core::{CancelSource, CancelToken};
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_PARAMETER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    SetEvent,
+    WaitForMultipleObjects, WaitForSingleObject,
+};
+use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+use windows::core::PCWSTR;
+
+use crate::agent::client::{
+    AgentClient, OneShotClient, PipeTrust, WireAgentApi, chat_stream, models_download_stream,
+    update_download_stream,
+};
+use crate::agent::convert;
+use crate::agent::subscription::{StatusSubscription, SubscriptionEvent};
+use crate::mock::{AgentApi, AgentError, AgentErrorKind, AgentErrors, types as ui};
+
+/// Events pushed by `PipeAgent` to the GPUI foreground event loop.
+#[derive(Debug, Clone)]
+pub enum PipeUiEvent {
+    StatusChanged,
+    ConnectionChanged,
+    Reconnected,
+    LockedChanged(bool),
+    SettingsLoaded,
+    ConsentNeeded,
+    Removed(c::RemovedEvent),
+    AgentExited,
+}
+
+/// UI exit decision when the agent has exited or a window hides (`AgentExitWatch.cs`).
+pub struct UiExitPolicy;
+
+impl UiExitPolicy {
+    pub fn should_exit(agent_exited: bool, launcher_visible: bool, main_visible: bool) -> bool {
+        agent_exited && !launcher_visible && !main_visible
+    }
+}
+
+/// Starts the installed agent next to the UI folder (`AgentStart.cs`).
+pub struct AgentStart;
+
+impl AgentStart {
+    pub fn agent_path(ui_base_dir: &Path) -> Option<PathBuf> {
+        let path = PipeTrust::installed_agent_path(ui_base_dir);
+        path.is_file().then_some(path)
+    }
+
+    pub fn try_start(ui_base_dir: &Path) -> bool {
+        let Some(path) = Self::agent_path(ui_base_dir) else {
+            return false;
+        };
+        let mut cmd = Command::new(&path);
+        if let Some(dir) = path.parent() {
+            cmd.current_dir(dir);
+        }
+        cmd.spawn().is_ok()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SendHandle(usize);
+
+impl SendHandle {
+    fn from_handle(h: HANDLE) -> Self {
+        Self(h.0 as usize)
+    }
+    fn as_handle(self) -> HANDLE {
+        HANDLE(self.0 as *mut c_void)
+    }
+}
+
+struct WatchState {
+    pid: i32,
+    raised: i32,
+    disposed: bool,
+    watch_failed: bool,
+    proc_handle: Option<SendHandle>,
+    stop_event: Option<SendHandle>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// Watches the connected agent PID and fires `on_exit` once when it terminates (`AgentExitWatch.cs`).
+pub struct AgentExitWatch {
+    state: Mutex<WatchState>,
+    on_exit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl AgentExitWatch {
+    pub fn new(on_exit: Option<Arc<dyn Fn() + Send + Sync>>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(WatchState {
+                pid: 0,
+                raised: 0,
+                disposed: false,
+                watch_failed: false,
+                proc_handle: None,
+                stop_event: None,
+                thread: None,
+            }),
+            on_exit: Mutex::new(on_exit),
+        })
+    }
+
+    pub fn set_on_exit(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    }
+
+    pub fn pid(&self) -> i32 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).pid
+    }
+
+    pub fn has_exited(&self) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.pid > 0 && st.raised == st.pid
+    }
+
+    pub fn watch(self: &Arc<Self>, pid: i32) {
+        if pid <= 0 {
+            return;
+        }
+        let (old_stop, old_thread, old_proc) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.disposed || pid == st.pid {
+                return;
+            }
+            st.pid = pid;
+            st.raised = 0;
+            st.watch_failed = false;
+            (
+                st.stop_event.take(),
+                st.thread.take(),
+                st.proc_handle.take(),
+            )
+        };
+
+        if let Some(stop) = old_stop {
+            unsafe {
+                let _ = SetEvent(stop.as_handle());
+            }
+        }
+        if let Some(t) = old_thread {
+            let _ = t.join();
+        }
+        if let Some(stop) = old_stop {
+            unsafe {
+                let _ = CloseHandle(stop.as_handle());
+            }
+        }
+        if let Some(proc_h) = old_proc {
+            unsafe {
+                let _ = CloseHandle(proc_h.as_handle());
+            }
+        }
+
+        let proc_h = match unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid as u32,
+            )
+        } {
+            Ok(h) => h,
+            Err(e) => {
+                if e.code() == ERROR_INVALID_PARAMETER.to_hresult() {
+                    self.raise(pid);
+                } else {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.pid == pid {
+                        st.watch_failed = true;
+                    }
+                }
+                return;
+            }
+        };
+
+        let wait0 = unsafe { WaitForSingleObject(proc_h, 0) };
+        if wait0 == WAIT_OBJECT_0 {
+            unsafe {
+                let _ = CloseHandle(proc_h);
+            }
+            self.raise(pid);
+            return;
+        }
+        if wait0 != WAIT_TIMEOUT {
+            unsafe {
+                let _ = CloseHandle(proc_h);
+            }
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.pid == pid {
+                st.watch_failed = true;
+            }
+            return;
+        }
+
+        let Ok(stop_ev) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+            unsafe {
+                let _ = CloseHandle(proc_h);
+            }
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.pid == pid {
+                st.watch_failed = true;
+            }
+            return;
+        };
+
+        let proc_s = SendHandle::from_handle(proc_h);
+        let stop_s = SendHandle::from_handle(stop_ev);
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.disposed || st.pid != pid {
+                unsafe {
+                    let _ = CloseHandle(proc_h);
+                    let _ = CloseHandle(stop_ev);
+                }
+                return;
+            }
+            st.proc_handle = Some(proc_s);
+            st.stop_event = Some(stop_s);
+        }
+
+        let weak = Arc::downgrade(self);
+        let thread = thread::Builder::new()
+            .name("br-ui-agent-watch".into())
+            .spawn(move || {
+                let handles = [proc_s.as_handle(), stop_s.as_handle()];
+                let res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                if res == WAIT_OBJECT_0
+                    && let Some(this) = weak.upgrade()
+                {
+                    this.raise(pid);
+                }
+            })
+            .ok();
+
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.disposed && st.pid == pid {
+            st.thread = thread;
+        }
+    }
+
+    /// Re-checks the watched agent process synchronously (`AgentExitWatch.IsAlive`).
+    pub fn is_alive(&self) -> bool {
+        let (pid, proc_h) = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.disposed {
+                return false;
+            }
+            if st.pid <= 0 {
+                return true;
+            }
+            if st.raised == st.pid {
+                return false;
+            }
+            if st.watch_failed {
+                return true;
+            }
+            match st.proc_handle {
+                Some(h) => (st.pid, h),
+                None => return false,
+            }
+        };
+        let wait = unsafe { WaitForSingleObject(proc_h.as_handle(), 0) };
+        if wait == WAIT_TIMEOUT {
+            return true;
+        }
+        self.raise(pid);
+        false
+    }
+
+    fn raise(&self, pid: i32) {
+        let should_fire = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.disposed || st.pid != pid || st.raised == pid {
+                false
+            } else {
+                st.raised = pid;
+                true
+            }
+        };
+        if should_fire && let Some(cb) = self.on_exit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        {
+            cb();
+        }
+    }
+
+    pub fn dispose(&self) {
+        let (stop, thread, proc_h) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.disposed = true;
+            (
+                st.stop_event.take(),
+                st.thread.take(),
+                st.proc_handle.take(),
+            )
+        };
+        if let Some(s) = stop {
+            unsafe {
+                let _ = SetEvent(s.as_handle());
+            }
+        }
+        if let Some(t) = thread {
+            let _ = t.join();
+        }
+        if let Some(s) = stop {
+            unsafe {
+                let _ = CloseHandle(s.as_handle());
+            }
+        }
+        if let Some(p) = proc_h {
+            unsafe {
+                let _ = CloseHandle(p.as_handle());
+            }
+        }
+    }
+}
+
+impl Drop for AgentExitWatch {
+    fn drop(&mut self) {
+        self.dispose();
+    }
+}
+
+struct CachedState {
+    status: ui::AgentStatus,
+    has_status: bool,
+    settings: ui::Settings,
+    settings_loaded: bool,
+    password_status: ui::PasswordStatus,
+    ai_status: ui::AiStatus,
+    models_list: ui::ModelsList,
+    update_status: ui::UpdateStatus,
+    connection: AgentErrorKind,
+    agent_exited: bool,
+    password_fallback: bool,
+    subscription_connects: u32,
+}
+
+impl Default for CachedState {
+    fn default() -> Self {
+        Self {
+            status: ui::AgentStatus {
+                capturing: false,
+                paused: false,
+                paused_until: None,
+                pause_reason: None,
+                locked: false,
+                unlocked_until: None,
+                audio: ui::AudioState {
+                    system: false,
+                    mic: false,
+                },
+                queue: ui::QueueState { pending: 0 },
+                device: String::new(),
+                store: ui::StoreStats {
+                    rows: 0,
+                    bytes: 0,
+                    thumb_bytes: 0,
+                    oldest: None,
+                    newest: None,
+                    pending_embeddings: 0,
+                    vectors: 0,
+                },
+                retention_days: 30,
+                hotkeys_failed: Vec::new(),
+                warnings: Vec::new(),
+                user_paused: false,
+                unlock_needs: "none".to_string(),
+            },
+            has_status: false,
+            settings: ui::Settings::default(),
+            settings_loaded: false,
+            password_status: ui::PasswordStatus {
+                set: false,
+                hello_available: true,
+                retry_after_s: 0,
+            },
+            ai_status: ui::AiStatus {
+                enabled: false,
+                key_set: false,
+                provider: "gemini".to_string(),
+                model: String::new(),
+                endpoint: String::new(),
+                usage: None,
+                local: false,
+            },
+            models_list: ui::ModelsList {
+                models_dir: String::new(),
+                repo: String::new(),
+                revision: String::new(),
+                components: Vec::new(),
+                full_bytes: 0,
+                minimal_bytes: 0,
+                free_bytes: 0,
+                downloading: false,
+            },
+            update_status: ui::UpdateStatus {
+                current_version: env!("CARGO_PKG_VERSION").to_string(),
+                latest_version: None,
+                available: false,
+                can_install: true,
+                reason: None,
+                notes_url: None,
+                published_at: None,
+                installer_bytes: None,
+                state: "idle".to_string(),
+                downloaded_version: None,
+                last_check: None,
+                auto: false,
+                error: None,
+            },
+            connection: AgentErrorKind::None,
+            agent_exited: false,
+            password_fallback: false,
+            subscription_connects: 0,
+        }
+    }
+}
+
+/// Live `AgentApi` backed by `PipeClient` connections and `StatusSubscription` (`Services.cs`).
+pub struct PipeAgent {
+    pipe_name: String,
+    trust: PipeTrust,
+    ui_exe_dir: PathBuf,
+    main_client: Arc<AgentClient>,
+    media_client: Arc<AgentClient>,
+    one_shot_client: Arc<OneShotClient>,
+    subscription: StatusSubscription,
+    exit_watch: Arc<AgentExitWatch>,
+    state: Arc<RwLock<CachedState>>,
+    describe_session: Mutex<Option<(String, AgentClient)>>,
+    event_tx: async_channel::Sender<PipeUiEvent>,
+    cancel: CancelSource,
+    started: AtomicBool,
+}
+
+impl PipeAgent {
+    /// Creates a `PipeAgent` wired to the live UI pipe of the current user SID and `DataPaths::home()`.
+    pub fn new(ui_exe_dir: PathBuf, event_tx: async_channel::Sender<PipeUiEvent>) -> Arc<Self> {
+        let sid = PipeNames::user_sid().unwrap_or_default();
+        let home = DataPaths::home();
+        let pipe_name = PipeNames::ui(&sid, &home);
+        let expected_agent = PipeTrust::installed_agent_path(&ui_exe_dir);
+        let trust = PipeTrust::InstalledAgent(expected_agent);
+        Self::with_pipe(pipe_name, trust, ui_exe_dir, event_tx)
+    }
+
+    pub fn with_pipe(
+        pipe_name: impl Into<String>,
+        trust: PipeTrust,
+        ui_exe_dir: PathBuf,
+        event_tx: async_channel::Sender<PipeUiEvent>,
+    ) -> Arc<Self> {
+        let pipe = pipe_name.into();
+        let state = Arc::new(RwLock::new(CachedState::default()));
+        let exit_watch = AgentExitWatch::new(None);
+        let main_client = Arc::new(AgentClient::new(pipe.clone(), trust.clone()));
+        let media_client = Arc::new(AgentClient::new(pipe.clone(), trust.clone()));
+        let pipe_for_oneshot = pipe.clone();
+        let trust_for_oneshot = trust.clone();
+        let one_shot_client = Arc::new(OneShotClient::new(
+            move || AgentClient::new(pipe_for_oneshot.clone(), trust_for_oneshot.clone()),
+            Some(main_client.clone()),
+        ));
+        let subscription = StatusSubscription::new(pipe.clone(), trust.clone());
+
+        let agent = Arc::new(Self {
+            pipe_name: pipe,
+            trust,
+            ui_exe_dir,
+            main_client,
+            media_client,
+            one_shot_client,
+            subscription,
+            exit_watch,
+            state,
+            describe_session: Mutex::new(None),
+            event_tx,
+            cancel: CancelSource::new(),
+            started: AtomicBool::new(false),
+        });
+
+        let weak_exit = Arc::downgrade(&agent);
+        agent.exit_watch.set_on_exit(Arc::new(move || {
+            if let Some(this) = weak_exit.upgrade() {
+                this.state.write().unwrap().agent_exited = true;
+                this.emit(PipeUiEvent::AgentExited);
+            }
+        }));
+
+        agent
+    }
+
+    pub fn ui_exe_dir(&self) -> &Path {
+        &self.ui_exe_dir
+    }
+
+    pub fn start(self: &Arc<Self>) {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak_sub = Arc::downgrade(self);
+        self.subscription.start(Arc::new(move |ev| {
+            if let Some(this) = weak_sub.upgrade() {
+                this.on_subscription_event(ev);
+            }
+        }));
+
+        let this = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name("br-ui-pipe-init".into())
+            .spawn(move || {
+                let _ = this.refresh_settings();
+                this.refresh_status();
+                this.refresh_password_status();
+                this.refresh_ai_status();
+                this.refresh_models_list();
+                this.refresh_update_status();
+            });
+    }
+
+    pub fn shutdown(&self) {
+        self.cancel.cancel();
+        self.exit_watch.dispose();
+        self.subscription.stop();
+        self.main_client.close();
+        self.media_client.close();
+        if let Some((_, c)) = self.describe_session.lock().unwrap().take() {
+            c.close();
+        }
+    }
+
+    fn emit(&self, ev: PipeUiEvent) {
+        let _ = self.event_tx.try_send(ev);
+    }
+
+    fn ct(&self) -> CancelToken {
+        self.cancel.token()
+    }
+
+    fn new_run_client(&self) -> AgentClient {
+        AgentClient::new(self.pipe_name.clone(), self.trust.clone())
+    }
+
+    fn send_main_raw(&self, line: &str) -> crate::agent::client::RawAgentResult {
+        let r = self.main_client.send(line, &self.ct());
+        self.on_classified(r.kind, self.main_client.server_pid());
+        r
+    }
+
+    fn send_media_raw(&self, line: &str) -> crate::agent::client::RawAgentResult {
+        let r = self.media_client.send(line, &self.ct());
+        self.on_classified(r.kind, self.media_client.server_pid());
+        r
+    }
+
+    fn watch_pid(&self, pid: i32) {
+        if pid > 0 {
+            if pid != self.exit_watch.pid() {
+                self.state.write().unwrap().agent_exited = false;
+            }
+            self.exit_watch.watch(pid);
+        }
+    }
+
+    fn on_classified(&self, kind: AgentErrorKind, pid: i32) {
+        match kind {
+            AgentErrorKind::Locked => {
+                self.set_connection(AgentErrorKind::None);
+                self.set_locked(true);
+            }
+            AgentErrorKind::NotOpen => {
+                self.set_connection(AgentErrorKind::None);
+                let this_pid = pid;
+                self.watch_pid(this_pid);
+            }
+            AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted => {
+                self.set_connection(kind);
+            }
+            _ => {
+                self.set_connection(AgentErrorKind::None);
+            }
+        }
+        if !matches!(
+            kind,
+            AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+        ) {
+            self.watch_pid(pid);
+        }
+    }
+
+    fn set_connection(&self, kind: AgentErrorKind) {
+        let (changed, reconnected) = {
+            let mut st = self.state.write().unwrap();
+            if st.connection == kind {
+                return;
+            }
+            let was_down = matches!(
+                st.connection,
+                AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+            );
+            st.connection = kind;
+            let reconnected = was_down && kind == AgentErrorKind::None;
+            if reconnected {
+                st.agent_exited = false;
+                st.password_fallback = false;
+            }
+            (true, reconnected)
+        };
+        if changed {
+            self.emit(PipeUiEvent::ConnectionChanged);
+        }
+        if reconnected {
+            self.emit(PipeUiEvent::Reconnected);
+        }
+    }
+
+    fn set_locked(&self, locked: bool) {
+        let changed = {
+            let mut st = self.state.write().unwrap();
+            if st.status.locked == locked {
+                return;
+            }
+            st.status.locked = locked;
+            true
+        };
+        if changed {
+            self.emit(PipeUiEvent::LockedChanged(locked));
+        }
+    }
+
+    fn apply_status(&self, status: ui::AgentStatus, pid: i32) {
+        self.watch_pid(pid);
+        let locked = status.locked;
+        let lock_changed = {
+            let mut st = self.state.write().unwrap();
+            let lc = st.status.locked != locked;
+            st.status = status;
+            st.has_status = true;
+            lc
+        };
+        if lock_changed {
+            self.emit(PipeUiEvent::LockedChanged(locked));
+        }
+        self.emit(PipeUiEvent::StatusChanged);
+    }
+
+    fn on_subscription_event(self: &Arc<Self>, ev: SubscriptionEvent) {
+        match ev {
+            SubscriptionEvent::Connected { server_pid } => {
+                self.watch_pid(server_pid);
+                let should_reload = {
+                    let mut st = self.state.write().unwrap();
+                    st.subscription_connects = st.subscription_connects.saturating_add(1);
+                    st.subscription_connects > 1 || !st.settings_loaded
+                };
+                if should_reload {
+                    let this = Arc::clone(self);
+                    let _ = thread::Builder::new()
+                        .name("br-ui-sub-reload".into())
+                        .spawn(move || {
+                            let _ = this.reload_settings();
+                            this.refresh_password_status();
+                            this.refresh_ai_status();
+                            this.refresh_models_list();
+                            this.refresh_update_status();
+                        });
+                }
+            }
+            SubscriptionEvent::Status(status) => {
+                self.set_connection(AgentErrorKind::None);
+                self.apply_status(status, self.main_client.server_pid());
+            }
+            SubscriptionEvent::Removed(rem) => {
+                self.emit(PipeUiEvent::Removed(rem));
+            }
+            SubscriptionEvent::Disconnected(reason) => {
+                self.set_connection(reason);
+            }
+        }
+    }
+
+    fn settings_diff_and_send(&self, next: ui::Settings) -> Result<ui::Settings, AgentError> {
+        let orig = self.state.read().unwrap().settings.clone();
+        let orig_val = serde_json::to_value(&orig).map_err(|e| AgentError::server(e.to_string()))?;
+        let next_val = serde_json::to_value(&next).map_err(|e| AgentError::server(e.to_string()))?;
+        let diff = convert::settings_diff_value(&orig_val, &next_val);
+        let line = match convert::settings_diff_request_line(&diff) {
+            Ok(Some(l)) => l,
+            Ok(None) => return Ok(orig),
+            Err(msg) => return Err(AgentError::server(msg)),
+        };
+        let updated = self.send_main_raw(&line).into_typed(|d| {
+            if !d.is_object() {
+                return Err(());
+            }
+            convert::parse_settings(d).map_err(|_| ())
+        })?;
+        self.apply_cached_settings(updated.clone(), false);
+        Ok(updated)
+    }
+
+    fn send_single_setting(&self, key: &str, val: Value) -> Result<ui::Settings, AgentError> {
+        let partial = convert::single_setting_json(key, val)
+            .ok_or_else(|| AgentError::server("Invalid setting key."))?;
+        let line = format!(
+            "settings set {}",
+            serde_json::to_string(&partial).unwrap_or_default()
+        );
+        let updated = self.send_main_raw(&line).into_typed(|d| {
+            if !d.is_object() {
+                return Err(());
+            }
+            convert::parse_settings(d).map_err(|_| ())
+        })?;
+        self.apply_cached_settings(updated.clone(), false);
+        Ok(updated)
+    }
+
+    fn apply_cached_settings(&self, updated: ui::Settings, check_consent: bool) {
+        let needs_consent = check_consent && !updated.capture.consented;
+        {
+            let mut st = self.state.write().unwrap();
+            st.settings = updated;
+            st.settings_loaded = true;
+        }
+        self.emit(PipeUiEvent::SettingsLoaded);
+        if needs_consent {
+            self.emit(PipeUiEvent::ConsentNeeded);
+        }
+    }
+}
+
+impl Drop for PipeAgent {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl AgentApi for PipeAgent {
+    fn is_live(&self) -> bool {
+        true
+    }
+
+    fn connection_state(&self) -> AgentErrorKind {
+        self.state.read().unwrap().connection
+    }
+
+    fn has_status(&self) -> bool {
+        self.state.read().unwrap().has_status
+    }
+
+    fn server_pid(&self) -> i32 {
+        self.main_client.server_pid()
+    }
+
+    fn password_fallback(&self) -> bool {
+        self.state.read().unwrap().password_fallback
+    }
+
+    fn is_agent_dead(&self) -> bool {
+        let st = self.state.read().unwrap();
+        st.agent_exited
+            || !self.exit_watch.is_alive()
+            || (self.exit_watch.pid() == 0
+                && matches!(
+                    st.connection,
+                    AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+                ))
+    }
+
+    fn ui_exe_dir(&self) -> Option<PathBuf> {
+        Some(self.ui_exe_dir.clone())
+    }
+
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+
+    fn status(&self) -> ui::AgentStatus {
+        self.state.read().unwrap().status.clone()
+    }
+
+    fn settings(&self) -> ui::Settings {
+        self.state.read().unwrap().settings.clone()
+    }
+
+    fn apply_settings(&self, next: ui::Settings) -> Result<ui::Settings, AgentError> {
+        let updated = self.settings_diff_and_send(next)?;
+        self.refresh_ai_status();
+        self.refresh_password_status();
+        Ok(updated)
+    }
+
+    fn set_bool_setting(&self, key: &str, value: bool) -> Result<ui::Settings, AgentError> {
+        self.send_single_setting(key, Value::Bool(value))
+    }
+
+    fn set_string_setting(&self, key: &str, value: String) -> Result<ui::Settings, AgentError> {
+        self.send_single_setting(key, Value::String(value))
+    }
+
+    fn set_int_setting(&self, key: &str, value: i64) -> Result<ui::Settings, AgentError> {
+        self.send_single_setting(key, Value::Number(value.into()))
+    }
+
+    fn refresh_status(&self) {
+        let r = self.send_main_raw("status").into_typed(|d| {
+            let st: c::AgentStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_status(st))
+        });
+        if let Ok(st) = r {
+            self.apply_status(st, self.main_client.server_pid());
+        }
+    }
+
+    fn refresh_settings(&self) -> Result<ui::Settings, AgentError> {
+        let updated = self.send_main_raw("settings get").into_typed(|d| {
+            if !d.is_object() {
+                return Err(());
+            }
+            convert::parse_settings(d).map_err(|_| ())
+        })?;
+        self.apply_cached_settings(updated.clone(), true);
+        Ok(updated)
+    }
+
+    fn reload_settings(&self) -> Result<ui::Settings, AgentError> {
+        self.refresh_settings()
+    }
+
+    fn reset_settings(&self) -> Result<ui::Settings, AgentError> {
+        let updated = self.send_main_raw("settings reset").into_typed(|d| {
+            if !d.is_object() {
+                return Err(());
+            }
+            convert::parse_settings(d).map_err(|_| ())
+        })?;
+        self.apply_cached_settings(updated.clone(), false);
+        self.refresh_status();
+        Ok(updated)
+    }
+
+    fn refresh_password_status(&self) {
+        let r = self.send_main_raw("password").into_typed(|d| {
+            let ps: c::PasswordStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_password_status(ps))
+        });
+        if let Ok(ps) = r {
+            self.state.write().unwrap().password_status = ps;
+        }
+    }
+
+    fn refresh_ai_status(&self) {
+        let r = self.send_main_raw("ai").into_typed(|d| {
+            let ai: c::AiStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_ai_status(ai))
+        });
+        if let Ok(ai) = r {
+            self.state.write().unwrap().ai_status = ai;
+        }
+    }
+
+    fn refresh_models_list(&self) {
+        let _ = self.try_refresh_models_list();
+    }
+
+    fn try_refresh_models_list(&self) -> Result<ui::ModelsList, AgentError> {
+        let m = self.send_main_raw("models list").into_typed(|d| {
+            let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_models_list(m))
+        })?;
+        self.state.write().unwrap().models_list = m.clone();
+        Ok(m)
+    }
+
+    fn refresh_update_status(&self) {
+        let r = self.send_main_raw("update status").into_typed(|d| {
+            let u: c::UpdateStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_update_status(u))
+        });
+        if let Ok(u) = r {
+            self.state.write().unwrap().update_status = u;
+        }
+    }
+
+    fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError> {
+        let line = match seconds {
+            Some(s) => format!("pause {s}"),
+            None => "pause".to_string(),
+        };
+        self.send_main_raw(&line).into_unit()?;
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn resume(&self) -> Result<(), AgentError> {
+        self.send_main_raw("resume").into_unit()?;
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn lock(&self) -> Result<(), AgentError> {
+        self.send_main_raw("lock").into_unit()?;
+        self.set_locked(true);
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError> {
+        if secret.is_none_or(str::is_empty) {
+            let pid = self.main_client.server_pid();
+            if pid > 0 {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(pid as u32);
+                }
+            }
+        }
+        let line = match secret {
+            Some(p) if !p.is_empty() => format!("unlock {p}"),
+            _ => "unlock".to_string(),
+        };
+        let raw = self.send_main_raw(&line);
+        if !raw.ok && raw.error.as_deref() == Some(AgentErrors::HELLO_MISSING) {
+            self.state.write().unwrap().password_fallback = true;
+        }
+        let reply: c::UnlockReply =
+            raw.into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))?;
+        if !reply.unlocked {
+            return Err(AgentError::from_wire(
+                AgentErrorKind::Server,
+                Some(AgentErrors::UNLOCK_CANCELLED),
+            ));
+        }
+        self.state.write().unwrap().password_fallback = false;
+        self.set_locked(false);
+        self.refresh_status();
+        Ok(reply.until.unwrap_or_else(Utc::now))
+    }
+
+    fn consent(&self) -> Result<(), AgentError> {
+        self.send_main_raw("consent").into_unit()?;
+        let _ = self.refresh_settings();
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn panic_flush(&self) -> Result<(), AgentError> {
+        self.send_main_raw("panic").into_unit()?;
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn search(&self, query: &ui::SearchQuery) -> Result<ui::SearchResponse, AgentError> {
+        let ct = self.ct();
+        let line = convert::build_search_line(query);
+        let r = self.one_shot_client.send(&line, &ct);
+        let pid = self
+            .one_shot_client
+            .server_pid()
+            .max(self.main_client.server_pid());
+        self.on_classified(r.kind, pid);
+        r.into_typed(|d| {
+            let resp: c::SearchResponse = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_search_response(resp))
+        })
+    }
+
+    fn get_capture(&self, id: &str) -> Result<ui::CaptureDetail, AgentError> {
+        let line = format!("get {id}");
+        self.send_media_raw(&line).into_typed(|d| {
+            let det: c::CaptureDetail = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_capture_detail(det))
+        })
+    }
+
+    fn thumb(&self, id: &str, width: i32) -> Result<Option<Vec<u8>>, AgentError> {
+        let line = format!("thumb {id} {}", width.clamp(64, 1280));
+        let t = self
+            .send_media_raw(&line)
+            .into_typed(convert::parse_thumb_data)?;
+        Ok(Some(t.bytes))
+    }
+
+    fn keyframe(&self, id: &str) -> Result<Option<Vec<u8>>, AgentError> {
+        let line = format!("keyframe {id}");
+        let t = self
+            .send_media_raw(&line)
+            .into_typed(convert::parse_thumb_data)?;
+        Ok(Some(t.bytes))
+    }
+
+    fn timeline(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<ui::CaptureMeta>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).timeline(from, to, Some(limit), &ct).inspect_err(|e| {
+            self.on_classified(e.kind, self.main_client.server_pid());
+        })
+    }
+
+    fn facets(
+        &self,
+        from: Option<DateTime<Utc>>,
+        to: Option<DateTime<Utc>>,
+    ) -> Result<ui::FacetsReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).facets(from, to, &ct).inspect_err(|e| {
+            self.on_classified(e.kind, self.main_client.server_pid());
+        })
+    }
+
+    fn history(&self) -> Result<Vec<ui::HistoryEntry>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).history(&ct).inspect_err(|e| {
+            self.on_classified(e.kind, self.main_client.server_pid());
+        })
+    }
+
+    fn history_add(&self, q: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).history_add(q, &ct)
+    }
+
+    fn history_delete(&self, q: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).history_delete(q, &ct)
+    }
+
+    fn history_clear(&self) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).history_clear(&ct)
+    }
+
+    fn purge_preview(&self, scope: ui::PurgeScope) -> Result<ui::PurgeConfirmReply, AgentError> {
+        let ct = self.ct();
+        let api = WireAgentApi::new(&*self.main_client);
+        match scope {
+            ui::PurgeScope::Id(id) => api.purge_id(&id, &ct),
+            ui::PurgeScope::App(app) => api.purge_app(&app, &ct),
+            ui::PurgeScope::Site(site) => api.purge_site(&site, &ct),
+            ui::PurgeScope::Range { from, to } => api.purge_range(from, to, &ct),
+            ui::PurgeScope::Last(secs) => {
+                let to = Utc::now();
+                let from = to - chrono::Duration::seconds(i64::from(secs));
+                api.purge_range(from, to, &ct)
+            }
+            ui::PurgeScope::All => api.purge_all(&ct),
+        }
+    }
+
+    fn purge_confirm(&self, token: &str) -> Result<usize, AgentError> {
+        let ct = self.ct();
+        let n = WireAgentApi::new(&*self.main_client).purge_confirm(token, &ct)?;
+        self.refresh_status();
+        Ok(n)
+    }
+
+    fn export_captures(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<&str>,
+        jpeg: bool,
+        dry_run: bool,
+    ) -> Result<ui::ExportResult, AgentError> {
+        let ct = self.ct();
+        let path = if dry_run {
+            String::new()
+        } else {
+            let name = format!("BetterRecall-export-{}.zip", from.format("%Y%m%d-%H%M"));
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .map(|p| p.join("Documents").join(&name))
+                .unwrap_or_else(|| std::env::temp_dir().join(&name))
+                .display()
+                .to_string()
+        };
+        let req = c::ExportRequest {
+            from,
+            to,
+            path,
+            app: app.map(String::from),
+            jpeg,
+            dry_run,
+        };
+        if dry_run {
+            WireAgentApi::new(&*self.main_client).export(&req, &ct)
+        } else {
+            let run = self.new_run_client();
+            let res = WireAgentApi::new(&run).export(&req, &ct);
+            run.close();
+            res
+        }
+    }
+
+    fn export_captures_to(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<&str>,
+        jpeg: bool,
+        path: &str,
+        ct: &CancelToken,
+    ) -> Result<ui::ExportResult, AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
+        let req = c::ExportRequest {
+            from,
+            to,
+            path: path.to_string(),
+            app: app.map(String::from),
+            jpeg,
+            dry_run: false,
+        };
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).export(&req, &ct);
+        run.close();
+        res
+    }
+
+    fn purge_all(
+        &self,
+        secret: Option<&str>,
+        _wipe_locked: bool,
+    ) -> Result<ui::PurgeAllResult, AgentError> {
+        let ct = self.ct();
+        if secret.is_none_or(str::is_empty) {
+            let pid = self.main_client.server_pid();
+            if pid > 0 {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(pid as u32);
+                }
+            }
+        }
+        let u_line = match secret {
+            Some(p) if !p.is_empty() => format!("unlock {p}"),
+            _ => "unlock".to_string(),
+        };
+        let u_raw = self.send_main_raw(&u_line);
+        if !u_raw.ok
+            && !(secret.is_none_or(str::is_empty)
+                && matches!(
+                    u_raw.error.as_deref(),
+                    Some(AgentErrors::NO_PASSWORD) | Some(AgentErrors::HELLO_MISSING)
+                ))
+        {
+            return Err(AgentError::from_wire(u_raw.kind, u_raw.error.as_deref()));
+        }
+
+        let p = WireAgentApi::new(&*self.main_client).purge_all(&ct)?;
+        let res = WireAgentApi::new(&*self.main_client).purge_confirm_result(&p.confirm, &ct)?;
+        self.state.write().unwrap().password_fallback = false;
+        self.refresh_status();
+        self.refresh_password_status();
+        Ok(res)
+    }
+
+    fn describe_preview(&self, id: &str) -> Result<ui::DescribePreview, AgentError> {
+        let ct = self.ct();
+        let session = self.new_run_client();
+        let res = WireAgentApi::new(&session).describe_preview(id, &ct);
+        match res {
+            Ok(preview) => {
+                let mut guard = self.describe_session.lock().unwrap();
+                if let Some((_, old)) = guard.replace((preview.token.clone(), session)) {
+                    old.close();
+                }
+                Ok(preview)
+            }
+            Err(e) => {
+                session.close();
+                self.on_classified(e.kind, self.main_client.server_pid());
+                Err(e)
+            }
+        }
+    }
+
+    fn describe_send(&self, token: &str) -> Result<ui::DescribeResult, AgentError> {
+        let ct = self.ct();
+        let session = {
+            let mut guard = self.describe_session.lock().unwrap();
+            match guard.take() {
+                Some((tok, c)) if tok == token => Some(c),
+                Some((_, old)) => {
+                    old.close();
+                    None
+                }
+                None => None,
+            }
+        };
+        let Some(client) = session else {
+            return Err(AgentError::from_wire(
+                AgentErrorKind::Server,
+                Some(AgentErrors::INVALID_TOKEN),
+            ));
+        };
+        let res = WireAgentApi::new(&client).describe_send(token, &ct);
+        client.close();
+        res
+    }
+
+    fn replays(&self) -> Result<Vec<ui::ReplayClip>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).replay_list(&ct).inspect_err(|e| {
+            self.on_classified(e.kind, self.main_client.server_pid());
+        })
+    }
+
+    fn save_replay(&self) -> Result<ui::ReplayClip, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).replay_save(&ct)
+    }
+
+    fn delete_replay(&self, id: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).replay_delete(id, &ct)
+    }
+
+    fn replay_export(&self, id: &str, path: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).replay_export(id, path, &ct);
+        run.close();
+        res
+    }
+
+    fn replay_export_ct(&self, id: &str, path: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).replay_export(id, path, &ct);
+        run.close();
+        res
+    }
+
+    fn bench_run_ct(&self, ct: &CancelToken) -> Result<ui::BenchReport, AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).bench_full(&ct);
+        run.close();
+        res
+    }
+
+    fn audit(&self, limit: usize) -> Result<Vec<ui::AuditEntry>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).audit(Some(limit), &ct).inspect_err(|e| {
+            self.on_classified(e.kind, self.main_client.server_pid());
+        })
+    }
+
+    fn bench_last(&self) -> Result<Option<ui::BenchReport>, AgentError> {
+        let ct = self.ct();
+        match WireAgentApi::new(&*self.main_client).bench_last(&ct) {
+            Ok(rep) => Ok(Some(rep)),
+            Err(e) if e.kind == AgentErrorKind::Server && e.message == "That item no longer exists." => {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn bench_run(&self) -> Result<ui::BenchReport, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).bench_full(&ct);
+        run.close();
+        res
+    }
+
+    fn bench_inference(&self) -> Result<ui::BenchResult, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).bench(&ct);
+        run.close();
+        res
+    }
+
+    fn chats(&self) -> Result<Vec<ui::ChatSummary>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).chat_list(&ct)
+    }
+
+    fn chat_detail(&self, id: &str) -> Result<ui::ChatDetail, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).chat_get(id, &ct)
+    }
+
+    fn chat_send(&self, chat_id: Option<&str>, text: &str) -> Result<ui::ChatDetail, AgentError> {
+        let ct = self.ct();
+        self.chat_send_stream(chat_id, text, &|_| {}, &ct)
+    }
+
+    fn chat_send_stream(
+        &self,
+        chat_id: Option<&str>,
+        text: &str,
+        on_event: &(dyn Fn(c::ChatEvent) + Send + Sync),
+        ct: &CancelToken,
+    ) -> Result<ui::ChatDetail, AgentError> {
+        let line = convert::chat_send_line(chat_id, text);
+        run_chat_stream_helper(self, &line, Some(text), chat_id, on_event, ct)
+    }
+
+    fn chat_approve_stream(
+        &self,
+        token: &str,
+        remove: &[String],
+        on_event: &(dyn Fn(c::ChatEvent) + Send + Sync),
+        ct: &CancelToken,
+    ) -> Result<ui::ChatDetail, AgentError> {
+        let line = convert::chat_approve_line(token, remove);
+        run_chat_stream_helper(self, &line, None, None, on_event, ct)
+    }
+
+    fn chat_deny_stream(
+        &self,
+        token: &str,
+        on_event: &(dyn Fn(c::ChatEvent) + Send + Sync),
+        ct: &CancelToken,
+    ) -> Result<ui::ChatDetail, AgentError> {
+        let line = convert::chat_deny_line(token);
+        run_chat_stream_helper(self, &line, None, None, on_event, ct)
+    }
+
+    fn chat_rename(&self, id: &str, title: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).chat_rename(id, title, &ct)
+    }
+
+    fn chat_delete(&self, id: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).chat_delete(id, &ct)
+    }
+
+    fn chat_clear(&self) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).chat_clear(&ct)
+    }
+
+    fn password_status(&self) -> ui::PasswordStatus {
+        self.state.read().unwrap().password_status.clone()
+    }
+
+    fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).password_set(current, next, &ct)?;
+        self.refresh_password_status();
+        Ok(())
+    }
+
+    fn password_clear(&self, current: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).password_clear(current, &ct)?;
+        self.refresh_password_status();
+        Ok(())
+    }
+
+    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).verify_passphrase(pass, &ct)
+    }
+
+    fn ai_status(&self) -> ui::AiStatus {
+        self.state.read().unwrap().ai_status.clone()
+    }
+
+    fn ai_set_key(&self, key: &str) -> Result<ui::AiStatus, AgentError> {
+        let ct = self.ct();
+        let st = WireAgentApi::new(&*self.main_client).ai_set_key(key, &ct)?;
+        self.state.write().unwrap().ai_status = st.clone();
+        Ok(st)
+    }
+
+    fn ai_clear_key(&self) -> Result<ui::AiStatus, AgentError> {
+        let ct = self.ct();
+        let st = WireAgentApi::new(&*self.main_client).ai_clear_key(&ct)?;
+        self.state.write().unwrap().ai_status = st.clone();
+        Ok(st)
+    }
+
+    fn models_list(&self) -> ui::ModelsList {
+        self.state.read().unwrap().models_list.clone()
+    }
+
+    fn models_download(&self, target: &str) -> Result<ui::ModelsList, AgentError> {
+        let ct = self.ct();
+        self.models_download_stream(target, &|_| {}, &ct)
+    }
+
+    fn models_download_stream(
+        &self,
+        target: &str,
+        on_progress: &(dyn Fn(c::ModelsProgress) + Send + Sync),
+        ct: &CancelToken,
+    ) -> Result<ui::ModelsList, AgentError> {
+        let run = self.new_run_client();
+        let mut last_err: Option<String> = None;
+        let mut final_phase: Option<String> = None;
+        let res = models_download_stream(&run, target, ct, |p| {
+            if matches!(
+                p.phase.as_str(),
+                "done" | "cancelled" | "offline" | "failed"
+            ) {
+                final_phase = Some(p.phase.clone());
+                last_err = p.error.clone();
+            }
+            on_progress(p);
+        });
+        run.close();
+        res?;
+        self.refresh_models_list();
+        match final_phase.as_deref() {
+            Some("done") | None => Ok(self.models_list()),
+            Some("cancelled") => Err(AgentError::server(
+                "Download cancelled. Partial files were kept so you can resume later.",
+            )),
+            Some("offline") => Err(AgentError::server(
+                "Could not reach Hugging Face. Check your internet connection.",
+            )),
+            Some(_) => Err(AgentError::server(
+                last_err.unwrap_or_else(|| "Download failed.".to_string()),
+            )),
+        }
+    }
+
+    fn update_status(&self) -> ui::UpdateStatus {
+        self.state.read().unwrap().update_status.clone()
+    }
+
+    fn update_check(&self) -> Result<ui::UpdateStatus, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).update_check(&ct);
+        run.close();
+        if let Ok(ref st) = res {
+            self.state.write().unwrap().update_status = st.clone();
+        }
+        res
+    }
+
+    fn update_download_and_apply(
+        &self,
+        on_progress: &(dyn Fn(c::UpdateProgress) + Send + Sync),
+        ct: &CancelToken,
+    ) -> Result<ui::UpdateStatus, AgentError> {
+        let current = self.update_status();
+        let already_downloaded = current.available
+            && current.state != "applying"
+            && current
+                .latest_version
+                .as_deref()
+                .is_some_and(|v| !v.is_empty() && current.downloaded_version.as_deref() == Some(v));
+
+        if !already_downloaded {
+            let run = self.new_run_client();
+            let mut last_err: Option<String> = None;
+            let mut final_phase: Option<String> = None;
+            let res = update_download_stream(&run, ct, |p| {
+                if matches!(
+                    p.phase.as_str(),
+                    "done" | "cancelled" | "offline" | "failed"
+                ) {
+                    final_phase = Some(p.phase.clone());
+                    last_err = p.error.clone();
+                }
+                on_progress(p);
+            });
+            run.close();
+            res?;
+            match final_phase.as_deref() {
+                Some("done") | None => {}
+                Some("cancelled") => {
+                    return Err(AgentError::server("Download cancelled."));
+                }
+                Some("offline") => {
+                    return Err(AgentError::server(
+                        "Could not reach GitHub. Check your internet connection.",
+                    ));
+                }
+                Some(_) => {
+                    return Err(AgentError::server(
+                        last_err.unwrap_or_else(|| "Download failed.".to_string()),
+                    ));
+                }
+            }
+        }
+
+        let apply_ct = self.ct();
+        let st = WireAgentApi::new(&*self.main_client).update_apply(&apply_ct)?;
+        self.state.write().unwrap().update_status = st.clone();
+        Ok(st)
+    }
+}
+
+fn run_chat_stream_helper(
+    agent: &PipeAgent,
+    line: &str,
+    user_text: Option<&str>,
+    fallback_chat_id: Option<&str>,
+    on_event: &(dyn Fn(c::ChatEvent) + Send + Sync),
+    ct: &CancelToken,
+) -> Result<ui::ChatDetail, AgentError> {
+    let run = agent.new_run_client();
+    let mut chat_id = fallback_chat_id.map(str::to_string);
+    let mut assistant_text = String::new();
+    let mut sources: Vec<ui::ChatSource> = Vec::new();
+    let mut stream_err: Option<String> = None;
+    let mut approval_token: Option<String> = None;
+
+    let res = chat_stream(&run, line, ct, |ev| {
+        if let Some(id) = &ev.chat_id {
+            chat_id = Some(id.clone());
+        }
+        match ev.event_type.as_str() {
+            "text" => {
+                if let Some(t) = &ev.text {
+                    assistant_text.push_str(t);
+                }
+            }
+            "sources" => {
+                if let Some(srcs) = &ev.sources {
+                    sources.extend(srcs.iter().cloned().map(convert::to_ui_chat_source));
+                }
+            }
+            "done" => {
+                if let Some(u) = &ev.usage {
+                    agent.state.write().unwrap().ai_status.usage =
+                        Some(convert::to_ui_ai_usage(u.clone()));
+                }
+            }
+            "approval" => {
+                approval_token = ev.token.clone();
+            }
+            "error" => {
+                stream_err = ev.text.clone();
+            }
+            _ => {}
+        }
+        on_event(ev);
+    });
+    run.close();
+    res?;
+
+    if let Some(err) = stream_err {
+        return Err(AgentError::server(err));
+    }
+    if approval_token.is_some() {
+        // Caller's `on_event` receives the `approval` event directly; return an empty placeholder detail.
+        return Ok(ui::ChatDetail {
+            chat: ui::ChatSummary {
+                id: chat_id.unwrap_or_default(),
+                title: String::new(),
+                created: Utc::now(),
+                updated: Utc::now(),
+                messages: 0,
+            },
+            messages: Vec::new(),
+            approved: false,
+        });
+    }
+
+    if let Some(ref cid) = chat_id
+        && let Ok(detail) = agent.chat_detail(cid)
+    {
+        return Ok(detail);
+    }
+
+    let now = Utc::now();
+    let mut messages = Vec::new();
+    if let Some(ut) = user_text {
+        messages.push(ui::ChatMessage {
+            seq: 1,
+            ts: now,
+            role: "user".to_string(),
+            text: ut.to_string(),
+            sources: Vec::new(),
+        });
+    }
+    messages.push(ui::ChatMessage {
+        seq: 2,
+        ts: now,
+        role: "assistant".to_string(),
+        text: assistant_text,
+        sources,
+    });
+    Ok(ui::ChatDetail {
+        chat: ui::ChatSummary {
+            id: chat_id.unwrap_or_default(),
+            title: user_text.unwrap_or("Chat").chars().take(48).collect(),
+            created: now,
+            updated: now,
+            messages: messages.len(),
+        },
+        messages,
+        approved: true,
+    })
+}

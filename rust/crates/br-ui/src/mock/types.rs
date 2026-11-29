@@ -174,6 +174,8 @@ pub struct DescribePreview {
     pub capture_id: String,
     pub capture_title: String,
     pub capture_app: String,
+    /// Redacted preview image bytes returned by the agent over the pipe (`None` in mock mode).
+    pub bytes: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -795,7 +797,8 @@ pub struct UpdateStatus {
 
 // ---- Settings (ported from BetterRecall.Contracts/Settings.cs) ----
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct CaptureSettings {
     pub consented: bool,
     pub enabled: bool,
@@ -824,7 +827,8 @@ impl Default for CaptureSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct KeyframeSettings {
     pub enabled: bool,
     pub format: String,
@@ -843,7 +847,8 @@ impl Default for KeyframeSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ReplaySettings {
     pub enabled: bool,
     pub seconds: i32,
@@ -886,7 +891,8 @@ impl Default for ReplaySettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IndexSettings {
     pub dim: i32,
     pub weak_match_below: f64,
@@ -901,7 +907,8 @@ impl Default for IndexSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RetentionSettings {
     pub days: i32,
     pub progressive_after_days: i32,
@@ -918,7 +925,8 @@ impl Default for RetentionSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StorageSettings {
     pub min_free_gb: i32,
     pub max_gb: i32,
@@ -935,7 +943,8 @@ impl Default for StorageSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AudioSettings {
     pub system: bool,
     pub mic: bool,
@@ -954,7 +963,8 @@ impl Default for AudioSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PrivacySettings {
     pub deny_processes: Vec<String>,
     pub deny_path_prefixes: Vec<String>,
@@ -1043,7 +1053,8 @@ impl Default for PrivacySettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct InferenceSettings {
     pub device: String,
     pub gpu_adapter: String,
@@ -1066,7 +1077,8 @@ impl Default for InferenceSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct GovernanceSettings {
     pub eco_qos: bool,
     pub defer_cpu_percent: i32,
@@ -1085,7 +1097,8 @@ impl Default for GovernanceSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SecuritySettings {
     pub exclude_own_windows: bool,
     pub require_unlock: bool,
@@ -1110,7 +1123,8 @@ impl Default for SecuritySettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct HotkeySettings {
     pub search: String,
     pub pause: String,
@@ -1150,7 +1164,8 @@ impl HotkeySettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IpcSettings {
     pub enabled: bool,
     pub pipe_name: String,
@@ -1187,12 +1202,14 @@ impl Default for IpcSettings {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LogSettings {
     pub level: String,
 }
@@ -1205,7 +1222,8 @@ impl Default for LogSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct UiSettings {
     pub theme: String,
     pub search_always_on_top: bool,
@@ -1222,7 +1240,8 @@ impl Default for UiSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct OcrSettings {
     pub enabled: bool,
     pub engine: String,
@@ -1241,7 +1260,8 @@ impl Default for OcrSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AiSettings {
     pub enabled: bool,
     pub provider: String,
@@ -1298,12 +1318,14 @@ impl AiSettings {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct UpdateSettings {
     pub auto: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub capture: CaptureSettings,
     pub keyframes: KeyframeSettings,

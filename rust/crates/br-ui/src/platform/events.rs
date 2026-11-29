@@ -7,6 +7,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 use std::thread::{self, JoinHandle};
 
+use br_contracts::{DataPaths, LineProtocol, PipeNames};
+use br_core::{CancelToken, PipeClient, PipeConnectResult, PipeKind, PipeLineReader, PipeServer, ProcessInfo};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
 };
@@ -26,14 +28,42 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-pub const MUTEX_NAME: &str = r"Local\BetterRecall.UI.Gpui.mock";
-pub const SHOW_LAUNCHER_EVENT: &str = r"Local\BetterRecall.UI.ShowLauncher.mock";
-pub const QUIT_EVENT: &str = r"Local\BetterRecall.UI.Quit.mock";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppSignal {
     ShowLauncher,
+    Activate(Vec<String>),
     Quit,
+}
+
+#[derive(Debug, Clone)]
+pub struct EventNames {
+    pub mutex_name: String,
+    pub show_launcher_event: String,
+    pub quit_event: String,
+    pub activation_pipe: String,
+}
+
+impl EventNames {
+    pub fn for_current_home(mock: bool) -> Self {
+        let home = DataPaths::home();
+        let instance_key = PipeNames::ui_instance_key_for(&home);
+        let sid = ProcessInfo::current_sid().to_string();
+        if mock {
+            Self {
+                mutex_name: r"Local\BetterRecall.UI.Gpui.mock".to_string(),
+                show_launcher_event: r"Local\BetterRecall.UI.ShowLauncher.mock".to_string(),
+                quit_event: r"Local\BetterRecall.UI.Quit.mock".to_string(),
+                activation_pipe: format!("{instance_key}.act.{sid}.mock"),
+            }
+        } else {
+            Self {
+                mutex_name: format!(r"Local\{instance_key}"),
+                show_launcher_event: PipeNames::show_launcher_event_for(&home),
+                quit_event: PipeNames::ui_quit_event_for(&home),
+                activation_pipe: format!("{instance_key}.act.{sid}"),
+            }
+        }
+    }
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -152,20 +182,23 @@ pub struct SingleInstanceGuard {
     _handle: OwnedHandle,
 }
 
-/// Acquire `Local\BetterRecall.UI.Gpui.mock` with a current-user-only DACL. If another
-/// instance already holds it, signal `Local\BetterRecall.UI.ShowLauncher.mock` and return `None`.
-pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
-    let wide = to_wide(MUTEX_NAME);
+/// Acquire the per-home single-instance mutex with a current-user-only DACL.
+/// If another instance already holds it, forward `forward_args` (or signal `ShowLauncher`
+/// on fallback / empty args) and return `None`.
+pub fn acquire_single_instance(names: &EventNames, forward_args: &[String]) -> Option<SingleInstanceGuard> {
+    let wide = to_wide(&names.mutex_name);
     let created = with_user_only_sa(MUTEX_ALL_ACCESS.0, |sa| {
         let handle = unsafe { CreateMutexW(Some(sa), false, PCWSTR(wide.as_ptr())) }
-            .map_err(|e| format!("CreateMutexW({MUTEX_NAME}): {e}"))?;
+            .map_err(|e| format!("CreateMutexW({}): {e}", names.mutex_name))?;
         let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         Ok((OwnedHandle(handle), already_exists))
     });
 
     match created {
         Ok((handle, true)) => {
-            signal_existing_launcher();
+            if forward_args.is_empty() || !try_forward_activation(&names.activation_pipe, forward_args) {
+                signal_existing_launcher(&names.show_launcher_event);
+            }
             drop(handle);
             None
         }
@@ -177,8 +210,26 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     }
 }
 
-fn signal_existing_launcher() {
-    let wide = to_wide(SHOW_LAUNCHER_EVENT);
+fn try_forward_activation(pipe_name: &str, args: &[String]) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let exe_str = exe.to_string_lossy().into_owned();
+    let (res, client_opt) = PipeClient::connect(pipe_name, &exe_str, 500, &CancelToken::none());
+    if res != PipeConnectResult::Ok {
+        return false;
+    }
+    let Some(mut client) = client_opt else {
+        return false;
+    };
+    let Ok(payload) = serde_json::to_string(args) else {
+        return false;
+    };
+    client.write_line(&payload, &CancelToken::none()).is_ok()
+}
+
+fn signal_existing_launcher(event_name: &str) {
+    let wide = to_wide(event_name);
     if let Ok(evt) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) } {
         unsafe {
             let _ = SetEvent(evt);
@@ -211,18 +262,19 @@ impl SendHandle {
     }
 }
 
-/// Background thread listening on `ShowLauncher` and `Quit` named events.
+/// Background thread listening on `ShowLauncher`, `Quit`, and the activation-forwarding pipe.
 pub struct EventListener {
     stop_event: SendHandle,
     thread: Option<JoinHandle<()>>,
+    activation_server: Option<PipeServer>,
 }
 
 impl EventListener {
-    pub fn start(tx: async_channel::Sender<AppSignal>) -> Result<Self, String> {
-        let (show_evt, _) = create_user_only_event(SHOW_LAUNCHER_EVENT, false)?;
+    pub fn start(names: &EventNames, tx: async_channel::Sender<AppSignal>) -> Result<Self, String> {
+        let (show_evt, _) = create_user_only_event(&names.show_launcher_event, false)?;
         // Auto-reset so a signaled Quit event is consumed once; also clear any stale signal
         // if an existing kernel object was opened while this instance owns the mutex.
-        let (quit_evt, quit_already_exists) = create_user_only_event(QUIT_EVENT, false)?;
+        let (quit_evt, quit_already_exists) = create_user_only_event(&names.quit_event, false)?;
         if quit_already_exists {
             unsafe {
                 let _ = ResetEvent(quit_evt.raw());
@@ -236,6 +288,7 @@ impl EventListener {
         let show_s = SendHandle::from_handle(show_evt.raw());
         let quit_s = SendHandle::from_handle(quit_evt.raw());
         let stop_s = SendHandle::from_handle(stop_evt.raw());
+        let tx_events = tx.clone();
 
         let thread = thread::Builder::new()
             .name("br-ui-events".into())
@@ -244,9 +297,9 @@ impl EventListener {
                 loop {
                     let res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
                     if res == WAIT_OBJECT_0 {
-                        let _ = tx.try_send(AppSignal::ShowLauncher);
+                        let _ = tx_events.try_send(AppSignal::ShowLauncher);
                     } else if res.0 == WAIT_OBJECT_0.0 + 1 {
-                        let _ = tx.try_send(AppSignal::Quit);
+                        let _ = tx_events.try_send(AppSignal::Quit);
                         break;
                     } else {
                         break;
@@ -259,6 +312,8 @@ impl EventListener {
             })
             .map_err(|e| format!("spawn event thread: {e}"))?;
 
+        let activation_server = start_activation_pipe(&names.activation_pipe, tx);
+
         // Ownership transferred to the background thread (`show_evt`, `quit_evt`) and `Self` (`stop_evt`).
         let _ = show_evt.into_raw();
         let _ = quit_evt.into_raw();
@@ -267,12 +322,43 @@ impl EventListener {
         Ok(Self {
             stop_event: stop_s,
             thread: Some(thread),
+            activation_server,
         })
     }
 }
 
+fn start_activation_pipe(
+    pipe_name: &str,
+    tx: async_channel::Sender<AppSignal>,
+) -> Option<PipeServer> {
+    let self_exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
+    // Only another copy of this same exe may forward its arguments here.
+    let server = PipeServer::new(
+        pipe_name,
+        PipeKind::Ui,
+        move |peer_exe| ProcessInfo::same_path(peer_exe, Some(&self_exe)),
+        move |conn, ct| {
+            let mut reader = PipeLineReader::new(conn.stream, 4096);
+            if let Ok(Some(line)) = reader.read_line(
+                LineProtocol::MAX_UI_REQUEST_BYTES,
+                Some(std::time::Duration::from_secs(5)),
+                &ct,
+            ) && let Ok(args) = serde_json::from_str::<Vec<String>>(&line)
+            {
+                let _ = tx.try_send(AppSignal::Activate(args));
+            }
+        },
+        None,
+    );
+    server.start().ok()?;
+    Some(server)
+}
+
 impl Drop for EventListener {
     fn drop(&mut self) {
+        if let Some(srv) = self.activation_server.take() {
+            srv.stop();
+        }
         unsafe {
             let _ = SetEvent(self.stop_event.as_handle());
         }

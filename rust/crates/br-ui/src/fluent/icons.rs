@@ -48,6 +48,7 @@ pub const SAVE_AS: &str = "\u{E792}";
 pub const GLOBE: &str = "\u{E774}";
 pub const ADD: &str = "\u{E710}";
 pub const SEND: &str = "\u{E724}";
+pub const STOP: &str = "\u{E71A}";
 
 // SettingsShellPage group icons
 pub const COLOR_PALETTE: &str = "\u{E790}"; // appearance
@@ -72,11 +73,16 @@ pub const BACK_TO_WINDOW: &str = "\u{E73F}";
 pub const SKIP_BACK: &str = "\u{ED3C}";
 pub const SKIP_FORWARD: &str = "\u{ED3D}";
 
-// InfoBar severity badge glyphs (inside 16x16 filled circle)
-pub const INFO_GLYPH: &str = "\u{E946}";
+// Check box tick
 pub const CHECKMARK_GLYPH: &str = "\u{E73E}";
-pub const EXCLAMATION_GLYPH: &str = "\u{E783}";
-pub const ERROR_GLYPH: &str = "\u{E711}";
+
+// WinUI InfoBar icon layers (InfoBar.xaml IconBackground + Icon): the outer circle in the severity colour, the
+// status glyph on top in the inverse text colour. Both are 16 px and line up by design.
+pub const STATUS_CIRCLE_OUTER: &str = "\u{F136}";
+pub const STATUS_CIRCLE_INFO: &str = "\u{F13F}";
+pub const STATUS_CIRCLE_CHECKMARK: &str = "\u{F13E}";
+pub const STATUS_CIRCLE_EXCLAMATION: &str = "\u{F13C}";
+pub const STATUS_CIRCLE_ERROR_X: &str = "\u{F13D}";
 
 /// Render a Segoe Fluent Icons glyph centered inside a square `size x size` box.
 pub fn glyph_icon(glyph: &'static str, size_px: f32) -> Div {

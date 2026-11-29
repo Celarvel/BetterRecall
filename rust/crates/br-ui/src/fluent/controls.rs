@@ -15,7 +15,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PathBuilder, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div, ease_out_quint,
-    point, prelude::FluentBuilder as _, px,
+    point, prelude::FluentBuilder as _, px, Role, Toggled,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -24,7 +24,8 @@ use crate::motion;
 
 use super::icons::{
     CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP_DOWN,
-    DISMISS, ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
+    DISMISS, STATUS_CIRCLE_CHECKMARK, STATUS_CIRCLE_ERROR_X, STATUS_CIRCLE_EXCLAMATION, STATUS_CIRCLE_INFO,
+    STATUS_CIRCLE_OUTER, glyph_icon,
 };
 use super::tokens::{FluentTheme, ThemeVariant, hex_argb};
 use super::typography::{
@@ -118,6 +119,8 @@ pub struct FluentButton {
     padding: Option<(Pixels, Pixels, Pixels, Pixels)>, // top, right, bottom, left
     focus_handle: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
+    /// Screen-reader name when the button shows only an icon (WinUI AutomationProperties.Name).
+    accessible_name: Option<SharedString>,
 }
 
 impl FluentButton {
@@ -135,7 +138,14 @@ impl FluentButton {
             padding: None,
             focus_handle: None,
             on_click: None,
+            accessible_name: None,
         }
+    }
+
+    /// Screen-reader name for an icon-only button (WinUI `AutomationProperties.Name`).
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessible_name = Some(name.into());
+        self
     }
 
     pub fn accent(mut self) -> Self {
@@ -301,8 +311,12 @@ impl RenderOnce for FluentButton {
         let shadows = focus_visual_shadows(&t);
         let reduced = motion::is_reduced(cx);
 
+        let a11y_name = self.accessible_name.clone().or_else(|| self.label.clone());
         let mut base = div()
             .id(self.id)
+            .role(Role::Button)
+            .when_some(a11y_name, |d, n| d.aria_label(n))
+            .aria_disabled(self.disabled)
             .flex()
             .items_center()
             .justify_center()
@@ -406,6 +420,8 @@ impl RenderOnce for FluentHyperlinkButton {
 
         let mut base = div()
             .id(self.id)
+            .role(Role::Link)
+            .aria_label(self.label.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -473,6 +489,8 @@ pub struct FluentToggleSwitch {
     checked: bool,
     disabled: bool,
     header: Option<SharedString>,
+    /// Screen-reader name when there is no header (WinUI `AutomationProperties.Name`).
+    accessible_name: Option<SharedString>,
     on_content: Option<SharedString>,
     off_content: Option<SharedString>,
     on_toggle: Option<ToggleHandler>,
@@ -485,6 +503,7 @@ impl FluentToggleSwitch {
             checked,
             disabled: false,
             header: None,
+            accessible_name: None,
             on_content: None,
             off_content: None,
             on_toggle: None,
@@ -493,6 +512,11 @@ impl FluentToggleSwitch {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessible_name = Some(name.into());
         self
     }
 
@@ -666,6 +690,9 @@ impl RenderOnce for FluentToggleSwitch {
         // (HomePage UIA 52x40), 72px min width with "On"/"Off" text (Settings UIA 72x40).
         let switch_row = h_flex()
             .id(self.id)
+            .role(Role::Switch)
+            .when_some(self.accessible_name.clone().or_else(|| self.header.clone()), |d, n| d.aria_label(n))
+            .aria_toggled(if checked { Toggled::True } else { Toggled::False })
             .h(px(40.0))
             .when(state_label.is_none(), |d| d.min_w(px(52.0)))
             .when(state_label.is_some(), |d| d.min_w(px(72.0)))
@@ -819,22 +846,20 @@ impl RenderOnce for FluentInfoBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let (bg, icon_bg, glyph) = match self.severity {
-            InfoBarSeverity::Informational => (t.system_attention_bg, t.system_attention, INFO_GLYPH),
-            InfoBarSeverity::Success => (t.system_success_bg, t.system_success, CHECKMARK_GLYPH),
-            InfoBarSeverity::Warning => (t.system_caution_bg, t.system_caution, EXCLAMATION_GLYPH),
-            InfoBarSeverity::Error => (t.system_critical_bg, t.system_critical, ERROR_GLYPH),
+            InfoBarSeverity::Informational => (t.system_attention_bg, t.system_attention, STATUS_CIRCLE_INFO),
+            InfoBarSeverity::Success => (t.system_success_bg, t.system_success, STATUS_CIRCLE_CHECKMARK),
+            InfoBarSeverity::Warning => (t.system_caution_bg, t.system_caution, STATUS_CIRCLE_EXCLAMATION),
+            InfoBarSeverity::Error => (t.system_critical_bg, t.system_critical, STATUS_CIRCLE_ERROR_X),
         };
 
+        // Two stacked 16 px glyphs, as WinUI draws it; a small glyph inside a drawn circle sits off-centre.
         let badge = div()
+            .relative()
             .w(px(16.0))
             .h(px(16.0))
-            .rounded_full()
-            .bg(icon_bg)
             .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(glyph_icon(glyph, 9.0).text_color(t.text_inverse));
+            .child(glyph_icon(STATUS_CIRCLE_OUTER, 16.0).absolute().top_0().left_0().text_color(icon_bg))
+            .child(glyph_icon(glyph, 16.0).absolute().top_0().left_0().text_color(t.text_inverse));
 
         let has_title = !self.title.is_empty();
         let has_msg = !self.message.is_empty();
@@ -877,6 +902,12 @@ impl RenderOnce for FluentInfoBar {
         let single_row = inline_needed_w <= content_avail_w;
 
         let single_row_min_h = if has_action { 50.0 } else { 53.0 };
+
+        let a11y_text: SharedString = match (self.title.is_empty(), self.message.is_empty()) {
+            (false, false) => format!("{}. {}", self.title, self.message).into(),
+            (false, true) => self.title.clone(),
+            _ => self.message.clone(),
+        };
 
         let action_btn = self.action_label.map(|label| {
             let on_action = self.on_action;
@@ -942,6 +973,8 @@ impl RenderOnce for FluentInfoBar {
 
         h_flex()
             .id(self.id.clone())
+            .role(Role::Status)
+            .aria_label(a11y_text)
             .w_full()
             .min_w_0()
             .min_h(px(single_row_min_h))
@@ -966,6 +999,7 @@ impl RenderOnce for FluentInfoBar {
             .when(self.closable, |d| {
                 let on_close = self.on_close;
                 let mut close_btn = FluentButton::new((self.id.clone(), "close"))
+                .accessible_name("Close")
                     .subtle()
                     .size(px(38.0), px(38.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -1274,6 +1308,8 @@ impl RenderOnce for FluentDropdownButton {
 
         let mut base = h_flex()
             .id(self.id)
+            .role(Role::ComboBox)
+            .aria_label(self.label.clone())
             .h(px(32.0))
             .when_some(self.min_width, |d, w| d.min_w(w))
             .when_some(self.max_width, |d, w| d.max_w(w))
@@ -1869,6 +1905,10 @@ impl RenderOnce for FluentSlider {
         let shadows = focus_visual_shadows(&t);
         let mut root = div()
             .id(self.id)
+            .role(Role::Slider)
+            .aria_numeric_value(f64::from(value))
+            .aria_min_numeric_value(f64::from(min))
+            .aria_max_numeric_value(f64::from(max))
             .w_full()
             .h(px(self.height_px))
             .rounded(px(4.0))
@@ -2065,6 +2105,8 @@ impl RenderOnce for FluentCalendarDatePicker {
 
         let mut base = h_flex()
             .id(self.id)
+            .role(Role::DateInput)
+            .aria_label(self.label.clone())
             .h(px(32.0))
             .min_w(px(111.0))
             .pl(px(11.0))
@@ -2335,6 +2377,7 @@ impl RenderOnce for FluentProgressBar {
         if self.indeterminate && !reduced {
             div()
                 .id(self.id.clone())
+                .role(Role::ProgressIndicator)
                 .w_full()
                 .h(px(4.0))
                 .with_animation(
@@ -2350,6 +2393,7 @@ impl RenderOnce for FluentProgressBar {
         } else if self.indeterminate {
             div()
                 .id(self.id)
+                .role(Role::ProgressIndicator)
                 .w_full()
                 .h(px(4.0))
                 .child(paint_bar(0.15, 0.55))
@@ -2357,6 +2401,10 @@ impl RenderOnce for FluentProgressBar {
         } else {
             div()
                 .id(self.id)
+                .role(Role::ProgressIndicator)
+                .aria_numeric_value(f64::from(progress) * 100.0)
+                .aria_min_numeric_value(0.0)
+                .aria_max_numeric_value(100.0)
                 .w_full()
                 .h(px(4.0))
                 .child(paint_bar(0.0, progress))
@@ -2666,6 +2714,10 @@ impl RenderOnce for FluentCheckBox {
 
         h_flex()
             .id(self.id)
+            .role(Role::CheckBox)
+            .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+            .when_some(self.label.clone(), |d, l| d.aria_label(l))
+            .aria_disabled(disabled)
             .min_h(px(32.0))
             .gap(px(8.0))
             .items_center()

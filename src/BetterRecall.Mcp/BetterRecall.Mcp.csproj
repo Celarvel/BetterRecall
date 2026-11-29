@@ -22,23 +22,15 @@
     <_McpTrimFile Include="Microsoft.Windows.SDK.NET.dll;WinRT.Runtime.dll" />
   </ItemGroup>
   <Target Name="BuildRustMcp" AfterTargets="Build" BeforeTargets="ComputeFilesToPublish">
+    <!-- rust\cargo.proj builds every Rust exe in one cargo run, once per build session. -->
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\..\rust\cargo.proj" Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="TargetFramework;RuntimeIdentifier;Platform;SelfContained;PublishDir;_IsPublishing;NoBuild">
+      <Output TaskParameter="TargetOutputs" PropertyName="_CargoOutDir" />
+    </MSBuild>
     <PropertyGroup>
-      <_RustDir>$(MSBuildThisFileDirectory)..\..\rust</_RustDir>
-      <_CargoProfile Condition="'$(Configuration)' == 'Release'">release</_CargoProfile>
-      <_CargoProfile Condition="'$(Configuration)' != 'Release'">debug</_CargoProfile>
-      <_CargoProfileFlag Condition="'$(Configuration)' == 'Release'">--release</_CargoProfileFlag>
-      <_CargoTargetDirRaw Condition="'$(CARGO_TARGET_DIR)' != ''">$(CARGO_TARGET_DIR)</_CargoTargetDirRaw>
-      <_CargoTargetDirRaw Condition="'$(CARGO_TARGET_DIR)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\artifacts\cargo'))</_CargoTargetDirRaw>
-      <_CargoTargetDir>$(_CargoTargetDirRaw.TrimEnd('\').TrimEnd('/'))</_CargoTargetDir>
-      <_RustMcpExe>$(_CargoTargetDir)\$(_CargoProfile)\betterrecall-mcp.exe</_RustMcpExe>
+      <_RustMcpExe>$(_CargoOutDir)\betterrecall-mcp.exe</_RustMcpExe>
     </PropertyGroup>
-    <Exec Command="where cargo &gt;nul 2&gt;nul" IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="Low" StandardErrorImportance="Low">
-      <Output TaskParameter="ExitCode" PropertyName="_CargoCheckExit" />
-    </Exec>
-    <Error Condition="'$(_CargoCheckExit)' != '0'"
-           Text="cargo was not found on PATH. Install the Rust toolchain with rustup (https://rustup.rs) (the version pinned in rust\rust-toolchain.toml, x86_64-pc-windows-msvc target)." />
-    <Exec WorkingDirectory="$(_RustDir)"
-          Command="cargo build -p br-mcp $(_CargoProfileFlag) -j 4 --target-dir &quot;$(_CargoTargetDir)&quot;" />
     <Copy SourceFiles="$(_RustMcpExe)"
           DestinationFiles="$(TargetDir)betterrecall-mcp.exe"
           OverwriteReadOnlyFiles="true"

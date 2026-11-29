@@ -8,6 +8,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -16,12 +17,12 @@ use gpui::{
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing, FluentToggleSwitch,
-    InfoBarSeverity, fluent_card, render_content_dialog,
+    FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar, FluentProgressRing,
+    FluentToggleSwitch, InfoBarSeverity, fluent_card, render_content_dialog,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
-use crate::mock::{AgentApi, UpdateStatus, format_date_time_g};
+use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
 use crate::views::settings_schema::format_decimal_size;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -32,6 +33,13 @@ pub struct UpdateView {
     checking: bool,
     result_banner: Option<(InfoBarSeverity, String)>,
     confirm_install: bool,
+    /// Live download + install (`UpdateDownloadService` + `ApplyAfterDownloadAsync`): progress, smoothed speed, cancel.
+    downloading: bool,
+    applying: bool,
+    polling: bool,
+    progress: Option<br_contracts::UpdateProgress>,
+    bytes_per_second: f64,
+    download_cancel: Option<br_core::CancelSource>,
     on_settings_changed: SettingsChangedCallback,
     focus_handle: FocusHandle,
 }
@@ -49,6 +57,12 @@ impl UpdateView {
             checking: false,
             result_banner: None,
             confirm_install: false,
+            downloading: false,
+            applying: false,
+            polling: false,
+            progress: None,
+            bytes_per_second: 0.0,
+            download_cancel: None,
             on_settings_changed,
             focus_handle: cx.focus_handle().tab_stop(true),
         }
@@ -57,11 +71,213 @@ impl UpdateView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.status = self.agent.update_status();
         cx.notify();
+        if !self.agent.is_live() {
+            return;
+        }
+        // LoadStatusAsync: fresh status from the agent, then keep polling while an install runs.
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let st = cx
+                .background_spawn(async move {
+                    agent.refresh_update_status();
+                    agent.update_status()
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.set_status(st, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Takes a new status: an `error` state shows its message (`UpdateLogic.Classify`), `applying` starts the poll.
+    fn set_status(&mut self, st: UpdateStatus, cx: &mut Context<Self>) {
+        if st.state == "error"
+            && let Some(err) = st.error.as_deref().filter(|e| !e.trim().is_empty())
+        {
+            self.result_banner = Some((InfoBarSeverity::Error, err.to_string()));
+        }
+        let applying = st.state == "applying";
+        self.status = st;
+        cx.notify();
+        if applying {
+            self.poll_while_applying(cx);
+        }
+    }
+
+    /// PollWhileApplyingAsync: status once a second for up to 30 s while the agent installs.
+    fn poll_while_applying(&mut self, cx: &mut Context<Self>) {
+        if self.polling || !self.agent.is_live() {
+            return;
+        }
+        self.polling = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            for _ in 0..30 {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let still = weak
+                    .read_with(cx, |this, _| this.status.state == "applying")
+                    .unwrap_or(false);
+                if !still {
+                    break;
+                }
+                let a = agent.clone();
+                let st = cx
+                    .background_spawn(async move {
+                        a.refresh_update_status();
+                        a.update_status()
+                    })
+                    .await;
+                let done = weak
+                    .update(cx, |this, cx| {
+                        let done = st.state != "applying";
+                        this.status = st;
+                        cx.notify();
+                        done
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+            let _ = weak.update(cx, |this, _| this.polling = false);
+        })
+        .detach();
+    }
+
+    /// Download_Click after the dialog: download with progress (skipped by the agent client when the installer for
+    /// this version is already on disk), then `update apply`, which re-verifies and starts the installer.
+    fn start_live_install(&mut self, cx: &mut Context<Self>) {
+        if self.downloading || self.applying {
+            return;
+        }
+        let source = br_core::CancelSource::new();
+        let ct = source.token();
+        self.download_cancel = Some(source);
+        self.downloading = true;
+        self.progress = None;
+        self.bytes_per_second = 0.0;
+        self.result_banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        let (tx, rx) = async_channel::unbounded::<br_contracts::UpdateProgress>();
+        let ct_bg = ct.clone();
+        let work = cx.background_spawn(async move {
+            let on_progress = move |p: br_contracts::UpdateProgress| {
+                let _ = tx.send_blocking(p);
+            };
+            agent.update_download_and_apply(&on_progress, &ct_bg)
+        });
+        cx.spawn(async move |weak, cx| {
+            let mut last_bytes = 0u64;
+            let mut last_at = std::time::Instant::now();
+            while let Ok(p) = rx.recv().await {
+                let now = std::time::Instant::now();
+                let dt = now.duration_since(last_at).as_secs_f64();
+                let alive = weak.update(cx, |this, cx| {
+                    if dt >= 0.1 && p.done_bytes >= last_bytes {
+                        let instant = (p.done_bytes - last_bytes) as f64 / dt;
+                        this.bytes_per_second = if this.bytes_per_second <= 0.0 {
+                            instant
+                        } else {
+                            this.bytes_per_second * 0.6 + instant * 0.4
+                        };
+                        last_bytes = p.done_bytes;
+                        last_at = now;
+                    }
+                    // The download is over once "done" arrives; what follows is the apply request.
+                    if p.phase == "done" {
+                        this.downloading = false;
+                        this.applying = true;
+                    }
+                    this.progress = Some(p);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            let res = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.finish_install(res, ct.is_cancelled(), cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_install(&mut self, res: Result<UpdateStatus, AgentError>, cancelled: bool, cx: &mut Context<Self>) {
+        let phase = self.progress.as_ref().map(|p| p.phase.clone()).unwrap_or_default();
+        let final_error = self.progress.as_ref().and_then(|p| p.error.clone());
+        self.downloading = false;
+        self.applying = false;
+        self.download_cancel = None;
+        self.progress = None;
+        match res {
+            Ok(st) => self.set_status(st, cx),
+            Err(e) => {
+                self.result_banner = Some(if cancelled || phase == "cancelled" {
+                    (
+                        InfoBarSeverity::Informational,
+                        "Download cancelled. Partial download was kept so you can resume later.".to_string(),
+                    )
+                } else if phase == "offline" {
+                    (InfoBarSeverity::Warning, "No internet connection. Try again later.".to_string())
+                } else if phase == "failed" {
+                    (
+                        InfoBarSeverity::Error,
+                        format!("Update failed: {}", final_error.unwrap_or(e.message)),
+                    )
+                } else {
+                    (InfoBarSeverity::Error, e.message)
+                });
+                cx.notify();
+                self.reload(cx);
+            }
+        }
+    }
+
+    /// "x of y MB, z MB/s" (`UpdateLogic.FormatProgress`), or the checking / verifying line with an indeterminate bar.
+    fn progress_line(&self) -> (Option<f32>, String) {
+        let Some(p) = self.progress.as_ref() else {
+            return (None, "Checking for updates\u{2026}".to_string());
+        };
+        if self.applying {
+            return (None, "Installing\u{2026} BetterRecall will close and start again.".to_string());
+        }
+        if p.phase == "verifying" {
+            return (None, "Verifying download\u{2026}".to_string());
+        }
+        if p.phase == "checking" || p.total_bytes == 0 {
+            return (None, "Checking for updates\u{2026}".to_string());
+        }
+        let (done, total) = (p.done_bytes.min(p.total_bytes) as f64, p.total_bytes as f64);
+        let speed = format!("{:.1} MB/s", self.bytes_per_second.max(0.0) / 1_000_000.0);
+        let text = if total >= 1_000_000_000.0 {
+            format!("{:.1} of {:.1} GB, {speed}", done / 1e9, total / 1e9)
+        } else {
+            format!("{:.1} of {:.1} MB, {speed}", done / 1e6, total / 1e6)
+        };
+        (Some((done / total) as f32), text)
     }
 
     fn check_now(&mut self, cx: &mut Context<Self>) {
         self.result_banner = None;
-        match self.agent.update_check() {
+        if !self.agent.is_live() {
+            let res = self.agent.update_check();
+            self.finish_check(res, cx);
+            return;
+        }
+        // The check goes to the release server: keep the UI thread free while it runs.
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.update_check() }).await;
+            let _ = weak.update(cx, |this, cx| this.finish_check(res, cx));
+        })
+        .detach();
+    }
+
+    fn finish_check(&mut self, res: Result<UpdateStatus, AgentError>, cx: &mut Context<Self>) {
+        match res {
             Ok(st) => {
                 self.status = st;
             }
@@ -122,6 +338,10 @@ impl UpdateView {
             t,
             cx.listener(|this, _, _, cx| {
                 this.confirm_install = false;
+                if this.agent.is_live() {
+                    this.start_live_install(cx);
+                    return;
+                }
                 this.result_banner = Some((
                     InfoBarSeverity::Informational,
                     "Installing\u{2026} BetterRecall will close and start again.".to_string(),
@@ -141,6 +361,8 @@ impl Render for UpdateView {
         let t = FluentTheme::of(cx);
         let st = &self.status;
         let busy = self.checking
+            || self.downloading
+            || self.applying
             || matches!(
                 st.state.as_str(),
                 "checking" | "downloading" | "applying"
@@ -151,7 +373,7 @@ impl Render for UpdateView {
             None => "Not checked yet".to_string(),
         };
 
-        let (headline, detail) = if st.state == "applying" {
+        let (headline, detail) = if st.state == "applying" || self.applying {
             (
                 "Installing\u{2026} BetterRecall will close and start again.".to_string(),
                 None,
@@ -170,6 +392,9 @@ impl Render for UpdateView {
         };
 
         let show_download = st.available && st.state != "applying";
+        let in_progress = self.downloading || self.applying;
+        let downloading = self.downloading;
+        let progress_line = in_progress.then(|| self.progress_line());
         let can_download = !busy && st.available && st.can_install;
         let has_notes = st.available
             && st.notes_url.as_deref().is_some_and(|u| {
@@ -212,6 +437,37 @@ impl Render for UpdateView {
                         d2.child(caption(reason).text_color(t.text_secondary))
                     })
                 })
+                .when_some(progress_line, |d, (frac, text)| {
+                    d.child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(6.0))
+                            .child(match frac {
+                                Some(f) => FluentProgressBar::new("update-progress-bar", f),
+                                None => FluentProgressBar::new("update-progress-bar", 0.0).indeterminate(true),
+                            })
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .child(caption(text).text_color(t.text_secondary).flex_1())
+                                    .when(downloading, |row| {
+                                        row.child(
+                                            FluentButton::new("update-cancel-btn")
+                                                .label("Cancel")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(c) = this.download_cancel.take() {
+                                                        // The stream ends and reports the cancel itself.
+                                                        c.cancel();
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
+                                    }),
+                            ),
+                    )
+                })
                 .when(show_download || has_notes, |d| {
                     d.child(
                         h_flex()
@@ -233,11 +489,20 @@ impl Render for UpdateView {
                                 row.child(
                                     FluentHyperlinkButton::new("update-notes-link", "Release notes")
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(ref url) = this.status.notes_url {
-                                                this.result_banner = Some((
-                                                    InfoBarSeverity::Informational,
-                                                    format!("Release notes: {url}"),
-                                                ));
+                                            if let Some(url) = this.status.notes_url.clone() {
+                                                if this.agent.is_live() {
+                                                    if let Err(e) = crate::links::open_url(&url, false) {
+                                                        this.result_banner = Some((
+                                                            InfoBarSeverity::Error,
+                                                            format!("Could not open release notes: {e}"),
+                                                        ));
+                                                    }
+                                                } else {
+                                                    this.result_banner = Some((
+                                                        InfoBarSeverity::Informational,
+                                                        format!("Release notes: {url}"),
+                                                    ));
+                                                }
                                                 cx.notify();
                                             }
                                         })),
@@ -256,7 +521,7 @@ impl Render for UpdateView {
                     FluentToggleSwitch::new("update-auto-toggle", st.auto)
                         .header("Install updates automatically")
                         .on_off_content("On", "Off")
-                        .disabled(!st.can_install)
+                        .disabled(!st.can_install || in_progress || st.state == "applying")
                         .on_toggle(move |next, window, cx| {
                             let _ = weak_auto.update(cx, |this, cx| {
                                 this.toggle_auto(next, window, cx);

@@ -5,6 +5,7 @@ pub mod about;
 pub mod audit;
 pub mod bench;
 pub mod chat;
+pub mod chat_model;
 pub mod chat_view;
 pub mod consent;
 pub mod danger;

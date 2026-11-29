@@ -34,7 +34,8 @@ use crate::fluent::icons::{MORE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
-    AgentApi, AiStatus, BenchResult, PasswordStatus, format_int_commas, provider_display_name,
+    AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, format_int_commas, friendly_error_text,
+    provider_display_name,
 };
 use crate::theme;
 use crate::views::models_page::ModelsView;
@@ -58,6 +59,8 @@ enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
     PasswordSet { is_change: bool, error: Option<String> },
     PasswordRemove { error: Option<String> },
+    /// `SecretCards.PromptPassphraseAsync`: Save hit PassphraseNeeded; verify, then save again.
+    PassphrasePrompt { error: Option<String> },
 }
 
 pub struct SettingsShellView {
@@ -91,6 +94,7 @@ pub struct SettingsShellView {
     /// Security password status + modal inputs.
     pw_status: PasswordStatus,
     pw_current_input: Entity<InputState>,
+    passphrase_input: Entity<InputState>,
     pw_new_input: Entity<InputState>,
     pw_again_input: Entity<InputState>,
 
@@ -132,6 +136,8 @@ impl SettingsShellView {
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Current password"));
         let pw_new_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("New password"));
+        let passphrase_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Passphrase"));
         let pw_again_input = cx
             .new(|cx| InputState::new(window, cx).masked(true).placeholder("New password again"));
         let ai_key_input =
@@ -156,6 +162,7 @@ impl SettingsShellView {
             bench_result: None,
             pw_status,
             pw_current_input,
+            passphrase_input,
             pw_new_input,
             pw_again_input,
             ai_status,
@@ -185,6 +192,22 @@ impl SettingsShellView {
         self.overflow_open = false;
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
+        if self.agent.is_live() {
+            let agent = self.agent.clone();
+            cx.spawn(async move |weak, cx| {
+                cx.background_spawn(async move {
+                    agent.refresh_password_status();
+                    agent.refresh_ai_status();
+                })
+                .await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.pw_status = this.agent.password_status();
+                    this.ai_status = this.agent.ai_status();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if self.active_group == "models" {
             self.models_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "update" {
@@ -198,14 +221,31 @@ impl SettingsShellView {
     pub fn reload_from_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Rebase original from agent while preserving pending edits when any exist.
         let fresh = self.agent.settings();
-        if self.editor.changed_keys().is_empty() {
-            self.editor.load(fresh);
-            self.sync_inputs_from_working(window, cx);
-        } else {
-            self.editor.original = fresh;
-        }
+        self.rebase_on(fresh, window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
+        if self.agent.is_live() {
+            let agent = self.agent.clone();
+            cx.spawn_in(window, async move |weak, cx| {
+                let res = cx
+                    .background_spawn(async move {
+                        let s = agent.refresh_settings();
+                        agent.refresh_password_status();
+                        agent.refresh_ai_status();
+                        s
+                    })
+                    .await;
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    if let Ok(fresh) = res {
+                        this.rebase_on(fresh, window, cx);
+                    }
+                    this.pw_status = this.agent.password_status();
+                    this.ai_status = this.agent.ai_status();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -281,8 +321,34 @@ impl SettingsShellView {
         }
     }
 
+    /// `SettingsEditor.Refresh` (S8-10): original := fresh, working := fresh + pending edits. Inputs of keys
+    /// without a pending edit show the fresh values; inputs the user is editing keep their text.
+    fn rebase_on(&mut self, fresh: crate::mock::Settings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.changed_keys().is_empty() {
+            self.editor.load(fresh);
+            self.sync_inputs_from_working(window, cx);
+        } else {
+            let pending = self.editor.refresh(fresh);
+            self.sync_inputs_skipping(&pending, window, cx);
+        }
+    }
+
     fn sync_inputs_from_working(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let keys: Vec<&'static str> = self.inputs.keys().copied().collect();
+        self.sync_inputs_skipping(&[], window, cx);
+    }
+
+    fn sync_inputs_skipping(
+        &mut self,
+        skip: &[&'static str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys: Vec<&'static str> = self
+            .inputs
+            .keys()
+            .copied()
+            .filter(|k| !skip.contains(k))
+            .collect();
         for key in keys {
             if let Some(d) = find_descriptor(key)
                 && let Some(ent) = self.inputs.get(key)
@@ -418,8 +484,27 @@ impl SettingsShellView {
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, "Settings saved.".to_string()));
             }
+            Err(err) if is_passphrase_needed(&err.message) => {
+                // SettingsSaveFlow.SaveWithPassphraseAsync: ask, verify, then the same Save again.
+                self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
+            }
             Err(err) => {
-                self.save_bar = Some((InfoBarSeverity::Error, err.message));
+                // SettingsEditor.SaveAsync: "Invalid key." lands on that key's field (Editor.Errors) and the bar
+                // says which groups to fix (SaveOutcome.Invalid); any other error is shown in the bar.
+                if let Some(bad) = self.editor.note_agent_error(&err.message) {
+                    let msg = match find_descriptor(bad) {
+                        Some(d) if d.group != self.active_group => {
+                            format!("Some values are not valid in: {}.", group_label(d.group))
+                        }
+                        _ => "Some values are not valid. Fix the highlighted settings.".to_string(),
+                    };
+                    self.save_bar = Some((InfoBarSeverity::Error, msg));
+                } else {
+                    self.save_bar = Some((
+                        InfoBarSeverity::Error,
+                        friendly_error_text(err.kind, Some(&err.message)),
+                    ));
+                }
             }
         }
         cx.notify();
@@ -517,6 +602,7 @@ impl SettingsShellView {
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
+                    .accessible_name(d.label)
                     .disabled(!enabled)
                     .on_off_content("On", "Off")
                     .on_toggle(move |next, _window, cx| {
@@ -851,12 +937,19 @@ impl SettingsShellView {
                             FluentButton::new("settings-run-bench")
                                 .label("Run benchmark")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.bench_result = Some(
-                                        this.agent
-                                            .bench_inference()
-                                            .map_err(|e| e.message),
-                                    );
-                                    cx.notify();
+                                    let agent = this.agent.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        let res = cx
+                                            .background_spawn(async move {
+                                                agent.bench_inference().map_err(|e| e.message)
+                                            })
+                                            .await;
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.bench_result = Some(res);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
                                 })),
                         ),
                     )
@@ -1318,6 +1411,67 @@ impl SettingsShellView {
                     }),
                 ))
             }
+            SettingsDialog::PassphrasePrompt { error } => {
+                let body_el = v_flex()
+                    .gap(px(8.0))
+                    .min_w(px(320.0))
+                    .child(
+                        body("Your encryption key is protected by a passphrase. Enter the passphrase to change key protection.")
+                            .text_color(t.text_primary),
+                    )
+                    .child(render_fluent_text_box(
+                        "settings-passphrase-box",
+                        &self.passphrase_input,
+                        false,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))
+                    .when_some(error.clone(), |col, e| {
+                        col.child(caption(e).text_color(t.system_critical))
+                    })
+                    .into_any_element();
+
+                Some(render_content_dialog(
+                    "settings-passphrase-dlg",
+                    "Enter data-key passphrase",
+                    body_el,
+                    "Continue",
+                    "Cancel",
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        let pass = this.passphrase_input.read(cx).value().to_string();
+                        if pass.is_empty() {
+                            return;
+                        }
+                        this.passphrase_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        match this.agent.verify_passphrase(&pass) {
+                            Ok(()) => {
+                                this.dialog = None;
+                                this.save_changes(window, cx);
+                            }
+                            Err(err) => {
+                                this.dialog = Some(SettingsDialog::PassphrasePrompt {
+                                    error: Some(friendly_error_text(err.kind, Some(&err.message))),
+                                });
+                            }
+                        }
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, window, cx| {
+                        this.passphrase_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
             SettingsDialog::PasswordRemove { error } => {
                 let body_el = v_flex()
                     .min_w(px(320.0))
@@ -1588,6 +1742,12 @@ impl SettingsShellView {
     }
 }
 
+/// PassphraseNeeded from Save: the mock agent keeps the wire text, the pipe agent the friendly text.
+fn is_passphrase_needed(message: &str) -> bool {
+    message == AgentErrors::PASSPHRASE_NEEDED
+        || message == crate::mock::friendly_server_error(Some(AgentErrors::PASSPHRASE_NEEDED))
+}
+
 fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
     if let Some(g) = candidate
         && SETTINGS_NAV_GROUPS.iter().any(|item| item.id == g)
@@ -1754,6 +1914,7 @@ impl Render for SettingsShellView {
                                 .when(!overflow_indices.is_empty(), |row| {
                                     row.child(
                                         FluentButton::new("settings-top-overflow")
+                .accessible_name("More options")
                                             .subtle()
                                             .size(px(40.0), px(40.0))
                                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))

@@ -1522,6 +1522,7 @@ impl AgentApi for MockAgent {
             capture_id,
             capture_title,
             capture_app,
+            bytes: None,
         })
     }
 
@@ -2351,24 +2352,40 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
 ///   OR Windows Hello is unavailable while an unlock password is set (S8-6).
 /// - `Hello` otherwise.
 pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
+    if agent.password_fallback() {
+        return EffectiveUnlockMode::Password;
+    }
+
     let st = agent.status();
     let settings = agent.settings();
     let pw = agent.password_status();
 
-    if st.unlock_needs.eq_ignore_ascii_case("passphrase")
-        || settings
-            .security
-            .key_protection
-            .eq_ignore_ascii_case("passphrase")
+    if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
+        return EffectiveUnlockMode::Passphrase;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("password") {
+        return EffectiveUnlockMode::Password;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("hello") {
+        if !pw.hello_available && pw.set {
+            return EffectiveUnlockMode::Password;
+        }
+        return EffectiveUnlockMode::Hello;
+    }
+
+    if settings
+        .security
+        .key_protection
+        .eq_ignore_ascii_case("passphrase")
+        || st.pause_reason.as_deref() == Some("keylocked")
     {
         return EffectiveUnlockMode::Passphrase;
     }
 
-    if st.unlock_needs.eq_ignore_ascii_case("password")
-        || settings
-            .security
-            .unlock_method
-            .eq_ignore_ascii_case("password")
+    if settings
+        .security
+        .unlock_method
+        .eq_ignore_ascii_case("password")
         || (!pw.hello_available && pw.set)
     {
         return EffectiveUnlockMode::Password;
@@ -2404,6 +2421,28 @@ mod tests {
         assert_eq!(settings.hotkeys.pause, "Ctrl+Alt+P");
         assert_eq!(settings.hotkeys.replay, "Ctrl+Alt+R");
         assert_eq!(settings.hotkeys.panic, "Ctrl+Alt+Shift+X");
+    }
+
+    #[test]
+    fn purge_confirm_fresh_asks_again_when_more_rows_match_and_purges_with_a_fresh_token() {
+        use crate::mock::{FreshPurge, purge_confirm_fresh};
+        let agent = MockAgent::new(MockOptions::default());
+        let app = agent.state.lock().unwrap().rows[0].meta.app.clone();
+        let scope = PurgeScope::App(app);
+        let n = agent.purge_preview(scope.clone()).unwrap().rows.unwrap();
+        assert!(n > 1);
+        // Confirmed fewer rows than match now: nothing is deleted, the new count comes back.
+        match purge_confirm_fresh(&agent, scope.clone(), n - 1) {
+            FreshPurge::More(rows) => assert_eq!(rows, n),
+            other => panic!("expected More, got {other:?}"),
+        }
+        assert_eq!(agent.purge_preview(scope.clone()).unwrap().rows, Some(n));
+        // Confirmed the full count: purged with the token of the fresh preview.
+        match purge_confirm_fresh(&agent, scope.clone(), n) {
+            FreshPurge::Done(Ok(purged)) => assert_eq!(purged, n),
+            other => panic!("expected Done(Ok), got {other:?}"),
+        }
+        assert_eq!(agent.purge_preview(scope).unwrap().rows, Some(0));
     }
 
     #[test]

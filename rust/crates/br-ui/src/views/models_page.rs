@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use gpui::AppContext as _;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -20,7 +21,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
-use crate::mock::{AgentApi, ModelsList};
+use crate::mock::{AgentApi, ModelsList, friendly_error_text};
 use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
 };
@@ -36,7 +37,13 @@ pub struct ModelsView {
     list: ModelsList,
     busy: bool,
     downloading: bool,
+    /// Last progress line of the running download, and the smoothed speed (`ModelsDownloadService`).
+    progress: Option<br_contracts::ModelsProgress>,
+    bytes_per_second: f64,
+    download_cancel: Option<br_core::CancelSource>,
     result_banner: Option<(InfoBarSeverity, String)>,
+    /// Live: the last `models list` failed (WinUI `LoadAsync` error path); downloads stay disabled.
+    load_failed: bool,
     confirm_dialog: Option<DownloadConfirm>,
     focus_handle: FocusHandle,
 }
@@ -49,16 +56,58 @@ impl ModelsView {
             list,
             busy: false,
             downloading: false,
+            progress: None,
+            bytes_per_second: 0.0,
+            download_cancel: None,
             result_banner: None,
+            load_failed: false,
             confirm_dialog: None,
             focus_handle: cx.focus_handle().tab_stop(true),
         }
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.list = self.agent.models_list();
-        self.busy = false;
+        if !self.agent.is_live() {
+            self.list = self.agent.models_list();
+            self.busy = false;
+            cx.notify();
+            return;
+        }
+        self.load_live(cx);
+    }
+
+    /// WinUI `LoadAsync`: re-runs `models list` off the UI thread (so manual installs show up),
+    /// then reads the refreshed list. A failed load shows `Loc.Error` and disables downloads.
+    fn load_live(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
         cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.try_refresh_models_list() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(list) => {
+                        this.load_failed = false;
+                        this.list = list;
+                    }
+                    Err(e) => {
+                        this.load_failed = true;
+                        this.result_banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn request_download(&mut self, target: String, target_label: String, cx: &mut Context<Self>) {
@@ -72,6 +121,10 @@ impl ModelsView {
     fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
         self.confirm_dialog = None;
         self.result_banner = None;
+        if self.agent.is_live() {
+            self.start_live_download(target.to_string(), cx);
+            return;
+        }
         match self.agent.models_download(target) {
             Ok(updated) => {
                 self.list = updated;
@@ -162,7 +215,11 @@ impl ModelsView {
 impl Render for ModelsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let is_busy = self.busy || self.downloading || self.list.downloading;
+        let is_busy = self.busy || self.downloading || self.list.downloading || self.load_failed;
+        // WinUI `RenderList`: a set with nothing left to download stays disabled (S8-12).
+        let can_minimal = !is_busy && self.list.minimal_bytes > 0;
+        let can_full = !is_busy && self.list.full_bytes > 0;
+        let progress = self.progress_text();
 
         let actions_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
             v_flex()
@@ -175,7 +232,7 @@ impl Render for ModelsView {
                         .child(
                             FluentButton::new("models-dl-minimal")
                                 .accent()
-                                .disabled(is_busy)
+                                .disabled(!can_minimal)
                                 .label(format!(
                                     "Download Minimal ({})",
                                     format_decimal_size(self.list.minimal_bytes)
@@ -190,7 +247,7 @@ impl Render for ModelsView {
                         )
                         .child(
                             FluentButton::new("models-dl-full")
-                                .disabled(is_busy)
+                                .disabled(!can_full)
                                 .label(format!(
                                     "Download Full ({})",
                                     format_decimal_size(self.list.full_bytes)
@@ -212,24 +269,36 @@ impl Render for ModelsView {
                         v_flex()
                             .w_full()
                             .gap(px(6.0))
-                            .child(
-                                FluentProgressBar::new("models-progress-bar", 0.0)
+                            .child(match &progress {
+                                Some((frac, _)) => FluentProgressBar::new("models-progress-bar", *frac),
+                                None => FluentProgressBar::new("models-progress-bar", 0.0)
                                     .indeterminate(true),
-                            )
+                            })
                             .child(
                                 h_flex()
                                     .w_full()
                                     .gap(px(8.0))
                                     .items_center()
                                     .child(
-                                        caption("Checking installed files\u{2026}")
-                                            .text_color(t.text_secondary)
-                                            .flex_1(),
+                                        caption(
+                                            progress
+                                                .as_ref()
+                                                .map(|(_, text)| text.clone())
+                                                .unwrap_or_else(|| "Checking installed files\u{2026}".to_string()),
+                                        )
+                                        .text_color(t.text_secondary)
+                                        .flex_1(),
                                     )
                                     .child(
                                         FluentButton::new("models-cancel-btn")
                                             .label("Cancel")
                                             .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(c) = this.download_cancel.take() {
+                                                    // The stream ends and reports the cancel itself.
+                                                    c.cancel();
+                                                    cx.notify();
+                                                    return;
+                                                }
                                                 this.downloading = false;
                                                 this.result_banner = Some((
                                                     InfoBarSeverity::Informational,
@@ -328,6 +397,10 @@ impl Render for ModelsView {
                             FluentButton::new("models-open-folder")
                                 .label("Open folder")
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.agent.is_live() {
+                                        this.open_models_folder(cx);
+                                        return;
+                                    }
                                     this.result_banner = Some((
                                         InfoBarSeverity::Informational,
                                         format!(
@@ -416,5 +489,123 @@ impl Render for ModelsView {
                     ),
             )
             .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
+
+impl ModelsView {
+    /// WinUI `OpenFolder_Click`: create the folder, then shell-open it.
+    fn open_models_folder(&mut self, cx: &mut Context<Self>) {
+        let path = self.list.models_dir.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        let dir = std::path::PathBuf::from(path);
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => cx.open_with_system(&dir),
+            Err(e) => {
+                self.result_banner = Some((
+                    InfoBarSeverity::Error,
+                    format!("Could not open folder: {e}"),
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Streams `models download` on its own connection with progress and Cancel (WinUI `ModelsDownloadService`).
+    fn start_live_download(&mut self, target: String, cx: &mut Context<Self>) {
+        if self.downloading {
+            return;
+        }
+        let source = br_core::CancelSource::new();
+        let ct = source.token();
+        self.download_cancel = Some(source);
+        self.downloading = true;
+        self.progress = None;
+        self.bytes_per_second = 0.0;
+        cx.notify();
+        let agent = self.agent.clone();
+        let (tx, rx) = async_channel::unbounded::<br_contracts::ModelsProgress>();
+        let ct_bg = ct.clone();
+        let work = cx.background_spawn(async move {
+            let on_progress = move |p: br_contracts::ModelsProgress| {
+                let _ = tx.send_blocking(p);
+            };
+            agent.models_download_stream(&target, &on_progress, &ct_bg)
+        });
+        cx.spawn(async move |weak, cx| {
+            let mut last_bytes = 0u64;
+            let mut last_at = std::time::Instant::now();
+            while let Ok(p) = rx.recv().await {
+                let now = std::time::Instant::now();
+                let dt = now.duration_since(last_at).as_secs_f64();
+                let alive = weak.update(cx, |this, cx| {
+                    if dt >= 0.1 && p.done_bytes >= last_bytes {
+                        let instant = (p.done_bytes - last_bytes) as f64 / dt;
+                        this.bytes_per_second = if this.bytes_per_second <= 0.0 {
+                            instant
+                        } else {
+                            this.bytes_per_second * 0.6 + instant * 0.4
+                        };
+                        last_bytes = p.done_bytes;
+                        last_at = now;
+                    }
+                    this.progress = Some(p);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            let res = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.downloading = false;
+                this.download_cancel = None;
+                let phase = this.progress.as_ref().map(|p| p.phase.clone()).unwrap_or_default();
+                let final_error = this.progress.as_ref().and_then(|p| p.error.clone());
+                this.result_banner = Some(if ct.is_cancelled() || phase == "cancelled" {
+                    (
+                        InfoBarSeverity::Informational,
+                        "Download cancelled. Partial files were kept so you can resume later.".to_string(),
+                    )
+                } else {
+                    match (&res, phase.as_str()) {
+                        (_, "offline") => (
+                            InfoBarSeverity::Warning,
+                            "No internet connection. Try again later or install manually.".to_string(),
+                        ),
+                        (Ok(_), _) => (InfoBarSeverity::Success, "Models downloaded and verified.".to_string()),
+                        (Err(e), _) => (
+                            InfoBarSeverity::Error,
+                            format!("Download failed: {}", final_error.unwrap_or_else(|| e.message.clone())),
+                        ),
+                    }
+                });
+                if let Ok(list) = res {
+                    this.list = list;
+                } else {
+                    this.list = this.agent.models_list();
+                }
+                this.progress = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Progress line under the bar: "x of y GB, z MB/s" (`ModelsFormat.FormatProgress`), or None while checking.
+    fn progress_text(&self) -> Option<(f32, String)> {
+        let p = self.progress.as_ref()?;
+        if p.phase == "checking" || p.total_bytes == 0 {
+            return None;
+        }
+        let (done, total) = (p.done_bytes as f64, p.total_bytes as f64);
+        let speed = format!("{:.1} MB/s", self.bytes_per_second.max(0.0) / 1_000_000.0);
+        let text = if total >= 1_000_000_000.0 {
+            format!("{:.1} of {:.1} GB, {speed}", done / 1e9, total / 1e9)
+        } else {
+            format!("{:.1} of {:.1} MB, {speed}", done / 1e6, total / 1e6)
+        };
+        Some(((done.min(total) / total) as f32, text))
     }
 }

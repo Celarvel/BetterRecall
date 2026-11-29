@@ -381,6 +381,7 @@ impl FirstRunView {
                                 )
                                 .child(
                                     FluentToggleSwitch::new(id, checked)
+                                        .accessible_name(heading)
                                         .on_off_content("On", "Off")
                                         .on_toggle(move |val, window, cx| {
                                             on_change(val, window, cx)

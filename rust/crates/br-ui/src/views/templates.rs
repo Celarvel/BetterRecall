@@ -4,7 +4,7 @@
 //! Shared capture card / tile templates ported from `Views/Templates.xaml` (`CaptureTileTemplate`)
 //! and `Views/LauncherWindow.xaml` (`ResultCardTemplate`), plus demo/fallback thumbnail resolution.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,15 +40,35 @@ impl CaptureImageSource {
     }
 }
 
-/// Cache of fallback `RenderImage` bitmaps so they are never regenerated on redraw.
+const LIVE_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+/// Cache of fallback `RenderImage` bitmaps (mock mode) and LRU-bounded decoded images (live pipe mode).
 #[derive(Default)]
 pub struct ThumbnailCache {
     fallbacks: HashMap<String, Arc<RenderImage>>,
+    live_entries: HashMap<String, (Option<Arc<RenderImage>>, usize)>,
+    live_order: VecDeque<String>,
+    live_bytes: usize,
+    live_pending: HashSet<String>,
+    live_generation: u64,
 }
 
 impl ThumbnailCache {
     pub fn clear(&mut self) {
         self.fallbacks.clear();
+        self.clear_live();
+    }
+
+    pub fn clear_live(&mut self) {
+        self.live_entries.clear();
+        self.live_order.clear();
+        self.live_bytes = 0;
+        self.live_pending.clear();
+        self.live_generation = self.live_generation.wrapping_add(1);
+    }
+
+    pub fn live_generation(&self) -> u64 {
+        self.live_generation
     }
 
     pub fn resolve(
@@ -73,6 +93,130 @@ impl ThumbnailCache {
             .clone();
         CaptureImageSource::Fallback(img)
     }
+
+    /// Resolve an image for card/tile or detail view without blocking on the pipe.
+    /// In mock mode (`!is_live`), delegates to `resolve()` for pixel-exact output.
+    /// In live mode, returns `Some` only if already decoded in memory (use `claim_thumb`/`claim_keyframe`
+    /// to schedule a background pipe fetch).
+    pub fn resolve_thumb_nonblocking(
+        &mut self,
+        is_live: bool,
+        assets_dir: Option<&Path>,
+        id: &str,
+        app: &str,
+        title: &str,
+    ) -> Option<CaptureImageSource> {
+        if !is_live {
+            return Some(self.resolve(assets_dir, id, app, title));
+        }
+        let key = format!("t:{id}");
+        self.live_entries
+            .get(&key)
+            .and_then(|(img, _)| img.as_ref().map(|i| CaptureImageSource::Fallback(i.clone())))
+    }
+
+    pub fn resolve_keyframe_nonblocking(
+        &mut self,
+        is_live: bool,
+        assets_dir: Option<&Path>,
+        id: &str,
+        app: &str,
+        title: &str,
+    ) -> Option<CaptureImageSource> {
+        if !is_live {
+            return Some(self.resolve(assets_dir, id, app, title));
+        }
+        let key = format!("k:{id}");
+        if let Some((Some(img), _)) = self.live_entries.get(&key) {
+            return Some(CaptureImageSource::Fallback(img.clone()));
+        }
+        // Fallback to thumb while full keyframe is in flight if already cached.
+        let tkey = format!("t:{id}");
+        self.live_entries
+            .get(&tkey)
+            .and_then(|(img, _)| img.as_ref().map(|i| CaptureImageSource::Fallback(i.clone())))
+    }
+
+    pub fn claim_thumb_fetch(&mut self, id: &str) -> bool {
+        self.claim_key(format!("t:{id}"))
+    }
+
+    pub fn claim_keyframe_fetch(&mut self, id: &str) -> bool {
+        self.claim_key(format!("k:{id}"))
+    }
+
+    fn claim_key(&mut self, key: String) -> bool {
+        if self.live_entries.contains_key(&key) || self.live_pending.contains(&key) {
+            return false;
+        }
+        self.live_pending.insert(key);
+        true
+    }
+
+    pub fn finish_live_fetch(
+        &mut self,
+        key: String,
+        generation: u64,
+        decoded: Option<(Arc<RenderImage>, usize)>,
+    ) {
+        if generation != self.live_generation {
+            return;
+        }
+        self.live_pending.remove(&key);
+        let (img, cost) = match decoded {
+            Some((img, cost)) => (Some(img), cost),
+            None => (None, 0),
+        };
+        if let Some((_, old_cost)) = self.live_entries.remove(&key) {
+            self.live_bytes = self.live_bytes.saturating_sub(old_cost);
+            self.live_order.retain(|k| k != &key);
+        }
+        while !self.live_order.is_empty() && self.live_bytes + cost > LIVE_CACHE_MAX_BYTES {
+            if let Some(evict) = self.live_order.pop_front()
+                && let Some((_, c)) = self.live_entries.remove(&evict)
+            {
+                self.live_bytes = self.live_bytes.saturating_sub(c);
+            }
+        }
+        self.live_bytes += cost;
+        self.live_order.push_back(key.clone());
+        self.live_entries.insert(key, (img, cost));
+    }
+
+    pub fn invalidate_capture(&mut self, id: &str) {
+        for key in [format!("t:{id}"), format!("k:{id}")] {
+            self.live_pending.remove(&key);
+            if let Some((_, cost)) = self.live_entries.remove(&key) {
+                self.live_bytes = self.live_bytes.saturating_sub(cost);
+                self.live_order.retain(|k| k != &key);
+            }
+        }
+    }
+}
+
+/// Decode encoded image bytes (WebP / PNG / JPEG) into a GPUI `RenderImage` (BGRA8) and byte size.
+pub fn decode_wire_image(bytes: &[u8]) -> Option<(Arc<RenderImage>, usize)> {
+    let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    let raw: &mut [u8] = &mut rgba;
+    for px in raw.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let byte_len = raw.len();
+    let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba)]));
+    let _ = (w, h);
+    Some((img, byte_len))
+}
+
+/// Re-encode wire image bytes (WebP / PNG / JPEG) as uncompressed PNG bytes for clipboard/Save As.
+pub fn wire_image_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    let raw: &mut [u8] = &mut rgba;
+    for px in raw.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Some(encode_bgra_as_png(rgba.as_raw(), w, h))
 }
 
 /// Pick a deterministic demo PNG from `assets\demo` by index (used for mock replay preview).
@@ -275,6 +419,7 @@ pub fn render_result_card(
         )
         .child(
             FluentButton::new(("card-more", flat_idx))
+                .accessible_name("More options")
                 .subtle()
                 .size(px(32.0), px(30.0))
                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))

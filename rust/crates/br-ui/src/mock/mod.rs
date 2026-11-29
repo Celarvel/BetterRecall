@@ -10,12 +10,208 @@ pub mod types;
 pub use agent::{MockAgent, MockOptions, effective_unlock_mode, render_fallback_bgra};
 pub use types::*;
 
+use std::path::PathBuf;
+
+use br_contracts::{ChatEvent, ModelsProgress, UpdateProgress};
+use br_core::CancelToken;
 use chrono::{DateTime, Utc};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentErrorKind {
+    None,
+    NotRunning,
+    NotTrusted,
     Locked,
+    NotOpen,
     Server,
+    Protocol,
+}
+
+/// Known wire error strings from `src/BetterRecall.UI/Logic/AgentResult.cs`.
+#[allow(dead_code)]
+pub struct AgentErrors;
+
+#[allow(dead_code)]
+impl AgentErrors {
+    pub const STORE_LOCKED: &'static str = "Store is locked.";
+    pub const STORE_NOT_OPEN: &'static str = "Store is not open.";
+    pub const UNLOCK_CANCELLED: &'static str = "Unlock cancelled.";
+    pub const WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
+    pub const UNLOCK_REQUIRED: &'static str = "Unlock required.";
+    pub const NOT_FOUND: &'static str = "Not found.";
+    pub const INVALID_TOKEN: &'static str = "Invalid or expired token.";
+    pub const INTERNAL: &'static str = "Internal error.";
+    pub const CLIENT_NOT_ALLOWED: &'static str = "Client not allowed.";
+    pub const INVALID_JSON: &'static str = "Invalid JSON.";
+    pub const WRONG_PASSWORD: &'static str = "Wrong password.";
+    pub const NO_PASSWORD: &'static str = "No unlock password is set.";
+    pub const HELLO_MISSING: &'static str =
+        "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
+    pub const PURGED_DURING: &'static str =
+        "A purge ran during the export; nothing was written.";
+    pub const SETTINGS_UNREADABLE: &'static str =
+        "settings.json could not be read. Reset the settings or fix the file first.";
+    pub const PASSWORD_RULE: &'static str = "Password must be 6 to 256 characters.";
+    pub const PASSWORD_IN_USE: &'static str = "Password in use (config security.unlockMethod).";
+    pub const PASSPHRASE_RULE: &'static str = "A new passphrase must be 8 to 1024 characters.";
+    pub const PASSPHRASE_FIRST: &'static str = "Set the passphrase first: with security.unlockMethod hello, unlock with the new passphrase, then switch to password.";
+    pub const PASSPHRASE_NEEDED: &'static str =
+        "Unlock with the data-key passphrase to change security.keyProtection.";
+    pub const PASSPHRASE_NEEDS_HELLO: &'static str =
+        "Passphrase key protection with security.unlockMethod hello requires Windows Hello.";
+    pub const AI_OFF: &'static str = "Cloud describe is off (config ai.enabled).";
+    pub const NO_API_KEY: &'static str = "API key not set.";
+    pub const API_KEY_RULE: &'static str = "Invalid API key.";
+    pub const NO_IMAGE: &'static str = "No image to describe.";
+    pub const PROVIDER_UNREACHABLE: &'static str = "Provider unreachable.";
+    pub const PROVIDER_TIMEOUT: &'static str = "Provider timed out.";
+
+    /// `"Invalid capture.intervalMs."` -> `Some("capture.intervalMs")`; anything else -> `None`.
+    pub fn invalid_key(error: Option<&str>) -> Option<&str> {
+        let e = error?;
+        let key = e.strip_prefix("Invalid ")?.strip_suffix('.')?;
+        if key.is_empty()
+            || key.contains(' ')
+            || key == "JSON"
+            || key == "or expired token"
+        {
+            None
+        } else {
+            Some(key)
+        }
+    }
+
+    /// `"Too many attempts. Try again in 900 s."` -> `Some(900)`.
+    pub fn retry_after(error: Option<&str>) -> Option<i32> {
+        let e = error?;
+        let rest = e.strip_prefix("Too many attempts. Try again in ")?;
+        let num = rest.strip_suffix(" s.")?;
+        num.parse::<i32>().ok()
+    }
+}
+
+/// Maps `AgentErrorKind` + raw wire error string to the user-facing text from WinUI `Resources.resw`.
+pub fn friendly_error_text(kind: AgentErrorKind, error: Option<&str>) -> String {
+    match kind {
+        AgentErrorKind::NotRunning => "BetterRecall is not running".to_string(),
+        AgentErrorKind::NotTrusted => "BetterRecall is not trusted".to_string(),
+        AgentErrorKind::Locked => "The store is locked.".to_string(),
+        AgentErrorKind::NotOpen => {
+            "Your history cannot be shown because the store is not open. The banner says why."
+                .to_string()
+        }
+        AgentErrorKind::Protocol => {
+            "The agent sent a response this version cannot read.".to_string()
+        }
+        AgentErrorKind::None | AgentErrorKind::Server => friendly_server_error(error),
+    }
+}
+
+/// Outcome of one `PurgeFlow.ConfirmFreshAsync` round after the user confirmed `shown` rows.
+#[derive(Debug)]
+pub enum FreshPurge {
+    /// Purged with a fresh token (or the fresh preview / purge failed).
+    Done(Result<usize, AgentError>),
+    /// More rows match now than were confirmed: confirm this count first.
+    More(usize),
+}
+
+/// `PurgeFlow.ConfirmFreshAsync`, one round: a purge token lives 30 s and the confirm dialog can stay open longer, so
+/// the token comes from a fresh preview asked after the user confirmed. More matching rows than shown are confirmed
+/// again before anything is deleted.
+pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize) -> FreshPurge {
+    match agent.purge_preview(scope) {
+        Err(e) => FreshPurge::Done(Err(e)),
+        Ok(reply) => {
+            let rows = reply.rows.unwrap_or(0);
+            if rows <= shown {
+                FreshPurge::Done(agent.purge_confirm(&reply.confirm))
+            } else {
+                FreshPurge::More(rows)
+            }
+        }
+    }
+}
+
+/// Confirm rounds before giving up (`ConfirmFreshAsync` asks at most three times).
+pub const PURGE_CONFIRM_ROUNDS: u8 = 3;
+
+/// Maps known agent server errors to WinUI `Resources.resw` text; unknown messages pass through verbatim.
+pub fn friendly_server_error(error: Option<&str>) -> String {
+    match error {
+        Some(AgentErrors::NOT_FOUND) => "That item no longer exists.".to_string(),
+        Some(AgentErrors::UNLOCK_CANCELLED) => "Unlock was cancelled.".to_string(),
+        Some(AgentErrors::WRONG_PASSPHRASE) => "That passphrase is not correct.".to_string(),
+        Some(AgentErrors::UNLOCK_REQUIRED) => "Unlock again to confirm, then retry.".to_string(),
+        Some(AgentErrors::INVALID_TOKEN) => {
+            "The confirmation expired. Start again.".to_string()
+        }
+        Some(AgentErrors::WRONG_PASSWORD) => "That password is not correct.".to_string(),
+        Some(AgentErrors::NO_PASSWORD) => {
+            "No unlock password is set. Set one in Settings > Security first.".to_string()
+        }
+        Some(AgentErrors::HELLO_MISSING) => {
+            "Windows Hello is not available on this PC. Enter your unlock password instead."
+                .to_string()
+        }
+        Some(AgentErrors::SETTINGS_UNREADABLE) => {
+            "Settings cannot be saved because settings.json could not be read. Reset the settings from the banner at the top of the window, or fix the file and restart BetterRecall."
+                .to_string()
+        }
+        Some(AgentErrors::PURGED_DURING) => {
+            "Your history was purged while this ran, so nothing was saved or written.".to_string()
+        }
+        Some(AgentErrors::PASSWORD_RULE) => {
+            "The password must be 6 to 256 characters.".to_string()
+        }
+        Some(AgentErrors::PASSWORD_IN_USE) => {
+            "The password is in use. Switch the unlock method to Windows Hello before removing it."
+                .to_string()
+        }
+        Some(AgentErrors::PASSPHRASE_RULE) => {
+            "A new passphrase must be 8 to 1024 characters.".to_string()
+        }
+        Some(AgentErrors::PASSPHRASE_FIRST) => {
+            "Set the passphrase first: with Windows Hello unlock, unlock with a new passphrase, then switch to Password."
+                .to_string()
+        }
+        Some(AgentErrors::PASSPHRASE_NEEDED) => {
+            "Enter your data-key passphrase to change key protection.".to_string()
+        }
+        Some(AgentErrors::PASSPHRASE_NEEDS_HELLO) => {
+            "Passphrase key protection with Windows Hello unlock requires Windows Hello on this PC."
+                .to_string()
+        }
+        Some(AgentErrors::AI_OFF) => {
+            "Cloud describe is off. Turn it on in Settings > Cloud describe.".to_string()
+        }
+        Some(AgentErrors::NO_API_KEY) => {
+            "No API key is set for this provider. Add one in Settings > Cloud describe."
+                .to_string()
+        }
+        Some(AgentErrors::API_KEY_RULE) => {
+            "That API key is not valid: no spaces, at most 4096 characters.".to_string()
+        }
+        Some(AgentErrors::NO_IMAGE) => "This capture has no image to describe.".to_string(),
+        Some(AgentErrors::PROVIDER_UNREACHABLE) => {
+            "The provider could not be reached. Check the endpoint and your connection.".to_string()
+        }
+        Some(AgentErrors::PROVIDER_TIMEOUT) => {
+            "The provider did not answer in time.".to_string()
+        }
+        _ if AgentErrors::retry_after(error).is_some() => {
+            let wait = AgentErrors::retry_after(error).unwrap_or(1);
+            format!("Too many wrong tries. Try again in {wait} s.")
+        }
+        Some(AgentErrors::INTERNAL) | None => {
+            "Something went wrong in the agent.".to_string()
+        }
+        _ if AgentErrors::invalid_key(error).is_some() => {
+            let key = AgentErrors::invalid_key(error).unwrap_or_default();
+            format!("Invalid value for {key}.")
+        }
+        Some(raw) => raw.to_string(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,11 +220,40 @@ pub struct AgentError {
     pub message: String,
 }
 
+#[allow(dead_code)]
 impl AgentError {
     pub fn locked() -> Self {
         Self {
             kind: AgentErrorKind::Locked,
-            message: "Store is locked.".to_string(),
+            message: AgentErrors::STORE_LOCKED.to_string(),
+        }
+    }
+
+    pub fn not_running() -> Self {
+        Self {
+            kind: AgentErrorKind::NotRunning,
+            message: friendly_error_text(AgentErrorKind::NotRunning, None),
+        }
+    }
+
+    pub fn not_trusted() -> Self {
+        Self {
+            kind: AgentErrorKind::NotTrusted,
+            message: friendly_error_text(AgentErrorKind::NotTrusted, None),
+        }
+    }
+
+    pub fn not_open() -> Self {
+        Self {
+            kind: AgentErrorKind::NotOpen,
+            message: friendly_error_text(AgentErrorKind::NotOpen, None),
+        }
+    }
+
+    pub fn protocol(msg: impl Into<String>) -> Self {
+        Self {
+            kind: AgentErrorKind::Protocol,
+            message: msg.into(),
         }
     }
 
@@ -36,6 +261,13 @@ impl AgentError {
         Self {
             kind: AgentErrorKind::Server,
             message: msg.into(),
+        }
+    }
+
+    pub fn from_wire(kind: AgentErrorKind, raw_error: Option<&str>) -> Self {
+        Self {
+            kind,
+            message: friendly_error_text(kind, raw_error),
         }
     }
 }
@@ -48,9 +280,31 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-/// Trait hiding the agent transport so a real named-pipe client can replace `MockAgent` later.
+/// Trait hiding the agent transport so `PipeAgent` and `MockAgent` share all views.
 #[allow(dead_code)]
 pub trait AgentApi: Send + Sync {
+    fn is_live(&self) -> bool {
+        false
+    }
+    fn connection_state(&self) -> AgentErrorKind {
+        AgentErrorKind::None
+    }
+    fn has_status(&self) -> bool {
+        true
+    }
+    fn server_pid(&self) -> i32 {
+        0
+    }
+    fn password_fallback(&self) -> bool {
+        false
+    }
+    fn is_agent_dead(&self) -> bool {
+        false
+    }
+    fn ui_exe_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
     fn now(&self) -> DateTime<Utc>;
     fn status(&self) -> AgentStatus;
     fn settings(&self) -> Settings;
@@ -58,6 +312,26 @@ pub trait AgentApi: Send + Sync {
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError>;
     fn set_string_setting(&self, key: &str, value: String) -> Result<Settings, AgentError>;
     fn set_int_setting(&self, key: &str, value: i64) -> Result<Settings, AgentError>;
+
+    fn refresh_status(&self) {}
+    fn refresh_settings(&self) -> Result<Settings, AgentError> {
+        Ok(self.settings())
+    }
+    fn reload_settings(&self) -> Result<Settings, AgentError> {
+        Ok(self.settings())
+    }
+    fn reset_settings(&self) -> Result<Settings, AgentError> {
+        Ok(self.settings())
+    }
+    fn refresh_password_status(&self) {}
+    fn refresh_ai_status(&self) {}
+    fn refresh_models_list(&self) {}
+    /// `refresh_models_list` that reports why the list could not be read (Models page load error).
+    fn try_refresh_models_list(&self) -> Result<ModelsList, AgentError> {
+        self.refresh_models_list();
+        Ok(self.models_list())
+    }
+    fn refresh_update_status(&self) {}
 
     fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError>;
     fn resume(&self) -> Result<(), AgentError>;
@@ -68,6 +342,12 @@ pub trait AgentApi: Send + Sync {
 
     fn search(&self, query: &SearchQuery) -> Result<SearchResponse, AgentError>;
     fn get_capture(&self, id: &str) -> Result<CaptureDetail, AgentError>;
+    fn thumb(&self, _id: &str, _width: i32) -> Result<Option<Vec<u8>>, AgentError> {
+        Ok(None)
+    }
+    fn keyframe(&self, _id: &str) -> Result<Option<Vec<u8>>, AgentError> {
+        Ok(None)
+    }
     fn timeline(
         &self,
         from: DateTime<Utc>,
@@ -94,6 +374,18 @@ pub trait AgentApi: Send + Sync {
         jpeg: bool,
         dry_run: bool,
     ) -> Result<ExportResult, AgentError>;
+    /// Export to a path the user picked, on its own connection, stopped by `ct` (Danger zone Export with Cancel).
+    fn export_captures_to(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<&str>,
+        jpeg: bool,
+        _path: &str,
+        _ct: &CancelToken,
+    ) -> Result<ExportResult, AgentError> {
+        self.export_captures(from, to, app, jpeg, false)
+    }
     fn purge_all(
         &self,
         secret: Option<&str>,
@@ -107,15 +399,63 @@ pub trait AgentApi: Send + Sync {
     fn save_replay(&self) -> Result<ReplayClip, AgentError>;
     fn delete_replay(&self, id: &str) -> Result<(), AgentError>;
     fn replay_export(&self, id: &str, path: &str) -> Result<(), AgentError>;
+    /// `replay_export` that `ct` stops (Replays Export / Play with Cancel).
+    fn replay_export_ct(&self, id: &str, path: &str, _ct: &CancelToken) -> Result<(), AgentError> {
+        self.replay_export(id, path)
+    }
 
     fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError>;
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError>;
     fn bench_run(&self) -> Result<BenchReport, AgentError>;
+    /// `bench_run` that `ct` stops (Bench page Cancel).
+    fn bench_run_ct(&self, _ct: &CancelToken) -> Result<BenchReport, AgentError> {
+        self.bench_run()
+    }
     fn bench_inference(&self) -> Result<BenchResult, AgentError>;
 
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError>;
     fn chat_detail(&self, id: &str) -> Result<ChatDetail, AgentError>;
     fn chat_send(&self, chat_id: Option<&str>, text: &str) -> Result<ChatDetail, AgentError>;
+    fn chat_send_stream(
+        &self,
+        chat_id: Option<&str>,
+        text: &str,
+        on_event: &(dyn Fn(ChatEvent) + Send + Sync),
+        _ct: &CancelToken,
+    ) -> Result<ChatDetail, AgentError> {
+        let detail = self.chat_send(chat_id, text)?;
+        on_event(ChatEvent {
+            event_type: "done".to_string(),
+            chat_id: Some(detail.chat.id.clone()),
+            text: None,
+            token: None,
+            query: None,
+            sources: None,
+            items: None,
+            share: None,
+            code: None,
+            retry_at: None,
+            usage: None,
+        });
+        Ok(detail)
+    }
+    fn chat_approve_stream(
+        &self,
+        _token: &str,
+        _remove: &[String],
+        _on_event: &(dyn Fn(ChatEvent) + Send + Sync),
+        _ct: &CancelToken,
+    ) -> Result<ChatDetail, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn chat_deny_stream(
+        &self,
+        _token: &str,
+        _on_event: &(dyn Fn(ChatEvent) + Send + Sync),
+        _ct: &CancelToken,
+    ) -> Result<ChatDetail, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn chat_rename(&self, id: &str, title: &str) -> Result<(), AgentError>;
     fn chat_delete(&self, id: &str) -> Result<(), AgentError>;
     fn chat_clear(&self) -> Result<(), AgentError>;
@@ -129,6 +469,29 @@ pub trait AgentApi: Send + Sync {
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;
     fn models_list(&self) -> ModelsList;
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError>;
+    fn models_download_stream(
+        &self,
+        target: &str,
+        on_progress: &(dyn Fn(ModelsProgress) + Send + Sync),
+        _ct: &CancelToken,
+    ) -> Result<ModelsList, AgentError> {
+        let list = self.models_download(target)?;
+        on_progress(ModelsProgress {
+            phase: "done".to_string(),
+            done_bytes: 0,
+            total_bytes: 0,
+            file: None,
+            error: None,
+        });
+        Ok(list)
+    }
     fn update_status(&self) -> UpdateStatus;
     fn update_check(&self) -> Result<UpdateStatus, AgentError>;
+    fn update_download_and_apply(
+        &self,
+        _on_progress: &(dyn Fn(UpdateProgress) + Send + Sync),
+        _ct: &CancelToken,
+    ) -> Result<UpdateStatus, AgentError> {
+        Ok(self.update_status())
+    }
 }
