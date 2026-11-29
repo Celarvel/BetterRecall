@@ -513,12 +513,14 @@ public class AgentClientTests
         int calls = 0;
         await using var server = new FakeLineServer(line =>
         {
+            if (line == "status") return Envelope.Ok("{}");
             if (line != "update status") return Envelope.Error("unexpected");
             return Interlocked.Increment(ref calls) == 1
                 ? null
                 : Envelope.Ok("""{"currentVersion":"0.3.0-dev","available":false,"canInstall":true,"state":"idle","auto":false}""");
         });
         await using var client = new AgentClient(server.Name, MockHarness.OwnProcessTrust());
+        Assert.True((await client.SendAsync("status")).Ok);   // only a reused connection is retried
         var r = await new AgentApi(client).UpdateStatusAsync();
         Assert.True(r.Ok, r.Error);
         Assert.Equal("0.3.0-dev", r.Value!.CurrentVersion);

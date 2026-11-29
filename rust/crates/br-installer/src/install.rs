@@ -1712,7 +1712,7 @@ mod tests {
             w.write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
                 .unwrap();
             w.start_file(InstallLayout::AGENT_EXE, opts).unwrap();
-            w.write_all(&vec![b'A'; 100]).unwrap();
+            w.write_all(&[b'A'; 100]).unwrap();
             w.finish().unwrap();
         }
         let trailer = append_payload(&stub, &zip_path, &exe).unwrap();
