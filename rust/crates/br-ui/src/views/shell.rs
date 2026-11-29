@@ -17,10 +17,11 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::agent::AgentStart;
 use crate::args::{LaunchArgs, Page};
-use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity};
+use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card};
 use crate::fluent::icons::{
-    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING,
+    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING, glyph_icon,
 };
 use crate::fluent::nav_view::{
     COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
@@ -28,9 +29,10 @@ use crate::fluent::nav_view::{
 };
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::caption;
+use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::mock::{
-    AgentApi, is_user_paused, pause_button_label, status_detail_parts, status_state_parts,
+    AgentApi, AgentErrorKind, friendly_error_text, is_user_paused, pause_button_label,
+    status_detail_parts, status_state_parts,
 };
 use crate::views::about::AboutView;
 use crate::views::audit::AuditView;
@@ -81,6 +83,8 @@ pub struct MainShell {
     storage_bar_closed: bool,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
+    start_busy: bool,
+    reset_confirm_open: bool,
     player_full_window: bool,
     on_show_launcher: ShowLauncherCallback,
     on_settings_changed: SettingsChangedCallback,
@@ -325,6 +329,8 @@ impl MainShell {
             storage_bar_closed: false,
             action_bar: None,
             home_error: None,
+            start_busy: false,
+            reset_confirm_open: false,
             player_full_window: false,
             on_show_launcher,
             on_settings_changed: on_settings_changed_shell,
@@ -378,6 +384,89 @@ impl MainShell {
         self.explicit_unlock_overlay = true;
         self.unlock_view
             .update(cx, |v, cx| v.refresh(true, window, cx));
+        cx.notify();
+    }
+
+    pub fn on_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_page {
+            Page::Player => {
+                self.player_view.update(cx, |p, cx| {
+                    p.exit_full_window(window, cx);
+                    p.on_leave(cx);
+                });
+                self.player_full_window = false;
+            }
+            Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
+            Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
+            _ => {}
+        }
+        self.explicit_unlock_overlay = false;
+        self.reset_confirm_open = false;
+        cx.notify();
+    }
+
+    pub fn on_status_changed(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
+    pub fn on_connection_changed(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.agent.connection_state(),
+            AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+        ) {
+            self.start_busy = false;
+        }
+        cx.notify();
+    }
+
+    pub fn on_reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_busy = false;
+        if self.agent.status().locked && is_data_page(self.active_page) && !self.danger_wipe_mode {
+            self.unlock_view
+                .update(cx, |v, cx| v.refresh(true, window, cx));
+        } else {
+            self.reload_active_data_page(window, cx);
+            if self.active_page == Page::Settings {
+                self.settings_view
+                    .update(cx, |v, cx| v.reload_from_agent(window, cx));
+            } else if self.active_page == Page::Shortcuts {
+                self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn on_locked_changed(
+        &mut self,
+        locked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if locked {
+            if is_data_page(self.active_page) && !self.danger_wipe_mode {
+                self.unlock_view
+                    .update(cx, |v, cx| v.refresh(true, window, cx));
+            }
+        } else {
+            self.explicit_unlock_overlay = false;
+            self.reload_active_data_page(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_page == Page::Settings {
+            self.settings_view
+                .update(cx, |v, cx| v.reload_from_agent(window, cx));
+        } else if self.active_page == Page::Shortcuts {
+            self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
+        }
+        cx.notify();
+    }
+
+    pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        self.timeline_view.update(cx, |v, cx| v.on_removed(ev, cx));
+        self.replays_view.update(cx, |v, cx| v.on_removed(ev, cx));
         cx.notify();
     }
 
@@ -516,8 +605,21 @@ impl MainShell {
     ) -> impl IntoElement {
         let st = self.agent.status();
         let now = self.agent.now();
-        let state_str = status_state_parts(&st, now).join("  ·  ");
-        let detail = status_detail_parts(&st, viewport_width).join("  ·  ");
+        let conn = self.agent.connection_state();
+        let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
+        let is_connecting = !is_offline && !self.agent.has_status();
+        let state_str = if is_offline {
+            friendly_error_text(conn, None)
+        } else if is_connecting {
+            "Connecting to BetterRecall…".to_string()
+        } else {
+            status_state_parts(&st, now).join("  ·  ")
+        };
+        let detail = if is_offline || is_connecting {
+            String::new()
+        } else {
+            status_detail_parts(&st, viewport_width).join("  ·  ")
+        };
         let status_str = if detail.is_empty() {
             String::new()
         } else {
@@ -561,6 +663,7 @@ impl MainShell {
                     .items_center()
                     .child(
                         FluentButton::new("status-pause-btn")
+                            .disabled(is_offline || is_connecting)
                             .label(pause_button_label(&st))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let res = if user_paused {
@@ -583,6 +686,7 @@ impl MainShell {
                     )
                     .child(
                         FluentButton::new("status-lock-btn")
+                            .disabled(is_offline || is_connecting)
                             .label(if is_locked { "Unlock" } else { "Lock" })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if is_locked {
@@ -674,15 +778,26 @@ impl Render for MainShell {
         });
 
         let st = self.agent.status();
+        let conn = self.agent.connection_state();
+        let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
         let storage_paused = st.paused && st.pause_reason.as_deref() == Some("storage");
         if !storage_paused {
             self.storage_bar_closed = false;
         }
-        let show_storage_bar = storage_paused
-            && !self.storage_bar_closed
-            && !self.show_intro_wizard
-            && self.active_page != Page::Consent;
+        let show_banners = !self.show_intro_wizard && self.active_page != Page::Consent;
+        let show_storage_bar = storage_paused && !self.storage_bar_closed && show_banners;
+        let store_issue = st.store_issue.clone().filter(|m| !m.is_empty() && show_banners);
+        let warnings: Vec<(usize, String, String)> = if show_banners {
+            st.warnings
+                .iter()
+                .enumerate()
+                .map(|(i, w)| (i, w.kind.clone(), w.message.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let action_bar = self.action_bar.clone();
+        let dim_data_page = is_offline && is_data_page(self.active_page);
 
         // MainWindow.xaml.cs UpdateLock: show UnlockPanel over data pages while locked
         // (except danger:wipe), or whenever Unlock was explicitly clicked from Home/StatusBar.
@@ -761,6 +876,88 @@ impl Render for MainShell {
             .size_full()
             .min_w_0()
             .min_h_0()
+            .when(is_offline && show_banners, |d| {
+                let title = friendly_error_text(conn, None);
+                let msg = if conn == AgentErrorKind::NotRunning {
+                    "Start BetterRecall to resume capturing and searching."
+                } else {
+                    "BetterRecall on this pipe did not match the installed binary."
+                };
+                let mut bar = FluentInfoBar::new(
+                    "main-offline-bar",
+                    InfoBarSeverity::Warning,
+                    title,
+                    msg,
+                )
+                .closable(false)
+                .available_width(bar_avail_w);
+                if conn == AgentErrorKind::NotRunning
+                    && let Some(exe_dir) = self.agent.ui_exe_dir()
+                    && !self.start_busy
+                {
+                    bar = bar.action(
+                        "Start BetterRecall",
+                        cx.listener(move |this, _, _window, cx| {
+                            this.start_busy = true;
+                            cx.notify();
+                            let dir = exe_dir.clone();
+                            cx.spawn(async move |weak, cx| {
+                                let ok = cx
+                                    .background_spawn(async move { AgentStart::try_start(&dir) })
+                                    .await;
+                                let _ = weak.update(cx, |this, cx| {
+                                    if !ok {
+                                        this.start_busy = false;
+                                        this.action_bar = Some((
+                                            InfoBarSeverity::Warning,
+                                            "Could not start BetterRecall.".to_string(),
+                                        ));
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }),
+                    );
+                }
+                d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
+            })
+            .when_some(store_issue, |d, msg| {
+                d.child(
+                    div().pt(px(9.0)).px(px(24.0)).child(
+                        FluentInfoBar::new(
+                            "main-store-bar",
+                            InfoBarSeverity::Error,
+                            "Database error",
+                            msg,
+                        )
+                        .closable(false)
+                        .available_width(bar_avail_w),
+                    ),
+                )
+            })
+            .when(!warnings.is_empty(), |d| {
+                d.children(warnings.into_iter().map(|(idx, kind, msg)| {
+                    let mut bar = FluentInfoBar::new(
+                        ("main-warning-bar", idx),
+                        InfoBarSeverity::Warning,
+                        "",
+                        msg,
+                    )
+                    .closable(false)
+                    .available_width(bar_avail_w);
+                    if kind == "settings" {
+                        bar = bar.action(
+                            "Reset settings",
+                            cx.listener(|this, _, _window, cx| {
+                                this.reset_confirm_open = true;
+                                cx.notify();
+                            }),
+                        );
+                    }
+                    div().pt(px(9.0)).px(px(24.0)).child(bar)
+                }))
+            })
             .when(show_storage_bar, |d| {
                 d.child(
                     div().pt(px(9.0)).px(px(24.0)).child(
@@ -803,7 +1000,14 @@ impl Render for MainShell {
                     ),
                 )
             })
-            .child(div().flex_1().min_w_0().min_h_0().child(page_body));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(dim_data_page, |d| d.opacity(0.5))
+                    .child(page_body),
+            );
 
         let entity_select = cx.entity().downgrade();
         let entity_toggle = cx.entity().downgrade();
@@ -833,6 +1037,7 @@ impl Render for MainShell {
 
         v_flex()
             .id("shell-root")
+            .relative()
             .track_focus(&self.focus_handle)
             .size_full()
             .when(t.is_high_contrast(), |d| d.bg(t.window_bg))
@@ -841,6 +1046,76 @@ impl Render for MainShell {
             .child(nav_view)
             .when(show_status_bar, |d| {
                 d.child(self.render_status_bar(viewport_w, &t, cx))
+            })
+            .when(self.reset_confirm_open, |d| {
+                d.child(
+                    div()
+                        .id("shell-reset-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(t.smoke_fill_default)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            fluent_card(&t)
+                                .w(px(420.0))
+                                .p(px(20.0))
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap(px(12.0))
+                                        .child(
+                                            subtitle("Reset settings")
+                                                .text_color(t.text_primary),
+                                        )
+                                        .child(
+                                            body("Reset all settings to their defaults?")
+                                                .text_color(t.text_secondary),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .justify_end()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    FluentButton::new("reset-cancel-btn")
+                                                        .label("Cancel")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.reset_confirm_open = false;
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                                .child(
+                                                    FluentButton::new("reset-confirm-btn")
+                                                        .accent()
+                                                        .label("Reset")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.reset_confirm_open = false;
+                                                            let agent = this.agent.clone();
+                                                            cx.spawn(async move |weak, cx| {
+                                                                let res = cx
+                                                                    .background_spawn(async move {
+                                                                        agent.reset_settings()
+                                                                    })
+                                                                    .await;
+                                                                let _ = weak.update(cx, |this, cx| {
+                                                                    if let Err(e) = res {
+                                                                        this.action_bar = Some((
+                                                                            InfoBarSeverity::Warning,
+                                                                            e.message,
+                                                                        ));
+                                                                    }
+                                                                    cx.notify();
+                                                                });
+                                                            })
+                                                            .detach();
+                                                        })),
+                                                ),
+                                        ),
+                                ),
+                        ),
+                )
             })
     }
 }

@@ -127,7 +127,7 @@ impl ReplaysView {
             in_app_player,
             focus_handle,
         };
-        view.load();
+        view.load(cx);
         view
     }
 
@@ -137,12 +137,12 @@ impl ReplaysView {
 
     pub fn set_link(&mut self, link: Option<String>, cx: &mut Context<Self>) {
         self.pending_link = link.as_deref().and_then(parse_replay_link);
-        self.load();
+        self.load(cx);
         cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.load();
+        self.load(cx);
         cx.notify();
     }
 
@@ -150,36 +150,59 @@ impl ReplaysView {
         self.in_app_player.update(cx, |p, cx| p.on_leave(cx));
     }
 
-    fn load(&mut self) {
-        self.busy = false;
+    pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        if let Some(ref replay_id) = ev.replay_id {
+            self.replays.retain(|r| &r.id != replay_id);
+        } else if ev.ids.is_none()
+            && ev.app.is_none()
+            && ev.site.is_none()
+            && ev.from.is_none()
+            && ev.to.is_none()
+        {
+            self.replays.clear();
+        }
+        cx.notify();
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
         self.row_menu = None;
         let st = self.agent.status();
         if st.locked {
+            self.busy = false;
             self.locked = true;
             self.replays.clear();
             return;
         }
         self.locked = false;
-
-        match self.agent.replays() {
-            Ok(list) => {
-                self.replays = list;
-                self.apply_pending_link();
-            }
-            Err(err) => {
-                if err.kind == AgentErrorKind::Locked {
-                    self.locked = true;
-                } else {
-                    self.banner = Some(ReplayBanner {
-                        severity: InfoBarSeverity::Error,
-                        title: String::new(),
-                        message: err.message,
-                        action: None,
-                    });
+        self.busy = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.replays() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(list) => {
+                        this.replays = list;
+                        this.apply_pending_link();
+                    }
+                    Err(err) => {
+                        if err.kind == AgentErrorKind::Locked {
+                            this.locked = true;
+                        } else {
+                            this.banner = Some(ReplayBanner {
+                                severity: InfoBarSeverity::Error,
+                                title: String::new(),
+                                message: err.message,
+                                action: None,
+                            });
+                        }
+                        this.replays.clear();
+                    }
                 }
-                self.replays.clear();
-            }
-        }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn apply_pending_link(&mut self) {
@@ -205,26 +228,38 @@ impl ReplaysView {
 
     fn save_now(&mut self, cx: &mut Context<Self>) {
         self.row_menu = None;
-        match self.agent.save_replay() {
-            Ok(clip) => {
-                self.banner = Some(ReplayBanner {
-                    severity: InfoBarSeverity::Success,
-                    title: String::new(),
-                    message: format!("Saved the last {}.", format_duration(clip.duration_ms)),
-                    action: None,
-                });
-                self.load();
-            }
-            Err(err) => {
-                self.banner = Some(ReplayBanner {
-                    severity: InfoBarSeverity::Error,
-                    title: String::new(),
-                    message: err.message,
-                    action: None,
-                });
-            }
-        }
+        self.busy = true;
         cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.save_replay() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(clip) => {
+                        this.banner = Some(ReplayBanner {
+                            severity: InfoBarSeverity::Success,
+                            title: String::new(),
+                            message: format!("Saved the last {}.", format_duration(clip.duration_ms)),
+                            action: None,
+                        });
+                        this.load(cx);
+                    }
+                    Err(err) => {
+                        this.banner = Some(ReplayBanner {
+                            severity: InfoBarSeverity::Error,
+                            title: String::new(),
+                            message: err.message,
+                            action: None,
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_play_flow(&mut self, clip: ReplayClip, offset_ms: i32, cx: &mut Context<Self>) {
@@ -249,29 +284,42 @@ impl ReplaysView {
             .unwrap_or_else(|| std::env::temp_dir().join(&suggested_name));
         let export_str = export_path.display().to_string();
 
-        if let Err(err) = self.agent.replay_export(&clip.id, &export_str) {
-            self.dialog = None;
-            self.banner = Some(ReplayBanner {
-                severity: InfoBarSeverity::Error,
-                title: String::new(),
-                message: err.message,
-                action: None,
+        self.dialog = None;
+        self.busy = true;
+        cx.notify();
+
+        let agent = self.agent.clone();
+        let id = clip.id.clone();
+        let out = export_str.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.replay_export(&id, &out) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                if let Err(err) = res {
+                    this.banner = Some(ReplayBanner {
+                        severity: InfoBarSeverity::Error,
+                        title: String::new(),
+                        message: err.message,
+                        action: None,
+                    });
+                    cx.notify();
+                    return;
+                }
+                this.banner = Some(ReplayBanner {
+                    severity: InfoBarSeverity::Success,
+                    title: "Exported".to_string(),
+                    message: format!("Saved to {export_str}. This copy is not encrypted."),
+                    action: Some(ReplayBannerAction::OpenExported {
+                        clip: clip.clone(),
+                        path: export_str.clone(),
+                    }),
+                });
+                this.open_in_app_player(clip, offset_ms, export_str, window, cx);
             });
-            cx.notify();
-            return;
-        }
-
-        self.banner = Some(ReplayBanner {
-            severity: InfoBarSeverity::Success,
-            title: "Exported".to_string(),
-            message: format!("Saved to {export_str}. This copy is not encrypted."),
-            action: Some(ReplayBannerAction::OpenExported {
-                clip: clip.clone(),
-                path: export_str.clone(),
-            }),
-        });
-
-        self.open_in_app_player(clip, offset_ms, export_str, window, cx);
+        })
+        .detach();
     }
 
     fn open_in_app_player(
@@ -338,16 +386,26 @@ impl ReplaysView {
 
     fn confirm_delete(&mut self, id: &str, cx: &mut Context<Self>) {
         self.dialog = None;
-        if let Err(err) = self.agent.delete_replay(id) {
-            self.banner = Some(ReplayBanner {
-                severity: InfoBarSeverity::Error,
-                title: String::new(),
-                message: err.message,
-                action: None,
+        let id = id.to_string();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.delete_replay(&id) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(err) = res {
+                    this.banner = Some(ReplayBanner {
+                        severity: InfoBarSeverity::Error,
+                        title: String::new(),
+                        message: err.message,
+                        action: None,
+                    });
+                }
+                this.load(cx);
+                cx.notify();
             });
-        }
-        self.load();
-        cx.notify();
+        })
+        .detach();
     }
 
     fn render_row_menu(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -601,10 +659,19 @@ impl Render for ReplaysView {
                                 .accent()
                                 .label("Unlock")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.agent.unlock(Some("mock")).is_ok() {
-                                        this.load();
-                                        cx.notify();
-                                    }
+                                    let agent = this.agent.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        let res = cx
+                                            .background_spawn(async move { agent.unlock(Some("mock")) })
+                                            .await;
+                                        let _ = weak.update(cx, |this, cx| {
+                                            if res.is_ok() {
+                                                this.load(cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
                                 })),
                         ),
                 )

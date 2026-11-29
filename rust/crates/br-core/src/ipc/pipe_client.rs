@@ -186,10 +186,19 @@ impl PipeClient {
         }
     }
 
+    /// Writes one request line without reading a reply. Used to keep write vs read failures distinct for retry rules.
+    pub fn write_line(&mut self, line: &str, ct: &CancelToken) -> Result<(), LineError> {
+        use zeroize::Zeroize;
+        let mut clean = line.replace(['\r', '\n'], " ");
+        let res = self.stream.write_line(&clean, None, ct);
+        // Request lines can carry a passphrase: do not leave the copy around.
+        clean.zeroize();
+        res.map_err(LineError::Io)
+    }
+
     /// Sends one request line and reads one response line. `Ok(None)` when the server closed the pipe.
     pub fn request(&mut self, line: &str, ct: &CancelToken) -> Result<Option<String>, LineError> {
-        let clean = line.replace(['\r', '\n'], " ");
-        self.stream.write_line(&clean, None, ct)?;
+        self.write_line(line, ct)?;
         self.read_line(ct)
     }
 

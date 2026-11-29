@@ -14,8 +14,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _, Utc};
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Point, Render, StatefulInteractiveElement as _, Styled as _,
-    Window, div, point, prelude::FluentBuilder as _, px,
+    MouseButton, ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
+    Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -32,6 +32,10 @@ use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{
     AgentApi, AgentErrorKind, CaptureItem, DescribePreview, PurgeScope, app_name,
     format_hour_label, format_int_commas, format_short_naive_date, provider_display_name,
+};
+use crate::views::templates::{
+    CaptureImageSource, ThumbnailCache, capture_png_bytes, decode_wire_image, render_capture_tile,
+    wire_image_to_png,
 };
 use crate::platform::clipboard;
 use crate::views::detail_pane::{
@@ -133,6 +137,8 @@ pub struct TimelineView {
     card_menu: Option<CardMenuState>,
     dialog: Option<TimelineDialog>,
     last_grid_cols: usize,
+    day_seq: u64,
+    detail_seq: u64,
     focus_handle: FocusHandle,
 }
 
@@ -169,9 +175,11 @@ impl TimelineView {
             card_menu: None,
             dialog: None,
             last_grid_cols: 3,
+            day_seq: 0,
+            detail_seq: 0,
             focus_handle,
         };
-        view.load_day();
+        view.load_day(cx);
         view
     }
 
@@ -180,8 +188,77 @@ impl TimelineView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.load_day();
+        self.thumbs.clear_live();
+        self.load_day(cx);
         cx.notify();
+    }
+
+    pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        if let Some(ref ids) = ev.ids {
+            for id in ids {
+                self.thumbs.invalidate_capture(id);
+            }
+            self.all_items.retain(|it| !ids.iter().any(|id| id == &it.id));
+        } else if let Some(ref app) = ev.app {
+            self.all_items.retain(|it| !it.app.eq_ignore_ascii_case(app));
+        } else if let Some(ref site) = ev.site {
+            self.all_items
+                .retain(|it| !it.site.eq_ignore_ascii_case(site));
+        } else if ev.from.is_some() || ev.to.is_some() {
+            self.all_items.retain(|it| {
+                !(ev.from.is_none_or(|f| it.ts >= f) && ev.to.is_none_or(|t| it.ts < t))
+            });
+        } else {
+            self.all_items.clear();
+            self.thumbs.clear_live();
+        }
+        self.hour_counts = compute_hour_counts(&self.all_items);
+        self.apply_hour_filter(cx);
+        cx.notify();
+    }
+
+    fn schedule_thumb_fetch(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.agent.is_live() || !self.thumbs.claim_thumb_fetch(&id) {
+            return;
+        }
+        let gen = self.thumbs.live_generation();
+        let agent = self.agent.clone();
+        let key = format!("t:{id}");
+        cx.spawn(async move |weak, cx| {
+            let decoded = cx
+                .background_spawn(async move {
+                    let bytes = agent.thumb(&id, 320).ok().flatten()?;
+                    decode_wire_image(&bytes)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.thumbs.finish_live_fetch(key, gen, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn schedule_keyframe_fetch(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.agent.is_live() || !self.thumbs.claim_keyframe_fetch(&id) {
+            return;
+        }
+        let gen = self.thumbs.live_generation();
+        let agent = self.agent.clone();
+        let key = format!("k:{id}");
+        cx.spawn(async move |weak, cx| {
+            let decoded = cx
+                .background_spawn(async move {
+                    let bytes = agent.keyframe(&id).ok().flatten()?;
+                    decode_wire_image(&bytes)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.thumbs.finish_live_fetch(key, gen, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set_day(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
@@ -197,17 +274,19 @@ impl TimelineView {
         self.selected_id = None;
         self.detail.clear();
         self.card_menu = None;
-        self.load_day();
+        self.load_day(cx);
         cx.notify();
     }
 
-    fn load_day(&mut self) {
-        self.busy = false;
+    fn load_day(&mut self, cx: &mut Context<Self>) {
+        self.day_seq = self.day_seq.wrapping_add(1);
+        let seq = self.day_seq;
         self.error_message = None;
         self.card_menu = None;
         let st = self.agent.status();
         self.pending_count = i64::from(st.queue.pending);
         if st.locked {
+            self.busy = false;
             self.locked = true;
             self.all_items.clear();
             self.visible.clear();
@@ -217,39 +296,54 @@ impl TimelineView {
             return;
         }
         self.locked = false;
+        self.busy = true;
 
         let (from, to) = local_day_utc_bounds(self.day);
-        match self.agent.timeline(from, to, MAX_TIMELINE_ITEMS) {
-            Ok(metas) => {
-                let now = self.agent.now();
-                self.truncated = metas.len() >= MAX_TIMELINE_ITEMS;
-                self.all_items = metas
-                    .iter()
-                    .map(|m| CaptureItem::from_meta(m, now))
-                    .collect();
-                self.hour_counts = compute_hour_counts(&self.all_items);
-                self.apply_hour_filter();
-            }
-            Err(err) => {
-                if err.kind == AgentErrorKind::Locked {
-                    self.locked = true;
-                } else {
-                    self.error_message = Some(err.message);
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.timeline(from, to, MAX_TIMELINE_ITEMS) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.day_seq {
+                    return;
                 }
-                self.all_items.clear();
-                self.visible.clear();
-                self.hour_counts = [0; 24];
-                self.selected_id = None;
-                self.detail.clear();
-            }
-        }
+                this.busy = false;
+                match res {
+                    Ok(metas) => {
+                        let now = this.agent.now();
+                        this.truncated = metas.len() >= MAX_TIMELINE_ITEMS;
+                        this.all_items = metas
+                            .iter()
+                            .map(|m| CaptureItem::from_meta(m, now))
+                            .collect();
+                        this.hour_counts = compute_hour_counts(&this.all_items);
+                        this.apply_hour_filter(cx);
+                    }
+                    Err(err) => {
+                        if err.kind == AgentErrorKind::Locked {
+                            this.locked = true;
+                        } else {
+                            this.error_message = Some(err.message);
+                        }
+                        this.all_items.clear();
+                        this.visible.clear();
+                        this.hour_counts = [0; 24];
+                        this.selected_id = None;
+                        this.detail.clear();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn apply_hour_filter(&mut self) {
+    fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
         self.visible = filter_items_by_hour(&self.all_items, self.selected_hour);
         if let Some(ref sel_id) = self.selected_id.clone() {
             if let Some(item) = self.visible.iter().find(|i| &i.id == sel_id).cloned() {
-                self.load_detail_for(item);
+                self.load_detail_for(item, cx);
             } else {
                 self.selected_id = None;
                 self.detail.clear();
@@ -263,14 +357,14 @@ impl TimelineView {
             self.slider_hour = h.min(23);
         }
         self.card_menu = None;
-        self.apply_hour_filter();
+        self.apply_hour_filter(cx);
         cx.notify();
     }
 
     fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
         if let Some(item) = self.visible.get(idx).cloned() {
             self.selected_id = Some(item.id.clone());
-            self.load_detail_for(item);
+            self.load_detail_for(item, cx);
             self.card_menu = None;
             cx.notify();
         }
@@ -288,146 +382,280 @@ impl TimelineView {
         self.visible.iter().position(|i| i.id == id)
     }
 
-    fn load_detail_for(&mut self, item: CaptureItem) {
-        match self.agent.get_capture(&item.id) {
-            Ok(detail) => self.detail.set_item(Some(item), detail.text, None),
-            Err(err) => self
-                .detail
-                .set_item(Some(item), String::new(), Some(err.message)),
+    fn load_detail_for(&mut self, item: CaptureItem, cx: &mut Context<Self>) {
+        self.detail_seq = self.detail_seq.wrapping_add(1);
+        let seq = self.detail_seq;
+        if self.agent.is_live() && item.has_image() {
+            self.schedule_keyframe_fetch(item.id.clone(), cx);
         }
+        let id = item.id.clone();
+        self.detail.set_item(Some(item), String::new(), None);
+        self.detail.is_busy = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.get_capture(&id) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.detail_seq {
+                    return;
+                }
+                this.detail.is_busy = false;
+                match res {
+                    Ok(detail) => {
+                        this.detail.detail_text = detail.text;
+                        this.detail.error_message = None;
+                    }
+                    Err(err) => {
+                        this.detail.detail_text.clear();
+                        this.detail.error_message = Some(err.message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn copy_item(&mut self, item: &CaptureItem) {
-        if item.is_audio() {
-            let text = if !self.detail.detail_text.is_empty()
-                && self
-                    .detail
-                    .item
-                    .as_ref()
-                    .is_some_and(|cur| cur.id == item.id)
-            {
-                self.detail.detail_text.clone()
-            } else if let Ok(det) = self.agent.get_capture(&item.id) {
-                det.text
-            } else {
-                item.snippet.clone()
-            };
-            let _ = clipboard::copy_text_excluded(&text);
-        } else {
-            let png = capture_png_bytes(
-                self.assets_dir.as_deref(),
-                &item.id,
-                &item.app,
-                &item.title,
-            );
-            let _ = clipboard::copy_png_excluded(&png);
-        }
+    fn copy_item(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
+        let is_live = self.agent.is_live();
+        let is_audio = item.is_audio();
+        let id = item.id.clone();
+        let app = item.app.clone();
+        let title = item.title.clone();
+        let fallback_snippet = item.snippet.clone();
+        let cached_detail = (self
+            .detail
+            .item
+            .as_ref()
+            .is_some_and(|cur| cur.id == id)
+            && !self.detail.detail_text.is_empty())
+        .then(|| self.detail.detail_text.clone());
+        let assets_dir = self.assets_dir.clone();
+        let agent = self.agent.clone();
+
+        cx.spawn(async move |weak, cx| {
+            enum Payload {
+                Text(String),
+                Png(Option<Vec<u8>>),
+            }
+            let payload = cx
+                .background_spawn(async move {
+                    if is_audio {
+                        let text = if let Some(t) = cached_detail {
+                            t
+                        } else if let Ok(det) = agent.get_capture(&id) {
+                            det.text
+                        } else {
+                            fallback_snippet
+                        };
+                        Payload::Text(text)
+                    } else if is_live {
+                        let png = agent
+                            .keyframe(&id)
+                            .ok()
+                            .flatten()
+                            .and_then(|raw| wire_image_to_png(&raw));
+                        Payload::Png(png)
+                    } else {
+                        Payload::Png(Some(capture_png_bytes(
+                            assets_dir.as_deref(),
+                            &id,
+                            &app,
+                            &title,
+                        )))
+                    }
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match payload {
+                    Payload::Text(text) => {
+                        let _ = clipboard::copy_text_excluded(&text);
+                    }
+                    Payload::Png(Some(png)) => {
+                        let _ = clipboard::copy_png_excluded(&png);
+                    }
+                    Payload::Png(None) => {
+                        this.error_message = Some("No image available for this capture.".to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn save_item_copy(&self, item: &CaptureItem) {
-        let png = capture_png_bytes(
-            self.assets_dir.as_deref(),
-            &item.id,
-            &item.app,
-            &item.title,
-        );
-        let filename = format!("betterrecall-{}.png", item.id);
+    fn save_item_copy(&self, item: &CaptureItem, cx: &mut Context<Self>) {
+        let is_live = self.agent.is_live();
+        let id = item.id.clone();
+        let app = item.app.clone();
+        let title = item.title.clone();
+        let assets_dir = self.assets_dir.clone();
+        let agent = self.agent.clone();
+        let filename = format!("betterrecall-{id}.png");
         let dir = std::env::var_os("USERPROFILE")
             .map(|p| PathBuf::from(p).join("Pictures"))
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        let _ = std::fs::write(dir.join(filename), png);
+
+        cx.spawn(async move |weak, cx| {
+            let err_msg = cx
+                .background_spawn(async move {
+                    let png = if is_live {
+                        match agent.keyframe(&id) {
+                            Ok(Some(raw)) => match wire_image_to_png(&raw) {
+                                Some(p) => p,
+                                None => return Some("Could not decode image.".to_string()),
+                            },
+                            Ok(None) => return Some("Image unavailable.".to_string()),
+                            Err(e) => return Some(e.message),
+                        }
+                    } else {
+                        capture_png_bytes(assets_dir.as_deref(), &id, &app, &title)
+                    };
+                    std::fs::write(dir.join(filename), png)
+                        .err()
+                        .map(|e| e.to_string())
+                })
+                .await;
+            if let Some(err) = err_msg {
+                let _ = weak.update(cx, |this, cx| {
+                    this.error_message = Some(err);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn open_delete_dialog(&mut self, scope: PurgeScope, label: String, cx: &mut Context<Self>) {
         self.card_menu = None;
-        match self.agent.purge_preview(scope.clone()) {
-            Ok(preview) => {
-                let count = preview.rows.unwrap_or(1);
-                let (title_s, body_s) = match &scope {
-                    PurgeScope::Id(_) => (
-                        "Delete this capture?".to_string(),
-                        "This capture will be permanently removed from your history.".to_string(),
-                    ),
-                    PurgeScope::App(_) => (
-                        format!("Delete all captures from {label}?"),
-                        format!(
-                            "This will permanently delete {} captures from {label}. This cannot be undone.",
-                            format_int_commas(count as i64)
-                        ),
-                    ),
-                    PurgeScope::Site(_) => (
-                        format!("Delete all captures from {label}?"),
-                        format!(
-                            "This will permanently delete {} captures from {label}. This cannot be undone.",
-                            format_int_commas(count as i64)
-                        ),
-                    ),
-                    _ => (
-                        "Delete captures?".to_string(),
-                        format!(
-                            "This will permanently delete {} captures.",
-                            format_int_commas(count as i64)
-                        ),
-                    ),
-                };
-                self.dialog = Some(TimelineDialog::DeleteConfirm {
-                    title: title_s,
-                    body: body_s,
-                    token: preview.confirm,
-                });
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.purge_preview(scope.clone()).map(|p| (scope, p)) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok((scope, preview)) => {
+                        let count = preview.rows.unwrap_or(1);
+                        let (title_s, body_s) = match &scope {
+                            PurgeScope::Id(_) => (
+                                "Delete this capture?".to_string(),
+                                "This capture will be permanently removed from your history."
+                                    .to_string(),
+                            ),
+                            PurgeScope::App(_) => (
+                                format!("Delete all captures from {label}?"),
+                                format!(
+                                    "This will permanently delete {} captures from {label}. This cannot be undone.",
+                                    format_int_commas(count as i64)
+                                ),
+                            ),
+                            PurgeScope::Site(_) => (
+                                format!("Delete all captures from {label}?"),
+                                format!(
+                                    "This will permanently delete {} captures from {label}. This cannot be undone.",
+                                    format_int_commas(count as i64)
+                                ),
+                            ),
+                            _ => (
+                                "Delete captures?".to_string(),
+                                format!(
+                                    "This will permanently delete {} captures.",
+                                    format_int_commas(count as i64)
+                                ),
+                            ),
+                        };
+                        this.dialog = Some(TimelineDialog::DeleteConfirm {
+                            title: title_s,
+                            body: body_s,
+                            token: preview.confirm,
+                        });
+                    }
+                    Err(err) => {
+                        this.error_message = Some(err.message);
+                    }
+                }
                 cx.notify();
-            }
-            Err(err) => {
-                self.error_message = Some(err.message);
-                cx.notify();
-            }
-        }
+            });
+        })
+        .detach();
     }
 
     fn confirm_delete(&mut self, token: &str, cx: &mut Context<Self>) {
         self.dialog = None;
-        if let Err(err) = self.agent.purge_confirm(token) {
-            self.error_message = Some(err.message);
-        }
-        self.load_day();
-        cx.notify();
+        let tok = token.to_string();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.purge_confirm(&tok) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(err) = res {
+                    this.error_message = Some(err.message);
+                }
+                this.load_day(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_describe_dialog(&mut self, capture_id: &str, cx: &mut Context<Self>) {
         self.card_menu = None;
-        match self.agent.describe_preview(capture_id) {
-            Ok(preview) => {
-                self.dialog = Some(TimelineDialog::DescribeConfirm { preview });
+        let id = capture_id.to_string();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.describe_preview(&id).map_err(|e| (e, id)) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(preview) => {
+                        this.dialog = Some(TimelineDialog::DescribeConfirm { preview });
+                    }
+                    Err((err, id)) => {
+                        this.detail.describe_banner = Some(DescribeBanner {
+                            capture_id: id,
+                            severity: InfoBarSeverity::Error,
+                            title: "Describe failed".to_string(),
+                            message: err.message,
+                        });
+                    }
+                }
                 cx.notify();
-            }
-            Err(err) => {
-                self.detail.describe_banner = Some(DescribeBanner {
-                    capture_id: capture_id.to_string(),
-                    severity: InfoBarSeverity::Error,
-                    title: "Describe failed".to_string(),
-                    message: err.message,
-                });
-                cx.notify();
-            }
-        }
+            });
+        })
+        .detach();
     }
 
     fn confirm_describe(&mut self, preview: &DescribePreview, cx: &mut Context<Self>) {
         self.dialog = None;
-        match self.agent.describe_send(&preview.token) {
-            Ok(res) => {
-                self.detail.describe_banner = Some(DescribeBanner {
-                    capture_id: preview.capture_id.clone(),
-                    severity: InfoBarSeverity::Informational,
-                    title: format!("{} ({})", provider_display_name(&res.provider), res.model),
-                    message: res.text,
-                });
-            }
-            Err(err) => {
-                self.detail.describe_banner = Some(DescribeBanner {
-                    capture_id: preview.capture_id.clone(),
-                    severity: InfoBarSeverity::Error,
+        self.detail.describe_busy = true;
+        cx.notify();
+        let capture_id = preview.capture_id.clone();
+        let token = preview.token.clone();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.describe_send(&token) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.detail.describe_busy = false;
+                match res {
+                    Ok(res) => {
+                        this.detail.describe_banner = Some(DescribeBanner {
+                            capture_id,
+                            severity: InfoBarSeverity::Informational,
+                            title: format!("{} ({})", provider_display_name(&res.provider), res.model),
+                            message: res.text,
+                        });
+                    }
+                    Err(err) => {
+                        this.detail.describe_banner = Some(DescribeBanner {
+                            capture_id,
+                            severity: InfoBarSeverity::Error,
                     title: "Describe failed".to_string(),
                     message: err.message,
                 });
@@ -480,7 +708,7 @@ impl TimelineView {
         let mut cursor = 0usize;
         if action_idx == cursor {
             self.card_menu = None;
-            self.copy_item(&item);
+            self.copy_item(&item, cx);
             cx.notify();
             return;
         }
@@ -488,7 +716,7 @@ impl TimelineView {
         if item.has_image() {
             if action_idx == cursor {
                 self.card_menu = None;
-                self.save_item_copy(&item);
+                self.save_item_copy(&item, cx);
                 cx.notify();
                 return;
             }
@@ -565,7 +793,7 @@ impl TimelineView {
                 move |_, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.card_menu = None;
-                        this.copy_item(&item_copy);
+                        this.copy_item(&item_copy, cx);
                         cx.notify();
                     });
                 }
@@ -584,7 +812,7 @@ impl TimelineView {
                     move |_, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.card_menu = None;
-                            this.save_item_copy(&item_save);
+                            this.save_item_copy(&item_save, cx);
                             cx.notify();
                         });
                     }
@@ -719,19 +947,34 @@ impl TimelineView {
             TimelineDialog::DescribeConfirm { preview } => {
                 let preview_clone = preview.clone();
                 let provider_name = provider_display_name(&preview.provider).to_string();
-                let info = v_flex()
-                    .gap(px(8.0))
-                    .child(
-                        body(format!(
-                            "Send this screenshot to {} ({})? It will leave this PC.",
-                            provider_name, preview.model
-                        ))
-                        .text_color(t.text_primary),
-                    )
-                    .child(
-                        caption(format!("Endpoint: {}", preview.endpoint))
-                            .text_color(t.text_secondary),
+                let mut info = v_flex().gap(px(8.0)).child(
+                    body(format!(
+                        "Send this screenshot to {} ({})? It will leave this PC.",
+                        provider_name, preview.model
+                    ))
+                    .text_color(t.text_primary),
+                );
+                if let Some(ref raw) = preview.bytes
+                    && let Some((img, _)) = decode_wire_image(raw)
+                {
+                    let src = CaptureImageSource::Fallback(img);
+                    info = info.child(
+                        div()
+                            .w_full()
+                            .h(px(180.0))
+                            .rounded(px(6.0))
+                            .bg(t.subtle_fill_secondary)
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(src.into_img_element(ObjectFit::Contain).size_full()),
                     );
+                }
+                info = info.child(
+                    caption(format!("Endpoint: {}", preview.endpoint))
+                        .text_color(t.text_secondary),
+                );
                 Some(render_content_dialog(
                     "tl-desc-dlg",
                     "Describe this capture with cloud AI?",
@@ -822,7 +1065,7 @@ impl TimelineView {
             if let Some(idx) = self.selected_index()
                 && let Some(item) = self.visible.get(idx).cloned()
             {
-                self.copy_item(&item);
+                self.copy_item(&item, cx);
                 cx.stop_propagation();
             }
             return;
@@ -833,7 +1076,7 @@ impl TimelineView {
                 && let Some(item) = self.visible.get(idx).cloned()
                 && item.has_image()
             {
-                self.save_item_copy(&item);
+                self.save_item_copy(&item, cx);
                 cx.stop_propagation();
             }
             return;
@@ -947,10 +1190,19 @@ impl Render for TimelineView {
                                 .accent()
                                 .label("Unlock")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.agent.unlock(Some("mock")).is_ok() {
-                                        this.load_day();
-                                        cx.notify();
-                                    }
+                                    let agent = this.agent.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        let res = cx
+                                            .background_spawn(async move { agent.unlock(Some("mock")) })
+                                            .await;
+                                        let _ = weak.update(cx, |this, cx| {
+                                            if res.is_ok() {
+                                                this.load_day(cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
                                 })),
                         ),
                 )
@@ -1117,16 +1369,39 @@ impl Render for TimelineView {
             );
 
         // Row 3: Scrollable CaptureTileTemplate grid
+        let is_live = self.agent.is_live();
+        if is_live {
+            let mut missing = Vec::new();
+            for item in &self.visible {
+                if item.has_image()
+                    && self
+                        .thumbs
+                        .resolve_thumb_nonblocking(true, None, &item.id, &item.app, &item.title)
+                        .is_none()
+                {
+                    missing.push(item.id.clone());
+                }
+            }
+            for id in missing {
+                self.schedule_thumb_fetch(id, cx);
+            }
+            if let Some(ref item) = self.detail.item
+                && item.has_image()
+            {
+                self.schedule_keyframe_fetch(item.id.clone(), cx);
+            }
+        }
         let selected_id = self.selected_id.clone();
         let mut tiles: Vec<AnyElement> = Vec::with_capacity(self.visible.len());
         for (idx, item) in self.visible.iter().enumerate() {
             let thumb = if item.has_image() {
-                Some(self.thumbs.resolve(
+                self.thumbs.resolve_thumb_nonblocking(
+                    is_live,
                     self.assets_dir.as_deref(),
                     &item.id,
                     &item.app,
                     &item.title,
-                ))
+                )
             } else {
                 None
             };
@@ -1188,9 +1463,14 @@ impl Render for TimelineView {
             .item
             .as_ref()
             .filter(|i| i.has_image())
-            .map(|i| {
-                self.thumbs
-                    .resolve(self.assets_dir.as_deref(), &i.id, &i.app, &i.title)
+            .and_then(|i| {
+                self.thumbs.resolve_keyframe_nonblocking(
+                    is_live,
+                    self.assets_dir.as_deref(),
+                    &i.id,
+                    &i.app,
+                    &i.title,
+                )
             });
         let detail_w = if is_overlay_detail {
             overlay_detail_w
@@ -1317,9 +1597,14 @@ impl Render for TimelineView {
                     .item
                     .as_ref()
                     .filter(|i| i.has_image())
-                    .map(|i| {
-                        self.thumbs
-                            .resolve(self.assets_dir.as_deref(), &i.id, &i.app, &i.title)
+                    .and_then(|i| {
+                        self.thumbs.resolve_keyframe_nonblocking(
+                            is_live,
+                            self.assets_dir.as_deref(),
+                            &i.id,
+                            &i.app,
+                            &i.title,
+                        )
                     });
                 let on_nav_ov = self.on_navigate.clone();
                 let ov_callbacks = DetailCallbacks {

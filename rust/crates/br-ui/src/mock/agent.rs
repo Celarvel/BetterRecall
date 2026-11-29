@@ -1522,6 +1522,7 @@ impl AgentApi for MockAgent {
             capture_id,
             capture_title,
             capture_app,
+            bytes: None,
         })
     }
 
@@ -2351,24 +2352,40 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
 ///   OR Windows Hello is unavailable while an unlock password is set (S8-6).
 /// - `Hello` otherwise.
 pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
+    if agent.password_fallback() {
+        return EffectiveUnlockMode::Password;
+    }
+
     let st = agent.status();
     let settings = agent.settings();
     let pw = agent.password_status();
 
-    if st.unlock_needs.eq_ignore_ascii_case("passphrase")
-        || settings
-            .security
-            .key_protection
-            .eq_ignore_ascii_case("passphrase")
+    if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
+        return EffectiveUnlockMode::Passphrase;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("password") {
+        return EffectiveUnlockMode::Password;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("hello") {
+        if !pw.hello_available && pw.set {
+            return EffectiveUnlockMode::Password;
+        }
+        return EffectiveUnlockMode::Hello;
+    }
+
+    if settings
+        .security
+        .key_protection
+        .eq_ignore_ascii_case("passphrase")
+        || st.pause_reason.as_deref() == Some("keylocked")
     {
         return EffectiveUnlockMode::Passphrase;
     }
 
-    if st.unlock_needs.eq_ignore_ascii_case("password")
-        || settings
-            .security
-            .unlock_method
-            .eq_ignore_ascii_case("password")
+    if settings
+        .security
+        .unlock_method
+        .eq_ignore_ascii_case("password")
         || (!pw.hello_available && pw.set)
     {
         return EffectiveUnlockMode::Password;

@@ -185,6 +185,22 @@ impl SettingsShellView {
         self.overflow_open = false;
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
+        if self.agent.is_live() {
+            let agent = self.agent.clone();
+            cx.spawn(async move |weak, cx| {
+                cx.background_spawn(async move {
+                    agent.refresh_password_status();
+                    agent.refresh_ai_status();
+                })
+                .await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.pw_status = this.agent.password_status();
+                    this.ai_status = this.agent.ai_status();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if self.active_group == "models" {
             self.models_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "update" {
@@ -206,6 +222,33 @@ impl SettingsShellView {
         }
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
+        if self.agent.is_live() {
+            let agent = self.agent.clone();
+            cx.spawn_in(window, async move |weak, cx| {
+                let res = cx
+                    .background_spawn(async move {
+                        let s = agent.refresh_settings();
+                        agent.refresh_password_status();
+                        agent.refresh_ai_status();
+                        s
+                    })
+                    .await;
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    if let Ok(fresh) = res {
+                        if this.editor.changed_keys().is_empty() {
+                            this.editor.load(fresh);
+                            this.sync_inputs_from_working(window, cx);
+                        } else {
+                            this.editor.original = fresh;
+                        }
+                    }
+                    this.pw_status = this.agent.password_status();
+                    this.ai_status = this.agent.ai_status();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -851,12 +894,19 @@ impl SettingsShellView {
                             FluentButton::new("settings-run-bench")
                                 .label("Run benchmark")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.bench_result = Some(
-                                        this.agent
-                                            .bench_inference()
-                                            .map_err(|e| e.message),
-                                    );
-                                    cx.notify();
+                                    let agent = this.agent.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        let res = cx
+                                            .background_spawn(async move {
+                                                agent.bench_inference().map_err(|e| e.message)
+                                            })
+                                            .await;
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.bench_result = Some(res);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
                                 })),
                         ),
                     )

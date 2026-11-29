@@ -68,40 +68,55 @@ impl BenchView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        match self.agent.bench_last() {
-            Ok(Some(rep)) => self.set_report(rep, false),
-            Ok(None) => {
-                self.report = None;
-                self.recs.clear();
-                self.result_bar = Some((
-                    InfoBarSeverity::Informational,
-                    "No benchmark yet. Run one to get recommendations for this PC.".to_string(),
-                ));
-            }
-            Err(e) => {
-                self.result_bar = Some((InfoBarSeverity::Error, e.message));
-            }
-        }
-        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.bench_last() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(Some(rep)) => this.set_report(rep, false),
+                    Ok(None) => {
+                        this.report = None;
+                        this.recs.clear();
+                        this.result_bar = Some((
+                            InfoBarSeverity::Informational,
+                            "No benchmark yet. Run one to get recommendations for this PC."
+                                .to_string(),
+                        ));
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn run_benchmark(&mut self, cx: &mut Context<Self>) {
-        match self.agent.bench_run() {
-            Ok(rep) => {
-                let empty_recs = rep.recommendations.is_empty();
-                self.set_report(rep, true);
-                if empty_recs {
-                    self.result_bar = Some((
-                        InfoBarSeverity::Informational,
-                        "Your settings already match the recommendations.".to_string(),
-                    ));
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.bench_run() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(rep) => {
+                        let empty_recs = rep.recommendations.is_empty();
+                        this.set_report(rep, true);
+                        if empty_recs {
+                            this.result_bar = Some((
+                                InfoBarSeverity::Informational,
+                                "Your settings already match the recommendations.".to_string(),
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                    }
                 }
-            }
-            Err(e) => {
-                self.result_bar = Some((InfoBarSeverity::Error, e.message));
-            }
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set_report(&mut self, rep: BenchReport, clear_bar: bool) {
@@ -163,22 +178,39 @@ impl BenchView {
             }
         }
 
-        match self.agent.apply_settings(next) {
-            Ok(_) => {
-                (self.on_settings_changed)(window, cx);
-                if let Ok(rep) = self.agent.bench_run() {
-                    self.set_report(rep, false);
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let out = cx
+                .background_spawn(async move {
+                    let applied_res = agent.apply_settings(next);
+                    let bench_res = if applied_res.is_ok() {
+                        Some(agent.bench_run())
+                    } else {
+                        None
+                    };
+                    (applied_res, bench_res)
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match out.0 {
+                    Ok(_) => {
+                        (this.on_settings_changed)(window, cx);
+                        if let Some(Ok(rep)) = out.1 {
+                            this.set_report(rep, false);
+                        }
+                        this.result_bar = Some((
+                            InfoBarSeverity::Success,
+                            format!("Applied {applied} settings."),
+                        ));
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                    }
                 }
-                self.result_bar = Some((
-                    InfoBarSeverity::Success,
-                    format!("Applied {applied} settings."),
-                ));
-            }
-            Err(e) => {
-                self.result_bar = Some((InfoBarSeverity::Error, e.message));
-            }
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 

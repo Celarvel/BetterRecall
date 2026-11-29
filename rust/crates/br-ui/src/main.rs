@@ -3,6 +3,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod agent;
 mod args;
 mod fluent;
 mod links;
@@ -12,7 +13,7 @@ mod platform;
 mod theme;
 mod views;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -22,25 +23,25 @@ use gpui::{
 };
 use gpui_component::{Root, TitleBar};
 
-use crate::args::{LaunchArgs, resolve_demo_assets_dir};
+use crate::agent::{PipeAgent, PipeUiEvent, UiExitPolicy};
+use crate::args::{LaunchArgs, Page, resolve_demo_assets_dir};
 use crate::mock::{AgentApi, MockAgent};
-use crate::platform::events::{AppSignal, EventListener, acquire_single_instance};
+use crate::platform::events::{AppSignal, EventListener, EventNames, acquire_single_instance};
 use crate::views::launcher::{LauncherView, ShowMainCallback};
 use crate::views::shell::MainShell;
 
 fn main() {
     let args = LaunchArgs::parse_from_env();
-    if !args.mock {
-        std::process::exit(2);
-    }
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let event_names = EventNames::for_current_home(args.mock);
 
-    let _instance_guard = match acquire_single_instance() {
+    let _instance_guard = match acquire_single_instance(&event_names, &raw_args) {
         Some(guard) => guard,
         None => std::process::exit(0),
     };
 
-    let (sig_tx, sig_rx) = async_channel::bounded::<AppSignal>(8);
-    let _event_listener = match EventListener::start(sig_tx) {
+    let (sig_tx, sig_rx) = async_channel::bounded::<AppSignal>(16);
+    let _event_listener = match EventListener::start(&event_names, sig_tx) {
         Ok(listener) => Some(listener),
         Err(err) => {
             eprintln!("br-ui: named-event listener failed to start: {err}");
@@ -57,15 +58,35 @@ fn main() {
             theme::start_theme_watcher(cx);
             motion::init(args.motion.into(), cx);
 
-            let agent: Arc<dyn AgentApi> = match args.mock_now {
-                Some(now) => Arc::new(MockAgent::with_now(args.mock_options(), now)),
-                None => Arc::new(MockAgent::new(args.mock_options())),
+            let (pipe_tx, pipe_rx) = async_channel::unbounded::<PipeUiEvent>();
+            let (agent, pipe_agent): (Arc<dyn AgentApi>, Option<Arc<PipeAgent>>) = if args.mock {
+                let m: Arc<dyn AgentApi> = match args.mock_now {
+                    Some(now) => Arc::new(MockAgent::with_now(args.mock_options(), now)),
+                    None => Arc::new(MockAgent::new(args.mock_options())),
+                };
+                (m, None)
+            } else {
+                let pipe = PipeAgent::new(platform::current_exe_dir(), pipe_tx);
+                pipe.start();
+                let a: Arc<dyn AgentApi> = pipe.clone();
+                (a, Some(pipe))
             };
+
             let cursor_display = platform::display_for_cursor(cx);
             let assets_dir = resolve_demo_assets_dir(args.assets_dir.as_ref());
-            let capturable = args.mock_capturable;
+            let is_mock = args.mock;
+            let mock_capturable = args.mock_capturable;
+            let capturable_now = {
+                let agent = agent.clone();
+                Rc::new(move || {
+                    if is_mock {
+                        mock_capturable
+                    } else {
+                        !agent.settings().security.exclude_own_windows
+                    }
+                })
+            };
 
-            // Warm window handles & view slots so Launcher and MainShell can cross-activate.
             let launcher_handle_slot: Rc<RefCell<Option<WindowHandle<Root>>>> =
                 Rc::new(RefCell::new(None));
             let launcher_view_slot: Rc<RefCell<Option<Entity<LauncherView>>>> =
@@ -75,16 +96,22 @@ fn main() {
             let main_shell_slot: Rc<RefCell<Option<Entity<MainShell>>>> =
                 Rc::new(RefCell::new(None));
 
-            // Callback allowing LauncherWindow footer links & Replay button to show MainWindow.
+            let launcher_visible = Rc::new(Cell::new(false));
+            let main_visible = Rc::new(Cell::new(false));
+
             let show_main_cb: ShowMainCallback = {
                 let handle_slot = main_handle_slot.clone();
                 let shell_slot = main_shell_slot.clone();
+                let main_vis = main_visible.clone();
+                let cap_fn = capturable_now.clone();
                 Rc::new(move |page, group, _window, cx| {
                     if let Some(handle) = *handle_slot.borrow() {
                         let shell_opt = shell_slot.borrow().clone();
+                        let cap = cap_fn();
+                        main_vis.set(true);
                         let _ = cx.update_window(handle.into(), |_, window, cx| {
                             if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                platform::apply_display_affinity(hwnd, capturable);
+                                platform::apply_display_affinity(hwnd, cap);
                                 platform::show_hwnd(hwnd);
                             }
                             window.activate();
@@ -96,10 +123,17 @@ fn main() {
                 })
             };
 
-            // 1. Launcher window (WinUI LauncherWindow: 1204×732 client / 1220×740 outer,
-            // borderless rounded Mica, topmost, hidden unless --mock-query).
-            // Always open hidden so WDA_EXCLUDEFROMCAPTURE is applied before the first show.
-            let show_launcher = args.mock_query.is_some();
+            let show_launcher = if is_mock {
+                args.mock_query.is_some()
+            } else {
+                !args.hidden && !args.page_explicit && args.replay_link.is_none()
+            };
+            let show_main = if is_mock {
+                !args.hidden && args.mock_query.is_none()
+            } else {
+                !args.hidden && (args.page_explicit || args.replay_link.is_some())
+            };
+
             let launcher_bounds =
                 Bounds::centered(cursor_display, size(px(1204.0), px(732.0)), cx);
             let launcher_opts = WindowOptions {
@@ -120,14 +154,16 @@ fn main() {
             let assets_dir_for_launcher = assets_dir.clone();
             let agent_for_launcher = agent.clone();
             let launcher_view_slot_init = launcher_view_slot.clone();
+            let launcher_vis_init = launcher_visible.clone();
+            let main_vis_for_launcher = main_visible.clone();
+            let initial_capturable = capturable_now();
 
             let launcher_window = cx
                 .open_window(launcher_opts, move |window, cx| {
-                    // Same title as the WinUI launcher (App_Name); also what tools find the window by.
                     window.set_window_title("BetterRecall");
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
                         platform::configure_launcher_hwnd(hwnd);
-                        platform::apply_display_affinity(hwnd, capturable);
+                        platform::apply_display_affinity(hwnd, initial_capturable);
                     }
                     let view = cx.new(|cx| {
                         LauncherView::new(
@@ -135,18 +171,38 @@ fn main() {
                             initial_query,
                             open_menu_on_start,
                             assets_dir_for_launcher,
-                            capturable,
+                            initial_capturable,
                             show_main_cb,
                             window,
                             cx,
                         )
                     });
+                    let agent_for_vis = agent_for_launcher.clone();
+                    let lv = launcher_vis_init.clone();
+                    let mv = main_vis_for_launcher.clone();
+                    view.update(cx, |v, _cx| {
+                        v.set_on_visibility_changed(Rc::new(move |shown, cx| {
+                            lv.set(shown);
+                            if !shown
+                                && !is_mock
+                                && UiExitPolicy::should_exit(
+                                    agent_for_vis.is_agent_dead(),
+                                    false,
+                                    mv.get(),
+                                )
+                            {
+                                cx.quit();
+                            }
+                        }));
+                    });
+
                     let view_close = view.clone();
                     window.on_window_should_close(cx, move |window, cx| {
                         view_close.update(cx, |v, cx| v.hide_launcher(window, cx));
                         false
                     });
                     if show_launcher {
+                        launcher_vis_init.set(true);
                         let always_on_top = agent_for_launcher.settings().ui.search_always_on_top;
                         if let Some(hwnd) = platform::hwnd_from_window(window) {
                             platform::center_launcher_on_cursor_monitor(
@@ -169,17 +225,18 @@ fn main() {
                 .ok();
             *launcher_handle_slot.borrow_mut() = launcher_window;
 
-            // Callback allowing MainShell (Home Quick access "Search", StatusBar "Search")
-            // to open the warm Launcher window.
             let show_launcher_cb: crate::views::shell::ShowLauncherCallback = {
                 let handle_slot = launcher_handle_slot.clone();
                 let view_slot = launcher_view_slot.clone();
+                let cap_fn = capturable_now.clone();
                 Rc::new(move |_window, cx| {
                     if let Some(handle) = *handle_slot.borrow() {
                         let view_opt = view_slot.borrow().clone();
+                        let cap = cap_fn();
                         let _ = cx.update_window(handle.into(), |_, window, cx| {
                             if let Some(view) = view_opt {
                                 view.update(cx, |v, cx| {
+                                    v.set_capturable(cap);
                                     v.show_launcher(None, false, window, cx);
                                 });
                             }
@@ -188,27 +245,41 @@ fn main() {
                 })
             };
 
-            // Callback allowing MainShell (Settings Save, Home feature toggles, Shortcuts) to notify
-            // LauncherView immediately — even while hidden (S8-5).
             let on_settings_changed_cb: crate::views::update_page::SettingsChangedCallback = {
                 let handle_slot = launcher_handle_slot.clone();
                 let view_slot = launcher_view_slot.clone();
+                let main_h_slot = main_handle_slot.clone();
+                let cap_fn = capturable_now.clone();
+                let agent_s = agent.clone();
                 Rc::new(move |_window, cx| {
+                    let cap = cap_fn();
+                    if !is_mock {
+                        theme::apply_theme_setting(&agent_s.settings().ui.theme, cx);
+                    }
                     if let Some(handle) = *handle_slot.borrow() {
                         let view_opt = view_slot.borrow().clone();
                         let _ = cx.update_window(handle.into(), |_, window, cx| {
+                            if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                platform::apply_display_affinity(hwnd, cap);
+                            }
                             if let Some(view) = view_opt {
-                                view.update(cx, |v, cx| v.on_settings_changed(window, cx));
+                                view.update(cx, |v, cx| {
+                                    v.set_capturable(cap);
+                                    v.on_settings_changed(window, cx);
+                                });
+                            }
+                        });
+                    }
+                    if let Some(handle) = *main_h_slot.borrow() {
+                        let _ = cx.update_window(handle.into(), |_, window, _cx| {
+                            if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                platform::apply_display_affinity(hwnd, cap);
                             }
                         });
                     }
                 })
             };
 
-            // 2. Main window (WinUI MainWindow.xaml.cs: default 1200x800, min 640x480, MicaBackdrop,
-            // custom 48px tall transparent title bar).
-            // Open hidden first so WDA_EXCLUDEFROMCAPTURE is applied before the first show.
-            let show_main = !args.hidden && args.mock_query.is_none();
             let main_bounds = Bounds::centered(cursor_display, size(px(1200.0), px(800.0)), cx);
             let mut main_opts = TitleBar::window_options();
             main_opts.window_bounds = Some(WindowBounds::Windowed(main_bounds));
@@ -225,18 +296,18 @@ fn main() {
             let assets_dir_for_main = assets_dir.clone();
             let agent_for_main = agent.clone();
             let main_shell_slot_init = main_shell_slot.clone();
+            let main_vis_init = main_visible.clone();
+            let launcher_vis_for_main = launcher_visible.clone();
+            let pipe_for_quit = pipe_agent.clone();
+
             let main_window = cx
                 .open_window(main_opts, move |window, cx| {
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
-                        platform::apply_display_affinity(hwnd, capturable);
+                        platform::apply_display_affinity(hwnd, initial_capturable);
                     }
-                    window.on_window_should_close(cx, |_window, cx| {
-                        cx.quit();
-                        true
-                    });
                     let shell = cx.new(|cx| {
                         MainShell::new(
-                            agent_for_main,
+                            agent_for_main.clone(),
                             &args_for_main,
                             show_main,
                             assets_dir_for_main,
@@ -246,7 +317,29 @@ fn main() {
                             cx,
                         )
                     });
+                    let shell_close = shell.clone();
+                    let agent_close = agent_for_main.clone();
+                    let mv = main_vis_init.clone();
+                    let lv = launcher_vis_for_main.clone();
+                    let pipe_close = pipe_for_quit.clone();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        if is_mock {
+                            cx.quit();
+                            return true;
+                        }
+                        mv.set(false);
+                        window.set_visible(false);
+                        shell_close.update(cx, |s, cx| s.on_hidden(window, cx));
+                        if UiExitPolicy::should_exit(agent_close.is_agent_dead(), lv.get(), false) {
+                            if let Some(ref pipe) = pipe_close {
+                                pipe.shutdown();
+                            }
+                            cx.quit();
+                        }
+                        false
+                    });
                     if show_main {
+                        main_vis_init.set(true);
                         if let Some(hwnd) = platform::hwnd_from_window(window) {
                             platform::show_hwnd(hwnd);
                         }
@@ -264,15 +357,76 @@ fn main() {
             }
 
             if has_event_listener {
+                let lv_slot = launcher_view_slot.clone();
+                let ms_slot = main_shell_slot.clone();
+                let pipe_sig = pipe_agent.clone();
+                let cap_fn = capturable_now.clone();
+                let mv_sig = main_visible.clone();
                 cx.spawn(async move |cx| {
                     while let Ok(sig) = sig_rx.recv().await {
                         match sig {
                             AppSignal::ShowLauncher => {
                                 if let Some(handle) = launcher_window {
-                                    let view_opt = launcher_view_slot.borrow().clone();
+                                    let view_opt = lv_slot.borrow().clone();
+                                    let cap = cap_fn();
                                     let _ = cx.update_window(handle.into(), |_, window, cx| {
                                         if let Some(view) = view_opt {
                                             view.update(cx, |v, cx| {
+                                                v.set_capturable(cap);
+                                                v.show_launcher(None, false, window, cx);
+                                            });
+                                        }
+                                    });
+                                }
+                            }
+                            AppSignal::Activate(raw) => {
+                                let parsed = LaunchArgs::try_parse(raw).unwrap_or_default();
+                                if parsed.hidden {
+                                    continue;
+                                }
+                                let cap = cap_fn();
+                                if let Some(q) = parsed.mock_query {
+                                    if let Some(handle) = launcher_window {
+                                        let view_opt = lv_slot.borrow().clone();
+                                        let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                            if let Some(view) = view_opt {
+                                                view.update(cx, |v, cx| {
+                                                    v.set_capturable(cap);
+                                                    v.show_launcher(
+                                                        Some(&q),
+                                                        parsed.mock_menu,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        });
+                                    }
+                                } else if parsed.page_explicit || parsed.replay_link.is_some() {
+                                    if let Some(handle) = main_window {
+                                        let shell_opt = ms_slot.borrow().clone();
+                                        let param =
+                                            parsed.settings_group.or(parsed.replay_link);
+                                        mv_sig.set(true);
+                                        let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                            if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                                platform::apply_display_affinity(hwnd, cap);
+                                                platform::show_hwnd(hwnd);
+                                            }
+                                            window.activate();
+                                            if let Some(shell) = shell_opt {
+                                                shell.update(cx, |s, cx| {
+                                                    s.navigate(parsed.page, param, window, cx);
+                                                });
+                                            }
+                                        });
+                                    }
+                                } else if let Some(handle) = launcher_window {
+                                    let view_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(view) = view_opt {
+                                            view.update(cx, |v, cx| {
+                                                v.set_capturable(cap);
                                                 v.show_launcher(None, false, window, cx);
                                             });
                                         }
@@ -280,8 +434,191 @@ fn main() {
                                 }
                             }
                             AppSignal::Quit => {
+                                if let Some(ref pipe) = pipe_sig {
+                                    pipe.shutdown();
+                                }
                                 cx.update(|cx| cx.quit());
                                 break;
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+
+            if let Some(pipe) = pipe_agent {
+                let lv_slot = launcher_view_slot.clone();
+                let ms_slot = main_shell_slot.clone();
+                let lv_vis = launcher_visible.clone();
+                let mv_vis = main_visible.clone();
+                let cap_fn = capturable_now.clone();
+                let agent_ev = agent.clone();
+                cx.spawn(async move |cx| {
+                    while let Ok(ev) = pipe_rx.recv().await {
+                        match ev {
+                            PipeUiEvent::StatusChanged => {
+                                if let Some(handle) = launcher_window {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.on_status_changed(cx));
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| s.on_status_changed(cx));
+                                        }
+                                    });
+                                }
+                            }
+                            PipeUiEvent::ConnectionChanged => {
+                                if let Some(handle) = launcher_window {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.on_connection_changed(cx));
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| s.on_connection_changed(cx));
+                                        }
+                                    });
+                                }
+                            }
+                            PipeUiEvent::Reconnected => {
+                                if let Some(handle) = launcher_window {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.on_reconnected(cx));
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| s.on_reconnected(window, cx));
+                                        }
+                                    });
+                                }
+                            }
+                            PipeUiEvent::LockedChanged(locked) => {
+                                if let Some(handle) = launcher_window {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| {
+                                                v.on_locked_changed(locked, window, cx)
+                                            });
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| {
+                                                s.on_locked_changed(locked, window, cx)
+                                            });
+                                        }
+                                    });
+                                }
+                            }
+                            PipeUiEvent::SettingsLoaded => {
+                                let cap = cap_fn();
+                                let theme_mode = agent_ev.settings().ui.theme;
+                                cx.update(|cx| {
+                                    theme::apply_theme_setting(&theme_mode, cx);
+                                });
+                                if let Some(handle) = launcher_window {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                            platform::apply_display_affinity(hwnd, cap);
+                                        }
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| {
+                                                v.set_capturable(cap);
+                                                v.on_settings_changed(window, cx);
+                                            });
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                            platform::apply_display_affinity(hwnd, cap);
+                                        }
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| s.on_settings_loaded(window, cx));
+                                        }
+                                    });
+                                }
+                            }
+                            PipeUiEvent::ConsentNeeded => {
+                                if mv_vis.get()
+                                    && let Some(handle) = main_window
+                                {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| {
+                                                s.navigate(Page::Consent, None, window, cx)
+                                            });
+                                        }
+                                    });
+                                }
+                            }
+                            PipeUiEvent::Removed(rem) => {
+                                if let Some(handle) = launcher_window {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let rem_l = rem.clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.on_removed(&rem_l, cx));
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| s.on_removed(&rem, cx));
+                                        }
+                                    });
+                                }
+                            }
+                            PipeUiEvent::AgentExited => {
+                                if UiExitPolicy::should_exit(true, lv_vis.get(), mv_vis.get()) {
+                                    pipe.shutdown();
+                                    cx.update(|cx| cx.quit());
+                                    break;
+                                }
+                                if let Some(handle) = launcher_window {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.on_connection_changed(cx));
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| s.on_connection_changed(cx));
+                                        }
+                                    });
+                                }
                             }
                         }
                     }

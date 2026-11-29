@@ -22,9 +22,10 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
+use crate::agent::AgentStart;
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentProgressRing,
+    FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing,
     FluentToggleButton, InfoBarSeverity, MenuActionHandler, MenuFlyoutEntry,
     render_content_dialog, render_dropdown_popup, render_menu_flyout,
 };
@@ -34,13 +35,17 @@ use crate::fluent::icons::{
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, body, body_strong, caption};
 use crate::mock::{
-    AgentApi, CaptureItem, DescribePreview, FacetsReply, KindFilter, PurgeScope, ResultGroup,
-    SearchQuery, TimeRange, app_name, provider_display_name, status_full_parts,
+    AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, KindFilter, PurgeScope,
+    ResultGroup, SearchQuery, TimeRange, app_name, friendly_error_text, provider_display_name,
+    status_full_parts,
 };
 use crate::platform;
 use crate::views::chat_view::ChatView;
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
-use crate::views::templates::{ThumbnailCache, capture_png_bytes, render_result_card};
+use crate::views::templates::{
+    CaptureImageSource, ThumbnailCache, capture_png_bytes, decode_wire_image, render_result_card,
+    wire_image_to_png,
+};
 use crate::views::unlock::UnlockPanelView;
 
 pub type ShowMainCallback = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
@@ -94,7 +99,13 @@ pub struct LauncherView {
     agent: Arc<dyn AgentApi>,
     assets_dir: Option<PathBuf>,
     show_main_cb: ShowMainCallback,
+    on_visibility_changed: Option<Rc<dyn Fn(bool, &mut App)>>,
     capturable: bool,
+    pending_open_menu: bool,
+    search_seq: u64,
+    detail_seq: u64,
+    facets_seq: u64,
+    start_busy: bool,
 
     search_input: Entity<InputState>,
     root_focus: FocusHandle,
@@ -250,11 +261,7 @@ impl LauncherView {
                             replay_offset_ms: src.replay_offset_ms,
                         };
                         let item = CaptureItem::from_meta(&meta, this.agent.now());
-                        let (text, err) = match this.agent.get_capture(&item.id) {
-                            Ok(d) => (d.text, None),
-                            Err(e) => (String::new(), Some(e.message)),
-                        };
-                        this.detail.set_item(Some(item), text, err);
+                        this.load_detail(Some(item), cx);
                         cx.notify();
                     });
                 })),
@@ -272,7 +279,7 @@ impl LauncherView {
                 agent.clone(),
                 Rc::new(move |window, cx| {
                     let _ = weak_for_unlock.update(cx, |this, cx| {
-                        this.load_side_data();
+                        this.load_side_data(cx);
                         this.focus_search(window, cx);
                         if !this.query_text.trim().is_empty() {
                             this.run_search(cx);
@@ -295,7 +302,13 @@ impl LauncherView {
             agent,
             assets_dir,
             show_main_cb,
+            on_visibility_changed: None,
             capturable,
+            pending_open_menu: false,
+            search_seq: 0,
+            detail_seq: 0,
+            facets_seq: 0,
+            start_busy: false,
             search_input,
             root_focus,
             results_focus,
@@ -340,6 +353,148 @@ impl LauncherView {
 
     fn has_modal_or_popup(&self) -> bool {
         self.active_dropdown.is_some() || self.card_menu.is_some() || self.modal_dialog.is_some()
+    }
+
+    pub fn set_on_visibility_changed(&mut self, cb: Rc<dyn Fn(bool, &mut App)>) {
+        self.on_visibility_changed = Some(cb);
+    }
+
+    pub fn set_capturable(&mut self, capturable: bool) {
+        self.capturable = capturable;
+    }
+
+    pub fn on_status_changed(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
+    pub fn on_connection_changed(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.agent.connection_state(),
+            AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+        ) {
+            self.start_busy = false;
+        }
+        cx.notify();
+    }
+
+    pub fn on_reconnected(&mut self, cx: &mut Context<Self>) {
+        self.start_busy = false;
+        self.thumbs.clear_live();
+        if self.is_shown && !self.agent.status().locked {
+            self.load_side_data(cx);
+            if !self.query_text.trim().is_empty() {
+                self.run_search(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn on_locked_changed(
+        &mut self,
+        locked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if locked {
+            self.drop_data();
+            if self.is_shown {
+                self.hide_launcher(window, cx);
+            }
+        } else if self.is_shown {
+            self.load_side_data(cx);
+            if !self.query_text.trim().is_empty() {
+                self.run_search(cx);
+            }
+            self.focus_search_and_select_all(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        if let Some(ref ids) = ev.ids {
+            for id in ids {
+                self.thumbs.invalidate_capture(id);
+            }
+            for g in &mut self.groups {
+                g.remove_where(|it| ids.iter().any(|id| id == &it.id));
+            }
+        } else if let Some(ref app) = ev.app {
+            for g in &mut self.groups {
+                g.remove_where(|it| it.app.eq_ignore_ascii_case(app));
+            }
+        } else if let Some(ref site) = ev.site {
+            for g in &mut self.groups {
+                g.remove_where(|it| it.site.eq_ignore_ascii_case(site));
+            }
+        } else if ev.from.is_some() || ev.to.is_some() {
+            for g in &mut self.groups {
+                g.remove_where(|it| {
+                    ev.from.is_none_or(|f| it.ts >= f) && ev.to.is_none_or(|t| it.ts < t)
+                });
+            }
+        } else {
+            self.clear_results();
+            self.detail.clear();
+            self.thumbs.clear_live();
+            cx.notify();
+            return;
+        }
+        self.groups.retain(|g| g.total() > 0);
+        self.rebuild_flat();
+        let detail_removed = self
+            .detail
+            .item
+            .as_ref()
+            .is_some_and(|d| !self.flat_results.iter().any(|r| r.id == d.id));
+        if detail_removed {
+            let next_sel = (!self.flat_results.is_empty()).then_some(0);
+            self.set_selected_index(next_sel, cx);
+        }
+        cx.notify();
+    }
+
+    fn schedule_thumb_fetch(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.agent.is_live() || !self.thumbs.claim_thumb_fetch(&id) {
+            return;
+        }
+        let gen = self.thumbs.live_generation();
+        let agent = self.agent.clone();
+        let key = format!("t:{id}");
+        cx.spawn(async move |weak, cx| {
+            let decoded = cx
+                .background_spawn(async move {
+                    let bytes = agent.thumb(&id, 320).ok().flatten()?;
+                    decode_wire_image(&bytes)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.thumbs.finish_live_fetch(key, gen, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn schedule_keyframe_fetch(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.agent.is_live() || !self.thumbs.claim_keyframe_fetch(&id) {
+            return;
+        }
+        let gen = self.thumbs.live_generation();
+        let agent = self.agent.clone();
+        let key = format!("k:{id}");
+        cx.spawn(async move |weak, cx| {
+            let decoded = cx
+                .background_spawn(async move {
+                    let bytes = agent.keyframe(&id).ok().flatten()?;
+                    decode_wire_image(&bytes)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.thumbs.finish_live_fetch(key, gen, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// S8-5: Live settings refresh (invoked from MainShell on Settings Save or toggle changes,
@@ -387,9 +542,25 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         self.is_shown = true;
+        if let Some(ref cb) = self.on_visibility_changed {
+            cb(true, cx);
+        }
         self.active_dropdown = None;
         self.card_menu = None;
         self.modal_dialog = None;
+
+        if self.agent.is_live() {
+            let agent = self.agent.clone();
+            cx.spawn(async move |weak, cx| {
+                cx.background_spawn(async move {
+                    agent.refresh_ai_status();
+                    agent.refresh_status();
+                })
+                .await;
+                let _ = weak.update(cx, |_this, cx| cx.notify());
+            })
+            .detach();
+        }
 
         if self.agent.status().locked {
             self.drop_data();
@@ -399,7 +570,7 @@ impl LauncherView {
             return;
         }
 
-        self.load_side_data();
+        self.load_side_data(cx);
 
         if let Some(q) = query {
             let trimmed_owned = q.to_string();
@@ -410,14 +581,17 @@ impl LauncherView {
         }
 
         if !self.query_text.trim().is_empty() {
+            self.pending_open_menu = open_menu;
             self.run_search(cx);
         } else {
+            self.pending_open_menu = false;
             self.clear_results();
             self.detail.clear();
             self.message_text.clear();
         }
 
         if open_menu && let Some(first) = self.flat_results.first().cloned() {
+            self.pending_open_menu = false;
             // Matches LauncherWindow.xaml.cs line 67: Placement = RightEdgeAlignedTop on first card.
             // `--mock-menu` opens in mouse mode (`compact = false`, relaxed ~41px row pitch, no
             // keyboard focus rectangle on item 0), matching WinUI's mouse-opened MenuFlyout.
@@ -431,7 +605,7 @@ impl LauncherView {
                 show_focus_ring: false,
                 compact: false,
             });
-        } else {
+        } else if !open_menu {
             self.focus_search_and_select_all(window, cx);
         }
 
@@ -444,9 +618,13 @@ impl LauncherView {
             self.commit_history();
         }
         self.is_shown = false;
+        self.pending_open_menu = false;
         window.set_visible(false);
         self.chat_view.update(cx, |v, cx| v.reset(window, cx));
         self.drop_data();
+        if let Some(ref cb) = self.on_visibility_changed {
+            cb(false, cx);
+        }
         cx.notify();
     }
 
@@ -485,27 +663,61 @@ impl LauncherView {
         });
     }
 
-    fn load_side_data(&mut self) {
-        if let Ok(hist) = self.agent.history() {
-            self.history = hist.into_iter().map(|h| h.q).collect();
-        } else {
-            self.history.clear();
-        }
-        self.load_facets();
-    }
-
-    fn load_facets(&mut self) {
+    fn load_side_data(&mut self, cx: &mut Context<Self>) {
+        self.facets_seq = self.facets_seq.wrapping_add(1);
+        let seq = self.facets_seq;
         let now = self.agent.now();
         let (from, to) = self.range.bounds(now);
         let to_eff = from.map(|_| to.unwrap_or_else(|| now + chrono::Duration::minutes(1)));
-        if let Ok(f) = self.agent.facets(from, to_eff) {
-            self.facets = f;
-        } else {
-            self.facets = FacetsReply {
-                apps: Vec::new(),
-                sites: Vec::new(),
-            };
-        }
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let (hist, facets) = cx
+                .background_spawn(async move {
+                    let h = agent.history().unwrap_or_default();
+                    let f = agent.facets(from, to_eff).unwrap_or(FacetsReply {
+                        apps: Vec::new(),
+                        sites: Vec::new(),
+                    });
+                    (h, f)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.facets_seq {
+                    return;
+                }
+                this.history = hist.into_iter().map(|h| h.q).collect();
+                this.facets = facets;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_facets(&mut self, cx: &mut Context<Self>) {
+        self.facets_seq = self.facets_seq.wrapping_add(1);
+        let seq = self.facets_seq;
+        let now = self.agent.now();
+        let (from, to) = self.range.bounds(now);
+        let to_eff = from.map(|_| to.unwrap_or_else(|| now + chrono::Duration::minutes(1)));
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let facets = cx
+                .background_spawn(async move {
+                    agent.facets(from, to_eff).unwrap_or(FacetsReply {
+                        apps: Vec::new(),
+                        sites: Vec::new(),
+                    })
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.facets_seq {
+                    return;
+                }
+                this.facets = facets;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn clear_results(&mut self) {
@@ -526,6 +738,8 @@ impl LauncherView {
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        let seq = self.search_seq;
         let trimmed = self.query_text.trim();
         if trimmed.is_empty() {
             self.clear_results();
@@ -551,68 +765,126 @@ impl LauncherView {
             mode: crate::mock::SearchMode::Hybrid,
         };
 
-        match self.agent.search(&query) {
-            Ok(resp) => {
-                let items: Vec<CaptureItem> = resp
-                    .results
-                    .iter()
-                    .map(|h| CaptureItem::from_hit(h, &q_text, now))
-                    .collect();
-                self.groups = ResultGroup::build(items);
-                self.rebuild_flat();
-                let total = self.total_result_count();
-                self.message_text = match (total, resp.degraded.as_deref()) {
-                    (0, Some("vector")) => {
-                        "No text matches. Visual search is starting; try again in a few seconds."
-                            .to_string()
-                    }
-                    (0, Some("vector-unavailable")) => {
-                        "No text matches. Visual search is unavailable right now.".to_string()
-                    }
-                    (0, _) => "No matches.".to_string(),
-                    (n, Some("vector")) => format!(
-                        "{n} results in {} ms, text matches only: visual search is starting, try again in a few seconds",
-                        resp.took_ms
-                    ),
-                    (n, Some("vector-unavailable")) => format!(
-                        "{n} results in {} ms, text matches only: visual search is unavailable",
-                        resp.took_ms
-                    ),
-                    (n, _) => format!("{n} results in {} ms", resp.took_ms),
-                };
-                if self.flat_results.is_empty() {
-                    self.set_selected_index(None);
-                } else {
-                    self.set_selected_index(Some(0));
-                }
-            }
-            Err(err) => {
-                self.clear_results();
-                self.detail.clear();
-                self.message_text = err.message;
-            }
-        }
-        self.is_busy = false;
+        self.is_busy = true;
         cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.search(&query) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.search_seq {
+                    return;
+                }
+                match res {
+                    Ok(resp) => {
+                        let items: Vec<CaptureItem> = resp
+                            .results
+                            .iter()
+                            .map(|h| CaptureItem::from_hit(h, &q_text, now))
+                            .collect();
+                        this.groups = ResultGroup::build(items);
+                        this.rebuild_flat();
+                        let total = this.total_result_count();
+                        this.message_text = match (total, resp.degraded.as_deref()) {
+                            (0, Some("vector")) => {
+                                "No text matches. Visual search is starting; try again in a few seconds."
+                                    .to_string()
+                            }
+                            (0, Some("vector-unavailable")) => {
+                                "No text matches. Visual search is unavailable right now."
+                                    .to_string()
+                            }
+                            (0, _) => "No matches.".to_string(),
+                            (n, Some("vector")) => format!(
+                                "{n} results in {} ms, text matches only: visual search is starting, try again in a few seconds",
+                                resp.took_ms
+                            ),
+                            (n, Some("vector-unavailable")) => format!(
+                                "{n} results in {} ms, text matches only: visual search is unavailable",
+                                resp.took_ms
+                            ),
+                            (n, _) => format!("{n} results in {} ms", resp.took_ms),
+                        };
+                        if this.flat_results.is_empty() {
+                            this.set_selected_index(None, cx);
+                        } else {
+                            this.set_selected_index(Some(0), cx);
+                        }
+                        if this.pending_open_menu {
+                            this.pending_open_menu = false;
+                            if let Some(first) = this.flat_results.first().cloned() {
+                                this.focus_region = FocusRegion::Results;
+                                this.card_menu = Some(CardMenuState {
+                                    item: first,
+                                    x: 282.0,
+                                    y: 158.0,
+                                    highlighted: None,
+                                    show_focus_ring: false,
+                                    compact: false,
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        this.pending_open_menu = false;
+                        this.clear_results();
+                        this.detail.clear();
+                        this.message_text = err.message;
+                    }
+                }
+                this.is_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn set_selected_index(&mut self, next: Option<usize>) {
+    fn set_selected_index(&mut self, next: Option<usize>, cx: &mut Context<Self>) {
         self.selected_index = next.filter(|&i| i < self.flat_results.len());
         let item = self
             .selected_index
             .and_then(|i| self.flat_results.get(i).cloned());
-        self.load_detail(item);
+        self.load_detail(item, cx);
     }
 
-    fn load_detail(&mut self, item: Option<CaptureItem>) {
+    fn load_detail(&mut self, item: Option<CaptureItem>, cx: &mut Context<Self>) {
+        self.detail_seq = self.detail_seq.wrapping_add(1);
+        let seq = self.detail_seq;
         let Some(item) = item else {
             self.detail.clear();
             return;
         };
-        match self.agent.get_capture(&item.id) {
-            Ok(d) => self.detail.set_item(Some(item), d.text, None),
-            Err(e) => self.detail.set_item(Some(item), String::new(), Some(e.message)),
+        if self.agent.is_live() && !item.is_audio() {
+            self.schedule_keyframe_fetch(item.id.clone(), cx);
         }
+        let id = item.id.clone();
+        self.detail.set_item(Some(item), String::new(), None);
+        self.detail.is_busy = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.get_capture(&id) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.detail_seq {
+                    return;
+                }
+                this.detail.is_busy = false;
+                match res {
+                    Ok(d) => {
+                        this.detail.detail_text = d.text;
+                        this.detail.error_message = None;
+                    }
+                    Err(e) => {
+                        this.detail.detail_text.clear();
+                        this.detail.error_message = Some(e.message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn expand_group(&mut self, group_idx: usize, cx: &mut Context<Self>) {
@@ -733,7 +1005,7 @@ impl LauncherView {
                 if next != self.range {
                     self.range = next;
                     if !self.agent.status().locked {
-                        self.load_facets();
+                        self.load_facets(cx);
                     }
                 }
             }
@@ -760,30 +1032,65 @@ impl LauncherView {
     // ---------------- card actions (copy, save as, delete, describe) ----------------
 
     fn copy_item(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
-        let res = if item.has_image() {
-            let png = capture_png_bytes(
-                self.assets_dir.as_deref(),
-                &item.id,
-                &item.app,
-                &item.title,
-            );
-            platform::clipboard::copy_png_excluded(&png)
-        } else {
-            let text = self
-                .agent
-                .get_capture(&item.id)
-                .ok()
-                .map(|d| d.text)
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| item.display_title().to_string());
-            platform::clipboard::copy_text_excluded(&text)
-        };
+        let is_live = self.agent.is_live();
+        let has_image = item.has_image();
+        let id = item.id.clone();
+        let app = item.app.clone();
+        let title = item.title.clone();
+        let fallback_title = item.display_title().to_string();
+        let assets_dir = self.assets_dir.clone();
+        let agent = self.agent.clone();
 
-        self.message_text = match res {
-            Ok(()) => "Copied. It stays out of clipboard history.".to_string(),
-            Err(e) => format!("Copy failed: {e}"),
-        };
-        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            enum CopyPayload {
+                Image(Option<Vec<u8>>),
+                Text(String),
+            }
+            let payload = cx
+                .background_spawn(async move {
+                    if has_image {
+                        let png = if is_live {
+                            agent
+                                .keyframe(&id)
+                                .ok()
+                                .flatten()
+                                .and_then(|raw| wire_image_to_png(&raw))
+                        } else {
+                            Some(capture_png_bytes(
+                                assets_dir.as_deref(),
+                                &id,
+                                &app,
+                                &title,
+                            ))
+                        };
+                        CopyPayload::Image(png)
+                    } else {
+                        let text = agent
+                            .get_capture(&id)
+                            .ok()
+                            .map(|d| d.text)
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or(fallback_title);
+                        CopyPayload::Text(text)
+                    }
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                let res = match payload {
+                    CopyPayload::Image(Some(png)) => platform::clipboard::copy_png_excluded(&png),
+                    CopyPayload::Image(None) => {
+                        Err("No image available for this capture.".to_string())
+                    }
+                    CopyPayload::Text(text) => platform::clipboard::copy_text_excluded(&text),
+                };
+                this.message_text = match res {
+                    Ok(()) => "Copied. It stays out of clipboard history.".to_string(),
+                    Err(e) => format!("Copy failed: {e}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn save_as_item(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
@@ -802,28 +1109,48 @@ impl LauncherView {
             .unwrap_or_else(std::env::temp_dir);
         let full_path = target_dir.join(&file_name);
 
-        let write_res = if item.has_image() {
-            let png = capture_png_bytes(
-                self.assets_dir.as_deref(),
-                &item.id,
-                &item.app,
-                &item.title,
-            );
-            std::fs::write(&full_path, png)
-        } else {
-            let text = self
-                .agent
-                .get_capture(&item.id)
-                .map(|d| d.text)
-                .unwrap_or_else(|_| item.display_title().to_string());
-            std::fs::write(&full_path, text)
-        };
+        let is_live = self.agent.is_live();
+        let has_image = item.has_image();
+        let id = item.id.clone();
+        let app = item.app.clone();
+        let title = item.title.clone();
+        let fallback_title = item.display_title().to_string();
+        let assets_dir = self.assets_dir.clone();
+        let agent = self.agent.clone();
 
-        self.message_text = match write_res {
-            Ok(()) => format!("Saved {file_name}. The file is not encrypted."),
-            Err(_) => "Something went wrong in the agent.".to_string(),
-        };
-        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let write_res: Result<(), String> = cx
+                .background_spawn(async move {
+                    if has_image {
+                        let png = if is_live {
+                            agent
+                                .keyframe(&id)
+                                .map_err(|e| e.message)?
+                                .and_then(|raw| wire_image_to_png(&raw))
+                                .ok_or_else(|| "Image unavailable.".to_string())?
+                        } else {
+                            capture_png_bytes(assets_dir.as_deref(), &id, &app, &title)
+                        };
+                        std::fs::write(&full_path, png).map_err(|e| e.to_string())
+                    } else {
+                        let text = agent
+                            .get_capture(&id)
+                            .map(|d| d.text)
+                            .unwrap_or(fallback_title);
+                        std::fs::write(&full_path, text).map_err(|e| e.to_string())
+                    }
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.message_text = match write_res {
+                    Ok(()) => format!("Saved {file_name}. The file is not encrypted."),
+                    Err(e) if is_live => e,
+                    Err(_) => "Something went wrong in the agent.".to_string(),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn request_delete(&mut self, item: CaptureItem, scope: DeleteScope, cx: &mut Context<Self>) {
@@ -832,25 +1159,34 @@ impl LauncherView {
             DeleteScope::App => PurgeScope::App(item.app.clone()),
             DeleteScope::Site => PurgeScope::Site(item.site.clone()),
         };
-        match self.agent.purge_preview(api_scope) {
-            Ok(reply) => {
-                let rows = reply.rows.unwrap_or(0);
-                if rows == 0 {
-                    self.message_text = "That item no longer exists.".to_string();
-                } else {
-                    self.modal_dialog = Some(ModalDialog::Delete {
-                        item,
-                        scope,
-                        rows,
-                        token: reply.confirm,
-                    });
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.purge_preview(api_scope) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(reply) => {
+                        let rows = reply.rows.unwrap_or(0);
+                        if rows == 0 {
+                            this.message_text = "That item no longer exists.".to_string();
+                        } else {
+                            this.modal_dialog = Some(ModalDialog::Delete {
+                                item,
+                                scope,
+                                rows,
+                                token: reply.confirm,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        this.message_text = e.message;
+                    }
                 }
-            }
-            Err(e) => {
-                self.message_text = e.message;
-            }
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -864,92 +1200,128 @@ impl LauncherView {
             return;
         };
 
-        match self.agent.purge_confirm(&token) {
-            Ok(purged) => {
-                let selected_id = self
-                    .selected_index
-                    .and_then(|i| self.flat_results.get(i))
-                    .map(|it| it.id.clone());
-                let prev_idx = self.selected_index.unwrap_or(0);
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.purge_confirm(&token) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(purged) => {
+                        let selected_id = this
+                            .selected_index
+                            .and_then(|i| this.flat_results.get(i))
+                            .map(|it| it.id.clone());
+                        let prev_idx = this.selected_index.unwrap_or(0);
 
-                for g in &mut self.groups {
-                    g.remove_where(|it| match scope {
-                        DeleteScope::One => it.id == item.id,
-                        DeleteScope::App => it.app.eq_ignore_ascii_case(&item.app),
-                        DeleteScope::Site => it.site.eq_ignore_ascii_case(&item.site),
-                    });
-                }
-                self.groups.retain(|g| g.total() > 0);
-                self.rebuild_flat();
-                self.thumbs.clear();
-
-                let next_sel = selected_id
-                    .and_then(|id| self.flat_results.iter().position(|i| i.id == id))
-                    .or_else(|| {
-                        if self.flat_results.is_empty() {
-                            None
-                        } else {
-                            Some(prev_idx.min(self.flat_results.len() - 1))
+                        for g in &mut this.groups {
+                            g.remove_where(|it| match scope {
+                                DeleteScope::One => it.id == item.id,
+                                DeleteScope::App => it.app.eq_ignore_ascii_case(&item.app),
+                                DeleteScope::Site => it.site.eq_ignore_ascii_case(&item.site),
+                            });
                         }
-                    });
-                self.set_selected_index(next_sel);
-                self.load_facets();
-                self.message_text = format!("Deleted {purged} captures.");
+                        this.groups.retain(|g| g.total() > 0);
+                        this.rebuild_flat();
+                        this.thumbs.clear();
 
-                if self.flat_results.is_empty() {
-                    self.focus_search(window, cx);
-                } else {
-                    self.focus_region = FocusRegion::Results;
-                    window.focus(&self.results_focus, cx);
+                        let next_sel = selected_id
+                            .and_then(|id| this.flat_results.iter().position(|i| i.id == id))
+                            .or_else(|| {
+                                if this.flat_results.is_empty() {
+                                    None
+                                } else {
+                                    Some(prev_idx.min(this.flat_results.len() - 1))
+                                }
+                            });
+                        this.set_selected_index(next_sel, cx);
+                        this.load_facets(cx);
+                        this.message_text = format!("Deleted {purged} captures.");
+
+                        if this.flat_results.is_empty() {
+                            this.focus_search(window, cx);
+                        } else {
+                            this.focus_region = FocusRegion::Results;
+                            window.focus(&this.results_focus, cx);
+                        }
+                    }
+                    Err(e) => {
+                        this.message_text = e.message;
+                    }
                 }
-            }
-            Err(e) => {
-                self.message_text = e.message;
-            }
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn request_describe(&mut self, capture_id: String, cx: &mut Context<Self>) {
-        match self.agent.describe_preview(&capture_id) {
-            Ok(preview) => {
-                self.modal_dialog = Some(ModalDialog::Describe { preview });
-            }
-            Err(err) => {
-                self.detail.describe_banner = Some(DescribeBanner {
-                    capture_id,
-                    severity: InfoBarSeverity::Warning,
-                    title: String::new(),
-                    message: err.message,
-                });
-            }
-        }
-        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    agent
+                        .describe_preview(&capture_id)
+                        .map_err(|e| (e, capture_id))
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(preview) => {
+                        this.modal_dialog = Some(ModalDialog::Describe { preview });
+                    }
+                    Err((err, id)) => {
+                        this.detail.describe_banner = Some(DescribeBanner {
+                            capture_id: id,
+                            severity: InfoBarSeverity::Warning,
+                            title: String::new(),
+                            message: err.message,
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn confirm_describe(&mut self, cx: &mut Context<Self>) {
         let Some(ModalDialog::Describe { preview }) = self.modal_dialog.take() else {
             return;
         };
-        match self.agent.describe_send(&preview.token) {
-            Ok(res) => {
-                self.detail.describe_banner = Some(DescribeBanner {
-                    capture_id: preview.capture_id,
-                    severity: InfoBarSeverity::Informational,
-                    title: format!("Description ({})", res.model),
-                    message: res.text,
-                });
-            }
-            Err(err) => {
-                self.detail.describe_banner = Some(DescribeBanner {
-                    capture_id: preview.capture_id,
-                    severity: InfoBarSeverity::Warning,
-                    title: String::new(),
-                    message: err.message,
-                });
-            }
-        }
+        self.detail.describe_busy = true;
         cx.notify();
+        let agent = self.agent.clone();
+        let capture_id = preview.capture_id.clone();
+        let token = preview.token.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.describe_send(&token) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.detail.describe_busy = false;
+                match res {
+                    Ok(res) => {
+                        this.detail.describe_banner = Some(DescribeBanner {
+                            capture_id,
+                            severity: InfoBarSeverity::Informational,
+                            title: format!("Description ({})", res.model),
+                            message: res.text,
+                        });
+                    }
+                    Err(err) => {
+                        this.detail.describe_banner = Some(DescribeBanner {
+                            capture_id,
+                            severity: InfoBarSeverity::Warning,
+                            title: String::new(),
+                            message: err.message,
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ---------------- grid & keyboard navigation ----------------
@@ -998,7 +1370,7 @@ impl LauncherView {
         let Some(item) = self.flat_results.get(flat_idx).cloned() else {
             return;
         };
-        self.set_selected_index(Some(flat_idx));
+        self.set_selected_index(Some(flat_idx), cx);
         self.active_dropdown = None;
         self.focus_region = FocusRegion::Results;
         window.focus(&self.root_focus, cx);
@@ -1153,7 +1525,7 @@ impl LauncherView {
             if !self.ask_mode && key == "down" {
                 if !self.flat_results.is_empty() {
                     if self.selected_index.is_none() {
-                        self.set_selected_index(Some(0));
+                        self.set_selected_index(Some(0), cx);
                     }
                     self.focus_region = FocusRegion::Results;
                     window.focus(&self.results_focus, cx);
@@ -1181,19 +1553,19 @@ impl LauncherView {
             match key {
                 "right" => {
                     let next = (cur + 1).min(count - 1);
-                    self.set_selected_index(Some(next));
+                    self.set_selected_index(Some(next), cx);
                     cx.notify();
                     cx.stop_propagation();
                 }
                 "left" => {
                     let next = cur.saturating_sub(1);
-                    self.set_selected_index(Some(next));
+                    self.set_selected_index(Some(next), cx);
                     cx.notify();
                     cx.stop_propagation();
                 }
                 "down" => {
                     let next = self.move_vertical(cur, 1, cols);
-                    self.set_selected_index(Some(next));
+                    self.set_selected_index(Some(next), cx);
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -1207,7 +1579,7 @@ impl LauncherView {
                         self.focus_search(window, cx);
                     } else {
                         let next = self.move_vertical(cur, -1, cols);
-                        self.set_selected_index(Some(next));
+                        self.set_selected_index(Some(next), cx);
                     }
                     cx.notify();
                     cx.stop_propagation();
@@ -1648,18 +2020,20 @@ impl LauncherView {
                         )
                     });
 
+                let is_live = self.agent.is_live();
                 let mut cards: Vec<AnyElement> = Vec::with_capacity(vis_items.len());
                 for item in &vis_items {
                     let flat_idx = flat_cursor;
                     flat_cursor += 1;
                     let selected = self.selected_index == Some(flat_idx);
                     let thumb = if !item.is_audio() {
-                        Some(self.thumbs.resolve(
+                        self.thumbs.resolve_thumb_nonblocking(
+                            is_live,
                             self.assets_dir.as_deref(),
                             &item.id,
                             &item.app,
                             &item.title,
-                        ))
+                        )
                     } else {
                         None
                     };
@@ -1671,7 +2045,7 @@ impl LauncherView {
                         selected,
                         t,
                         cx.listener(move |this, _, window, cx| {
-                            this.set_selected_index(Some(flat_idx));
+                            this.set_selected_index(Some(flat_idx), cx);
                             this.commit_history();
                             this.focus_region = FocusRegion::Results;
                             window.focus(&this.results_focus, cx);
@@ -1832,7 +2206,15 @@ impl LauncherView {
 
     fn render_footer_bar(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let st = self.agent.status();
-        let status_line = status_full_parts(&st, self.agent.now()).join("  ·  ");
+        let conn = self.agent.connection_state();
+        let status_line = if matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted)
+        {
+            friendly_error_text(conn, None)
+        } else if !self.agent.has_status() {
+            "Connecting to BetterRecall…".to_string()
+        } else {
+            status_full_parts(&st, self.agent.now()).join("  ·  ")
+        };
 
         let open_main = |page: Page, group: Option<&'static str>| {
             let show_main = self.show_main_cb.clone();
@@ -2081,12 +2463,19 @@ impl LauncherView {
                 )
             }
             ModalDialog::Describe { preview } => {
-                let src = self.thumbs.resolve(
-                    self.assets_dir.as_deref(),
-                    &preview.capture_id,
-                    &preview.capture_app,
-                    &preview.capture_title,
-                );
+                let src = if let Some(ref raw) = preview.bytes
+                    && let Some((img, _)) = decode_wire_image(raw)
+                {
+                    Some(CaptureImageSource::Fallback(img))
+                } else {
+                    self.thumbs.resolve_keyframe_nonblocking(
+                        self.agent.is_live(),
+                        self.assets_dir.as_deref(),
+                        &preview.capture_id,
+                        &preview.capture_app,
+                        &preview.capture_title,
+                    )
+                };
                 let intro = format!(
                     "This image will be sent to {} (model {}, {}). The text that comes back is shown here and not saved.",
                     provider_display_name(&preview.provider),
@@ -2099,22 +2488,25 @@ impl LauncherView {
                     "Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown."
                 };
 
+                let mut preview_box = div()
+                    .w_full()
+                    .h(px(220.0))
+                    .rounded(px(6.0))
+                    .bg(t.subtle_fill_secondary)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center();
+                if let Some(src) = src {
+                    preview_box =
+                        preview_box.child(src.into_img_element(ObjectFit::Contain).size_full());
+                }
+
                 let body_el = v_flex()
                     .w_full()
                     .gap(px(10.0))
                     .child(body(intro).text_color(t.text_primary))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(220.0))
-                            .rounded(px(6.0))
-                            .bg(t.subtle_fill_secondary)
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(src.into_img_element(ObjectFit::Contain).size_full()),
-                    )
+                    .child(preview_box)
                     .child(caption(redact_note).text_color(t.text_secondary))
                     .into_any_element();
 
@@ -2151,12 +2543,38 @@ impl Render for LauncherView {
         self.last_viewport_h = f32::from(vp.height).max(1.0);
 
         let locked = self.agent.status().locked;
+        let conn = self.agent.connection_state();
+        let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
         let ai_enabled = self.agent.settings().ai.enabled;
         let detail_w = if self.last_viewport_w < 900.0 {
             280.0
         } else {
             380.0
         };
+
+        if self.agent.is_live() && !locked && !self.ask_mode {
+            let mut missing = Vec::new();
+            for g in &self.groups {
+                for item in g.visible() {
+                    if !item.is_audio()
+                        && self
+                            .thumbs
+                            .resolve_thumb_nonblocking(true, None, &item.id, &item.app, &item.title)
+                            .is_none()
+                    {
+                        missing.push(item.id.clone());
+                    }
+                }
+            }
+            for id in missing {
+                self.schedule_thumb_fetch(id, cx);
+            }
+            if let Some(ref item) = self.detail.item
+                && !item.is_audio()
+            {
+                self.schedule_keyframe_fetch(item.id.clone(), cx);
+            }
+        }
 
         let search_row = self.render_search_row(&t, window, cx);
         let show_filters = !locked && !self.ask_mode;
@@ -2174,15 +2592,17 @@ impl Render for LauncherView {
                 .into_any_element()
         } else {
             let left_area = self.render_results_area(&t, cx);
+            let is_live = self.agent.is_live();
             let detail_img = self.detail.item.as_ref().and_then(|item| {
                 (!item.is_audio()).then(|| {
-                    self.thumbs.resolve(
+                    self.thumbs.resolve_keyframe_nonblocking(
+                        is_live,
                         self.assets_dir.as_deref(),
                         &item.id,
                         &item.app,
                         &item.title,
                     )
-                })
+                })?
             });
 
             let show_main_replay = self.show_main_cb.clone();
@@ -2248,6 +2668,7 @@ impl Render for LauncherView {
         let menu_overlay = self.render_card_menu_overlay(&t, cx);
         let modal_overlay = self.render_modal_overlay(&t, cx);
 
+        let bar_avail_w = (self.last_viewport_w - 32.0).max(240.0);
         v_flex()
             .id("launcher-root")
             .relative()
@@ -2260,7 +2681,58 @@ impl Render for LauncherView {
             }))
             .child(search_row)
             .when_some(filter_row, |d, row| d.child(row))
-            .child(body_section)
+            .when(is_offline && !locked, |d| {
+                let title = friendly_error_text(conn, None);
+                let msg = if conn == AgentErrorKind::NotRunning {
+                    "Start BetterRecall to search your history."
+                } else {
+                    "BetterRecall on this pipe did not match the installed binary."
+                };
+                let mut bar = FluentInfoBar::new(
+                    "launcher-offline-bar",
+                    InfoBarSeverity::Warning,
+                    title,
+                    msg,
+                )
+                .closable(false)
+                .available_width(bar_avail_w);
+                if conn == AgentErrorKind::NotRunning
+                    && let Some(exe_dir) = self.agent.ui_exe_dir()
+                    && !self.start_busy
+                {
+                    bar = bar.action(
+                        "Start BetterRecall",
+                        cx.listener(move |this, _, _, cx| {
+                            this.start_busy = true;
+                            cx.notify();
+                            let dir = exe_dir.clone();
+                            cx.spawn(async move |weak, cx| {
+                                let ok = cx
+                                    .background_spawn(async move { AgentStart::try_start(&dir) })
+                                    .await;
+                                let _ = weak.update(cx, |this, cx| {
+                                    if !ok {
+                                        this.start_busy = false;
+                                        this.message_text =
+                                            "Could not start BetterRecall.".to_string();
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }),
+                    );
+                }
+                d.child(div().px(px(16.0)).pb(px(6.0)).child(bar))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .when(is_offline && !locked, |d| d.opacity(0.5))
+                    .child(body_section),
+            )
             .when_some(footer_bar, |d, bar| d.child(bar))
             .when_some(dropdown_overlay, |d, ov| d.child(ov))
             .when_some(menu_overlay, |d, ov| d.child(ov))

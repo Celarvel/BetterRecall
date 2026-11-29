@@ -29,6 +29,7 @@ pub struct UnlockPanelView {
     agent: Arc<dyn AgentApi>,
     pass_input: Entity<InputState>,
     error: Option<String>,
+    busy: bool,
     last_mode: Option<EffectiveUnlockMode>,
     on_unlocked: UnlockCallback,
     on_wipe_requested: Option<UnlockCallback>,
@@ -59,6 +60,7 @@ impl UnlockPanelView {
             agent,
             pass_input,
             error: None,
+            busy: false,
             last_mode: None,
             on_unlocked,
             on_wipe_requested,
@@ -70,6 +72,18 @@ impl UnlockPanelView {
     }
 
     pub fn refresh(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent.is_live() {
+            let agent = self.agent.clone();
+            cx.spawn(async move |weak, cx| {
+                cx.background_spawn(async move {
+                    agent.refresh_password_status();
+                    agent.refresh_status();
+                })
+                .await;
+                let _ = weak.update(cx, |_this, cx| cx.notify());
+            })
+            .detach();
+        }
         let mode = effective_unlock_mode(self.agent.as_ref());
         self.last_mode = Some(mode);
         self.error = None;
@@ -92,36 +106,68 @@ impl UnlockPanelView {
     }
 
     fn submit_hello(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.agent.unlock(None) {
-            Ok(_) => {
-                self.error = None;
-                (self.on_unlocked)(window, cx);
-            }
-            Err(e) => {
-                self.error = Some(e.message);
-            }
+        if self.busy {
+            return;
         }
+        self.busy = true;
+        self.error = None;
         cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.unlock(None) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(_) => {
+                        this.error = None;
+                        (this.on_unlocked)(window, cx);
+                    }
+                    Err(e) => {
+                        this.error = Some(e.message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let secret = self.pass_input.read(cx).value().to_string();
         if secret.is_empty() {
             return;
         }
         self.pass_input
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
-        match self.agent.unlock(Some(&secret)) {
-            Ok(_) => {
-                self.error = None;
-                (self.on_unlocked)(window, cx);
-            }
-            Err(e) => {
-                self.error = Some(e.message);
-                self.pass_input.update(cx, |inp, cx| inp.focus(window, cx));
-            }
-        }
+        self.busy = true;
+        self.error = None;
         cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.unlock(Some(&secret)) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(_) => {
+                        this.error = None;
+                        (this.on_unlocked)(window, cx);
+                    }
+                    Err(e) => {
+                        this.error = Some(e.message);
+                        this.pass_input.update(cx, |inp, cx| inp.focus(window, cx));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -193,6 +239,7 @@ impl Render for UnlockPanelView {
                         col.child(
                             FluentButton::new("unlock-hello-btn")
                                 .accent()
+                                .disabled(self.busy)
                                 .size(px(392.0), px(32.0))
                                 .label(if hello_missing {
                                     "Try to unlock"
@@ -221,6 +268,7 @@ impl Render for UnlockPanelView {
                                 .child(
                                     FluentButton::new("unlock-pass-btn")
                                         .accent()
+                                        .disabled(self.busy)
                                         .size(px(392.0), px(32.0))
                                         .label("Unlock")
                                         .on_click(cx.listener(|this, _, window, cx| {

@@ -72,6 +72,26 @@ impl ShortcutsView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.settings = self.agent.settings();
         self.hotkeys_failed = self.agent.status().hotkeys_failed;
+        if self.agent.is_live() {
+            let agent = self.agent.clone();
+            cx.spawn(async move |weak, cx| {
+                let res = cx
+                    .background_spawn(async move {
+                        let s = agent.refresh_settings();
+                        agent.refresh_status();
+                        s
+                    })
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Ok(s) = res {
+                        this.settings = s;
+                    }
+                    this.hotkeys_failed = this.agent.status().hotkeys_failed;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 

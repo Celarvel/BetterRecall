@@ -204,31 +204,42 @@ impl DangerZoneView {
         }
         let app_txt = self.export_app_input.read(cx).value().trim().to_string();
         let app = (!app_txt.is_empty()).then_some(app_txt);
-        match self
-            .agent
-            .export_captures(from, to, app.as_deref(), self.export_jpeg, true)
-        {
-            Ok(res) if res.count == 0 => {
-                self.result_bar = Some((
-                    InfoBarSeverity::Informational,
-                    "Nothing was captured in that range.".to_string(),
-                ));
-            }
-            Ok(res) => {
-                self.dialog = Some(DangerDialog::ExportWarn {
-                    from,
-                    to,
-                    app,
-                    jpeg: self.export_jpeg,
-                    count: res.count,
-                    images: res.images,
-                });
-            }
-            Err(e) => {
-                self.result_bar = Some((InfoBarSeverity::Error, e.message));
-            }
-        }
-        cx.notify();
+        let jpeg = self.export_jpeg;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    agent
+                        .export_captures(from, to, app.as_deref(), jpeg, true)
+                        .map(|r| (r, app))
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok((res, _)) if res.count == 0 => {
+                        this.result_bar = Some((
+                            InfoBarSeverity::Informational,
+                            "Nothing was captured in that range.".to_string(),
+                        ));
+                    }
+                    Ok((res, app)) => {
+                        this.dialog = Some(DangerDialog::ExportWarn {
+                            from,
+                            to,
+                            app,
+                            jpeg,
+                            count: res.count,
+                            images: res.images,
+                        });
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_purge_range(&mut self, cx: &mut Context<Self>) {
@@ -242,25 +253,34 @@ impl DangerZoneView {
             cx.notify();
             return;
         }
-        match self.agent.purge_preview(PurgeScope::Range { from, to }) {
-            Ok(reply) => {
-                let rows = reply.rows.unwrap_or(0);
-                let what = format!(
-                    "Delete everything captured from {} to {}?",
-                    format_date_time_g(from),
-                    format_date_time_g(to)
-                );
-                self.dialog = Some(DangerDialog::PurgeConfirm {
-                    what,
-                    rows,
-                    token: reply.confirm,
-                });
-            }
-            Err(e) => {
-                self.result_bar = Some((InfoBarSeverity::Error, e.message));
-            }
-        }
-        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.purge_preview(PurgeScope::Range { from, to }) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(reply) => {
+                        let rows = reply.rows.unwrap_or(0);
+                        let what = format!(
+                            "Delete everything captured from {} to {}?",
+                            format_date_time_g(from),
+                            format_date_time_g(to)
+                        );
+                        this.dialog = Some(DangerDialog::PurgeConfirm {
+                            what,
+                            rows,
+                            token: reply.confirm,
+                        });
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_purge_app(&mut self, cx: &mut Context<Self>) {
@@ -268,21 +288,32 @@ impl DangerZoneView {
         if app.is_empty() {
             return;
         }
-        match self.agent.purge_preview(PurgeScope::App(app.clone())) {
-            Ok(reply) => {
-                let rows = reply.rows.unwrap_or(0);
-                let what = format!("Delete everything captured from {app}?");
-                self.dialog = Some(DangerDialog::PurgeConfirm {
-                    what,
-                    rows,
-                    token: reply.confirm,
-                });
-            }
-            Err(e) => {
-                self.result_bar = Some((InfoBarSeverity::Error, e.message));
-            }
-        }
-        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    agent.purge_preview(PurgeScope::App(app.clone())).map(|r| (r, app))
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok((reply, app)) => {
+                        let rows = reply.rows.unwrap_or(0);
+                        let what = format!("Delete everything captured from {app}?");
+                        this.dialog = Some(DangerDialog::PurgeConfirm {
+                            what,
+                            rows,
+                            token: reply.confirm,
+                        });
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,37 +364,47 @@ impl DangerZoneView {
         self.all_pass_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
 
-        match self.agent.purge_all(pass.as_deref(), self.wipe_only) {
-            Ok(res) => {
-                self.wipe_only = false;
-                self.all_confirm_open = false;
-                self.all_phrase_input
-                    .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                let mut msg = format!(
-                    "Everything was deleted ({} captures).",
-                    format_int_commas(res.purged as i64)
-                );
-                if res.undeleted > 0 {
-                    msg.push_str(&format!(
-                        " {} replay files could not be deleted yet; they will be removed the next time BetterRecall starts.",
-                        format_int_commas(res.undeleted as i64)
-                    ));
+        let wipe_only = self.wipe_only;
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.purge_all(pass.as_deref(), wipe_only) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(res) => {
+                        this.wipe_only = false;
+                        this.all_confirm_open = false;
+                        this.all_phrase_input
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        let mut msg = format!(
+                            "Everything was deleted ({} captures).",
+                            format_int_commas(res.purged as i64)
+                        );
+                        if res.undeleted > 0 {
+                            msg.push_str(&format!(
+                                " {} replay files could not be deleted yet; they will be removed the next time BetterRecall starts.",
+                                format_int_commas(res.undeleted as i64)
+                            ));
+                        }
+                        this.result_bar = Some((
+                            if res.undeleted > 0 {
+                                InfoBarSeverity::Warning
+                            } else {
+                                InfoBarSeverity::Success
+                            },
+                            msg,
+                        ));
+                        (this.on_status_changed)(window, cx);
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                    }
                 }
-                self.result_bar = Some((
-                    if res.undeleted > 0 {
-                        InfoBarSeverity::Warning
-                    } else {
-                        InfoBarSeverity::Success
-                    },
-                    msg,
-                ));
-                (self.on_status_changed)(window, cx);
-            }
-            Err(e) => {
-                self.result_bar = Some((InfoBarSeverity::Error, e.message));
-            }
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_date_picker(
@@ -508,23 +549,33 @@ impl Render for DangerZoneView {
                             r"C:\Users\you\Documents\BetterRecall-export-{}.zip",
                             from.format("%Y%m%d-%H%M")
                         );
-                        match this
-                            .agent
-                            .export_captures(from, to, app.as_deref(), jpeg, false)
-                        {
-                            Ok(r) => {
-                                this.result_bar = Some((
-                                    InfoBarSeverity::Success,
-                                    format!(
-                                        "Exported {} captures to {path}. This copy is not encrypted.",
-                                        format_int_commas(r.count as i64)
-                                    ),
-                                ));
-                            }
-                            Err(e) => {
-                                this.result_bar = Some((InfoBarSeverity::Error, e.message));
-                            }
-                        }
+                        let agent = this.agent.clone();
+                        let app = app.clone();
+                        cx.spawn(async move |weak, cx| {
+                            let res = cx
+                                .background_spawn(async move {
+                                    agent.export_captures(from, to, app.as_deref(), jpeg, false)
+                                })
+                                .await;
+                            let _ = weak.update(cx, |this, cx| {
+                                match res {
+                                    Ok(r) => {
+                                        this.result_bar = Some((
+                                            InfoBarSeverity::Success,
+                                            format!(
+                                                "Exported {} captures to {path}. This copy is not encrypted.",
+                                                format_int_commas(r.count as i64)
+                                            ),
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {

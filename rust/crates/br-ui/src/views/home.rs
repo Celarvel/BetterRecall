@@ -23,8 +23,9 @@ use crate::fluent::icons::{
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
-    AgentApi, device_display_text, format_bytes, format_int_commas, format_short_date,
-    is_user_paused, pause_button_label, status_state_parts,
+    AgentApi, AgentErrorKind, device_display_text, format_bytes, format_int_commas,
+    format_short_date, friendly_error_text, is_user_paused, pause_button_label,
+    status_state_parts,
 };
 
 const TILES: [(&str, &str, Option<Page>); 7] = [
@@ -85,13 +86,25 @@ pub fn render_home_page(
     let settings = agent.settings();
     let now = agent.now();
     let narrow = content_width < 820.0;
+    let conn = agent.connection_state();
+    let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
+    let is_connecting = !is_offline && !agent.has_status();
 
     // Status line text & dot color (HomePage.xaml.cs UpdateStatus)
-    let mut state_line = status_state_parts(&st, now).join("  ·  ");
-    if settings.ai.enabled {
-        state_line.push_str("  ·  No-network guarantee off: cloud describe is on.");
-    }
-    let dot_color = if st.paused {
+    let state_line = if is_offline {
+        friendly_error_text(conn, None)
+    } else if is_connecting {
+        "Connecting to BetterRecall…".to_string()
+    } else {
+        let mut s = status_state_parts(&st, now).join("  ·  ");
+        if settings.ai.enabled {
+            s.push_str("  ·  No-network guarantee off: cloud describe is on.");
+        }
+        s
+    };
+    let dot_color = if is_offline || is_connecting {
+        t.system_neutral
+    } else if st.paused {
         t.system_caution
     } else if st.capturing {
         t.system_success
@@ -198,6 +211,7 @@ pub fn render_home_page(
                                     FluentButton::new("home-pause-btn")
                                         .accent()
                                         .min_w(px(96.0))
+                                        .disabled(is_offline || is_connecting)
                                         .label(pause_button_label(&st))
                                         .on_click(move |_, window, cx| {
                                             let res = if user_paused {
@@ -212,6 +226,7 @@ pub fn render_home_page(
                                 .child(
                                     FluentButton::new("home-lock-btn")
                                         .min_w(px(96.0))
+                                        .disabled(is_offline || is_connecting)
                                         .label(if is_locked { "Unlock" } else { "Lock" })
                                         .on_click(move |_, window, cx| {
                                             if is_locked {
