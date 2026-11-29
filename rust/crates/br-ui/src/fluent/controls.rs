@@ -1445,10 +1445,12 @@ pub fn render_menu_flyout(
         ThemeVariant::HighContrast => t.divider_stroke_default,
     };
 
-    let (row_h, list_gap, sep_my) = if compact {
-        (32.0, 1.0, 0.0)
+    let (pt_menu, pb_menu, px_menu, row_h, list_gap, sep_mt, sep_mb) = if compact {
+        (2.0, 2.0, 2.0, 32.0, 1.0, 0.0, 0.0)
     } else {
-        (37.0, 4.0, -2.0)
+        // Mouse mode: top edge at y=158, 3px top + 1px border -> Item 0 top 162, 41px pitch,
+        // separator centered between Save as and Delete (y=243), bottom edge at y=369 (h=212).
+        (3.0, 4.0, 2.0, 37.0, 4.0, -1.0, -2.0)
     };
 
     v_flex()
@@ -1458,16 +1460,19 @@ pub fn render_menu_flyout(
         .border_color(t.surface_stroke_flyout)
         .rounded(px(8.0))
         .shadow(flyout_shadows(t))
-        .p(px(2.0))
+        .pt(px(pt_menu))
+        .pb(px(pb_menu))
+        .px(px(px_menu))
         .gap(px(list_gap))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
         .children(entries.into_iter().map(move |entry| match entry {
             MenuFlyoutEntry::Separator => div()
-                .mx(px(-2.0))
+                .mx(px(-px_menu))
                 .h(px(1.0))
-                .my(px(sep_my))
+                .mt(px(sep_mt))
+                .mb(px(sep_mb))
                 .bg(divider_color)
                 .into_any_element(),
             MenuFlyoutEntry::Item {

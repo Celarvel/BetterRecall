@@ -426,7 +426,7 @@ impl LauncherView {
             self.card_menu = Some(CardMenuState {
                 item: first,
                 x: 282.0,
-                y: 162.0,
+                y: 158.0,
                 highlighted: None,
                 show_focus_ring: false,
                 compact: false,
@@ -1005,7 +1005,7 @@ impl LauncherView {
         self.card_menu = Some(CardMenuState {
             item,
             x,
-            y: if show_focus_ring { y } else { y + 4.0 },
+            y,
             highlighted: show_focus_ring.then_some(0),
             show_focus_ring,
             compact: show_focus_ring,
@@ -1989,7 +1989,7 @@ impl LauncherView {
         }
 
         let est_w = 280.0f32;
-        let est_h = if menu.compact { 172.0f32 } else { 208.0f32 };
+        let est_h = if menu.compact { 172.0f32 } else { 212.0f32 };
         let clamped_x = menu.x.clamp(8.0, (self.last_viewport_w - est_w - 8.0).max(8.0));
         let clamped_y = menu.y.clamp(8.0, (self.last_viewport_h - est_h - 8.0).max(8.0));
 
