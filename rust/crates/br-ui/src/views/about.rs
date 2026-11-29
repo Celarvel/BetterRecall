@@ -153,7 +153,7 @@ impl Render for AboutView {
                                         .text_color(t.text_primary),
                                 )
                                 .child(
-                                    body("Publisher: BetterRecall contributors")
+                                    body("Publisher: Celarvel")
                                         .text_color(t.text_secondary),
                                 )
                                 .child(
@@ -161,6 +161,14 @@ impl Render for AboutView {
                                 ),
                         ),
                     )
+                    .child(link_row(
+                        "about-website",
+                        "Celarvel",
+                        "celarvel.com",
+                        "Open",
+                        links::WEBSITE.to_string(),
+                        cx,
+                    ))
                     .child(link_row(
                         "about-github",
                         "GitHub",

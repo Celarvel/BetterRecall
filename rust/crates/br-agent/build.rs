@@ -66,7 +66,7 @@ BEGIN
   BEGIN
     BLOCK "000004b0"
     BEGIN
-      VALUE "CompanyName", "BetterRecall contributors"
+      VALUE "CompanyName", "Celarvel"
       VALUE "FileDescription", "BetterRecall.Agent"
       VALUE "FileVersion", "{dotted}"
       VALUE "InternalName", "BetterRecall.Agent"

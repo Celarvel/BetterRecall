@@ -21,7 +21,7 @@ fn sample_update_status(state: &str) -> UpdateStatus {
         can_install: true,
         reason: None,
         notes_url: Some(
-            "https://github.com/lnminh1411/BetterRecall/releases/tag/v0.3.0".to_string(),
+            "https://github.com/Celarvel/BetterRecall/releases/tag/v0.3.0".to_string(),
         ),
         published_at: None,
         installer_bytes: Some(125_829_120),

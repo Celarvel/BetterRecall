@@ -3,11 +3,12 @@
 
 use std::fmt::Write as _;
 
-pub const GITHUB: &str = "https://github.com/lnminh1411/BetterRecall";
-pub const MODELS: &str = "https://huggingface.co/lnminh1411/BetterRecall-models";
-pub const LICENCES: &str = "https://github.com/lnminh1411/BetterRecall/blob/main/LICENSING.md";
-pub const ISSUES_NEW: &str = "https://github.com/lnminh1411/BetterRecall/issues/new";
-pub const USER_GUIDE: &str = "https://github.com/lnminh1411/BetterRecall/blob/main/docs/user-guide.md";
+pub const WEBSITE: &str = "https://celarvel.com";
+pub const GITHUB: &str = "https://github.com/Celarvel/BetterRecall";
+pub const MODELS: &str = "https://huggingface.co/Celarvel/BetterRecall-models";
+pub const LICENCES: &str = "https://github.com/Celarvel/BetterRecall/blob/main/LICENSING.md";
+pub const ISSUES_NEW: &str = "https://github.com/Celarvel/BetterRecall/issues/new";
+pub const USER_GUIDE: &str = "https://github.com/Celarvel/BetterRecall/blob/main/docs/user-guide.md";
 // TODO(user): real link
 pub const SUPPORT: &str = "https://buymeacoffee.com/PLACEHOLDER";
 

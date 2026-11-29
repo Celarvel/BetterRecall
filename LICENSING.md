@@ -8,7 +8,7 @@ Until version 0.3, the WinUI app (`src/BetterRecall.UI`), the shared contracts (
 
 ## Models
 
-Model weights are not in this repository. The converted models (OpenVINO IR and ONNX) are published separately on Hugging Face at [`lnminh1411/BetterRecall-models`](https://huggingface.co/lnminh1411/BetterRecall-models), each folder under its upstream licence:
+Model weights are not in this repository. The converted models (OpenVINO IR and ONNX) are published separately on Hugging Face at [`Celarvel/BetterRecall-models`](https://huggingface.co/Celarvel/BetterRecall-models), each folder under its upstream licence:
 
 | Model | Upstream | Licence |
 |---|---|---|

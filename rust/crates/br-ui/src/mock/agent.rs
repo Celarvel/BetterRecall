@@ -1938,7 +1938,7 @@ fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
     };
     ModelsList {
         models_dir: r"C:\Users\you\AppData\Local\BetterRecall\models".to_string(),
-        repo: "lnminh1411/betterrecall-models".to_string(),
+        repo: "Celarvel/BetterRecall-models".to_string(),
         revision: "main".to_string(),
         components: vec![
             ModelComponent {

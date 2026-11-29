@@ -315,7 +315,7 @@ impl UpdateView {
 
         let body_el = v_flex()
             .gap(px(6.0))
-            .child(body("Source: github.com/lnminh1411/BetterRecall").text_color(t.text_primary))
+            .child(body("Source: github.com/Celarvel/BetterRecall").text_color(t.text_primary))
             .child(body(format!("Download size: {size_text}")).text_color(t.text_primary))
             .child(
                 body("The update's signature and checksum are checked before it runs.")
@@ -398,7 +398,7 @@ impl Render for UpdateView {
         let can_download = !busy && st.available && st.can_install;
         let has_notes = st.available
             && st.notes_url.as_deref().is_some_and(|u| {
-                u.starts_with("https://github.com/lnminh1411/BetterRecall/releases/")
+                u.starts_with("https://github.com/Celarvel/BetterRecall/releases/")
             });
 
         let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(

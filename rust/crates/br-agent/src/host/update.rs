@@ -34,8 +34,8 @@ use windows::core::{PCWSTR, PWSTR};
 use crate::util::AgentLog;
 
 pub const PROD_FEED_URL: &str =
-    "https://api.github.com/repos/lnminh1411/BetterRecall/releases?per_page=20";
-pub const PROD_ALLOWED_PREFIX: &str = "https://github.com/lnminh1411/BetterRecall/releases/";
+    "https://api.github.com/repos/Celarvel/BetterRecall/releases?per_page=20";
+pub const PROD_ALLOWED_PREFIX: &str = "https://github.com/Celarvel/BetterRecall/releases/";
 
 pub const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;

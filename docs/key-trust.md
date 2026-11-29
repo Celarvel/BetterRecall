@@ -59,7 +59,7 @@ Instead of the release public key, builds embed the first trust file, version 1 
 
 Through the Update switch, so there is no new setting and no new network path (R8 unchanged):
 - Every update check (the user pressing **Check for updates**, or the daily check when **Install updates automatically** is on) first fetches the trust chain, then the release feed.
-- Trust files are assets of one GitHub release with the fixed tag `trust`: `trust-2.json`, `trust-2.sig.json`, `trust-3.json`, and so on. The client walks from the highest version it has verified, one version at a time, until the next file is missing, verifying each step against the previous one. Asset URLs are pinned to `https://github.com/lnminh1411/BetterRecall/releases/download/trust/`, like the update assets.
+- Trust files are assets of one GitHub release with the fixed tag `trust`: `trust-2.json`, `trust-2.sig.json`, `trust-3.json`, and so on. The client walks from the highest version it has verified, one version at a time, until the next file is missing, verifying each step against the previous one. Asset URLs are pinned to `https://github.com/Celarvel/BetterRecall/releases/download/trust/`, like the update assets.
 - The highest verified trust file is stored in `<home>\cache\updates\trust.json` (+ signature). On every start, programs take the newer of the embedded chain and the stored file, re-verifying the stored file's chain from the embedded version 1. A stored file that fails verification is ignored and logged.
 - An install with the Update switch off that never presses Check never learns about a revocation. That is the price of R8's "no network unless the user asks", and the Update page says so next to the switch.
 
