@@ -1113,6 +1113,31 @@ impl AgentApi for PipeAgent {
         }
     }
 
+    fn export_captures_to(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<&str>,
+        jpeg: bool,
+        path: &str,
+        ct: &CancelToken,
+    ) -> Result<ui::ExportResult, AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
+        let req = c::ExportRequest {
+            from,
+            to,
+            path: path.to_string(),
+            app: app.map(String::from),
+            jpeg,
+            dry_run: false,
+        };
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).export(&req, &ct);
+        run.close();
+        res
+    }
+
     fn purge_all(
         &self,
         secret: Option<&str>,
@@ -1215,6 +1240,24 @@ impl AgentApi for PipeAgent {
         let ct = self.ct();
         let run = self.new_run_client();
         let res = WireAgentApi::new(&run).replay_export(id, path, &ct);
+        run.close();
+        res
+    }
+
+    fn replay_export_ct(&self, id: &str, path: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).replay_export(id, path, &ct);
+        run.close();
+        res
+    }
+
+    fn bench_run_ct(&self, ct: &CancelToken) -> Result<ui::BenchReport, AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).bench_full(&ct);
         run.close();
         res
     }

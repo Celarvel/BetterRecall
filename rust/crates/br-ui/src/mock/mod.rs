@@ -369,6 +369,18 @@ pub trait AgentApi: Send + Sync {
         jpeg: bool,
         dry_run: bool,
     ) -> Result<ExportResult, AgentError>;
+    /// Export to a path the user picked, on its own connection, stopped by `ct` (Danger zone Export with Cancel).
+    fn export_captures_to(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<&str>,
+        jpeg: bool,
+        _path: &str,
+        _ct: &CancelToken,
+    ) -> Result<ExportResult, AgentError> {
+        self.export_captures(from, to, app, jpeg, false)
+    }
     fn purge_all(
         &self,
         secret: Option<&str>,
@@ -382,10 +394,18 @@ pub trait AgentApi: Send + Sync {
     fn save_replay(&self) -> Result<ReplayClip, AgentError>;
     fn delete_replay(&self, id: &str) -> Result<(), AgentError>;
     fn replay_export(&self, id: &str, path: &str) -> Result<(), AgentError>;
+    /// `replay_export` that `ct` stops (Replays Export / Play with Cancel).
+    fn replay_export_ct(&self, id: &str, path: &str, _ct: &CancelToken) -> Result<(), AgentError> {
+        self.replay_export(id, path)
+    }
 
     fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError>;
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError>;
     fn bench_run(&self) -> Result<BenchReport, AgentError>;
+    /// `bench_run` that `ct` stops (Bench page Cancel).
+    fn bench_run_ct(&self, _ct: &CancelToken) -> Result<BenchReport, AgentError> {
+        self.bench_run()
+    }
     fn bench_inference(&self) -> Result<BenchResult, AgentError>;
 
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError>;
