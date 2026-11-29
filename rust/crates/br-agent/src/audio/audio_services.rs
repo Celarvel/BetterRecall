@@ -90,6 +90,15 @@ impl LoopbackHub {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).restarts
     }
 
+    fn dispatch_handler(self: &Arc<Self>) -> PcmHandler {
+        let weak = Arc::downgrade(self);
+        Arc::new(move |data, frames, qpc, silent| {
+            if let Some(hub) = weak.upgrade() {
+                hub.dispatch(data, frames, qpc, silent);
+            }
+        })
+    }
+
     pub fn subscribe(self: &Arc<Self>, h: PcmHandler) -> Result<u64, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut dead: Option<Arc<dyn CaptureStream>> = None;
@@ -100,12 +109,7 @@ impl LoopbackHub {
                 dead = g.capture.take();
             }
             if g.capture.is_none() {
-                let weak = Arc::downgrade(self);
-                let dispatch: PcmHandler = Arc::new(move |data, frames, qpc, silent| {
-                    if let Some(hub) = weak.upgrade() {
-                        hub.dispatch(data, frames, qpc, silent);
-                    }
-                });
+                let dispatch = self.dispatch_handler();
                 match (self.open)(dispatch) {
                     Ok(c) => {
                         g.capture = Some(c);
@@ -145,12 +149,7 @@ impl LoopbackHub {
             g.restart.failed(now_ms);
         }
         if g.capture.is_none() && g.restart.due(now_ms) {
-            let weak = Arc::downgrade(self);
-            let dispatch: PcmHandler = Arc::new(move |data, frames, qpc, silent| {
-                if let Some(hub) = weak.upgrade() {
-                    hub.dispatch(data, frames, qpc, silent);
-                }
-            });
+            let dispatch = self.dispatch_handler();
             match (self.open)(dispatch) {
                 Ok(c) => {
                     g.capture = Some(c);
@@ -536,15 +535,16 @@ impl TranscriptSource {
     pub const QUEUE_SEGMENTS: usize = 8;
     pub const GUARD_PAD_100NS: i64 = 2_500_000;
 
-    pub fn new(
+    fn alloc(
         source: &str,
         hub: Option<Arc<LoopbackHub>>,
         settings: SettingsProvider,
         paused: BoolProvider,
         guard: GuardProvider,
-    ) -> Result<Arc<Self>, String> {
-        let settings_max = settings.clone();
-        let ts = Arc::new(Self {
+        resampler: Option<Resampler>,
+    ) -> Arc<Self> {
+        let settings_max = settings;
+        Arc::new(Self {
             source: source.to_string(),
             paused,
             guard,
@@ -559,12 +559,12 @@ impl TranscriptSource {
                 })),
                 buf: Vec::new(),
                 out: Vec::new(),
-                resampler: None,
+                resampler,
                 guard_timeline: AudioGuardTimeline::new(),
                 clear_cts: CancelSource::new(),
                 evict_warn_at: i64::MIN,
             }),
-            hub: hub.clone(),
+            hub,
             hub_sub_id: Mutex::new(None),
             mic: Mutex::new(None),
             clear_gen: AtomicI32::new(0),
@@ -572,7 +572,17 @@ impl TranscriptSource {
             segments_count: AtomicI64::new(0),
             evicted: AtomicI64::new(0),
             disposed: AtomicBool::new(false),
-        });
+        })
+    }
+
+    pub fn new(
+        source: &str,
+        hub: Option<Arc<LoopbackHub>>,
+        settings: SettingsProvider,
+        paused: BoolProvider,
+        guard: GuardProvider,
+    ) -> Result<Arc<Self>, String> {
+        let ts = Self::alloc(source, hub.clone(), settings, paused, guard, None);
 
         let weak = Arc::downgrade(&ts);
         let handler: PcmHandler = Arc::new(move |data, frames, qpc, silent| {
@@ -608,36 +618,7 @@ impl TranscriptSource {
         guard: GuardProvider,
         fmt: Option<PcmFormat>,
     ) -> Arc<Self> {
-        let settings_max = settings;
-        Arc::new(Self {
-            source: source.to_string(),
-            paused,
-            guard,
-            queue: Mutex::new(QueueInner {
-                items: VecDeque::with_capacity(Self::QUEUE_SEGMENTS),
-                closed: false,
-            }),
-            queue_cv: Condvar::new(),
-            inner: Mutex::new(TranscriptInner {
-                segmenter: SpeechSegmenter::new(Arc::new(move || {
-                    settings_max().audio.max_segment_s
-                })),
-                buf: Vec::new(),
-                out: Vec::new(),
-                resampler: fmt.map(Resampler::new),
-                guard_timeline: AudioGuardTimeline::new(),
-                clear_cts: CancelSource::new(),
-                evict_warn_at: i64::MIN,
-            }),
-            hub: None,
-            hub_sub_id: Mutex::new(None),
-            mic: Mutex::new(None),
-            clear_gen: AtomicI32::new(0),
-            has_buffered: AtomicBool::new(false),
-            segments_count: AtomicI64::new(0),
-            evicted: AtomicI64::new(0),
-            disposed: AtomicBool::new(false),
-        })
+        Self::alloc(source, None, settings, paused, guard, fmt.map(Resampler::new))
     }
 
     pub fn source(&self) -> &str {

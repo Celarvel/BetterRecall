@@ -37,7 +37,9 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 use crate::capture::gpu_devices::GpuDevice;
 use crate::native::qpc;
 use crate::replay::bitstream::VideoCodec;
-use crate::replay::video_encoders::{CodecBits, EncoderCreateParams, LatencyStats, PacketSink, VideoEncoder};
+use crate::replay::video_encoders::{
+    CodecBits, EncoderCreateParams, LatencyStats, PacketSink, VideoEncoder, encoder_stat_getters,
+};
 use crate::util::AgentLog;
 
 /// Media Foundation startup, once per process (`MediaFoundationRuntime`).
@@ -412,33 +414,7 @@ impl VideoEncoder for MfVideoEncoder {
         }
     }
 
-    fn frames_in(&self) -> i64 {
-        self.shared.frames_in.load(Ordering::Acquire)
-    }
-
-    fn packets_out(&self) -> i64 {
-        self.shared.packets_out.load(Ordering::Acquire)
-    }
-
-    fn frames_dropped(&self) -> i64 {
-        self.shared.frames_dropped.load(Ordering::Acquire)
-    }
-
-    fn forced_keyframes(&self) -> i64 {
-        self.shared.forced_keyframes.load(Ordering::Acquire)
-    }
-
-    fn error(&self) -> Option<String> {
-        self.shared
-            .error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn latency(&self) -> &LatencyStats {
-        &self.shared.latency
-    }
+    encoder_stat_getters!();
 
     fn dispose(&self) {
         if self.disposed.swap(true, Ordering::AcqRel) {

@@ -505,26 +505,10 @@ impl ConnInner {
         }
     }
 
-    fn by_agent(&self) -> bool {
-        self.recycled.load(Ordering::Acquire)
-            || self.shutting_down.load(Ordering::Acquire)
-            || self.aborted.load(Ordering::Acquire)
-    }
-}
-
-pub type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
-
-/// Client side of the worker binary frame protocol over any duplex [`WorkerStream`].
-pub struct WorkerConnection {
-    inner: Arc<ConnInner>,
-    threads: Mutex<ReaderWriterThreads>,
-}
-
-impl WorkerConnection {
-    pub fn new(stream: Arc<dyn WorkerStream>, clock: Option<ClockFn>) -> Arc<Self> {
+    fn new(stream: Arc<dyn WorkerStream>, clock: Option<ClockFn>) -> Arc<Self> {
         let now = clock.unwrap_or_else(|| Arc::new(liveness_now_ms));
         let start_reply = now();
-        let inner = Arc::new(ConnInner {
+        Arc::new(Self {
             stream,
             write_gate: WriteGate::new(),
             now,
@@ -546,7 +530,27 @@ impl WorkerConnection {
             writer_queue: Mutex::new(Some(VecDeque::new())),
             writer_cv: Condvar::new(),
             closed_cb: Mutex::new(None),
-        });
+        })
+    }
+
+    fn by_agent(&self) -> bool {
+        self.recycled.load(Ordering::Acquire)
+            || self.shutting_down.load(Ordering::Acquire)
+            || self.aborted.load(Ordering::Acquire)
+    }
+}
+
+pub type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// Client side of the worker binary frame protocol over any duplex [`WorkerStream`].
+pub struct WorkerConnection {
+    inner: Arc<ConnInner>,
+    threads: Mutex<ReaderWriterThreads>,
+}
+
+impl WorkerConnection {
+    pub fn new(stream: Arc<dyn WorkerStream>, clock: Option<ClockFn>) -> Arc<Self> {
+        let inner = ConnInner::new(stream, clock);
 
         let r_inner = inner.clone();
         let reader = thread::Builder::new()
@@ -573,31 +577,7 @@ impl WorkerConnection {
         stream: Arc<dyn WorkerStream>,
         clock: Option<ClockFn>,
     ) -> Arc<Self> {
-        let now = clock.unwrap_or_else(|| Arc::new(liveness_now_ms));
-        let start_reply = now();
-        let inner = Arc::new(ConnInner {
-            stream,
-            write_gate: WriteGate::new(),
-            now,
-            pending: Mutex::new(HashMap::new()),
-            started: Mutex::new(HashMap::new()),
-            abandoned: Mutex::new(HashMap::new()),
-            next_id: AtomicI64::new(0),
-            write_seq: AtomicI64::new(0),
-            last_activity_ticks: AtomicI64::new(tick_count64()),
-            last_reply_ticks: AtomicI64::new(start_reply),
-            consecutive_timeouts: AtomicI32::new(0),
-            long_ops: AtomicI32::new(0),
-            closed: AtomicBool::new(false),
-            disposed: AtomicBool::new(false),
-            recycled: AtomicBool::new(false),
-            shutting_down: AtomicBool::new(false),
-            aborted: AtomicBool::new(false),
-            cts: br_core::CancelSource::new(),
-            writer_queue: Mutex::new(Some(VecDeque::new())),
-            writer_cv: Condvar::new(),
-            closed_cb: Mutex::new(None),
-        });
+        let inner = ConnInner::new(stream, clock);
         Arc::new(Self {
             inner,
             threads: Mutex::new((None, None)),

@@ -28,6 +28,25 @@ pub struct TextEmbedResult {
     pub revision: Option<String>,
 }
 
+fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
+    if reply.header.dropped.as_deref() == Some("nsfw") {
+        return ImageEmbedResult {
+            vector: None,
+            dropped_nsfw: true,
+            ms: reply.header.ms.unwrap_or(0.0),
+            model: None,
+            revision: None,
+        };
+    }
+    ImageEmbedResult {
+        vector: Some(BinaryFrame::bytes_to_floats(&reply.payload)),
+        dropped_nsfw: false,
+        ms: reply.header.ms.unwrap_or(0.0),
+        model: reply.header.model,
+        revision: reply.header.revision,
+    }
+}
+
 /// Typed worker operations on top of [`WorkerSupervisor`]. Starts the worker on demand.
 pub struct WorkerClient {
     supervisor: Arc<WorkerSupervisor>,
@@ -96,22 +115,7 @@ impl WorkerClient {
             ..Default::default()
         };
         let reply = self.call(req, image, ct, false)?;
-        if reply.header.dropped.as_deref() == Some("nsfw") {
-            return Ok(ImageEmbedResult {
-                vector: None,
-                dropped_nsfw: true,
-                ms: reply.header.ms.unwrap_or(0.0),
-                model: None,
-                revision: None,
-            });
-        }
-        Ok(ImageEmbedResult {
-            vector: Some(BinaryFrame::bytes_to_floats(&reply.payload)),
-            dropped_nsfw: false,
-            ms: reply.header.ms.unwrap_or(0.0),
-            model: reply.header.model,
-            revision: reply.header.revision,
-        })
+        Ok(image_embed_result(reply))
     }
 
     pub fn embed_bgra(
@@ -137,22 +141,7 @@ impl WorkerClient {
             ..Default::default()
         };
         let reply = self.call(req, bgra, ct, false)?;
-        if reply.header.dropped.as_deref() == Some("nsfw") {
-            return Ok(ImageEmbedResult {
-                vector: None,
-                dropped_nsfw: true,
-                ms: reply.header.ms.unwrap_or(0.0),
-                model: None,
-                revision: None,
-            });
-        }
-        Ok(ImageEmbedResult {
-            vector: Some(BinaryFrame::bytes_to_floats(&reply.payload)),
-            dropped_nsfw: false,
-            ms: reply.header.ms.unwrap_or(0.0),
-            model: reply.header.model,
-            revision: reply.header.revision,
-        })
+        Ok(image_embed_result(reply))
     }
 
     pub fn embed_text(

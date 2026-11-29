@@ -54,6 +54,50 @@ pub trait VideoEncoder: Send + Sync {
     fn dispose(&self);
 }
 
+/// Implements the counter/error/latency getters of [`VideoEncoder`] for a type whose `shared`
+/// field has `frames_in`, `packets_out`, `frames_dropped`, `forced_keyframes` (`AtomicI64`),
+/// `error: Mutex<Option<String>>`, and `latency: LatencyStats`.
+macro_rules! encoder_stat_getters {
+    () => {
+        fn frames_in(&self) -> i64 {
+            self.shared
+                .frames_in
+                .load(::std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn packets_out(&self) -> i64 {
+            self.shared
+                .packets_out
+                .load(::std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn frames_dropped(&self) -> i64 {
+            self.shared
+                .frames_dropped
+                .load(::std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn forced_keyframes(&self) -> i64 {
+            self.shared
+                .forced_keyframes
+                .load(::std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn error(&self) -> Option<String> {
+            self.shared
+                .error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+
+        fn latency(&self) -> &$crate::replay::video_encoders::LatencyStats {
+            &self.shared.latency
+        }
+    };
+}
+pub(crate) use encoder_stat_getters;
+
 /// Submit-to-packet times in ms (bounded sample buffer).
 #[derive(Default)]
 pub struct LatencyStats {

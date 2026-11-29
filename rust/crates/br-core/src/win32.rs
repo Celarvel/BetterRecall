@@ -411,6 +411,18 @@ pub fn tpm_ensure_key(name: &str) -> Result<(), i32> {
     Ok(())
 }
 
+/// NCrypt size-then-fill pattern; maps errors to HRESULT `i32` like the callers did.
+fn ncrypt_two_call(
+    mut call: impl FnMut(Option<&mut [u8]>, &mut u32) -> windows::core::Result<()>,
+) -> Result<Vec<u8>, i32> {
+    let mut out_len = 0u32;
+    call(None, &mut out_len).map_err(|e| e.code().0)?;
+    let mut out = vec![0u8; out_len as usize];
+    call(Some(&mut out), &mut out_len).map_err(|e| e.code().0)?;
+    out.truncate(out_len as usize);
+    Ok(out)
+}
+
 /// Encrypts `plain` using RSA-2048 OAEP-SHA1 under the persisted TPM key `name` (creating it if absent).
 pub fn tpm_encrypt_oaep_sha1(name: &str, plain: &[u8]) -> Result<Vec<u8>, i32> {
     let prov = open_tpm_provider()?;
@@ -423,32 +435,16 @@ pub fn tpm_encrypt_oaep_sha1(name: &str, plain: &[u8]) -> Result<Vec<u8>, i32> {
         pbLabel: std::ptr::null_mut(),
         cbLabel: 0,
     };
-    let mut out_len = 0u32;
-    unsafe {
+    ncrypt_two_call(|out, len| unsafe {
         NCryptEncrypt(
             key.handle,
             Some(plain),
             Some((&raw const padding).cast::<c_void>()),
-            None,
-            &mut out_len,
+            out,
+            len,
             NCRYPT_PAD_OAEP_FLAG,
         )
-    }
-    .map_err(|e| e.code().0)?;
-    let mut out = vec![0u8; out_len as usize];
-    unsafe {
-        NCryptEncrypt(
-            key.handle,
-            Some(plain),
-            Some((&raw const padding).cast::<c_void>()),
-            Some(&mut out),
-            &mut out_len,
-            NCRYPT_PAD_OAEP_FLAG,
-        )
-    }
-    .map_err(|e| e.code().0)?;
-    out.truncate(out_len as usize);
-    Ok(out)
+    })
 }
 
 /// Decrypts `wrapped` using RSA-2048 OAEP-SHA1 under the persisted TPM key `name`.
@@ -460,32 +456,16 @@ pub fn tpm_decrypt_oaep_sha1(name: &str, wrapped: &[u8]) -> Result<Vec<u8>, i32>
         pbLabel: std::ptr::null_mut(),
         cbLabel: 0,
     };
-    let mut out_len = 0u32;
-    unsafe {
+    ncrypt_two_call(|out, len| unsafe {
         NCryptDecrypt(
             key.handle,
             Some(wrapped),
             Some((&raw const padding).cast::<c_void>()),
-            None,
-            &mut out_len,
+            out,
+            len,
             NCRYPT_PAD_OAEP_FLAG,
         )
-    }
-    .map_err(|e| e.code().0)?;
-    let mut out = vec![0u8; out_len as usize];
-    unsafe {
-        NCryptDecrypt(
-            key.handle,
-            Some(wrapped),
-            Some((&raw const padding).cast::<c_void>()),
-            Some(&mut out),
-            &mut out_len,
-            NCRYPT_PAD_OAEP_FLAG,
-        )
-    }
-    .map_err(|e| e.code().0)?;
-    out.truncate(out_len as usize);
-    Ok(out)
+    })
 }
 
 /// Deletes the persisted TPM key `name` if it exists.
