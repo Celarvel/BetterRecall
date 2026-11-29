@@ -44,8 +44,9 @@ use crate::platform;
 use crate::views::chat_view::ChatView;
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::templates::{
-    CaptureImageSource, SharedImage, ThumbnailCache, capture_png_bytes, decode_wire_image,
-    flush_retired_images, flush_retired_images_later, render_result_card, wire_image_to_png,
+    CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, capture_png_bytes,
+    decode_wire_image, flush_retired_images, flush_retired_images_later, render_result_card,
+    spawn_live_image_fetch, wire_image_to_png,
 };
 use crate::views::unlock::UnlockPanelView;
 
@@ -461,49 +462,25 @@ impl LauncherView {
     }
 
     fn schedule_thumb_fetch(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.agent.is_live() || !self.thumbs.claim_thumb_fetch(&id) {
-            return;
-        }
-        let generation = self.thumbs.live_generation();
-        let agent = self.agent.clone();
-        let key = format!("t:{id}");
-        cx.spawn(async move |weak, cx| {
-            let decoded = cx
-                .background_spawn(async move {
-                    let bytes = agent.thumb(&id, 320).ok().flatten()?;
-                    decode_wire_image(&bytes)
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.thumbs.finish_live_fetch(key, generation, decoded);
-                flush_retired_images_later(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        spawn_live_image_fetch(
+            &self.agent,
+            &mut self.thumbs,
+            LiveImage::Thumb,
+            id,
+            cx,
+            |v| &mut v.thumbs,
+        );
     }
 
     fn schedule_keyframe_fetch(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.agent.is_live() || !self.thumbs.claim_keyframe_fetch(&id) {
-            return;
-        }
-        let generation = self.thumbs.live_generation();
-        let agent = self.agent.clone();
-        let key = format!("k:{id}");
-        cx.spawn(async move |weak, cx| {
-            let decoded = cx
-                .background_spawn(async move {
-                    let bytes = agent.keyframe(&id).ok().flatten()?;
-                    decode_wire_image(&bytes)
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.thumbs.finish_live_fetch(key, generation, decoded);
-                flush_retired_images_later(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        spawn_live_image_fetch(
+            &self.agent,
+            &mut self.thumbs,
+            LiveImage::Keyframe,
+            id,
+            cx,
+            |v| &mut v.thumbs,
+        );
     }
 
     /// S8-5: Live settings refresh (invoked from MainShell on Settings Save or toggle changes,

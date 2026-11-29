@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, RenderImage, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ObjectFit,
+    ParentElement as _, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, StyledText, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 use image::{Frame, RgbaImage};
@@ -22,7 +22,7 @@ use crate::fluent::controls::FluentButton;
 use crate::fluent::icons::{MICROPHONE, MORE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, caption};
-use crate::mock::{CaptureItem, demo_image_filename_for_title, render_fallback_bgra};
+use crate::mock::{AgentApi, CaptureItem, demo_image_filename_for_title, render_fallback_bgra};
 
 /// A decoded capture image painted through the GPU sprite atlas (A1).
 ///
@@ -785,6 +785,93 @@ pub fn render_capture_tile(
                 ),
         )
         .into_any_element()
+}
+
+#[derive(Clone, Copy)]
+pub enum LiveImage {
+    Thumb,
+    Keyframe,
+}
+
+/// Claims and fetches one live thumbnail (320 px) or keyframe off-thread, then stores it in the
+/// view's cache (accessor `cache`) and repaints. No-op when the agent is not live or already claimed.
+pub fn spawn_live_image_fetch<V: 'static>(
+    agent: &Arc<dyn AgentApi>,
+    thumbs: &mut ThumbnailCache,
+    kind: LiveImage,
+    id: String,
+    cx: &mut Context<V>,
+    cache: fn(&mut V) -> &mut ThumbnailCache,
+) {
+    if !agent.is_live() {
+        return;
+    }
+    let claimed = match kind {
+        LiveImage::Thumb => thumbs.claim_thumb_fetch(&id),
+        LiveImage::Keyframe => thumbs.claim_keyframe_fetch(&id),
+    };
+    if !claimed {
+        return;
+    }
+    let generation = thumbs.live_generation();
+    let agent = agent.clone();
+    let key = match kind {
+        LiveImage::Thumb => format!("t:{id}"),
+        LiveImage::Keyframe => format!("k:{id}"),
+    };
+    cx.spawn(async move |weak, cx| {
+        let decoded = cx
+            .background_spawn(async move {
+                let bytes = match kind {
+                    LiveImage::Thumb => agent.thumb(&id, 320).ok().flatten()?,
+                    LiveImage::Keyframe => agent.keyframe(&id).ok().flatten()?,
+                };
+                decode_wire_image(&bytes)
+            })
+            .await;
+        let _ = weak.update(cx, |this, cx| {
+            cache(this).finish_live_fetch(key, generation, decoded);
+            flush_retired_images_later(cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Download speed EWMA shared by the Update and Models pages.
+pub struct TransferRate {
+    last_bytes: u64,
+    last_at: std::time::Instant,
+}
+
+impl Default for TransferRate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TransferRate {
+    pub fn new() -> Self {
+        Self {
+            last_bytes: 0,
+            last_at: std::time::Instant::now(),
+        }
+    }
+
+    /// Folds one progress sample taken at `now` into `bps` (skips samples < 100 ms apart or going backwards).
+    pub fn sample(&mut self, now: std::time::Instant, done_bytes: u64, bps: &mut f64) {
+        let dt = now.duration_since(self.last_at).as_secs_f64();
+        if dt >= 0.1 && done_bytes >= self.last_bytes {
+            let instant = (done_bytes - self.last_bytes) as f64 / dt;
+            *bps = if *bps <= 0.0 {
+                instant
+            } else {
+                *bps * 0.6 + instant * 0.4
+            };
+            self.last_bytes = done_bytes;
+            self.last_at = now;
+        }
+    }
 }
 
 #[cfg(test)]

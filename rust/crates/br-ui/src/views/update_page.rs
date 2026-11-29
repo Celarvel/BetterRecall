@@ -24,6 +24,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
 use crate::views::settings_schema::format_decimal_size;
+use crate::views::templates::TransferRate;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -169,22 +170,11 @@ impl UpdateView {
             agent.update_download_and_apply(&on_progress, &ct_bg)
         });
         cx.spawn(async move |weak, cx| {
-            let mut last_bytes = 0u64;
-            let mut last_at = std::time::Instant::now();
+            let mut rate = TransferRate::new();
             while let Ok(p) = rx.recv().await {
                 let now = std::time::Instant::now();
-                let dt = now.duration_since(last_at).as_secs_f64();
                 let alive = weak.update(cx, |this, cx| {
-                    if dt >= 0.1 && p.done_bytes >= last_bytes {
-                        let instant = (p.done_bytes - last_bytes) as f64 / dt;
-                        this.bytes_per_second = if this.bytes_per_second <= 0.0 {
-                            instant
-                        } else {
-                            this.bytes_per_second * 0.6 + instant * 0.4
-                        };
-                        last_bytes = p.done_bytes;
-                        last_at = now;
-                    }
+                    rate.sample(now, p.done_bytes, &mut this.bytes_per_second);
                     // The download is over once "done" arrives; what follows is the apply request.
                     if p.phase == "done" {
                         this.downloading = false;

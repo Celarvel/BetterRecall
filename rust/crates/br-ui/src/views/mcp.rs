@@ -267,6 +267,22 @@ impl FakeMcpBackend {
     }
 }
 
+fn fake_file_client<'a>(
+    clients: &'a mut [ClientStatus],
+    id: &str,
+) -> Result<(&'a mut ClientStatus, PathBuf), ClientError> {
+    let client = clients
+        .iter_mut()
+        .find(|c| c.id == id)
+        .ok_or_else(|| ClientError::UnknownClient(id.to_string()))?;
+
+    let path = match &client.kind {
+        ClientKind::File { path, .. } => path.clone(),
+        ClientKind::Snippet => return Err(ClientError::SnippetOnly(id.to_string())),
+    };
+    Ok((client, path))
+}
+
 impl McpBackend for FakeMcpBackend {
     fn list(&self) -> Vec<ClientStatus> {
         self.clients.lock().expect("fake mcp lock").clone()
@@ -274,15 +290,7 @@ impl McpBackend for FakeMcpBackend {
 
     fn add(&self, id: &str) -> Result<Change, ClientError> {
         let mut guard = self.clients.lock().expect("fake mcp lock");
-        let client = guard
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or_else(|| ClientError::UnknownClient(id.to_string()))?;
-
-        let path = match &client.kind {
-            ClientKind::File { path, .. } => path.clone(),
-            ClientKind::Snippet => return Err(ClientError::SnippetOnly(id.to_string())),
-        };
+        let (client, path) = fake_file_client(&mut guard, id)?;
         if !client.detected {
             return Err(ClientError::NotDetected(id.to_string()));
         }
@@ -324,15 +332,7 @@ impl McpBackend for FakeMcpBackend {
 
     fn remove(&self, id: &str) -> Result<Change, ClientError> {
         let mut guard = self.clients.lock().expect("fake mcp lock");
-        let client = guard
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or_else(|| ClientError::UnknownClient(id.to_string()))?;
-
-        let path = match &client.kind {
-            ClientKind::File { path, .. } => path.clone(),
-            ClientKind::Snippet => return Err(ClientError::SnippetOnly(id.to_string())),
-        };
+        let (client, path) = fake_file_client(&mut guard, id)?;
 
         let kind = match &client.state {
             EntryState::Present { .. } => {
@@ -566,58 +566,11 @@ impl McpView {
         .detach();
     }
 
-    fn run_add(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy_action.is_some() {
-            return;
-        }
-        self.refresh_gen = self.refresh_gen.wrapping_add(1);
-        self.busy_action = Some((id, BusyAction::Primary));
-        cx.notify();
-
-        let backend = self.backend.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let (res, snapshot) = cx
-                .background_spawn(async move {
-                    let res = backend.add(id);
-                    let snapshot = collect_clients_and_hints(backend.as_ref());
-                    (res, snapshot)
-                })
-                .await;
-
-            let _ = weak.update_in(cx, |this, window, cx| {
-                let (refreshed, hints, server) = snapshot;
-                this.clients = refreshed;
-                this.target_hints = hints;
-                this.server = server;
-                this.busy_action = None;
-                match res {
-                    Ok(change) => {
-                        this.row_messages
-                            .insert(id, (false, format_change_message(&change)));
-                    }
-                    Err(e) => {
-                        this.row_messages.insert(id, (true, e.to_string()));
-                    }
-                }
-                // If the primary button slot no longer exists for this row, move focus to the page.
-                let has_primary = this.clients.iter().find(|c| c.id == id).is_some_and(|c| {
-                    add_or_update_label(c).is_some()
-                        || (matches!(c.kind, ClientKind::File { .. })
-                            && matches!(c.state, EntryState::Present { matches: true, .. }))
-                });
-                if !has_primary {
-                    window.focus(&this.focus_handle, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn run_remove(
+    fn run_change(
         &mut self,
         id: &'static str,
         slot: BusyAction,
+        op: fn(&dyn McpBackend, &str) -> Result<Change, ClientError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -632,7 +585,7 @@ impl McpView {
         cx.spawn_in(window, async move |weak, cx| {
             let (res, snapshot) = cx
                 .background_spawn(async move {
-                    let res = backend.remove(id);
+                    let res = op(backend.as_ref(), id);
                     let snapshot = collect_clients_and_hints(backend.as_ref());
                     (res, snapshot)
                 })
@@ -667,6 +620,20 @@ impl McpView {
             });
         })
         .detach();
+    }
+
+    fn run_add(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_change(id, BusyAction::Primary, |b, id| b.add(id), window, cx);
+    }
+
+    fn run_remove(
+        &mut self,
+        id: &'static str,
+        slot: BusyAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_change(id, slot, |b, id| b.remove(id), window, cx);
     }
 
     fn copy_config(&mut self, id: &'static str, cx: &mut Context<Self>) {

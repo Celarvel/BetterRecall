@@ -11,11 +11,11 @@ use std::time::Duration;
 use chrono::{Datelike as _, NaiveDate};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
-    ColorExt as _, Div, ElementId, Entity, FocusHandle, Font, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PathBuilder, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div, ease_out_quint,
-    point, prelude::FluentBuilder as _, px, Role, Toggled,
+    ColorExt as _, Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div,
+    ease_out_quint, point, prelude::FluentBuilder as _, px, Role, Toggled,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -35,6 +35,23 @@ use super::typography::{
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type SliderValueHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
+
+/// Tab-stop focus handle kept in element state under `NamedChild(id, suffix)`.
+fn keyed_focus_handle(
+    window: &mut Window,
+    cx: &mut App,
+    id: &ElementId,
+    suffix: &'static str,
+) -> FocusHandle {
+    window
+        .use_keyed_state(
+            gpui::ElementId::NamedChild(std::sync::Arc::new(id.clone()), suffix.into()),
+            cx,
+            |_, cx| cx.focus_handle().tab_stop(true),
+        )
+        .read(cx)
+        .clone()
+}
 
 /// WinUI 3 two-ring keyboard focus visual (`FocusVisualPrimaryThickness=2`, `SecondaryThickness=1`).
 pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
@@ -211,17 +228,7 @@ impl RenderOnce for FluentButton {
         let t = FluentTheme::of(cx);
         let focus_handle = match self.focus_handle {
             Some(h) => h,
-            None => window
-                .use_keyed_state(
-                    gpui::ElementId::NamedChild(
-                        std::sync::Arc::new(self.id.clone()),
-                        "fluent-btn-focus".into(),
-                    ),
-                    cx,
-                    |_, cx| cx.focus_handle().tab_stop(true),
-                )
-                .read(cx)
-                .clone(),
+            None => keyed_focus_handle(window, cx, &self.id, "fluent-btn-focus"),
         };
 
         let (bg, bg_hover, bg_active, bg_dis, fg, fg_hover, fg_active, fg_dis, bd, bd_hover, bd_active, bd_dis) =
@@ -406,12 +413,7 @@ impl FluentHyperlinkButton {
 impl RenderOnce for FluentHyperlinkButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = window
-            .use_keyed_state(gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-link-focus".into()), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
+        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-link-focus");
 
         let (pt, pr, pb, pl) = self.padding;
         let shadows = focus_visual_shadows(&t);
@@ -548,12 +550,7 @@ impl RenderOnce for FluentToggleSwitch {
         let disabled = self.disabled;
         let reduced = motion::is_reduced(cx);
 
-        let focus_handle = window
-            .use_keyed_state(gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-toggle-focus".into()), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
+        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-toggle-focus");
 
         let anim_state = window.use_keyed_state(
             gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-toggle-anim".into()),
@@ -1263,17 +1260,7 @@ impl FluentDropdownButton {
 impl RenderOnce for FluentDropdownButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = window
-            .use_keyed_state(
-                gpui::ElementId::NamedChild(
-                    std::sync::Arc::new(self.id.clone()),
-                    "fluent-combo-focus".into(),
-                ),
-                cx,
-                |_, cx| cx.focus_handle().tab_stop(true),
-            )
-            .read(cx)
-            .clone();
+        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-combo-focus");
 
         let shadows = focus_visual_shadows(&t);
         let disabled = self.disabled;
@@ -1439,6 +1426,17 @@ pub fn render_dropdown_popup(
 // ---------------- FluentMenuFlyout (WinUI 3 MenuFlyout) ----------------
 
 pub type MenuActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Menu item handler that runs `f` on the view behind `cx` (no-op once the view is gone).
+pub fn menu_action<V: 'static>(
+    cx: &Context<V>,
+    f: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> MenuActionHandler {
+    let weak = cx.entity().downgrade();
+    Rc::new(move |_, cx| {
+        let _ = weak.update(cx, |this, cx| f(this, cx));
+    })
+}
 
 pub enum MenuFlyoutEntry {
     Item {
@@ -1735,17 +1733,7 @@ fn slider_value_from_x(x: Pixels, bounds: Bounds<Pixels>, min: f32, max: f32, st
 impl RenderOnce for FluentSlider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = window
-            .use_keyed_state(
-                gpui::ElementId::NamedChild(
-                    std::sync::Arc::new(self.id.clone()),
-                    "fluent-slider-focus".into(),
-                ),
-                cx,
-                |_, cx| cx.focus_handle().tab_stop(true),
-            )
-            .read(cx)
-            .clone();
+        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-slider-focus");
 
         let state = window.use_keyed_state(
             gpui::ElementId::NamedChild(
@@ -2076,17 +2064,7 @@ impl FluentCalendarDatePicker {
 impl RenderOnce for FluentCalendarDatePicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = window
-            .use_keyed_state(
-                gpui::ElementId::NamedChild(
-                    std::sync::Arc::new(self.id.clone()),
-                    "fluent-cal-focus".into(),
-                ),
-                cx,
-                |_, cx| cx.focus_handle().tab_stop(true),
-            )
-            .read(cx)
-            .clone();
+        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-cal-focus");
 
         let shadows = focus_visual_shadows(&t);
         let bg = if self.disabled {
@@ -2663,17 +2641,7 @@ impl FluentCheckBox {
 impl RenderOnce for FluentCheckBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = window
-            .use_keyed_state(
-                gpui::ElementId::NamedChild(
-                    std::sync::Arc::new(self.id.clone()),
-                    "fluent-chk-focus".into(),
-                ),
-                cx,
-                |_, cx| cx.focus_handle().tab_stop(true),
-            )
-            .read(cx)
-            .clone();
+        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-chk-focus");
 
         let checked = self.checked;
         let disabled = self.disabled;
