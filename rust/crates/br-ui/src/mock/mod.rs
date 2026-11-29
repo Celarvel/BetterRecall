@@ -326,6 +326,11 @@ pub trait AgentApi: Send + Sync {
     fn refresh_password_status(&self) {}
     fn refresh_ai_status(&self) {}
     fn refresh_models_list(&self) {}
+    /// `refresh_models_list` that reports why the list could not be read (Models page load error).
+    fn try_refresh_models_list(&self) -> Result<ModelsList, AgentError> {
+        self.refresh_models_list();
+        Ok(self.models_list())
+    }
     fn refresh_update_status(&self) {}
 
     fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError>;

@@ -21,7 +21,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
-use crate::mock::{AgentApi, AgentErrorKind, ModelsList, friendly_error_text};
+use crate::mock::{AgentApi, ModelsList, friendly_error_text};
 use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
 };
@@ -86,28 +86,23 @@ impl ModelsView {
         cx.notify();
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
-            let (list, kind) = cx
-                .background_spawn(async move {
-                    agent.refresh_models_list();
-                    (agent.models_list(), agent.connection_state())
-                })
+            let res = cx
+                .background_spawn(async move { agent.try_refresh_models_list() })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.busy = false;
-                // `refresh_models_list` keeps the cached list on failure; the connection state
-                // carries the error kind. An empty models dir means no list was ever loaded.
-                if kind != AgentErrorKind::None || list.models_dir.is_empty() {
-                    this.load_failed = true;
-                    let kind = if kind == AgentErrorKind::None {
-                        AgentErrorKind::Server
-                    } else {
-                        kind
-                    };
-                    this.result_banner =
-                        Some((InfoBarSeverity::Error, friendly_error_text(kind, None)));
-                } else {
-                    this.load_failed = false;
-                    this.list = list;
+                match res {
+                    Ok(list) => {
+                        this.load_failed = false;
+                        this.list = list;
+                    }
+                    Err(e) => {
+                        this.load_failed = true;
+                        this.result_banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
                 }
                 cx.notify();
             });

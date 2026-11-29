@@ -881,13 +881,16 @@ impl AgentApi for PipeAgent {
     }
 
     fn refresh_models_list(&self) {
-        let r = self.send_main_raw("models list").into_typed(|d| {
+        let _ = self.try_refresh_models_list();
+    }
+
+    fn try_refresh_models_list(&self) -> Result<ui::ModelsList, AgentError> {
+        let m = self.send_main_raw("models list").into_typed(|d| {
             let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
             Ok(convert::to_ui_models_list(m))
-        });
-        if let Ok(m) = r {
-            self.state.write().unwrap().models_list = m;
-        }
+        })?;
+        self.state.write().unwrap().models_list = m.clone();
+        Ok(m)
     }
 
     fn refresh_update_status(&self) {
