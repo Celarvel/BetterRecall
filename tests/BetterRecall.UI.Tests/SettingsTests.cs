@@ -450,4 +450,38 @@ public class SettingsEditorTests
         var saved = await SettingsSaveFlow.SaveWithPassphraseAsync(editor, api, async v => (await v("correct-pass")).Ok);
         Assert.Equal(SaveOutcome.Saved, saved.Outcome);
     }
+
+    private sealed class GatedClient(IAgentClient inner, TaskCompletionSource entered, TaskCompletionSource release) : IAgentClient
+    {
+        public int ServerPid => inner.ServerPid;
+        public async Task<AgentResult> SendAsync(string line, CancellationToken ct = default)
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return await inner.SendAsync(line, ct);
+        }
+    }
+
+    [Fact]
+    public async Task SaveKey_KeepsEditsMadeWhileRequestInFlight_s8_10()
+    {
+        await using var h = new MockHarness();
+        var editor = new SettingsEditor();
+        editor.Load((await h.Api.SettingsGetAsync()).Value!);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gated = new GatedClient(h.Client, entered, release);
+
+        var saveTask = editor.SaveKeyAsync(new AgentApi(gated), "audio.mic", true);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        editor.Set("capture.intervalMs", 4000);
+        release.SetResult();
+
+        var r = await saveTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(r.Ok, r.Error);
+        Assert.True(SettingsSchema.Get(editor.Original, "audio.mic")!.GetValue<bool>());
+        Assert.Equal(4000, editor.Get("capture.intervalMs")!.GetValue<int>());
+        Assert.Equal(["capture.intervalMs"], SettingsDiff.Keys(editor.Diff()));
+    }
 }

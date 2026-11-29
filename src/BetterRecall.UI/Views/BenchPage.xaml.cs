@@ -199,10 +199,11 @@ public sealed partial class BenchPage : Page, IDataPage
     {
         ApplyButton.IsEnabled = false;
         var r = await _vm.ApplyAsync();
-        if (r is { Ok: true })
+        if (r is { Ok: true, Value: not null })
         {
-            await Services.Current.RefreshSettingsAsync();
+            Services.Current.Settings.Refresh(r.Value);
             Services.Current.ApplySecurity();
+            Services.Current.NotifySettingsChanged();
         }
         Render();
     }

@@ -80,10 +80,80 @@ def upload(path: Path, key: str) -> str | None:
 
 def verdict(report: dict) -> dict:
     attrs = report["data"]["attributes"]
-    results = attrs.get("last_analysis_results", {})
-    flagged = {name: r.get("result") for name, r in results.items() if r.get("category") in ("malicious", "suspicious")}
-    return {"stats": attrs.get("last_analysis_stats", {}), "flagged": flagged,
-            "major": sorted(n for n in flagged if n in MAJOR), "link": f"https://www.virustotal.com/gui/file/{report['data']['id']}"}
+    results = attrs.get("last_analysis_results") or {}
+    flagged = {
+        name: r.get("result")
+        for name, r in results.items()
+        if isinstance(r, dict) and r.get("category") in ("malicious", "suspicious")
+    }
+    return {
+        "stats": attrs.get("last_analysis_stats") or {},
+        "flagged": flagged,
+        "major": sorted(n for n in flagged if n in MAJOR),
+        "link": f"https://www.virustotal.com/gui/file/{report['data']['id']}",
+    }
+
+
+def _write_json_report(json_arg: str, payload: dict) -> None:
+    json_path = Path(json_arg)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _self_test() -> None:
+    import tempfile
+    from unittest.mock import patch
+
+    # S7-16 (1): null last_analysis_results must not raise AttributeError.
+    v = verdict({
+        "data": {
+            "id": "abc",
+            "attributes": {"last_analysis_results": None, "last_analysis_stats": None},
+        }
+    })
+    assert v["flagged"] == {} and v["stats"] == {} and v["major"] == []
+
+    # S7-16 (2): duplicate SHA-256 files reuse cached lookup; --json OSError exits 3.
+    scratch = Path(r"K:\scratch")
+    tmp_parent = scratch if scratch.is_dir() else None
+    with tempfile.TemporaryDirectory(dir=tmp_parent) as td:
+        root = Path(td)
+        inst = root / "setup.exe"
+        inst.write_bytes(b"same-bytes")
+        layout = root / "layout"
+        (layout / "worker").mkdir(parents=True)
+        (layout / "a.dll").write_bytes(b"same-bytes")
+        (layout / "worker" / "a.dll").write_bytes(b"same-bytes")
+
+        calls = 0
+        fake_report = {
+            "data": {
+                "id": sha256(inst),
+                "attributes": {
+                    "last_analysis_stats": {"malicious": 0, "suspicious": 0},
+                    "last_analysis_results": {"Microsoft": {"category": "undetected", "result": None}},
+                },
+            }
+        }
+
+        def fake_req(method, url, key, body=None, ctype=None):
+            nonlocal calls
+            calls += 1
+            return fake_report
+
+        bad_json_target = root / "dir_not_file"
+        bad_json_target.mkdir()
+        with patch.dict(os.environ, {"VT_API_KEY": "test-key"}), patch(__name__ + ".request", side_effect=fake_req):
+            rc = main(["--installer", str(inst), "--layout", str(layout), "--json", str(bad_json_target)])
+        assert rc == 3, f"expected exit 3 on --json OSError, got {rc}"
+        assert calls == 1, f"expected 1 cached VT lookup, got {calls}"
+
+        good_json = root / "nested" / "vt.json"
+        with patch.dict(os.environ, {"VT_API_KEY": "test-key"}), patch(__name__ + ".request", side_effect=fake_req):
+            rc = main(["--installer", str(inst), "--layout", str(layout), "--json", str(good_json)])
+        assert rc == 0, f"expected exit 0, got {rc}"
+        assert good_json.is_file()
+    print("virustotal_check self-test ok")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -95,14 +165,20 @@ class _Parser(argparse.ArgumentParser):
         sys.exit(3)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = _Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--installer", required=True)
+    ap.add_argument("--installer")
     ap.add_argument("--layout", help="release layout folder; every .exe and .dll in it is checked too")
     ap.add_argument("--upload", action="store_true", help="upload files VirusTotal does not know (makes them public)")
     ap.add_argument("--wait", type=int, default=600, help="seconds to wait for uploaded files to be analysed")
     ap.add_argument("--json", help="write the full result here")
-    a = ap.parse_args()
+    ap.add_argument("--self-test", action="store_true", help="run self-tests")
+    a = ap.parse_args(argv)
+    if a.self_test:
+        _self_test()
+        return 0
+    if not a.installer:
+        ap.error("the following arguments are required: --installer")
     key = os.environ.get("VT_API_KEY", "")
     if not key:
         print("VT_API_KEY is not set", file=sys.stderr)
@@ -124,22 +200,27 @@ def main() -> int:
             print(f"not a file: {path}", file=sys.stderr)
             return 3
     out, unknown, pending, dirty = {}, [], [], False
+    cache: dict[str, dict | None] = {}
     for path in files:
         try:
             digest = sha256(path)
-            report = request("GET", f"{API}/files/{digest}", key)
-            if report is None and a.upload:
-                print(f"upload  {path.name}")
-                upload(path, key)
-                deadline = time.time() + a.wait
-                while report is None or not report["data"]["attributes"].get("last_analysis_results"):
-                    if time.time() > deadline:
-                        break
-                    time.sleep(30)
-                    report = request("GET", f"{API}/files/{digest}", key)
+            if digest in cache:
+                report = cache[digest]
+            else:
+                report = request("GET", f"{API}/files/{digest}", key)
+                if report is None and a.upload:
+                    print(f"upload  {path.name}")
+                    upload(path, key)
+                    deadline = time.time() + a.wait
+                    while report is None or not report["data"]["attributes"].get("last_analysis_results"):
+                        if time.time() > deadline:
+                            break
+                        time.sleep(30)
+                        report = request("GET", f"{API}/files/{digest}", key)
+                cache[digest] = report
             if report is not None:
                 v = verdict(report)
-        except (urllib.error.URLError, OSError, KeyError, ValueError, QuotaError) as e:
+        except (urllib.error.URLError, OSError, KeyError, ValueError, TypeError, AttributeError, QuotaError) as e:
             print(f"error   {path.name}: {e}", file=sys.stderr)
             return 3
         if report is None:
@@ -158,7 +239,11 @@ def main() -> int:
         for name, res in sorted(v["flagged"].items()):
             print(f"          {name}: {res}")
     if a.json:
-        Path(a.json).write_text(json.dumps({"files": out, "unknown": unknown, "pending": pending}, indent=2), encoding="utf-8")
+        try:
+            _write_json_report(a.json, {"files": out, "unknown": unknown, "pending": pending})
+        except OSError as e:
+            print(f"error   writing {a.json}: {e}", file=sys.stderr)
+            return 3
     if dirty:
         return 1
     return 2 if unknown or pending else 0

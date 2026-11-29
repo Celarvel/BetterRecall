@@ -43,5 +43,5 @@ public sealed partial class ConsentPage : Page
 
     /// <summary>Hides the window; capture stays off until consent.</summary>
     private void NotNow_Click(object sender, RoutedEventArgs e) =>
-        Microsoft.UI.Windowing.AppWindow.GetFromWindowId(XamlRoot.ContentIslandEnvironment.AppWindowId)?.Hide();
+        App.Current.HideMain();
 }

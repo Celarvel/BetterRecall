@@ -2639,20 +2639,15 @@ fn c1_installer_writes_last_install_report() {
     assert_eq!(parsed["exitCode"], 0);
     assert!(parsed["utc"].as_str().is_some_and(|s| s.contains('T') && s.ends_with('Z')));
 
-    // Run failed install (AlreadyRunning, exit 7)
-    let lock_name = PipeNames::setup_lock_for(&env.ctx.home);
-    let wide: Vec<u16> = lock_name.encode_utf16().chain(Some(0)).collect();
-    let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.expect("create lock mutex");
-
-    let _ = install(&env.ctx, &exe, &InstallOpts::default());
-    unsafe {
-        let _ = CloseHandle(handle);
-    }
+    // Run failed install (NotEnoughSpace, exit 6)
+    let err = install_with_space(&env.ctx, &exe, &InstallOpts::default(), |_| Ok(0))
+        .expect_err("zero free space must fail");
+    assert!(matches!(err, InstallError::NotEnoughSpace { .. }));
 
     let content_fail = fs::read_to_string(&report_path).expect("read last-install.json on fail");
     let parsed_fail: serde_json::Value = serde_json::from_str(&content_fail).expect("parse fail json");
     assert_eq!(parsed_fail["version"], "0.3.0-dev");
-    assert_eq!(parsed_fail["exitCode"], 7);
+    assert_eq!(parsed_fail["exitCode"], 6);
 }
 
 // --- Sweep 7 tests (C1, C2, F4, F1, N1, N2) ---
@@ -3540,4 +3535,249 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
         "norun download-only Modify must not close the agent: {:?}",
         guard.events()
     );
+}
+
+// Sweep 8 S7-8: partial component space check subtracts verified files and `.part` lengths.
+#[test]
+fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
+    let env = TestEnv::new("s7-8-partial");
+    let exe = env.build_installer(
+        "setup",
+        b"MZ-STUB",
+        "0.3.0-dev",
+        &[(InstallLayout::AGENT_EXE, b"agent")],
+    );
+
+    let weights = vec![0x42u8; 4000];
+    let manifest = br#"{"id":"comp-big"}"#.to_vec();
+    let rev = "0123456789abcdef0123456789abcdef01234567";
+    let cat = Catalog {
+        repo: "test/models".to_string(),
+        revision: rev.to_string(),
+        base_url: format!("https://huggingface.co/test/models/resolve/{rev}/"),
+        components: vec![Component {
+            id: "comp-big".to_string(),
+            sets: vec!["minimal".to_string(), "full".to_string()],
+            bytes: (weights.len() + manifest.len()) as u64,
+            files: vec![
+                CatalogFile {
+                    path: "weights.bin".to_string(),
+                    size: weights.len() as u64,
+                    sha256: sha256_hex(&weights),
+                },
+                CatalogFile {
+                    path: "manifest.json".to_string(),
+                    size: manifest.len() as u64,
+                    sha256: sha256_hex(&manifest),
+                },
+            ],
+        }],
+    };
+
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    let comp_dir = models_dir.join("comp-big");
+    fs::create_dir_all(&comp_dir).unwrap();
+    // Put a 3500-byte .part file on disk so only 500 + manifest.len() bytes remain.
+    fs::write(comp_dir.join("weights.bin.part"), &weights[..3500]).unwrap();
+    assert_eq!(
+        br_fetch::installed_state(&models_dir, &cat),
+        vec![("comp-big".to_string(), br_fetch::ComponentState::Partial)]
+    );
+
+    let err = install_with_space(
+        &env.ctx,
+        &exe,
+        &InstallOpts {
+            allow_downgrade: false,
+            model_mode: ModelMode::Minimal,
+            skip_model_download: false,
+            catalog: Some(cat),
+            integrity_key: None,
+        },
+        |_| Ok(10),
+    )
+    .expect_err("must fail low space");
+    if let InstallError::NotEnoughSpace { needed, .. } = err {
+        let app_manifest =
+            br_installer::read_setup_manifest(&exe, &br_installer::read_trailer(&exe).unwrap())
+                .unwrap();
+        let expected = app_manifest
+            .bytes
+            .saturating_add(app_manifest.bytes.div_ceil(10))
+            .saturating_add(500 + manifest.len() as u64);
+        assert_eq!(needed, expected);
+    } else {
+        panic!("expected NotEnoughSpace, got {err:?}");
+    }
+}
+
+// Sweep 8 S7-9: delete-data uninstall removes capture-monitors.txt(.tmp) and removes empty home.
+#[test]
+fn delete_home_data_removes_capture_monitors_txt_s7_9() {
+    let env = TestEnv::new("s7-9-monitors");
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    let monitors = env.ctx.home.join("capture-monitors.txt");
+    let monitors_tmp = env.ctx.home.join("capture-monitors.txt.tmp");
+    fs::write(&monitors, b"0\n\\\\?\\DISPLAY1\n").unwrap();
+    fs::write(&monitors_tmp, b"0\n").unwrap();
+
+    let exe = env.build_installer(
+        "setup",
+        b"MZ-STUB",
+        "0.3.0-dev",
+        &[(InstallLayout::AGENT_EXE, b"agent")],
+    );
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+
+    let out = uninstall(
+        &env.ctx,
+        &UninstallOpts {
+            delete_data: true,
+            integrity_key: None,
+        },
+    )
+    .expect("uninstall delete_data");
+    assert_eq!(
+        out,
+        Outcome::Uninstalled {
+            reboot_required: false,
+            data_folder_kept: None,
+        }
+    );
+    assert!(!monitors.exists());
+    assert!(!monitors_tmp.exists());
+    assert!(!env.ctx.home.exists(), "empty home must be removed");
+}
+
+// Sweep 8 S7-10: Offline between components after one completed still restarts the agent.
+#[test]
+fn offline_after_completed_component_restarts_agent_s7_10() {
+    use br_installer::{TestHookEvent, TestHookGuard};
+
+    let env = TestEnv::new("s7-10-offline");
+    let exe = env.build_installer(
+        "setup",
+        b"MZ-STUB",
+        "0.4.0-dev",
+        &[(InstallLayout::AGENT_EXE, b"agent")],
+    );
+    let (cat_data, files) = tiny_catalog_data();
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let base_url = format!("http://127.0.0.1:{port}/");
+    let catalog = cat_data.with_base_url_for_test(base_url);
+
+    let handle = thread::spawn(move || {
+        let mut listener_opt = Some(listener);
+        while let Some(ref l) = listener_opt {
+            let Ok((mut stream, _)) = l.accept() else {
+                break;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut reader = BufReader::new(match stream.try_clone() {
+                Ok(s) => s,
+                Err(_) => continue,
+            });
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let path = req_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+            }
+            if path == "/comp-min/manifest.json" {
+                // Close listening socket before replying so comp-full gets ConnectionRefused -> Offline.
+                listener_opt.take();
+            }
+            if let Some(data) = files.get(&path) {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                let _ = stream.write_all(data);
+                let _ = stream.flush();
+            } else {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        }
+    });
+
+    let mut ctx = env.ctx.clone();
+    ctx.start_after = true;
+    let guard = TestHookGuard::install(true);
+    let out = install_with_progress(
+        &ctx,
+        &exe,
+        &InstallOpts {
+            allow_downgrade: false,
+            model_mode: ModelMode::Full,
+            skip_model_download: false,
+            catalog: Some(catalog),
+            integrity_key: None,
+        },
+        available_disk_space,
+        &br_installer::NoProgress,
+    )
+    .expect("install with offline mid-set");
+    let _ = handle.join();
+
+    assert_eq!(
+        out,
+        Outcome::Installed {
+            version: "0.4.0-dev".to_string(),
+            models: ModelsResult::Offline,
+        }
+    );
+    let starts = guard
+        .events()
+        .iter()
+        .filter(|e| **e == TestHookEvent::StartAgent)
+        .count();
+    assert_eq!(
+        starts,
+        2,
+        "start after install + restart for completed comp-min: {:?}",
+        guard.events()
+    );
+}
+
+// Sweep 8 S7-14: a refused AlreadyRunning instance must not overwrite last-install.json.
+#[test]
+fn already_running_does_not_overwrite_last_install_s7_14() {
+    let env = TestEnv::new("s7-14-lock");
+    let exe = env.build_installer(
+        "setup",
+        b"MZ-STUB",
+        "0.3.0-dev",
+        &[(InstallLayout::AGENT_EXE, b"agent")],
+    );
+
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("initial install");
+    let report_path = DataPaths::updates_dir(&env.ctx.home).join("last-install.json");
+    let before = fs::read_to_string(&report_path).expect("read initial report");
+    let parsed_before: serde_json::Value = serde_json::from_str(&before).unwrap();
+    assert_eq!(parsed_before["exitCode"], 0);
+
+    let lock_name = PipeNames::setup_lock_for(&env.ctx.home);
+    let wide: Vec<u16> = lock_name.encode_utf16().chain(Some(0)).collect();
+    let handle =
+        unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.expect("create lock mutex");
+
+    let err = install(&env.ctx, &exe, &InstallOpts::default()).expect_err("must fail AlreadyRunning");
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    assert!(matches!(err, InstallError::AlreadyRunning));
+
+    let after = fs::read_to_string(&report_path).expect("read report after AlreadyRunning");
+    assert_eq!(after, before, "AlreadyRunning must not clobber last-install.json");
 }

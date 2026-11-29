@@ -64,7 +64,6 @@ public sealed class SettingsEditor
     /// key is replaced. Returns the failed result, or the last saved one.</summary>
     public async Task<AgentResult<JsonObject>> SaveKeyAsync(AgentApi api, string key, JsonNode? value, CancellationToken ct = default)
     {
-        var pending = Diff();
         var one = new JsonObject();
         SettingsSchema.Set(one, key, value?.DeepClone());
         var line = SettingsDiff.ToRequestLine(one)!;   // one scalar key always fits
@@ -75,6 +74,7 @@ public sealed class SettingsEditor
             Changed?.Invoke();
             return r;
         }
+        var pending = Diff();
         Original = (JsonObject)r.Value!.DeepClone();
         Working = (JsonObject)r.Value!.DeepClone();
         foreach (var k in SettingsDiff.Keys(pending))

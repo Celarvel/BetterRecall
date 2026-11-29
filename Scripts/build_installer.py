@@ -336,7 +336,21 @@ def _self_test() -> None:
     # 4. Stub header guard: the synthetic PE has CheckSum 0 and no security directory.
     assert pe_checksum_and_security_dir(pe_ok)[0] == 0
     assert pe_checksum_and_security_dir(b"not a pe") is None
+
+    # 5. Unsigned builds strip ambient release pubkey vars (S7-12).
+    cleaned = _strip_release_pubkey_env({
+        "PATH": "x",
+        "BR_RELEASE_PUBKEY": "a.pem",
+        "BETTERRECALLRELEASEPUBKEY": "a.pem",
+        "BetterRecallReleasePubKey": "a.pem",
+    })
+    assert list(cleaned.keys()) == ["PATH"]
     print("build_installer self-test ok")
+
+
+def _strip_release_pubkey_env(env: dict[str, str]) -> dict[str, str]:
+    targets = {"BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY"}
+    return {k: v for k, v in env.items() if k.upper() not in targets}
 
 
 def main() -> None:
@@ -382,6 +396,8 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     env = os.environ.copy()
+    if not signed:
+        env = _strip_release_pubkey_env(env)
     signtool: Path | None = None
     sign_args: list[str] = []
     if a.sign:
@@ -395,6 +411,8 @@ def main() -> None:
     static_mcp_exe = static_release / "betterrecall-mcp.exe"
 
     if not a.skip_build:
+        if layout_dir.exists():
+            shutil.rmtree(layout_dir)
         dev_cmd = [sys.executable, str(ROOT / "Scripts" / "dev_build.py"), "--release", "--out", str(layout_dir)]
         if signed and pubkey_path is not None:
             dev_cmd += ["--release-pubkey", str(pubkey_path)]
@@ -408,7 +426,7 @@ def main() -> None:
         if signed and pubkey_path is not None:
             static_env["BR_RELEASE_PUBKEY"] = str(pubkey_path)
         else:
-            static_env.pop("BR_RELEASE_PUBKEY", None)
+            static_env = _strip_release_pubkey_env(static_env)
         run(
             [
                 "cargo",

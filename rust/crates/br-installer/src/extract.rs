@@ -8,8 +8,11 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
+use br_contracts::InstallLayout;
 use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+};
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -64,17 +67,74 @@ pub fn read_install_marker(install_dir: &Path) -> Option<InstallMarker> {
     })
 }
 
+fn nearest_existing(path: &Path) -> PathBuf {
+    let mut cur = Some(path);
+    loop {
+        match cur {
+            Some(p) if p.exists() => return p.to_path_buf(),
+            Some(p) => cur = p.parent(),
+            None => return path.to_path_buf(),
+        }
+    }
+}
+
+fn wide_to_string_z(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn volume_key(path: &Path) -> String {
+    let existing = nearest_existing(path);
+    let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut mount_buf = vec![0u16; 1024];
+    if unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut mount_buf) }.is_ok() {
+        let mut vol_buf = vec![0u16; 128];
+        if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount_buf.as_ptr()), &mut vol_buf) }
+            .is_ok()
+        {
+            return wide_to_string_z(&vol_buf).to_ascii_lowercase();
+        }
+        return wide_to_string_z(&mount_buf).to_ascii_lowercase();
+    }
+    let real = InstallLayout::real_path(path);
+    real.components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+pub(crate) fn same_volume(a: &Path, b: &Path) -> bool {
+    volume_key(a) == volume_key(b)
+}
+
+pub(crate) fn check_free_space(
+    home: &Path,
+    target_dir: &Path,
+    needed: u64,
+    available: u64,
+) -> Result<(), InstallError> {
+    if available < needed {
+        // N3: setup.log line with needed and available bytes and the drive.
+        let drive = target_dir
+            .components()
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_else(|| target_dir.display().to_string());
+        log_line(
+            home,
+            &format!(
+                "not enough disk space on drive {drive}: needed {needed} bytes, available {available} bytes"
+            ),
+        );
+        return Err(InstallError::NotEnoughSpace { needed, available });
+    }
+    Ok(())
+}
+
 /// Queries available free bytes for the caller on the drive containing `path`
 /// (walking up to the nearest existing ancestor).
 pub fn available_disk_space(path: &Path) -> Result<u64, InstallError> {
-    let mut cur = Some(path);
-    let existing = loop {
-        match cur {
-            Some(p) if p.exists() => break p.to_path_buf(),
-            Some(p) => cur = p.parent(),
-            None => break path.to_path_buf(),
-        }
-    };
+    let existing = nearest_existing(path);
     let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut free_available = 0u64;
     unsafe {
@@ -141,6 +201,33 @@ pub(crate) fn extract_to_staging_with_progress_and_extra<F>(
 where
     F: FnOnce(&Path) -> Result<u64, InstallError>,
 {
+    extract_to_staging_with_progress_and_spaces(
+        ctx,
+        exe,
+        trailer,
+        extra_bytes,
+        None,
+        free_space,
+        available_disk_space,
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn extract_to_staging_with_progress_and_spaces<F, M>(
+    ctx: &Ctx,
+    exe: &Path,
+    trailer: &Trailer,
+    extra_bytes: u64,
+    models_dir: Option<&Path>,
+    free_space: F,
+    model_free_space: M,
+    progress: &dyn Progress,
+) -> Result<Staged, InstallError>
+where
+    F: FnOnce(&Path) -> Result<u64, InstallError>,
+    M: FnOnce(&Path) -> Result<u64, InstallError>,
+{
     if progress.cancelled() {
         return Err(InstallError::Cancelled);
     }
@@ -161,25 +248,19 @@ where
         )
     })?;
 
-    let needed = manifest
-        .bytes
-        .saturating_add(manifest.bytes.div_ceil(10))
-        .saturating_add(extra_bytes);
+    let app_needed = manifest.bytes.saturating_add(manifest.bytes.div_ceil(10));
+    let separate_model_vol =
+        extra_bytes > 0 && models_dir.is_some_and(|m| !same_volume(parent, m));
+    let parent_needed = if separate_model_vol {
+        app_needed
+    } else {
+        app_needed.saturating_add(extra_bytes)
+    };
     let available = free_space(parent)?;
-    if available < needed {
-        // N3: setup.log line with needed and available bytes and the drive.
-        let drive = parent
-            .components()
-            .next()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .unwrap_or_else(|| parent.display().to_string());
-        log_line(
-            &ctx.home,
-            &format!(
-                "not enough disk space on drive {drive}: needed {needed} bytes, available {available} bytes"
-            ),
-        );
-        return Err(InstallError::NotEnoughSpace { needed, available });
+    check_free_space(&ctx.home, parent, parent_needed, available)?;
+    if separate_model_vol && let Some(mdir) = models_dir {
+        let model_avail = model_free_space(mdir)?;
+        check_free_space(&ctx.home, mdir, extra_bytes, model_avail)?;
     }
 
     sweep_stale_staging(parent, &ctx.home);

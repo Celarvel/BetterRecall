@@ -1032,3 +1032,68 @@ fn get_bytes_cancellable_aborts_on_cancel_during_retry_sleep() {
         "cancellation took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn download_aborts_immediately_on_oversized_stream_s7_5() {
+    let dir = TestDir::new("oversize");
+    let expected = b"small-expected-payload".to_vec();
+    let expected_hash = sha256_hex(&expected);
+    // Larger than IO_BUF_LEN (1 MiB) so multiple chunks would follow if streaming continued.
+    let huge = vec![0x55u8; 2_500_000];
+
+    let mut files = HashMap::new();
+    files.insert("/huge.bin".to_string(), huge);
+    let server = LocalHttpServer::start(files);
+
+    let dl = Downloader::new().with_retry_delays(vec![]);
+    let progress = RecordingProgress::new();
+    let dest = dir.path().join("huge.bin");
+    let err = dl
+        .download_file(
+            &server.url("/huge.bin"),
+            &dest,
+            expected.len() as u64,
+            &expected_hash,
+            &progress,
+            &|| false,
+        )
+        .expect_err("oversized stream must abort with Verify");
+    assert!(matches!(err, FetchError::Verify { .. }), "got {err:?}");
+    assert!(!dest.exists());
+    assert!(!dir.path().join("huge.bin.part").exists());
+    assert_eq!(
+        progress.sum.load(Ordering::SeqCst),
+        0,
+        "must abort before writing or reporting oversized chunk"
+    );
+}
+
+#[test]
+fn redirect_with_query_resolves_against_path_not_query_slash_s7_7() {
+    let dir = TestDir::new("redir-query");
+    let payload = b"query-redirect-ok".to_vec();
+    let hash = sha256_hex(&payload);
+
+    let mut files = HashMap::new();
+    files.insert("/a/c.bin".to_string(), payload.clone());
+    let server = LocalHttpServer::start(files);
+    server
+        .config
+        .lock()
+        .unwrap()
+        .redirects
+        .insert("/a/b?q=1/2".to_string(), "c.bin".to_string());
+
+    let dl = Downloader::new().with_retry_delays(vec![]);
+    let dest = dir.path().join("c.bin");
+    dl.download_file(
+        &server.url("/a/b?q=1/2"),
+        &dest,
+        payload.len() as u64,
+        &hash,
+        &NoFetchProgress,
+        &|| false,
+    )
+    .expect("relative redirect from URL with slash in query must resolve to /a/c.bin");
+    assert_eq!(fs::read(&dest).unwrap(), payload);
+}
