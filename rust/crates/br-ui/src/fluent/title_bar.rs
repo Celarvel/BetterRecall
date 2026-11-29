@@ -103,7 +103,7 @@ impl RenderOnce for FluentTitleBar {
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .when(t.is_high_contrast(), |d| d.bg(t.window_bg))
+            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .child(
                 h_flex()
                     .id("fluent-title-drag")

@@ -98,7 +98,12 @@ impl SettingDescriptor {
             return true;
         };
         let cur = get_setting_gate_value(s, gate_key);
-        if cur != gate_val {
+        // A trailing `*` gates on a prefix ("catppuccin-*" matches every Catppuccin flavor).
+        let open = match gate_val.strip_suffix('*') {
+            Some(prefix) => cur.starts_with(prefix),
+            None => cur == gate_val,
+        };
+        if !open {
             return false;
         }
         find_descriptor(gate_key).is_none_or(|parent| parent.is_enabled(s))
@@ -158,6 +163,26 @@ const CHOICES_THEME: &[SettingChoice] = &[
     SettingChoice { value: "system", label: "Use Windows setting" },
     SettingChoice { value: "light", label: "Light" },
     SettingChoice { value: "dark", label: "Dark" },
+    SettingChoice { value: "catppuccin-latte", label: "Catppuccin Latte" },
+    SettingChoice { value: "catppuccin-frappe", label: "Catppuccin Frappé" },
+    SettingChoice { value: "catppuccin-macchiato", label: "Catppuccin Macchiato" },
+    SettingChoice { value: "catppuccin-mocha", label: "Catppuccin Mocha" },
+];
+const CHOICES_CATPPUCCIN_ACCENT: &[SettingChoice] = &[
+    SettingChoice { value: "rosewater", label: "Rosewater" },
+    SettingChoice { value: "flamingo", label: "Flamingo" },
+    SettingChoice { value: "pink", label: "Pink" },
+    SettingChoice { value: "mauve", label: "Mauve" },
+    SettingChoice { value: "red", label: "Red" },
+    SettingChoice { value: "maroon", label: "Maroon" },
+    SettingChoice { value: "peach", label: "Peach" },
+    SettingChoice { value: "yellow", label: "Yellow" },
+    SettingChoice { value: "green", label: "Green" },
+    SettingChoice { value: "teal", label: "Teal" },
+    SettingChoice { value: "sky", label: "Sky" },
+    SettingChoice { value: "sapphire", label: "Sapphire" },
+    SettingChoice { value: "blue", label: "Blue" },
+    SettingChoice { value: "lavender", label: "Lavender" },
 ];
 const CHOICES_KF_FORMAT: &[SettingChoice] = &[
     SettingChoice { value: "avif", label: "AVIF (smallest)" },
@@ -274,8 +299,15 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ui.theme", group: "appearance", kind: SettingKind::Choice,
         label: "Theme",
-        description: Some("Light or dark for the BetterRecall windows. The tray icon follows the taskbar."),
+        description: Some("Windows light or dark, or a Catppuccin flavor, for the BetterRecall windows. The tray icon follows the taskbar."),
         min: None, max: None, choices: CHOICES_THEME, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "ui.catppuccinAccent", group: "appearance", kind: SettingKind::Choice,
+        label: "Catppuccin accent",
+        description: Some("Accent color for the Catppuccin themes. The Windows themes use the system accent."),
+        min: None, max: None, choices: CHOICES_CATPPUCCIN_ACCENT, warning: None,
+        enabled_when: Some(("ui.theme", "catppuccin-*")),
     },
     SettingDescriptor {
         key: "ui.searchAlwaysOnTop", group: "appearance", kind: SettingKind::Bool,
@@ -1233,6 +1265,7 @@ pub fn set_double(s: &mut Settings, key: &str, v: f64) {
 pub fn get_string(s: &Settings, key: &str) -> String {
     match key {
         "ui.theme" => s.ui.theme.clone(),
+        "ui.catppuccinAccent" => s.ui.catppuccin_accent.clone(),
         "keyframes.format" => s.keyframes.format.clone(),
         "replay.layout" => s.replay.layout.clone(),
         "replay.resolution" => s.replay.resolution.clone(),
@@ -1263,6 +1296,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
 pub fn set_string(s: &mut Settings, key: &str, v: String) {
     match key {
         "ui.theme" => s.ui.theme = v,
+        "ui.catppuccinAccent" => s.ui.catppuccin_accent = v,
         "keyframes.format" => s.keyframes.format = v,
         "replay.layout" => s.replay.layout = v,
         "replay.resolution" => s.replay.resolution = v,

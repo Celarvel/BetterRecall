@@ -6,6 +6,7 @@ use gpui_component::{Theme, ThemeMode};
 use native_theme::SystemTheme;
 use native_theme::theme::ColorMode;
 
+use crate::fluent::catppuccin::Flavor;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::FONT_TEXT;
 
@@ -13,9 +14,21 @@ use crate::fluent::typography::FONT_TEXT;
 pub struct NativeThemeInfo {
     pub is_dark: bool,
     pub high_contrast: bool,
+    /// Theme name when it is not a Windows one ("Catppuccin Mocha").
+    pub label: Option<&'static str>,
 }
 
 impl Global for NativeThemeInfo {}
+
+/// The `ui.theme` + `ui.catppuccinAccent` pair last applied, so an OS theme change re-applies the user's choice
+/// instead of always switching to the system theme.
+#[derive(Debug, Clone, Default)]
+struct ThemeChoice {
+    mode: String,
+    accent: String,
+}
+
+impl Global for ThemeChoice {}
 
 /// Read the active OS theme via `native-theme` + Win32 accent/high-contrast colors,
 /// install `FluentTheme`, and sync `gpui_component::Theme` so legacy/component widgets match.
@@ -38,11 +51,26 @@ pub fn apply_system_theme(cx: &mut App) {
     apply_fluent_mode(is_dark, high_contrast, mono_family, cx);
 }
 
-/// Apply the user's `ui.theme` setting (`"system"`, `"light"`, or `"dark"`).
-pub fn apply_theme_setting(mode: &str, cx: &mut App) {
+/// Apply the user's `ui.theme` setting (`"system"`, `"light"`, `"dark"`, `"catppuccin-<flavor>"`) with the
+/// Catppuccin accent `accent` (ignored by the Windows themes).
+pub fn apply_theme_setting(mode: &str, accent: &str, cx: &mut App) {
+    cx.set_global(ThemeChoice {
+        mode: mode.to_string(),
+        accent: accent.to_string(),
+    });
+    apply_choice(mode, accent, cx);
+}
+
+fn apply_choice(mode: &str, accent: &str, cx: &mut App) {
+    let mono = || SharedString::new_static("Cascadia Mono");
+    if let Some(flavor) = Flavor::from_setting(mode) {
+        let fluent = FluentTheme::catppuccin(flavor, accent);
+        install_fluent(fluent, !flavor.is_light(), false, Some(flavor.label()), mono(), cx);
+        return;
+    }
     match mode {
-        "light" => apply_fluent_mode(false, false, SharedString::new_static("Cascadia Mono"), cx),
-        "dark" => apply_fluent_mode(true, false, SharedString::new_static("Cascadia Mono"), cx),
+        "light" => apply_fluent_mode(false, false, mono(), cx),
+        "dark" => apply_fluent_mode(true, false, mono(), cx),
         _ => apply_system_theme(cx),
     }
 }
@@ -54,6 +82,17 @@ pub fn apply_fluent_mode(
     cx: &mut App,
 ) {
     let fluent = FluentTheme::from_flags(is_dark, high_contrast);
+    install_fluent(fluent, is_dark, high_contrast, None, mono_family, cx);
+}
+
+fn install_fluent(
+    fluent: FluentTheme,
+    is_dark: bool,
+    high_contrast: bool,
+    label: Option<&'static str>,
+    mono_family: SharedString,
+    cx: &mut App,
+) {
     let font_family: SharedString = SharedString::new_static(FONT_TEXT);
 
     let target_mode = if is_dark {
@@ -74,7 +113,7 @@ pub fn apply_fluent_mode(
         theme.radius_lg = px(8.0);
 
         let c = &mut theme.colors;
-        // Transparent in Dark/Light so Root lets DWM Mica show through; opaque in High Contrast.
+        // Transparent in Dark/Light so Root lets DWM Mica show through; opaque in High Contrast and Catppuccin.
         c.background = fluent.window_bg;
         c.foreground = fluent.text_primary;
         c.border = fluent.card_stroke_default;
@@ -186,6 +225,7 @@ pub fn apply_fluent_mode(
     cx.set_global(NativeThemeInfo {
         is_dark,
         high_contrast,
+        label,
     });
 }
 
@@ -212,7 +252,9 @@ pub fn start_theme_watcher(cx: &mut App) {
         while rx.recv().await.is_ok() {
             cx.update(|cx| {
                 native_theme::detect::invalidate_caches();
-                apply_system_theme(cx);
+                // Only "system" follows the OS; an explicit choice keeps its colors (the accent may still change).
+                let choice = cx.try_global::<ThemeChoice>().cloned().unwrap_or_default();
+                apply_choice(&choice.mode, &choice.accent, cx);
                 crate::motion::refresh_from_system(cx);
                 cx.refresh_windows();
             });

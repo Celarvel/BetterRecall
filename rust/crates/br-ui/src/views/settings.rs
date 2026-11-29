@@ -470,16 +470,17 @@ impl SettingsShellView {
             return;
         }
 
-        let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme;
+        let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme
+            || self.editor.original.ui.catppuccin_accent != self.editor.working.ui.catppuccin_accent;
         match self.agent.apply_settings(self.editor.working.clone()) {
             Ok(saved) => {
-                let new_theme = saved.ui.theme.clone();
+                let new_theme = saved.ui.clone();
                 self.editor.load(saved);
                 self.sync_inputs_from_working(window, cx);
                 self.ai_status = self.agent.ai_status();
                 self.pw_status = self.agent.password_status();
                 if theme_changed {
-                    theme::apply_theme_setting(&new_theme, cx);
+                    theme::apply_theme_setting(&new_theme.theme, &new_theme.catppuccin_accent, cx);
                 }
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, "Settings saved.".to_string()));

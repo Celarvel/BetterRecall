@@ -2767,7 +2767,7 @@ impl Render for LauncherView {
             .relative()
             .track_focus(&self.root_focus)
             .size_full()
-            .when(t.is_high_contrast(), |d| d.bg(t.window_bg))
+            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_root_key_down(ev, window, cx);

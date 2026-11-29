@@ -202,6 +202,9 @@ impl AiDefaults {
 pub struct UiSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub theme: String,
+    /// Accent for the Catppuccin themes (one of `CATPPUCCIN_ACCENTS`); the Windows themes use the system accent.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub catppuccin_accent: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
 }
@@ -210,11 +213,29 @@ impl Default for UiSettings {
     fn default() -> Self {
         Self {
             theme: "system".to_string(),
+            catppuccin_accent: "mauve".to_string(),
             search_always_on_top: true,
             start_minimized: true,
         }
     }
 }
+
+/// `ui.theme` values: the Windows look (`system`, `light`, `dark`) and the four Catppuccin flavors.
+pub const UI_THEMES: &[&str] = &[
+    "system",
+    "light",
+    "dark",
+    "catppuccin-latte",
+    "catppuccin-frappe",
+    "catppuccin-macchiato",
+    "catppuccin-mocha",
+];
+
+/// `ui.catppuccinAccent` values: the 14 Catppuccin accent colors.
+pub const CATPPUCCIN_ACCENTS: &[&str] = &[
+    "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow", "green", "teal", "sky",
+    "sapphire", "blue", "lavender",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -927,7 +948,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 73] = [
+    let rules: [(&'static str, bool); 74] = [
         ("capture.intervalMs", range_i32(s.capture.interval_ms, 500, 60_000)),
         (
             "capture.monitors",
@@ -1036,7 +1057,8 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "log.level",
             ["debug", "info", "warn", "error"].contains(&s.log.level.as_str()),
         ),
-        ("ui.theme", ["system", "light", "dark"].contains(&s.ui.theme.as_str())),
+        ("ui.theme", UI_THEMES.contains(&s.ui.theme.as_str())),
+        ("ui.catppuccinAccent", CATPPUCCIN_ACCENTS.contains(&s.ui.catppuccin_accent.as_str())),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),
         (

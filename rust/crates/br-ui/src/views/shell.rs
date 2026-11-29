@@ -1092,7 +1092,7 @@ impl Render for MainShell {
             .relative()
             .track_focus(&self.focus_handle)
             .size_full()
-            .when(t.is_high_contrast(), |d| d.bg(t.window_bg))
+            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)

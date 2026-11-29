@@ -454,7 +454,7 @@ impl RenderOnce for FluentNavigationView {
                     .w(px(inline_width))
                     .h_full()
                     .flex_shrink_0()
-                    .when(t.is_high_contrast(), |d| d.bg(t.window_bg))
+                    .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
                     .child(build_pane_contents(
                         expanded,
                         "nav-toggle-inline",

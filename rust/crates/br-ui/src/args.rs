@@ -97,6 +97,9 @@ pub struct LaunchArgs {
     pub mock_mcp_home: Option<PathBuf>,
     pub mock_days_used: u32,
     pub mock_tips: bool,
+    /// `--mock-theme <ui.theme>` / `--mock-accent <name>`: seed the mock settings' theme (screenshots).
+    pub mock_theme: Option<String>,
+    pub mock_accent: Option<String>,
 }
 
 impl Default for LaunchArgs {
@@ -126,6 +129,8 @@ impl Default for LaunchArgs {
             mock_mcp_home: None,
             mock_days_used: 0,
             mock_tips: false,
+            mock_theme: None,
+            mock_accent: None,
         }
     }
 }
@@ -148,7 +153,7 @@ pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
-    [--mock-no-shell] [--mock-days-used <n>] [--mock-tips]";
+    [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
 
 fn next_value(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<String, String> {
     match it.next() {
@@ -223,6 +228,14 @@ impl LaunchArgs {
                         format!("--mock-now expects an ISO 8601 / RFC 3339 timestamp (got '{val}')")
                     })?;
                     args.mock_now = Some(parsed.with_timezone(&Utc));
+                }
+                "--mock-theme" => {
+                    args.mock = true;
+                    args.mock_theme = Some(next_value("--mock-theme", &mut it)?);
+                }
+                "--mock-accent" => {
+                    args.mock = true;
+                    args.mock_accent = Some(next_value("--mock-accent", &mut it)?);
                 }
                 "--mock-query" => {
                     args.mock = true;

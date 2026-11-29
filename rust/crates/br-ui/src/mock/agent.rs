@@ -842,6 +842,12 @@ impl AgentApi for MockAgent {
                 "No unlock password is set. Set one in Settings > Security first.",
             ));
         }
+        if !br_contracts::settings::UI_THEMES.contains(&next.ui.theme.as_str()) {
+            return Err(AgentError::server("Invalid ui.theme."));
+        }
+        if !br_contracts::settings::CATPPUCCIN_ACCENTS.contains(&next.ui.catppuccin_accent.as_str()) {
+            return Err(AgentError::server("Invalid ui.catppuccinAccent."));
+        }
         if next.ipc.default_results > next.ipc.max_results {
             return Err(AgentError::server("Invalid ipc.defaultResults."));
         }
@@ -928,6 +934,7 @@ impl AgentApi for MockAgent {
         let s = &mut st.settings;
         match key {
             "ui.theme" => s.ui.theme = value,
+            "ui.catppuccinAccent" => s.ui.catppuccin_accent = value,
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
             "hotkeys.replay" => s.hotkeys.replay = value,
