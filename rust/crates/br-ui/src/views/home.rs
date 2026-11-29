@@ -263,7 +263,7 @@ pub fn render_home_page(
                         .w_full()
                         .flex_wrap()
                         .gap(px(8.0))
-                        .pb(px(8.0))
+                        .pb(px(9.0))
                         .children(TILES.iter().enumerate().map(|(idx, (glyph, label, target))| {
                             let nav = callbacks.on_navigate.clone();
                             let launch = callbacks.on_show_launcher.clone();
@@ -334,7 +334,7 @@ pub fn render_home_page(
                                 }),
                         ),
                 )
-                .child(v_flex().w_full().gap(px(2.0)).children(
+                .child(v_flex().w_full().mt(px(1.0)).gap(px(2.0)).children(
                     shortcut_rows.into_iter().map(|(label, keys)| {
                         let chips = if keys.is_empty() {
                             h_flex()

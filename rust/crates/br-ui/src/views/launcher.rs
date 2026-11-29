@@ -419,16 +419,16 @@ impl LauncherView {
         if open_menu && let Some(first) = self.flat_results.first().cloned() {
             // Matches LauncherWindow.xaml.cs line 67: Placement = RightEdgeAlignedTop on first card
             // Card 0 is at client (12, 157), width 264 -> right edge at 276 + 4px gap = 280, y = 157.
-            // Opening the flyout moves focus off the search box (so query text is unselected and no
-            // keyboard focus outline is drawn on the first menu item until Arrow keys are pressed).
+            // Opening the flyout moves focus off the search box (so query text is unselected)
+            // and places the keyboard focus rectangle on the first menu item ("Copy image").
             self.focus_region = FocusRegion::Results;
             window.focus(&self.root_focus, cx);
             self.card_menu = Some(CardMenuState {
                 item: first,
-                x: 280.0,
-                y: 157.0,
-                highlighted: None,
-                show_focus_ring: false,
+                x: 282.0,
+                y: 158.0,
+                highlighted: Some(0),
+                show_focus_ring: true,
             });
         } else {
             self.focus_search_and_select_all(window, cx);
@@ -1986,8 +1986,8 @@ impl LauncherView {
             });
         }
 
-        let est_w = 284.0f32;
-        let est_h = 214.0f32;
+        let est_w = 280.0f32;
+        let est_h = 172.0f32;
         let clamped_x = menu.x.clamp(8.0, (self.last_viewport_w - est_w - 8.0).max(8.0));
         let clamped_y = menu.y.clamp(8.0, (self.last_viewport_h - est_h - 8.0).max(8.0));
 

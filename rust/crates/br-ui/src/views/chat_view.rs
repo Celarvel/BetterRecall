@@ -311,7 +311,7 @@ impl Render for ChatView {
                 .child(
                     v_flex()
                         .w_full()
-                        .pt(px(44.0))
+                        .pt(px(61.0))
                         .items_center()
                         .child(
                             body("Ask anything about your past activity.")

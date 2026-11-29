@@ -426,7 +426,7 @@ pub fn render_capture_tile(
     let mut media = div()
         .relative()
         .w_full()
-        .h(px(130.0))
+        .h(px(132.0))
         .bg(t.subtle_fill_secondary)
         .overflow_hidden();
 
@@ -485,7 +485,8 @@ pub fn render_capture_tile(
         .child(
             v_flex()
                 .px(px(10.0))
-                .py(px(6.0))
+                .pt(px(7.0))
+                .pb(px(5.0))
                 .gap(px(2.0))
                 .child(
                     div()

@@ -181,7 +181,7 @@ impl Render for AuditView {
             .id("audit-page-root")
             .track_focus(&self.focus_handle)
             .size_full()
-            .pt(px(8.0))
+            .pt(px(9.0))
             .px(px(24.0))
             .pb(px(24.0))
             .gap(px(8.0))
@@ -189,7 +189,7 @@ impl Render for AuditView {
                 title("Audit log")
                     .text_color(t.text_primary)
                     .min_h(px(38.0))
-                    .mb(px(12.0)),
+                    .mb(px(13.0)),
             )
             .child(
                 h_flex()

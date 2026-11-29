@@ -731,7 +731,8 @@ impl Render for ReplaysView {
                         .id(("replay-row", i))
                         .w_full()
                         .min_h(px(57.0))
-                        .px(px(16.0))
+                        .pl(px(20.0))
+                        .pr(px(16.0))
                         .py(px(10.0))
                         .gap(px(16.0))
                         .items_center()
@@ -797,7 +798,7 @@ impl Render for ReplaysView {
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
-                .child(v_flex().w_full().pt(px(8.0)).gap(px(2.0)).children(rows))
+                .child(v_flex().w_full().pt(px(8.0)).children(rows))
                 .into_any_element()
         };
 

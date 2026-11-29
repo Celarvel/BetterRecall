@@ -401,13 +401,13 @@ impl Render for BenchView {
                                 )
                                 .child(
                                     div()
-                                        .w(gpui::relative(0.17))
+                                        .w(gpui::relative(0.165))
                                         .min_w_0()
                                         .child(body(cur).text_color(t.text_primary)),
                                 )
                                 .child(
                                     div()
-                                        .w(gpui::relative(0.17))
+                                        .w(gpui::relative(0.205))
                                         .min_w_0()
                                         .child(body_strong(prop).text_color(t.text_primary)),
                                 ),
@@ -457,7 +457,7 @@ impl Render for BenchView {
                                     ),
                             )
                         })
-                        .children(rec_rows)
+                        .child(v_flex().w_full().children(rec_rows))
                         .when(has_recs, |col| {
                             col.child(
                                 h_flex().child(

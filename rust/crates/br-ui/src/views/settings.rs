@@ -711,7 +711,8 @@ impl SettingsShellView {
                             .id((key, i))
                             .relative()
                             .w_full()
-                            .h(px(36.0))
+                            .h(px(38.0))
+                            .flex_shrink_0()
                             .px(px(12.0))
                             .items_center()
                             .rounded(px(4.0))
@@ -748,6 +749,7 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
+                    .when(items.is_empty(), |col| col.pt(px(10.0)))
                     .when(!items.is_empty(), |col| {
                         col.child(
                             div()
@@ -1528,7 +1530,7 @@ impl SettingsShellView {
                         v_flex()
                             .w_full()
                             .max_w(px(stack_max_w))
-                            .pt(px(8.0))
+                            .pt(px(9.0))
                             .px(px(24.0))
                             .pb(px(24.0))
                             .gap(px(4.0))
@@ -1734,7 +1736,7 @@ impl Render for SettingsShellView {
                         .child(
                             h_flex()
                                 .w_full()
-                                .h(px(48.0))
+                                .h(px(49.0))
                                 .flex_shrink_0()
                                 .pl(px(20.0))
                                 .pr(px(8.0))
@@ -1829,7 +1831,7 @@ impl Render for SettingsShellView {
                                 .text_color(t.text_primary)
                                 .pl(px(16.0))
                                 .pt(px(12.0))
-                                .pb(px(8.0)),
+                                .pb(px(12.0)),
                         )
                         .child(
                             div()

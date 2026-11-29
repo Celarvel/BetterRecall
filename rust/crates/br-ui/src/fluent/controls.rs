@@ -954,7 +954,7 @@ impl RenderOnce for FluentInfoBar {
             .id(self.id.clone())
             .w_full()
             .min_w_0()
-            .min_h(px(50.0))
+            .min_h(px(53.0))
             .pl(px(16.0))
             .pr(if self.closable { px(5.0) } else { px(16.0) })
             .gap(px(14.0))
@@ -1289,7 +1289,7 @@ impl RenderOnce for FluentDropdownButton {
             .when_some(self.max_width, |d, w| d.max_w(w))
             .pl(px(12.0))
             .pr(px(10.0))
-            .gap(px(8.0))
+            .gap(px(16.0))
             .items_center()
             .justify_between()
             .rounded(px(4.0))
@@ -1455,22 +1455,22 @@ pub fn render_menu_flyout(
     };
 
     v_flex()
-        .w(px(284.0))
+        .w(px(280.0))
         .bg(surface_bg)
         .border_1()
         .border_color(t.surface_stroke_flyout)
         .rounded(px(8.0))
         .shadow(flyout_shadows(t))
-        .p(px(4.0))
-        .gap(px(4.0))
+        .p(px(2.0))
+        .gap(px(1.0))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
         .children(entries.into_iter().map(move |entry| match entry {
             MenuFlyoutEntry::Separator => div()
-                .mx(px(-4.0))
+                .mx(px(-2.0))
                 .h(px(1.0))
-                .my(px(-1.0))
+                .my(px(0.0))
                 .bg(divider_color)
                 .into_any_element(),
             MenuFlyoutEntry::Item {
@@ -1491,7 +1491,7 @@ pub fn render_menu_flyout(
                 h_flex()
                     .id(id)
                     .w_full()
-                    .h(px(37.0))
+                    .h(px(32.0))
                     .px(px(10.0))
                     .gap(px(12.0))
                     .items_center()
