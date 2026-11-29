@@ -162,7 +162,11 @@ impl PlayerView {
     ) {
         self.player = None;
         self.mock_play = None;
-        self.current_frame = None;
+        // A1: the last frame of the previous clip leaves the GPU atlas too.
+        if let Some(old) = self.current_frame.take() {
+            crate::views::templates::retire_render_image(old);
+            crate::views::templates::flush_retired_images_later(cx);
+        }
         self.clip_title = Some(title.clone());
         self.initial_offset_ms = offset_ms;
         self.dragging_slider = false;

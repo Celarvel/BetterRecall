@@ -262,14 +262,11 @@ impl Drop for PipeManager {
 
 fn image_allowed_inner(inner: &ManagerInner, kind: PipeKind, image: Option<&str>) -> bool {
     match kind {
-        PipeKind::Ui => {
-            let expected = InstallLayout::full(&inner.install_dir, InstallLayout::UI_EXE);
-            ProcessInfo::same_path(image, Some(&expected.to_string_lossy()))
-        }
-        PipeKind::Mcp => {
-            let expected = InstallLayout::full(&inner.install_dir, InstallLayout::MCP_EXE);
-            ProcessInfo::same_path(image, Some(&expected.to_string_lossy()))
-        }
+        // Sweep 9 F1/O2: the path alone is not enough; in a release build the file at that path
+        // must still match the signed manifest, checked on every connection (any program copied
+        // to `ui\BetterRecall.UI.exe` after the agent's own start check got full UI-pipe rights).
+        PipeKind::Ui => install_image_allowed(&inner.install_dir, InstallLayout::UI_EXE, image),
+        PipeKind::Mcp => install_image_allowed(&inner.install_dir, InstallLayout::MCP_EXE, image),
         PipeKind::Public => {
             let allow = inner.settings.current().ipc.allow_clients;
             allow.is_empty()
@@ -279,6 +276,12 @@ fn image_allowed_inner(inner: &ManagerInner, kind: PipeKind, image: Option<&str>
                 })
         }
     }
+}
+
+fn install_image_allowed(install_dir: &Path, rel: &str, image: Option<&str>) -> bool {
+    let expected = InstallLayout::full(install_dir, rel);
+    ProcessInfo::same_path(image, Some(&expected.to_string_lossy()))
+        && crate::install_integrity::verify_install_file(install_dir, rel)
 }
 
 fn try_create(inner: &Arc<ManagerInner>, kind: PipeKind, s: &Settings) -> Option<Arc<PipeServer>> {

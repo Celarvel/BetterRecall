@@ -206,6 +206,51 @@ pub fn show_hwnd(hwnd: HWND) {
     }
 }
 
+/// A shell known folder (follows a moved or OneDrive-redirected folder); `None` when the shell
+/// has no such folder or it does not exist.
+fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+    unsafe {
+        let pwstr = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let path = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0 as *const c_void));
+        path.map(PathBuf::from).filter(|p| p.is_dir())
+    }
+}
+
+/// The user's Pictures folder from the shell (`FOLDERID_Pictures`); `None` when missing.
+pub fn pictures_dir() -> Option<PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures)
+}
+
+/// The user's Downloads folder from the shell (`FOLDERID_Downloads`); `None` when missing.
+pub fn downloads_dir() -> Option<PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads)
+}
+
+/// Start folder of the Timeline "Save as" dialog: Pictures, else Downloads (A5), else the profile
+/// folder, else the system drive root. Never an empty path (sweep 9 review 8: an empty folder can
+/// make the save dialog fail to open). The dialog only starts there; nothing is written silently.
+pub fn save_dialog_dir() -> PathBuf {
+    let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    first_existing_dir([pictures_dir(), downloads_dir(), profile]).unwrap_or_else(|| {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        PathBuf::from(format!("{drive}\\"))
+    })
+}
+
+/// First candidate that is a non-empty path to an existing directory.
+pub(crate) fn first_existing_dir<I>(candidates: I) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = Option<PathBuf>>,
+{
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
 /// Query Windows "Animation effects" (`SPI_GETCLIENTAREAANIMATION`).
 pub fn client_area_animation_enabled() -> bool {
     let mut enabled: i32 = 1;
@@ -239,5 +284,26 @@ pub fn working_set_mb() -> f64 {
         pmc.WorkingSetSize as f64 / (1024.0 * 1024.0)
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_existing_dir_skips_missing_and_empty() {
+        let real = std::env::temp_dir();
+        let missing = real.join("br-sweep9-no-such-folder-g4");
+        assert_eq!(
+            Some(real.clone()),
+            first_existing_dir([None, Some(PathBuf::new()), Some(missing.clone()), Some(real.clone())])
+        );
+        assert_eq!(None, first_existing_dir([None, Some(missing)]));
+    }
+
+    #[test]
+    fn save_dialog_dir_is_never_empty() {
+        assert!(!save_dialog_dir().as_os_str().is_empty());
     }
 }

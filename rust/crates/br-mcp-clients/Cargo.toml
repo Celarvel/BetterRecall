@@ -6,6 +6,7 @@ authors.workspace = true
 license = "AGPL-3.0-only"
 
 [dependencies]
+br-contracts = { path = "../br-contracts" }
 jsonc-parser = { version = "0.26", features = ["cst"] }
 thiserror = "2.0"
 toml_edit = "0.23"

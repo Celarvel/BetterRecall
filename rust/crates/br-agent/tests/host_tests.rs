@@ -1354,3 +1354,18 @@ fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
         "HWND must be destroyed on the creator thread when run exits"
     );
 }
+
+/// Sweep 9 review 3: while Setup runs only its own start (`--from-setup`) waits; any other start
+/// exits at once.
+#[test]
+fn setup_gate_only_setup_start_waits() {
+    use br_agent::{SetupGate, setup_gate};
+    assert_eq!(SetupGate::Start, setup_gate(false, false));
+    assert_eq!(SetupGate::Start, setup_gate(true, false));
+    assert_eq!(SetupGate::WaitThenStart, setup_gate(true, true));
+    assert_eq!(SetupGate::Exit, setup_gate(false, true));
+    assert_ne!(
+        br_contracts::InstallLayout::SETUP_RUNNING_EXIT_CODE,
+        br_core::install_integrity::INTEGRITY_EXIT_CODE
+    );
+}

@@ -149,7 +149,7 @@ fn session_lock_affinity_badge_and_deny_priority() {
 #[test]
 fn site_from_address_bar_keeps_the_host_only() {
     let cases = [
-        ("github.com/lnminh1411/BetterRecall", "github.com"),
+        ("github.com/Celarvel/BetterRecall", "github.com"),
         ("https://www.Example.org/a?b=c#d", "example.org"),
         ("http://localhost:5173/app", "localhost"),
         ("localhost:8080", "localhost"),

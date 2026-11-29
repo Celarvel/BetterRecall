@@ -53,8 +53,12 @@ pub struct ClientSession {
     pub pid: i32,
     pub image: String,
     purge_tokens: HashMap<String, PurgeTicket>,
-    describe_tokens: HashMap<String, DescribeTicket>,
+    /// Key of this connection's describe tickets in [`CommandProcessor`] (sweep 9 A4: the tickets
+    /// live in the processor so Lock, Panic and expiry can drop them while the connection idles).
+    id: u64,
 }
+
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 impl ClientSession {
     pub fn new(kind: PipeKind, pid: i32, image: impl Into<String>) -> Self {
@@ -63,7 +67,7 @@ impl ClientSession {
             pid,
             image: image.into(),
             purge_tokens: HashMap::new(),
-            describe_tokens: HashMap::new(),
+            id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -101,6 +105,8 @@ struct DescribeTicket {
     capture_id: String,
     image: OutgoingImage,
     expires: DateTime<Utc>,
+    /// Monotonic drop time for the expiry sweeper (TTL plus one second).
+    drop_at: Instant,
     provider: String,
     endpoint: String,
     model: String,
@@ -117,6 +123,94 @@ impl DescribeTicket {
         self.provider == ai.provider
             && self.endpoint == AiDefaults::effective_endpoint(ai)
             && self.model == AiDefaults::effective_model(ai)
+    }
+}
+
+/// Describe tickets of every open connection, keyed by [`ClientSession`] id, then token.
+type DescribeTickets = Arc<Mutex<HashMap<u64, HashMap<String, DescribeTicket>>>>;
+
+/// Drops every describe ticket (zeroizing its image) on Lock and Panic. Bumps `epoch` under the
+/// tickets mutex, so a preview that passed its lock check before this clear and inserts after it
+/// sees the bump and refuses (sweep 9 review 2).
+fn clear_describe_tickets(tickets: &DescribeTickets, epoch: &AtomicU64) {
+    let all = {
+        let mut g = tickets.lock().unwrap_or_else(|e| e.into_inner());
+        epoch.fetch_add(1, Ordering::AcqRel);
+        std::mem::take(&mut *g)
+    };
+    drop(all);
+}
+
+/// Drops (zeroizes) every ticket whose `drop_at` has passed and returns the earliest `drop_at`
+/// still held, or `None` when no ticket is left (sweep 9 review 6: one sweeper thread).
+fn sweep_expired_tickets(
+    all: &mut HashMap<u64, HashMap<String, DescribeTicket>>,
+    now: Instant,
+) -> Option<Instant> {
+    let mut next: Option<Instant> = None;
+    for m in all.values_mut() {
+        m.retain(|_, t| t.drop_at > now);
+        for t in m.values() {
+            next = Some(next.map_or(t.drop_at, |n| n.min(t.drop_at)));
+        }
+    }
+    all.retain(|_, m| !m.is_empty());
+    next
+}
+
+/// Starts the single describe-ticket sweeper when it is not running. It sleeps until the earliest
+/// ticket's `drop_at`, drops expired tickets, and ends when none is left (a later preview starts
+/// it again). Call after inserting a ticket: the sweeper clears `running` under the tickets mutex
+/// only when the map is empty, so a ticket inserted before that is seen, and one inserted after
+/// finds `running` false and starts a new sweeper.
+fn ensure_describe_sweeper(tickets: &DescribeTickets, running: &Arc<AtomicBool>) {
+    if running.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let weak = Arc::downgrade(tickets);
+    let flag = running.clone();
+    let spawned = thread::Builder::new()
+        .name("BetterRecall.DescribeExpiry".to_string())
+        .spawn(move || {
+            loop {
+                let Some(t) = weak.upgrade() else {
+                    flag.store(false, Ordering::Release);
+                    return;
+                };
+                let next = {
+                    let mut g = t.lock().unwrap_or_else(|e| e.into_inner());
+                    let next = sweep_expired_tickets(&mut g, Instant::now());
+                    if next.is_none() {
+                        flag.store(false, Ordering::Release);
+                    }
+                    next
+                };
+                drop(t);
+                let Some(at) = next else {
+                    return;
+                };
+                thread::sleep(at.saturating_duration_since(Instant::now()) + Duration::from_millis(20));
+            }
+        });
+    if spawned.is_err() {
+        running.store(false, Ordering::Release);
+    }
+}
+
+/// Removes one connection's tickets when the connection ends.
+struct SessionTicketsGuard<'a> {
+    tickets: &'a DescribeTickets,
+    id: u64,
+}
+
+impl Drop for SessionTicketsGuard<'_> {
+    fn drop(&mut self) {
+        let gone = self
+            .tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+        drop(gone);
     }
 }
 
@@ -204,6 +298,11 @@ pub struct CommandProcessor {
     lock_cts: Arc<Mutex<CancelSource>>,
     unlocked_with_passphrase: AtomicBool,
     active_exports: AtomicUsize,
+    describe_tickets: DescribeTickets,
+    /// Bumped by every [`clear_describe_tickets`] (Lock, Panic).
+    describe_epoch: Arc<AtomicU64>,
+    /// True while the describe-ticket sweeper thread runs.
+    describe_sweeper: Arc<AtomicBool>,
     _guards: Vec<ListenerGuard>,
 }
 
@@ -214,6 +313,8 @@ impl CommandProcessor {
     pub const UI_MAX_RESULTS: i32 = 500;
     pub const MAX_REMOVED_IDS: usize = 500;
     pub const COLD_EMBED_WAIT: Duration = Duration::from_secs(3);
+    /// Lifetime of a describe preview ticket.
+    pub const DESCRIBE_TICKET_TTL: Duration = Duration::from_secs(120);
 
     pub const USAGE_SEARCH: &'static str = "Usage: search <text> | search <json>";
     pub const USAGE_GET: &'static str = "Usage: get <id>";
@@ -255,6 +356,9 @@ impl CommandProcessor {
     pub const ERR_UPDATE_BUSY: &'static str = "An update download is already running.";
     pub const ERR_UPDATE_RUNNING_FOR_MODELS: &'static str = "An update download is running.";
     pub const ERR_MODELS_RUNNING_FOR_UPDATE: &'static str = "A model download is running.";
+    /// Sweep 8 S2-9 part 3: `models download` while the agent is starting the update installer.
+    pub const ERR_UPDATE_APPLYING_FOR_MODELS: &'static str =
+        "An update is being installed. Download the models after BetterRecall restarts.";
     pub const ERR_WRONG_PASSWORD: &'static str = "Wrong password.";
     pub const ERR_NO_PASSWORD: &'static str = "No unlock password is set.";
     pub const ERR_PASSWORD_RULE: &'static str = "Password must be 6 to 256 characters.";
@@ -317,6 +421,12 @@ impl CommandProcessor {
 
         let lock_cts_status = lock_cts.clone();
         let lock_cts_panic = lock_cts.clone();
+        let describe_tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
+        let tickets_status = describe_tickets.clone();
+        let tickets_panic = describe_tickets.clone();
+        let describe_epoch = Arc::new(AtomicU64::new(0));
+        let epoch_status = describe_epoch.clone();
+        let epoch_panic = describe_epoch.clone();
 
         let chat = deps.ai_key.as_ref().map(|keys| {
             let settings_fn = deps.settings.clone();
@@ -353,6 +463,7 @@ impl CommandProcessor {
         guards.push(deps.agent.on_status_changed(Arc::new(move |st| {
             if st.locked {
                 cancel_lock_cts(&lock_cts_status);
+                clear_describe_tickets(&tickets_status, &epoch_status);
                 if let Some(ref c) = chat_for_status {
                     c.stop_all();
                     c.forget_approvals();
@@ -364,6 +475,7 @@ impl CommandProcessor {
         let store_for_panic = deps.store.clone();
         guards.push(deps.agent.on_panicked(Arc::new(move || {
             cancel_lock_cts(&lock_cts_panic);
+            clear_describe_tickets(&tickets_panic, &epoch_panic);
             if let Some(ref c) = chat_for_panic {
                 c.clear();
             }
@@ -403,8 +515,21 @@ impl CommandProcessor {
             lock_cts,
             unlocked_with_passphrase: AtomicBool::new(false),
             active_exports: AtomicUsize::new(0),
+            describe_tickets,
+            describe_epoch,
+            describe_sweeper: Arc::new(AtomicBool::new(false)),
             _guards: guards,
         }
+    }
+
+    /// Number of describe tickets held for all connections (tests).
+    pub fn describe_ticket_count(&self) -> usize {
+        self.describe_tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(HashMap::len)
+            .sum()
     }
 
     pub fn is_export_running(&self) -> bool {
@@ -555,6 +680,10 @@ impl CommandProcessor {
             conn.peer.pid,
             conn.peer.image.unwrap_or_default(),
         );
+        let _tickets_guard = SessionTicketsGuard {
+            tickets: &self.describe_tickets,
+            id: session.id,
+        };
         let key = format!("{}|{}", session.pipe_label(), session.image);
         let merged = self.connect_audit.admit(&key, self.monotonic_now());
         if merged > 0 {
@@ -1008,6 +1137,7 @@ impl CommandProcessor {
                 self.d.agent.lock();
                 self.unlocked_with_passphrase.store(false, Ordering::Release);
                 cancel_lock_cts(&self.lock_cts);
+                clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
                 Reply::ok("null".to_string())
             }
             "consent" => {
@@ -2533,13 +2663,21 @@ impl CommandProcessor {
         }
         let key_needed = ai.provider != AiDefaults::OPEN_AI;
         let now = self.now();
-        s.describe_tokens.retain(|_, v| v.expires > now);
+        let mut all_tickets = self
+            .describe_tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tickets = all_tickets.entry(s.id).or_default();
+        tickets.retain(|_, v| v.expires > now);
+        drop(all_tickets);
 
         match args[0].to_ascii_lowercase().as_str() {
             "preview" => {
                 if key_needed && ai_key.read(&ai).is_none() {
                     return Reply::err(Self::ERR_NO_API_KEY);
                 }
+                // Read before the lock check: a Lock/Panic clear after this point bumps it.
+                let epoch = self.describe_epoch.load(Ordering::Acquire);
                 if let Some(locked) = self.lock_error(s.kind) {
                     return Reply::err(locked);
                 }
@@ -2583,14 +2721,32 @@ impl CommandProcessor {
                         return Reply::err(&e.to_string());
                     }
                 };
-                while s.describe_tokens.len() >= 4 {
-                    if let Some(oldest_k) = s
-                        .describe_tokens
+                // Sweep 9 review 2: Lock/Panic during the keyframe fetch or redaction. A clear
+                // since `epoch` was read means a lock happened; the re-check catches a lock whose
+                // clear has not run yet. Either way the redacted image is dropped (zeroized).
+                if let Some(locked) = self.lock_error(s.kind) {
+                    let mut outgoing = outgoing;
+                    outgoing.bytes.zeroize();
+                    return Reply::err(locked);
+                }
+                let mut all_tickets = self
+                    .describe_tickets
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if self.describe_epoch.load(Ordering::Acquire) != epoch {
+                    drop(all_tickets);
+                    let mut outgoing = outgoing;
+                    outgoing.bytes.zeroize();
+                    return Reply::err(self.lock_error(s.kind).unwrap_or(Self::ERR_LOCKED));
+                }
+                let tickets = all_tickets.entry(s.id).or_default();
+                while tickets.len() >= 4 {
+                    if let Some(oldest_k) = tickets
                         .iter()
                         .min_by_key(|(_, v)| v.expires)
                         .map(|(k, _)| k.clone())
                     {
-                        s.describe_tokens.remove(&oldest_k);
+                        tickets.remove(&oldest_k);
                     }
                 }
                 let mut tok_bytes = [0u8; 16];
@@ -2609,22 +2765,34 @@ impl CommandProcessor {
                     redacted: outgoing.redacted,
                     bytes: outgoing.bytes.clone(),
                 };
-                s.describe_tokens.insert(
-                    token,
+                tickets.insert(
+                    token.clone(),
                     DescribeTicket {
                         capture_id: id.to_string(),
                         image: outgoing,
-                        expires: now + ChronoDuration::seconds(120),
+                        expires: now + ChronoDuration::seconds(Self::DESCRIBE_TICKET_TTL.as_secs() as i64),
+                        drop_at: Instant::now() + Self::DESCRIBE_TICKET_TTL + Duration::from_secs(1),
                         provider: ai.provider,
                         endpoint,
                         model,
                     },
                 );
+                drop(all_tickets);
+                // Sweep 9 A4: a cancelled preview's connection can idle for hours; drop the
+                // ticket at its expiry instead of at the next describe on this connection. One
+                // sweeper thread serves every ticket (review 6: no thread per preview).
+                ensure_describe_sweeper(&self.describe_tickets, &self.describe_sweeper);
                 self.audit(s, "describe preview", 1, "");
                 Reply::ok(CoreJson::to_string(&preview).unwrap())
             }
             "send" => {
-                let Some(ticket) = s.describe_tokens.remove(args[1]) else {
+                let taken = self
+                    .describe_tickets
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_mut(&s.id)
+                    .and_then(|t| t.remove(args[1]));
+                let Some(ticket) = taken else {
                     return Reply::err(Self::ERR_TOKEN);
                 };
                 if ticket.expires <= now {
@@ -3565,5 +3733,88 @@ fn median(v: &mut [f64]) -> f64 {
         v[n / 2]
     } else {
         (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
+}
+
+#[cfg(test)]
+mod describe_ticket_tests {
+    use super::*;
+
+    fn ticket(drop_at: Instant) -> DescribeTicket {
+        DescribeTicket {
+            capture_id: "c".to_string(),
+            image: OutgoingImage {
+                bytes: vec![1, 2, 3],
+                mime: "image/png".to_string(),
+                width: 1,
+                height: 1,
+                redacted: false,
+            },
+            expires: Utc::now(),
+            drop_at,
+            provider: String::new(),
+            endpoint: String::new(),
+            model: String::new(),
+        }
+    }
+
+    /// Review 6: the sweeper drops only expired tickets and reports the next deadline.
+    #[test]
+    fn sweep_drops_expired_and_returns_next_deadline() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let latest = now + Duration::from_secs(90);
+        let mut all: HashMap<u64, HashMap<String, DescribeTicket>> = HashMap::new();
+        all.entry(1).or_default().insert("old".into(), ticket(now));
+        all.entry(1).or_default().insert("new".into(), ticket(latest));
+        all.entry(2).or_default().insert("only-old".into(), ticket(now));
+        all.entry(3).or_default().insert("mid".into(), ticket(later));
+
+        assert_eq!(Some(later), sweep_expired_tickets(&mut all, now));
+        assert_eq!(2, all.len(), "a session left with no ticket is removed");
+        assert!(all[&1].contains_key("new") && !all[&1].contains_key("old"));
+        assert!(all[&3].contains_key("mid"));
+
+        assert_eq!(None, sweep_expired_tickets(&mut all, latest));
+        assert!(all.is_empty());
+    }
+
+    /// Review 2: a clear bumps the epoch under the tickets mutex.
+    #[test]
+    fn clear_bumps_epoch_and_drops_all() {
+        let tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
+        tickets
+            .lock()
+            .unwrap()
+            .entry(7)
+            .or_default()
+            .insert("t".into(), ticket(Instant::now()));
+        let epoch = AtomicU64::new(5);
+        clear_describe_tickets(&tickets, &epoch);
+        assert_eq!(6, epoch.load(Ordering::Acquire));
+        assert!(tickets.lock().unwrap().is_empty());
+    }
+
+    /// Review 6: the sweeper runs once, drops an expired ticket and stops when none is left.
+    #[test]
+    fn sweeper_drops_expired_ticket_then_stops() {
+        let tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
+        tickets
+            .lock()
+            .unwrap()
+            .entry(1)
+            .or_default()
+            .insert("t".into(), ticket(Instant::now() + Duration::from_millis(50)));
+        let running = Arc::new(AtomicBool::new(false));
+        ensure_describe_sweeper(&tickets, &running);
+        ensure_describe_sweeper(&tickets, &running);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (running.load(Ordering::Acquire) || !tickets.lock().unwrap().is_empty())
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(tickets.lock().unwrap().is_empty());
+        assert!(!running.load(Ordering::Acquire));
     }
 }

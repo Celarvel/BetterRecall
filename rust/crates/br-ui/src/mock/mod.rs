@@ -394,6 +394,9 @@ pub trait AgentApi: Send + Sync {
 
     fn describe_preview(&self, id: &str) -> Result<DescribePreview, AgentError>;
     fn describe_send(&self, token: &str) -> Result<DescribeResult, AgentError>;
+    /// A4: the Describe dialog for `token` closed without Send (Cancel, Escape, lock, page left).
+    /// The agent must drop the screenshot ticket; nothing is sent anywhere.
+    fn describe_cancel(&self, _token: &str) {}
 
     fn replays(&self) -> Result<Vec<ReplayClip>, AgentError>;
     fn save_replay(&self) -> Result<ReplayClip, AgentError>;

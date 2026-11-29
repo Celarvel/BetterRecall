@@ -34,7 +34,8 @@ pub use extract::{
 pub use install::{
     InstallOpts, ModelMode, ModelsResult, ModifyOpts, Outcome, SETUP_EXE, SETUP_LOCK, SETUP_MUTEX,
     TestHookEvent, TestHookGuard, UninstallOpts, compare_versions, detect_existing_model_mode,
-    effective_model_mode, install, install_with_progress, install_with_space,
+    effective_model_mode, full_only_to_remove_on_modify, image_tokens_from_settings, install,
+    install_with_progress, install_with_space,
     installed_full_only_components, modify_with_progress, present_full_only_components,
     report_last_install, resolve_models_dir, schedule_old_folder_cleanup, uninstall,
     uninstall_with_progress, validate_delete_data_home,
@@ -52,7 +53,7 @@ pub use registry::{
     read_model_mode, read_reg_dword, read_reg_sz, register, unregister, write_model_mode,
     write_reg_sz, write_run_once_cleanup,
 };
-pub use running::{ProcInfo, close_running, pick_processes_to_end};
+pub use running::{Closed, ProcInfo, close_running, pick_processes_to_end, pick_ui_processes};
 pub use shims::{
     app_dir, bin_dir, cleanup_launcher_installs, cli_shim_path, place_relay_and_shim, relay_path,
     remove_relay_and_shim, sweep_old_files,

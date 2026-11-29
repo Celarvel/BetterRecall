@@ -672,6 +672,110 @@ fn describe_preview_send_redactor_and_fake_http_server() {
     );
 }
 
+/// Sweep 9 A4: Lock drops a cancelled preview's ticket at once (the UI keeps its connection).
+#[test]
+fn describe_ticket_dropped_on_lock() {
+    let srv = FakeHttpServer::start();
+    let f = CmdFixture::with_options("dpapi", true, Some(Arc::new(StubRedactor)));
+    let mut ui_s = CmdFixture::ui_sess();
+    let id = f
+        .store
+        .add_screen_capture(&screen(Utc::now(), "chrome.exe", "title", true))
+        .unwrap();
+    f.store.set_embedding(&id, &vec_seeded(4), &vec_info()).unwrap();
+    f.set(json!({"ai": {"enabled": true, "provider": "gemini", "endpoint": srv.base_url()}}));
+    assert!(f.call(&mut ui_s, "ai setkey FAKE-GEMINI-KEY").0);
+
+    let (ok, d, err) = f.call(&mut ui_s, &format!("describe preview {id}"));
+    assert!(ok, "preview failed: {err:?}");
+    let tok = d.unwrap()["token"].as_str().unwrap().to_string();
+    assert_eq!(1, f.p.describe_ticket_count());
+
+    assert!(f.call(&mut ui_s, "lock").0);
+    assert_eq!(0, f.p.describe_ticket_count(), "Lock must drop describe tickets");
+    f.agent.unlocked.store(true, Ordering::Release);
+    assert_eq!(
+        Some(CommandProcessor::ERR_TOKEN.to_string()),
+        f.err(&mut ui_s, &format!("describe send {tok}"))
+    );
+    assert!(srv.requests().is_empty());
+}
+
+/// Hook a [`HookRedactor`] runs mid-preview.
+type PreviewHook = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
+/// Redactor that runs a hook (a Lock or Panic) while the preview is being built.
+struct HookRedactor(PreviewHook);
+impl DescribeRedactor for HookRedactor {
+    fn redact(
+        &self,
+        _capture_id: &str,
+        mut image: OutgoingImage,
+        _ct: &CancelToken,
+    ) -> Result<OutgoingImage, DescribeError> {
+        if let Some(ref hook) = *self.0.lock().unwrap() {
+            hook();
+        }
+        image.bytes = b"REDACTED-IMAGE".to_vec();
+        image.redacted = true;
+        Ok(image)
+    }
+    fn redacts_images(&self) -> bool {
+        true
+    }
+}
+
+fn describe_fixture_with_hook() -> (CmdFixture, PreviewHook, String) {
+    let hook: PreviewHook = Arc::new(Mutex::new(None));
+    let f = CmdFixture::with_options("dpapi", true, Some(Arc::new(HookRedactor(hook.clone()))));
+    let id = f
+        .store
+        .add_screen_capture(&screen(Utc::now(), "chrome.exe", "title", true))
+        .unwrap();
+    f.store.set_embedding(&id, &vec_seeded(4), &vec_info()).unwrap();
+    f.set(json!({"ai": {"enabled": true, "provider": "gemini", "endpoint": "http://127.0.0.1:9"}}));
+    let mut ui_s = CmdFixture::ui_sess();
+    assert!(f.call(&mut ui_s, "ai setkey FAKE-GEMINI-KEY").0);
+    (f, hook, id)
+}
+
+/// Sweep 9 review 2: a Lock that lands while the preview is redacted (after the first lock
+/// check) leaves no ticket behind and the preview is refused.
+#[test]
+fn describe_preview_refused_when_locked_during_redaction() {
+    let (f, hook, id) = describe_fixture_with_hook();
+    let agent = f.agent.clone();
+    *hook.lock().unwrap() = Some(Box::new(move || {
+        agent.unlocked.store(false, Ordering::Release);
+        agent.status.lock().unwrap().locked = true;
+        agent.raise_status();
+    }));
+    let mut ui_s = CmdFixture::ui_sess();
+    let (ok, _, err) = f.call(&mut ui_s, &format!("describe preview {id}"));
+    assert!(!ok, "preview must be refused after a Lock during redaction");
+    assert!(err.is_some());
+    assert_eq!(0, f.p.describe_ticket_count(), "no ticket may survive the Lock");
+}
+
+/// Sweep 9 review 2: a Panic clear during the preview (lock check still passing) is caught by
+/// the clear epoch under the tickets mutex.
+#[test]
+fn describe_preview_refused_when_panic_clears_during_redaction() {
+    let (f, hook, id) = describe_fixture_with_hook();
+    let agent = f.agent.clone();
+    *hook.lock().unwrap() = Some(Box::new(move || agent.raise_panic()));
+    let mut ui_s = CmdFixture::ui_sess();
+    let (ok, _, _) = f.call(&mut ui_s, &format!("describe preview {id}"));
+    assert!(!ok, "preview must be refused after a Panic clear during redaction");
+    assert_eq!(0, f.p.describe_ticket_count());
+
+    // Without a lock or clear the same preview succeeds.
+    *hook.lock().unwrap() = None;
+    let (ok, _, err) = f.call(&mut ui_s, &format!("describe preview {id}"));
+    assert!(ok, "preview failed: {err:?}");
+    assert_eq!(1, f.p.describe_ticket_count());
+}
+
 /// Regression D13.
 #[test]
 fn purge_app_name_and_site_host() {

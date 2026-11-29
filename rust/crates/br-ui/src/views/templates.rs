@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     AnyElement, App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
@@ -24,18 +24,79 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, caption};
 use crate::mock::{CaptureItem, demo_image_filename_for_title, render_fallback_bgra};
 
+/// A decoded capture image painted through the GPU sprite atlas (A1).
+///
+/// GPUI-CE 0.3.0 never evicts `RenderImage` tiles from the atlas on its own; they go only through
+/// `drop_image`. When the last holder of a shared image lets go (cache eviction, `clear`, a closed
+/// dialog, a reset chat), `Drop` queues the pixels here and the next [`flush_retired_images`]
+/// removes their tiles from every window.
+pub struct AtlasImage(Arc<RenderImage>);
+
+/// Shared handle to an [`AtlasImage`]; clone it freely, the atlas is freed after the last clone.
+pub type SharedImage = Arc<AtlasImage>;
+
+static RETIRED_IMAGES: Mutex<Vec<Arc<RenderImage>>> = Mutex::new(Vec::new());
+
+impl AtlasImage {
+    pub fn new(image: Arc<RenderImage>) -> SharedImage {
+        Arc::new(Self(image))
+    }
+
+    /// The GPUI image to paint (valid while this `AtlasImage` lives).
+    pub fn render_image(&self) -> Arc<RenderImage> {
+        self.0.clone()
+    }
+}
+
+impl std::fmt::Debug for AtlasImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("AtlasImage").field(&self.0.id).finish()
+    }
+}
+
+impl Drop for AtlasImage {
+    fn drop(&mut self) {
+        retire_render_image(self.0.clone());
+    }
+}
+
+/// Queue a `RenderImage` that nothing paints any more; [`flush_retired_images`] frees its atlas tiles.
+pub fn retire_render_image(image: Arc<RenderImage>) {
+    RETIRED_IMAGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(image);
+}
+
+fn take_retired_images() -> Vec<Arc<RenderImage>> {
+    std::mem::take(&mut *RETIRED_IMAGES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Free the atlas tiles of every retired image in all windows. `window` is the window being
+/// updated right now (it is not in `App`'s window list during its update), if any.
+pub fn flush_retired_images(mut window: Option<&mut Window>, cx: &mut App) {
+    for image in take_retired_images() {
+        cx.drop_image(image, window.as_deref_mut());
+    }
+}
+
+/// [`flush_retired_images`] after the current update ends (callable from any update, no window needed).
+pub fn flush_retired_images_later(cx: &mut App) {
+    cx.defer(|cx| flush_retired_images(None, cx));
+}
+
 /// Resolved image source for a capture thumbnail or keyframe.
 #[derive(Clone)]
 pub enum CaptureImageSource {
     File(PathBuf),
-    Fallback(Arc<RenderImage>),
+    Fallback(SharedImage),
 }
 
 impl CaptureImageSource {
     pub fn into_img_element(self, fit: ObjectFit) -> gpui::Img {
         match self {
             Self::File(path) => img(path).object_fit(fit),
-            Self::Fallback(render_img) => img(render_img).object_fit(fit),
+            Self::Fallback(image) => img(image.render_image()).object_fit(fit),
         }
     }
 }
@@ -43,14 +104,19 @@ impl CaptureImageSource {
 const LIVE_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
 
 /// Cache of fallback `RenderImage` bitmaps (mock mode) and LRU-bounded decoded images (live pipe mode).
+///
+/// A2: entries the page shows right now are pinned ([`ThumbnailCache::set_pinned`]); eviction only
+/// takes unpinned entries, so a shown tile is never evicted and fetched again in a loop. When the
+/// pinned set alone is over the byte bound the cache grows past it instead of evicting.
 #[derive(Default)]
 pub struct ThumbnailCache {
-    fallbacks: HashMap<String, Arc<RenderImage>>,
-    live_entries: HashMap<String, (Option<Arc<RenderImage>>, usize)>,
+    fallbacks: HashMap<String, SharedImage>,
+    live_entries: HashMap<String, (Option<SharedImage>, usize)>,
     live_order: VecDeque<String>,
     live_bytes: usize,
     live_pending: HashSet<String>,
     live_generation: u64,
+    pinned: HashSet<String>,
 }
 
 impl ThumbnailCache {
@@ -64,7 +130,31 @@ impl ThumbnailCache {
         self.live_order.clear();
         self.live_bytes = 0;
         self.live_pending.clear();
+        self.pinned.clear();
         self.live_generation = self.live_generation.wrapping_add(1);
+    }
+
+    /// Keys (`t:<id>` / `k:<id>`) the page shows now; eviction leaves them in place (A2).
+    pub fn set_pinned(&mut self, keys: HashSet<String>) {
+        self.pinned = keys;
+    }
+
+    pub fn thumb_key(id: &str) -> String {
+        format!("t:{id}")
+    }
+
+    pub fn keyframe_key(id: &str) -> String {
+        format!("k:{id}")
+    }
+
+    #[cfg(test)]
+    fn live_bytes(&self) -> usize {
+        self.live_bytes
+    }
+
+    #[cfg(test)]
+    fn has_live(&self, key: &str) -> bool {
+        self.live_entries.contains_key(key)
     }
 
     pub fn live_generation(&self) -> u64 {
@@ -157,7 +247,17 @@ impl ThumbnailCache {
         &mut self,
         key: String,
         generation: u64,
-        decoded: Option<(Arc<RenderImage>, usize)>,
+        decoded: Option<(SharedImage, usize)>,
+    ) {
+        self.finish_live_fetch_bounded(key, generation, decoded, LIVE_CACHE_MAX_BYTES);
+    }
+
+    fn finish_live_fetch_bounded(
+        &mut self,
+        key: String,
+        generation: u64,
+        decoded: Option<(SharedImage, usize)>,
+        max_bytes: usize,
     ) {
         if generation != self.live_generation {
             return;
@@ -171,8 +271,12 @@ impl ThumbnailCache {
             self.live_bytes = self.live_bytes.saturating_sub(old_cost);
             self.live_order.retain(|k| k != &key);
         }
-        while !self.live_order.is_empty() && self.live_bytes + cost > LIVE_CACHE_MAX_BYTES {
-            if let Some(evict) = self.live_order.pop_front()
+        // Oldest unpinned first; pinned (shown) entries stay even when that leaves the cache over the bound.
+        while self.live_bytes + cost > max_bytes {
+            let Some(pos) = self.live_order.iter().position(|k| !self.pinned.contains(k)) else {
+                break;
+            };
+            if let Some(evict) = self.live_order.remove(pos)
                 && let Some((_, c)) = self.live_entries.remove(&evict)
             {
                 self.live_bytes = self.live_bytes.saturating_sub(c);
@@ -195,17 +299,40 @@ impl ThumbnailCache {
 }
 
 /// Decode encoded image bytes (WebP / PNG / JPEG) into a GPUI `RenderImage` (BGRA8) and byte size.
-pub fn decode_wire_image(bytes: &[u8]) -> Option<(Arc<RenderImage>, usize)> {
+pub fn decode_wire_image(bytes: &[u8]) -> Option<(SharedImage, usize)> {
     let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
-    let (w, h) = (rgba.width(), rgba.height());
     let raw: &mut [u8] = &mut rgba;
     for px in raw.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let byte_len = raw.len();
-    let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba)]));
-    let _ = (w, h);
+    let img = AtlasImage::new(Arc::new(RenderImage::new(smallvec![Frame::new(rgba)])));
     Some((img, byte_len))
+}
+
+/// First index range of a wrapping tile grid shown in a scroll viewport, plus `margin_rows` rows
+/// above and below (A2: only these tiles fetch thumbnails). `scroll_y` is the scrolled distance
+/// (positive, px); `viewport_h` 0 (not laid out yet) counts as one 1200 px screen.
+pub fn visible_tile_range(
+    scroll_y: f32,
+    viewport_h: f32,
+    cols: usize,
+    row_h: f32,
+    len: usize,
+    margin_rows: usize,
+) -> std::ops::Range<usize> {
+    let cols = cols.max(1);
+    let row_h = row_h.max(1.0);
+    let viewport_h = if viewport_h > 0.0 { viewport_h } else { 1200.0 };
+    let first_row = (scroll_y.max(0.0) / row_h).floor() as usize;
+    let last_row = ((scroll_y.max(0.0) + viewport_h) / row_h).ceil() as usize;
+    let start = first_row.saturating_sub(margin_rows).saturating_mul(cols).min(len);
+    let end = last_row
+        .saturating_add(margin_rows)
+        .saturating_add(1)
+        .saturating_mul(cols)
+        .min(len);
+    start..end.max(start)
 }
 
 /// Re-encode wire image bytes (WebP / PNG / JPEG) as uncompressed PNG bytes for clipboard/Save As.
@@ -252,10 +379,10 @@ pub fn capture_png_bytes(
     encode_bgra_as_png(&bgra, 960, 540)
 }
 
-fn build_fallback_render_image(id: &str, app: &str, w: u32, h: u32) -> Arc<RenderImage> {
+fn build_fallback_render_image(id: &str, app: &str, w: u32, h: u32) -> SharedImage {
     let bgra = render_fallback_bgra(id, app, w, h);
     let buf = RgbaImage::from_raw(w, h, bgra).expect("fallback BGRA buffer size");
-    Arc::new(RenderImage::new(smallvec![Frame::new(buf)]))
+    AtlasImage::new(Arc::new(RenderImage::new(smallvec![Frame::new(buf)])))
 }
 
 /// Minimal dependency-free RGB PNG encoder (uncompressed zlib stored blocks) for fallback
@@ -674,5 +801,89 @@ mod tests {
         assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 64);
         assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 36);
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
+    }
+
+    fn tiny_image() -> SharedImage {
+        let buf = RgbaImage::from_raw(1, 1, vec![0, 0, 0, 255]).unwrap();
+        AtlasImage::new(Arc::new(RenderImage::new(smallvec![Frame::new(buf)])))
+    }
+
+    fn fetch(cache: &mut ThumbnailCache, id: &str, cost: usize, max: usize) {
+        assert!(cache.claim_thumb_fetch(id), "{id} should be fetchable");
+        let g = cache.live_generation();
+        cache.finish_live_fetch_bounded(
+            ThumbnailCache::thumb_key(id),
+            g,
+            Some((tiny_image(), cost)),
+            max,
+        );
+    }
+
+    /// A2: with more tiles than the byte bound, the shown (pinned) tiles stay cached, so a render
+    /// that asks for them again schedules no fetch and the evict -> refetch loop cannot start.
+    #[test]
+    fn pinned_entries_are_never_evicted_and_not_refetched() {
+        let mut cache = ThumbnailCache::default();
+        let shown: Vec<String> = (0..4).map(|i| format!("s{i}")).collect();
+        cache.set_pinned(shown.iter().map(|id| ThumbnailCache::thumb_key(id)).collect());
+        for id in &shown {
+            fetch(&mut cache, id, 10, 40);
+        }
+        // Off-screen tiles fetched after (a scroll that went past them) evict each other, not the shown ones.
+        for i in 0..20 {
+            fetch(&mut cache, &format!("o{i}"), 10, 40);
+        }
+        for id in &shown {
+            assert!(cache.has_live(&ThumbnailCache::thumb_key(id)));
+            assert!(!cache.claim_thumb_fetch(id), "shown tile {id} must not be fetched again");
+        }
+        assert!(cache.live_bytes() <= 50);
+    }
+
+    #[test]
+    fn pinned_set_over_bound_grows_instead_of_evicting() {
+        let mut cache = ThumbnailCache::default();
+        let shown: Vec<String> = (0..6).map(|i| format!("s{i}")).collect();
+        cache.set_pinned(shown.iter().map(|id| ThumbnailCache::thumb_key(id)).collect());
+        for id in &shown {
+            fetch(&mut cache, id, 10, 30);
+        }
+        assert_eq!(cache.live_bytes(), 60);
+        for id in &shown {
+            assert!(!cache.claim_thumb_fetch(id));
+        }
+        // Unpinning lets the next insert bring the cache back under the bound.
+        cache.set_pinned(HashSet::new());
+        fetch(&mut cache, "late", 10, 30);
+        assert!(cache.live_bytes() <= 30);
+    }
+
+    /// A1: dropping the last holder (eviction, clear) queues the image for `drop_image`.
+    #[test]
+    fn evicted_and_cleared_images_are_retired_for_atlas_release() {
+        let _ = take_retired_images();
+        let mut cache = ThumbnailCache::default();
+        fetch(&mut cache, "a", 10, 10);
+        fetch(&mut cache, "b", 10, 10); // evicts "a"
+        let shown = cache.resolve_thumb_nonblocking(true, None, "b", "", "");
+        cache.clear_live();
+        // "b" is still held by `shown`: only "a" is retired so far (other tests may add theirs).
+        let retired_before = take_retired_images().len();
+        assert!(retired_before >= 1);
+        drop(shown);
+        assert!(!take_retired_images().is_empty());
+    }
+
+    #[test]
+    fn visible_tile_range_covers_viewport_and_margin() {
+        // 3 columns, 184 px rows, 400 px viewport at the top, 1 margin row.
+        assert_eq!(visible_tile_range(0.0, 400.0, 3, 184.0, 1000, 1), 0..15);
+        // Scrolled 10 rows down: rows 9..=13 (+1 trailing) -> tiles 27..45.
+        assert_eq!(visible_tile_range(1840.0, 400.0, 3, 184.0, 1000, 1), 27..45);
+        // Clamped at the end of the list.
+        assert_eq!(visible_tile_range(1840.0, 400.0, 3, 184.0, 30, 1), 27..30);
+        assert_eq!(visible_tile_range(99999.0, 400.0, 3, 184.0, 30, 1), 30..30);
+        // Not laid out yet: one 1200 px screen.
+        assert_eq!(visible_tile_range(0.0, 0.0, 2, 200.0, 1000, 0), 0..14);
     }
 }

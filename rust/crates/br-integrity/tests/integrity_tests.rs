@@ -390,3 +390,49 @@ fn regenerate_golden_fixture() {
     verify_signature(&manifest_bytes, &sig_bytes, &pub_pem).expect("verify sig");
     check_dir(&layout_dir, &pub_pem).expect("verify layout");
 }
+
+// Sweep 9 F4: a copy outside the install folder (the MCP relay in <home>\app\bin) is checked
+// against the signed manifest entry of the file it copies.
+#[test]
+fn copy_outside_root_checked_against_manifest_f4() {
+    let t = TempDir::new("f4-copy");
+    let root = t.path.join("install");
+    fs::create_dir_all(&root).unwrap();
+    let (_priv, public) =
+        create_signed_layout(&root, "0.4.1", &[("betterrecall-mcp.exe", b"relay-bytes")]);
+    let copy = t.path.join("betterrecall-mcp.exe");
+    fs::write(&copy, b"relay-bytes").unwrap();
+    br_integrity::check_copy_of(&root, &public, "betterrecall-mcp.exe", &copy).expect("same bytes");
+    fs::write(&copy, b"relay-bytez").unwrap();
+    assert!(matches!(
+        br_integrity::check_copy_of(&root, &public, "betterrecall-mcp.exe", &copy),
+        Err(br_integrity::IntegrityError::Changed(_))
+    ));
+    fs::remove_file(&copy).unwrap();
+    assert!(matches!(
+        br_integrity::check_copy_of(&root, &public, "betterrecall-mcp.exe", &copy),
+        Err(br_integrity::IntegrityError::Missing(_))
+    ));
+}
+
+/// Sweep 9 review 1: an I/O error exits with its own code so the agent retries the worker; only a
+/// real mismatch uses 86 (which latches the worker off).
+#[test]
+fn io_error_has_its_own_exit_code() {
+    use br_integrity::{INTEGRITY_EXIT_CODE, INTEGRITY_IO_EXIT_CODE, exit_code_for};
+    let io = IntegrityError::Io {
+        path: "onnxruntime.dll".to_string(),
+        source: std::io::Error::from_raw_os_error(32),
+    };
+    assert_eq!(INTEGRITY_IO_EXIT_CODE, exit_code_for(&io));
+    assert_ne!(INTEGRITY_EXIT_CODE, INTEGRITY_IO_EXIT_CODE);
+    for e in [
+        IntegrityError::Missing("a".into()),
+        IntegrityError::Changed("a".into()),
+        IntegrityError::Unlisted("a".into()),
+        IntegrityError::BadSignature("a".into()),
+        IntegrityError::BadManifest("a".into()),
+    ] {
+        assert_eq!(INTEGRITY_EXIT_CODE, exit_code_for(&e), "{e}");
+    }
+}

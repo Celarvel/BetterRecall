@@ -78,6 +78,69 @@ pub struct InstallOptions {
     pub base_url: String,
     pub downloader: Downloader,
     pub free_space: FreeSpaceFn,
+    /// Sweep 9 E1: when another process (Setup or the agent) is downloading into the same models
+    /// folder, wait for it (cancellable) instead of failing with [`FetchError::InUse`].
+    pub wait_for_other_download: bool,
+}
+
+/// Lock file in the models folder held for the whole of one [`install_components`] run.
+pub const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
+
+/// Sweep 9 E1: cross-process lock on one models folder (an exclusive byte-range lock on
+/// [`DOWNLOAD_LOCK_FILE`]; Windows drops it when the holder exits or crashes).
+pub struct ModelsDirLock {
+    _file: File,
+}
+
+impl ModelsDirLock {
+    /// Takes the lock, `Ok(None)` when another download holds it.
+    pub fn try_acquire(models_dir: &Path) -> Result<Option<Self>, FetchError> {
+        fs::create_dir_all(models_dir).map_err(|e| {
+            FetchError::io(format!("creating {}", models_dir.display()), e)
+        })?;
+        let path = models_dir.join(DOWNLOAD_LOCK_FILE);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| FetchError::io(format!("opening {}", path.display()), e))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => {
+                Err(FetchError::io(format!("locking {}", path.display()), e))
+            }
+        }
+    }
+
+    /// Takes the lock, polling while another download holds it: for at most `max` (`None`:
+    /// until `cancel`). Returns [`FetchError::InUse`] when it stays held.
+    pub fn acquire(
+        models_dir: &Path,
+        max: Option<Duration>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self, FetchError> {
+        let started = Instant::now();
+        loop {
+            if let Some(lock) = Self::try_acquire(models_dir)? {
+                return Ok(lock);
+            }
+            if max.is_some_and(|m| started.elapsed() >= m) {
+                return Err(FetchError::InUse);
+            }
+            sleep_cancellable(Duration::from_millis(250), cancel)?;
+        }
+    }
+}
+
+/// True while some process is downloading into `models_dir` (the Models page shows it as busy).
+pub fn models_download_running(models_dir: &Path) -> bool {
+    if !models_dir.join(DOWNLOAD_LOCK_FILE).is_file() {
+        return false;
+    }
+    matches!(ModelsDirLock::try_acquire(models_dir), Ok(None))
 }
 
 impl InstallOptions {
@@ -87,7 +150,14 @@ impl InstallOptions {
             base_url: catalog.base_url.clone(),
             downloader: Downloader::new(),
             free_space: Box::new(available_disk_space),
+            wait_for_other_download: false,
         }
+    }
+
+    /// Waits for another process's download into the same folder instead of failing.
+    pub fn waiting_for_other_download(mut self) -> Self {
+        self.wait_for_other_download = true;
+        self
     }
 
     /// Replaces the [`Downloader`] (e.g. shorter retry delays in tests).
@@ -653,20 +723,53 @@ fn classify_ureq_error(err: ureq::Error) -> SendErr {
         | ureq::Error::ConnectionFailed
         | ureq::Error::Tls(_)
         | ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) => SendErr::Connect,
-        ureq::Error::Io(ref io_err)
-            if matches!(
-                io_err.kind(),
-                io::ErrorKind::ConnectionRefused
-                    | io::ErrorKind::NetworkUnreachable
-                    | io::ErrorKind::HostUnreachable
-                    | io::ErrorKind::AddrNotAvailable
-                    | io::ErrorKind::NotConnected
-            ) =>
-        {
-            SendErr::Connect
-        }
+        ureq::Error::Io(ref io_err) if is_offline_io(io_err) => SendErr::Connect,
+        ref other if is_connect_failure(other) => SendErr::Connect,
         other => SendErr::Transient(other.to_string()),
     }
+}
+
+/// Winsock codes that mean "cannot reach the host at all": name lookup failed (no network, no
+/// DNS) or the network is down. Sweep 9 O1: an offline install got `WSAHOST_NOT_FOUND` (11001)
+/// as a plain I/O error and reported a broken download (exit 9) instead of "offline".
+const OFFLINE_WSA_CODES: [i32; 8] = [
+    11001, // WSAHOST_NOT_FOUND
+    11002, // WSATRY_AGAIN
+    11003, // WSANO_RECOVERY
+    11004, // WSANO_DATA
+    10050, // WSAENETDOWN
+    10051, // WSAENETUNREACH
+    10065, // WSAEHOSTUNREACH
+    10061, // WSAECONNREFUSED
+];
+
+/// True when `io_err` means the host cannot be reached (offline), by kind or Winsock code.
+pub(crate) fn is_offline_io(io_err: &io::Error) -> bool {
+    matches!(
+        io_err.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::AddrNotAvailable
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::NetworkDown
+    ) || io_err
+        .raw_os_error()
+        .is_some_and(|c| OFFLINE_WSA_CODES.contains(&c))
+}
+
+/// Walks the error and its sources for an I/O error that [`is_offline_io`] accepts.
+fn is_connect_failure(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if let Some(io_err) = e.downcast_ref::<io::Error>()
+            && is_offline_io(io_err)
+        {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
 }
 
 /// Checks whether a URL is allowed by `br-fetch`: `https://` for any host,
@@ -755,6 +858,14 @@ pub fn install_components(
     if cancel() {
         return Err(FetchError::Cancelled);
     }
+    // Sweep 9 E1: one writer per models folder across Setup and the agent. Without waiting, a
+    // short retry covers a Models page refresh probing the lock at the same moment.
+    let max_wait = if opts.wait_for_other_download {
+        None
+    } else {
+        Some(Duration::from_secs(1))
+    };
+    let _lock = ModelsDirLock::acquire(models_dir, max_wait, cancel)?;
 
     struct PendingFile<'a> {
         component_id: &'a str,
@@ -903,6 +1014,34 @@ pub fn installed_state(models_dir: &Path, catalog: &Catalog) -> Vec<(String, Com
             (comp.id.clone(), state)
         })
         .collect()
+}
+
+/// Bytes still to download for `comp` under `models_dir`, counted the way [`install_components`]
+/// counts them: a finished file adds nothing, a `.part` adds what is left of it, anything else
+/// its full size. With `verify_hash` a finished file must also match its SHA-256 (Setup);
+/// without it the size is enough (cheap enough for every Models page refresh).
+pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -> u64 {
+    let comp_dir = models_dir.join(&comp.id);
+    comp.files
+        .iter()
+        .map(|f| {
+            let dest = comp_dir.join(&f.path);
+            let done = if verify_hash {
+                file_matches_catalog(&dest, f.size, &f.sha256, &|| false).unwrap_or(false)
+            } else {
+                fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() == f.size)
+            };
+            if done {
+                return 0;
+            }
+            let part_len = fs::metadata(part_path(&dest)).map_or(0, |m| m.len());
+            if part_len < f.size {
+                f.size - part_len
+            } else {
+                f.size
+            }
+        })
+        .fold(0u64, u64::saturating_add)
 }
 
 fn component_state(models_dir: &Path, comp: &Component) -> ComponentState {
@@ -1102,6 +1241,18 @@ fn sleep_cancellable(delay: Duration, cancel: &dyn Fn() -> bool) -> Result<(), F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_failure_counts_as_offline_o1() {
+        // "No such host is known. (os error 11001)" from an offline PC.
+        assert!(is_offline_io(&io::Error::from_raw_os_error(11001)));
+        assert!(is_offline_io(&io::Error::from_raw_os_error(10051)));
+        assert!(is_offline_io(&io::Error::from(io::ErrorKind::ConnectionRefused)));
+        assert!(!is_offline_io(&io::Error::from_raw_os_error(10054)));
+        assert!(!is_offline_io(&io::Error::other("tls alert")));
+        let wrapped = ureq::Error::Io(io::Error::from_raw_os_error(11001));
+        assert!(matches!(classify_ureq_error(wrapped), SendErr::Connect));
+    }
 
     #[test]
     fn redirect_downgrade_and_query_fragment_s7_7() {

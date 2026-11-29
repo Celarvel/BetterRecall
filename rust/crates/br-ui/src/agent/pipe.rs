@@ -529,7 +529,7 @@ impl PipeAgent {
         let _ = thread::Builder::new()
             .name("br-ui-pipe-init".into())
             .spawn(move || {
-                let _ = this.refresh_settings();
+                let _ = this.reload_settings();
                 this.refresh_status();
                 this.refresh_password_status();
                 this.refresh_ai_status();
@@ -644,7 +644,18 @@ impl PipeAgent {
             true
         };
         if changed {
+            if locked {
+                self.close_describe_session();
+            }
             self.emit(PipeUiEvent::LockedChanged(locked));
+        }
+    }
+
+    /// A4: Lock/Panic end any open describe session, so the agent drops its screenshot ticket.
+    fn close_describe_session(&self) {
+        let session = self.describe_session.lock().unwrap().take();
+        if let Some((_, c)) = session {
+            c.close();
         }
     }
 
@@ -659,6 +670,9 @@ impl PipeAgent {
             lc
         };
         if lock_changed {
+            if locked {
+                self.close_describe_session();
+            }
             self.emit(PipeUiEvent::LockedChanged(locked));
         }
         self.emit(PipeUiEvent::StatusChanged);
@@ -733,6 +747,17 @@ impl PipeAgent {
             convert::parse_settings(d).map_err(|_| ())
         })?;
         self.apply_cached_settings(updated.clone(), false);
+        Ok(updated)
+    }
+
+    fn fetch_settings(&self, check_consent: bool) -> Result<ui::Settings, AgentError> {
+        let updated = self.send_main_raw("settings get").into_typed(|d| {
+            if !d.is_object() {
+                return Err(());
+            }
+            convert::parse_settings(d).map_err(|_| ())
+        })?;
+        self.apply_cached_settings(updated.clone(), check_consent);
         Ok(updated)
     }
 
@@ -834,18 +859,13 @@ impl AgentApi for PipeAgent {
     }
 
     fn refresh_settings(&self) -> Result<ui::Settings, AgentError> {
-        let updated = self.send_main_raw("settings get").into_typed(|d| {
-            if !d.is_object() {
-                return Err(());
-            }
-            convert::parse_settings(d).map_err(|_| ())
-        })?;
-        self.apply_cached_settings(updated.clone(), true);
-        Ok(updated)
+        // B4: page loads never raise ConsentNeeded (WinUI `RefreshSettingsAsync`).
+        self.fetch_settings(false)
     }
 
     fn reload_settings(&self) -> Result<ui::Settings, AgentError> {
-        self.refresh_settings()
+        // Start and reconnect only (WinUI `ReloadSettingsAsync`).
+        self.fetch_settings(true)
     }
 
     fn reset_settings(&self) -> Result<ui::Settings, AgentError> {
@@ -1185,6 +1205,14 @@ impl AgentApi for PipeAgent {
         match res {
             Ok(preview) => {
                 let mut guard = self.describe_session.lock().unwrap();
+                // Sweep 9 review 2: Lock arrived while the agent built the preview. `set_locked` /
+                // `apply_status` write the flag before `close_describe_session` takes this mutex,
+                // so either the flag is seen here or that close drops the session stored below.
+                if self.state.read().unwrap().status.locked {
+                    drop(guard);
+                    session.close();
+                    return Err(AgentError::locked());
+                }
                 if let Some((_, old)) = guard.replace((preview.token.clone(), session)) {
                     old.close();
                 }
@@ -1195,6 +1223,21 @@ impl AgentApi for PipeAgent {
                 self.on_classified(e.kind, self.main_client.server_pid());
                 Err(e)
             }
+        }
+    }
+
+    /// A4: closing the describe connection ends the agent's `ClientSession`, which drops (and
+    /// zeroizes) its `DescribeTicket`; WinUI closed the session with the dialog the same way.
+    fn describe_cancel(&self, token: &str) {
+        let session = {
+            let mut guard = self.describe_session.lock().unwrap();
+            match guard.as_ref() {
+                Some((tok, _)) if tok == token => guard.take(),
+                _ => None,
+            }
+        };
+        if let Some((_, c)) = session {
+            c.close();
         }
     }
 

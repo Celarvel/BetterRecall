@@ -12,7 +12,7 @@ use br_cli::{CliEnv, PipeCliConnection, run_cli, run_mcp_cli};
 use br_contracts::{DataPaths, InstallLayout, PipeNames};
 use br_core::{AgentPresence, CancelSource, PipeClient, SettingsStore};
 use br_integrity::{ProgramKind, enforce_or_exit};
-use br_mcp_clients::ClientEnv;
+use br_mcp_clients::{ClientEnv, McpTarget};
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::core::BOOL;
 
@@ -48,18 +48,9 @@ fn main() {
             let _ = writeln!(stderr, "could not determine USERPROFILE or APPDATA");
             std::process::exit(1);
         };
-        let relay = DataPaths::mcp_relay(&home);
-        let home_str = home.to_string_lossy().into_owned();
-        let server_env = (!DataPaths::is_default_home(&home))
-            .then_some((DataPaths::HOME_ENV, home_str.as_str()));
-        let code = run_mcp_cli(
-            &args[1..],
-            &client_env,
-            &relay,
-            server_env,
-            &mut stdout,
-            &mut stderr,
-        );
+        // Same relay and BETTERRECALL_HOME rule as the UI's MCP page (sweep 9 D1).
+        let target = McpTarget::for_home(&home);
+        let code = run_mcp_cli(&args[1..], &client_env, &target, &mut stdout, &mut stderr);
         std::process::exit(code);
     }
 

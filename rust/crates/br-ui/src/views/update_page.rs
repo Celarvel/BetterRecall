@@ -289,16 +289,26 @@ impl UpdateView {
     }
 
     fn toggle_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.agent.set_bool_setting("update.auto", next) {
-            Ok(_) => {
-                self.status.auto = next;
-                (self.on_settings_changed)(window, cx);
-            }
-            Err(err) => {
-                self.result_banner = Some((InfoBarSeverity::Error, err.message));
-            }
-        }
-        cx.notify();
+        // B5: the settings round trip runs off the GPUI thread.
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.set_bool_setting("update.auto", next) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(_) => {
+                        this.status.auto = next;
+                        (this.on_settings_changed)(window, cx);
+                    }
+                    Err(err) => {
+                        this.result_banner = Some((InfoBarSeverity::Error, err.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_install_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -315,7 +325,7 @@ impl UpdateView {
 
         let body_el = v_flex()
             .gap(px(6.0))
-            .child(body("Source: github.com/lnminh1411/BetterRecall").text_color(t.text_primary))
+            .child(body("Source: github.com/Celarvel/BetterRecall").text_color(t.text_primary))
             .child(body(format!("Download size: {size_text}")).text_color(t.text_primary))
             .child(
                 body("The update's signature and checksum are checked before it runs.")
@@ -398,7 +408,7 @@ impl Render for UpdateView {
         let can_download = !busy && st.available && st.can_install;
         let has_notes = st.available
             && st.notes_url.as_deref().is_some_and(|u| {
-                u.starts_with("https://github.com/lnminh1411/BetterRecall/releases/")
+                u.starts_with("https://github.com/Celarvel/BetterRecall/releases/")
             });
 
         let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(

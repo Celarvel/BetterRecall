@@ -102,6 +102,8 @@ pub struct DangerZoneView {
     on_status_changed: DangerStatusCb,
     on_wipe_cancelled: Option<DangerStatusCb>,
     wipe_only: bool,
+    /// B5: "Panic flush now" is running off the GPUI thread (the button stays disabled).
+    panic_busy: bool,
     result_bar: Option<(InfoBarSeverity, String)>,
     /// (message it belongs to, action): dropped as soon as `result_bar` shows anything else.
     result_action: Option<(String, DangerResultAction)>,
@@ -175,6 +177,7 @@ impl DangerZoneView {
             agent,
             on_status_changed,
             on_wipe_cancelled,
+            panic_busy: false,
             wipe_only: false,
             result_bar: None,
             result_action: None,
@@ -592,6 +595,34 @@ impl DangerZoneView {
         cx.notify();
     }
 
+    /// B5: the agent purges the last N minutes before it answers, so the call runs off the GPUI thread.
+    fn run_panic_flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panic_busy {
+            return;
+        }
+        self.panic_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.panic_flush() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.panic_busy = false;
+                match res {
+                    Ok(()) => {
+                        this.result_bar =
+                            Some((InfoBarSeverity::Success, "Panic flush done.".to_string()));
+                        (this.on_status_changed)(window, cx);
+                    }
+                    Err(e) => {
+                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn cancel_export(&mut self) {
         if let Some((_, source)) = &self.export_cancel {
             source.cancel();
@@ -973,23 +1004,9 @@ impl Render for DangerZoneView {
                                                 FluentButton::new("danger-panic-btn")
                                                     .danger()
                                                     .label("Panic flush now")
+                                                    .disabled(self.panic_busy)
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        match this.agent.panic_flush() {
-                                                            Ok(()) => {
-                                                                this.result_bar = Some((
-                                                                    InfoBarSeverity::Success,
-                                                                    "Panic flush done.".to_string(),
-                                                                ));
-                                                                (this.on_status_changed)(window, cx);
-                                                            }
-                                                            Err(e) => {
-                                                                this.result_bar = Some((
-                                                                    InfoBarSeverity::Error,
-                                                                    e.message,
-                                                                ));
-                                                            }
-                                                        }
-                                                        cx.notify();
+                                                        this.run_panic_flush(window, cx);
                                                     })),
                                             ),
                                     ),

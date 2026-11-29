@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for the report. Please do not paste anything private: no screenshots of your history, no captured text, no keys.
-        Security problems go to a private advisory instead: https://github.com/lnminh1411/BetterRecall/security/advisories/new
+        Security problems go to a private advisory instead: https://github.com/Celarvel/BetterRecall/security/advisories/new
   - type: input
     id: version
     attributes:

@@ -5,7 +5,7 @@ Model preparation for `BetterRecall.Worker`. Every script writes into the models
 `manifest.json` (file, size, sha256, source URL, licence, revision, tensor names, shapes, preprocessing). The worker
 reads only the manifest. Its SHA-256 is the "model hash" in `cache\device.json` and `cache\compiled\`.
 
-Downloads go to the Hugging Face cache at `%LOCALAPPDATA%\BetterRecall\cache\hf` (`HF_HOME`). Model weights are never committed; the converted folders are published at `huggingface.co/lnminh1411/BetterRecall-models`.
+Downloads go to the Hugging Face cache at `%LOCALAPPDATA%\BetterRecall\cache\hf` (`HF_HOME`). Model weights are never committed; the converted folders are published at `huggingface.co/Celarvel/BetterRecall-models`.
 
 ## Downloads (each needs the user's go-ahead)
 

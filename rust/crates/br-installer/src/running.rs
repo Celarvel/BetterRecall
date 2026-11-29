@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use br_contracts::{DataPaths, PipeNames, full_path};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use br_contracts::{DataPaths, InstallLayout, PipeNames, full_path};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_TIMEOUT};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -23,7 +23,10 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, TerminateProcess,
     WaitForSingleObject,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::InstallError;
 use crate::ctx::Ctx;
@@ -95,11 +98,57 @@ pub fn pick_processes_to_end(
         .collect()
 }
 
+/// Sweep 9 C3 / sweep 8 S7-13: processes in `session` running exactly this install's
+/// `ui\BetterRecall.UI.exe`, whoever started them (agent, Start menu, a taskbar pin).
+pub fn pick_ui_processes(procs: &[ProcInfo], install_dir: &Path, session: u32) -> Vec<u32> {
+    let ui_exe = install_dir.join(InstallLayout::UI_EXE);
+    let want = normalized_file(&ui_exe);
+    procs
+        .iter()
+        .filter(|p| p.session == session)
+        .filter(|p| {
+            p.image
+                .as_deref()
+                .is_some_and(|img| normalized_file(img).eq_ignore_ascii_case(&want))
+        })
+        .map(|p| p.pid)
+        .collect()
+}
+
+/// What [`close_running_report`] found running before it closed the app.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Closed {
+    /// The agent's quit event existed (an agent for this data folder was running).
+    pub agent: bool,
+    /// A UI of this install had a visible window (sweep 9 E4: Setup reopens it afterwards).
+    pub ui_visible: bool,
+}
+
 /// Signals the agent and UI quit events for `ctx.home`, waits for them to exit,
 /// then terminates any remaining processes selected by [`pick_processes_to_end`].
 /// Returns whether an agent was running (its quit event existed).
 pub fn close_running(ctx: &Ctx) -> Result<bool, InstallError> {
+    close_running_report(ctx).map(|c| c.agent)
+}
+
+/// [`close_running`] that also reports whether a UI window was open.
+pub fn close_running_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     let agent_pid = read_agent_pid(&ctx.home);
+    let my_pid = unsafe { GetCurrentProcessId() };
+    let my_session = process_session_id(my_pid).unwrap_or(0);
+
+    // Sweep 9 C3: wait on the UI processes themselves. The GPUI UI closes its quit event as soon
+    // as it is signalled, so "event gone" said nothing about the process having exited.
+    let ui_pids: Vec<u32> = pick_ui_processes(&snapshot_processes(), &ctx.install_dir, my_session)
+        .into_iter()
+        .filter(|&pid| pid != my_pid)
+        .collect();
+    let ui_visible = ui_pids.iter().any(|&pid| has_visible_window(pid));
+    let ui_handles: Vec<OwnedHandle> = ui_pids
+        .iter()
+        .filter_map(|&pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok())
+        .map(OwnedHandle)
+        .collect();
 
     let agent_quit = PipeNames::agent_quit_event_for(&ctx.home);
     let agent_was_running = signal_named_event(&agent_quit);
@@ -112,13 +161,29 @@ pub fn close_running(ctx: &Ctx) -> Result<bool, InstallError> {
     let ui_quit = PipeNames::ui_quit_event_for(&ctx.home);
     if signal_named_event(&ui_quit) {
         log_line(&ctx.home, "signaled UI quit event");
-        wait_until_gone(UI_QUIT_WAIT, || named_event_exists(&ui_quit));
+        if ui_handles.is_empty() {
+            wait_until_gone(UI_QUIT_WAIT, || named_event_exists(&ui_quit));
+        } else {
+            let all_exited = wait_all_exited(&ui_handles, UI_QUIT_WAIT);
+            log_line(
+                &ctx.home,
+                if all_exited {
+                    "UI exited"
+                } else {
+                    "UI did not exit in time"
+                },
+            );
+        }
     }
 
-    let my_pid = unsafe { GetCurrentProcessId() };
-    let my_session = process_session_id(my_pid).unwrap_or(0);
     let procs = snapshot_processes();
-    let targets = pick_processes_to_end(&procs, agent_pid, &ctx.install_dir, my_session);
+    let mut targets = pick_processes_to_end(&procs, agent_pid, &ctx.install_dir, my_session);
+    // S7-13: a UI outside the agent's tree would otherwise keep running and fail the swap.
+    for pid in pick_ui_processes(&procs, &ctx.install_dir, my_session) {
+        if !targets.contains(&pid) {
+            targets.push(pid);
+        }
+    }
 
     for pid in targets {
         if pid == my_pid {
@@ -127,7 +192,53 @@ pub fn close_running(ctx: &Ctx) -> Result<bool, InstallError> {
         terminate_pid(pid, &ctx.home);
     }
 
-    Ok(agent_was_running)
+    Ok(Closed {
+        agent: agent_was_running,
+        ui_visible,
+    })
+}
+
+/// Waits until every process handle is signalled, up to `timeout` in total.
+fn wait_all_exited(handles: &[OwnedHandle], timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    for h in handles {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+        if unsafe { WaitForSingleObject(h.0, ms) } == WAIT_TIMEOUT {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when `pid` owns a visible top-level window (the UI was on screen, not tray-only).
+fn has_visible_window(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut owner = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+        }
+        if owner == search.pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            search.found = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut search = Search { pid, found: false };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+fn normalized_file(path: &Path) -> String {
+    let full = full_path(path).unwrap_or_else(|_| path.to_path_buf());
+    full.to_string_lossy().replace('/', "\\")
 }
 
 /// Executable paths of the processes this installer can query (its own session and user).

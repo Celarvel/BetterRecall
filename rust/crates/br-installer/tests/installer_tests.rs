@@ -1883,10 +1883,8 @@ fn i6b_relay_and_cli_shim_install_in_use_sweep_and_uninstall() {
     let relay = br_installer::relay_path(&env.ctx.home);
     let shim = br_installer::cli_shim_path(&env.ctx.home);
     assert_eq!(fs::read(&relay).expect("relay v1"), b"mcp-v1");
-    let expected_shim = format!(
-        "@\"{}\" %*\r\n",
-        env.ctx.install_dir.join(InstallLayout::CLI_EXE).display()
-    );
+    // Sweep 9 D2 (shims.rs): `%~dp0`-relative from `<root>\home\app\bin` to `<root>\install`.
+    let expected_shim = "@\"%~dp0..\\..\\..\\install\\betterrecall.exe\" %*\r\n";
     assert_eq!(fs::read(&shim).expect("shim v1"), expected_shim.as_bytes());
 
     // Hold the relay open with FILE_SHARE_READ | FILE_SHARE_DELETE (allows rename, blocks overwrite),
@@ -2270,7 +2268,8 @@ fn c5_stale_uninstall_temp_copy_sweep() {
     assert!(non_digit.exists(), "non-matching file must be kept");
 }
 
-// C6: Modify -> Minimal frees full-only components present on disk regardless of prev_mode.
+// C6, changed by sweep 9 E2: Modify -> Minimal keeps a Full-only component the user added on the
+// Models page while the stored mode was Minimal (only models Setup put there are removed).
 #[test]
 fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
     let env = TestEnv::new("c6-models");
@@ -2309,7 +2308,7 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
     // Stored mode is Minimal (NOT Full)
     assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Minimal));
 
-    // Modify -> Minimal must free comp-full because it is on disk
+    // Modify -> Minimal keeps comp-full: the user added it under a Minimal choice.
     let out = modify_with_progress(
         &env.ctx,
         &ModifyOpts {
@@ -2328,7 +2327,7 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
             models: ModelsResult::Complete,
         }
     );
-    assert!(!comp_full_dir.exists(), "full-only component must be freed on disk");
+    assert!(comp_full_dir.exists(), "E2: user-added full-only component must be kept");
     assert!(models_dir.join("comp-min").join("manifest.json").exists());
 }
 
@@ -2834,8 +2833,8 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
     );
 }
 
-// C2: effective_model_mode detects Full-only components on disk, and silent /modify without
-// /models= uses the effective mode so it removes nothing.
+// C2 / sweep 9 E2: a Full-only component added on the Models page does not turn the stored
+// "minimal" into Full; silent /modify without /models= keeps the stored mode and removes nothing.
 #[test]
 fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
     use br_installer::cli::dispatch_silent_for_exe;
@@ -2888,8 +2887,8 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
 
     assert_eq!(
         effective_model_mode(&env.ctx, Some(&catalog)),
-        ModelMode::Full,
-        "Full-only component with manifest.json on disk must yield effective mode Full"
+        ModelMode::Minimal,
+        "E2: the stored ModelMode wins over a user-added Full-only component"
     );
 
     // Silent /S /modify without /models= must use effective mode (Full) and remove nothing.
@@ -2910,7 +2909,7 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
     assert_eq!(
         out,
         Outcome::Modified {
-            mode: ModelMode::Full,
+            mode: ModelMode::Minimal,
             models: ModelsResult::Complete,
         }
     );
@@ -2920,9 +2919,56 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
     );
     assert_eq!(
         read_model_mode(&env.ctx),
-        Some(ModelMode::Full),
-        "ModelMode registry value must be updated to effective mode Full"
+        Some(ModelMode::Minimal),
+        "ModelMode registry value keeps the user's choice"
     );
+
+    // E2: an explicit /modify /models=minimal keeps the user-added Full-only model too.
+    let args = parse_args([
+        "/S",
+        "/modify",
+        "/models=minimal",
+        "--dev-root",
+        env.root.to_str().unwrap(),
+        "--dev-reg-prefix",
+        &env.reg_prefix,
+        "--dev-models-catalog",
+        cat_path.to_str().unwrap(),
+        "--dev-models-url",
+        &server.base_url(),
+    ])
+    .expect("parse silent modify minimal");
+    dispatch_silent_for_exe(&env.ctx, &args, &exe).expect("silent modify minimal");
+    assert!(
+        comp_full_dir.join("manifest.json").is_file(),
+        "E2: Modify must not delete a Full-only model the user added under Minimal"
+    );
+}
+
+// Sweep 9 E2: without a stored ModelMode the disk decides, and only a complete Full set is Full;
+// Modify to Minimal from a stored Full removes the Full-only models Setup put there.
+#[test]
+fn e2_mode_from_disk_only_without_stored_mode() {
+    use br_installer::{detect_existing_model_mode, full_only_to_remove_on_modify};
+
+    let env = TestEnv::new("e2-disk");
+    let (raw_cat, files) = tiny_catalog_data();
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    assert_eq!(detect_existing_model_mode(&env.ctx, Some(&raw_cat)), None);
+    for (url_path, bytes) in &files {
+        let rel = url_path.trim_start_matches('/');
+        let dest = models_dir.join(rel.replace('/', "\\"));
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, bytes).unwrap();
+    }
+    assert_eq!(
+        detect_existing_model_mode(&env.ctx, Some(&raw_cat)),
+        Some(ModelMode::Full),
+        "every Full-only component complete and no stored mode: Full"
+    );
+    assert!(!full_only_to_remove_on_modify(Some(ModelMode::Full), &models_dir, &raw_cat).is_empty());
+    assert!(full_only_to_remove_on_modify(Some(ModelMode::Minimal), &models_dir, &raw_cat).is_empty());
+    assert!(full_only_to_remove_on_modify(Some(ModelMode::Later), &models_dir, &raw_cat).is_empty());
 }
 
 // F4: uninstall cancelled before close exits 8 and leaves the install folder and data intact;
@@ -3043,6 +3089,8 @@ fn cp5b_modify_stop_still_removes_full_only_models() {
     let comp_full_dir = models_dir.join("comp-full");
     fs::create_dir_all(&comp_full_dir).unwrap();
     fs::write(comp_full_dir.join("manifest.json"), b"{\"files\":[]}").unwrap();
+    // Sweep 9 E2: Setup removes Full-only models only when it put them there (stored mode Full).
+    br_installer::write_model_mode(&env.ctx, ModelMode::Full).expect("stored mode full");
 
     struct CancelOnDownload {
         flag: AtomicBool,
@@ -3160,6 +3208,8 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
     let comp_full_dir = models_dir.join("comp-full");
     fs::create_dir_all(&comp_full_dir).unwrap();
     fs::write(comp_full_dir.join("manifest.json"), b"{\"files\":[]}").unwrap();
+    // Sweep 9 E2: Setup removes Full-only models only when it put them there (stored mode Full).
+    br_installer::write_model_mode(&env.ctx, ModelMode::Full).expect("stored mode full");
 
     let ev_name: Vec<u16> = PipeNames::agent_quit_event_for(&env.ctx.home)
         .encode_utf16()

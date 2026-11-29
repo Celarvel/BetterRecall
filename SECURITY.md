@@ -4,7 +4,7 @@ BetterRecall keeps an encrypted history of what you see and hear, so security re
 
 ## Reporting a vulnerability
 
-Report it privately through a GitHub security advisory: https://github.com/lnminh1411/BetterRecall/security/advisories/new
+Report it privately through a GitHub security advisory: https://github.com/Celarvel/BetterRecall/security/advisories/new
 
 Please do not open a public issue for a vulnerability. Include the version, Windows build, what an attacker can do, and the steps to reproduce. Do not attach real captured data.
 

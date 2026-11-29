@@ -97,6 +97,10 @@ pub const BTN_NEXT: &str = "Next";
 pub const BTN_CANCEL: &str = "Cancel";
 /// Cancel button label while models download: it stops only the download.
 pub const BTN_STOP_DOWNLOAD: &str = "Stop download";
+/// Cancel button label during the stage 2 speed check: it skips only the measurement.
+pub const BTN_SKIP_CHECK: &str = "Skip check";
+/// Progress status after "Skip check".
+pub const PROGRESS_SKIPPING_CHECK: &str = "Skipping the speed check...";
 
 pub const FINISH_MODIFIED: &str = "Model selection has been saved.";
 pub const FINISH_UNINSTALLED: &str = "BetterRecall has been uninstalled.";

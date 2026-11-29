@@ -34,10 +34,10 @@ pub const APP_SUBKEY: &str = r"Software\BetterRecall";
 pub const MODEL_MODE_VALUE: &str = "ModelMode";
 
 pub const DISPLAY_NAME: &str = "BetterRecall";
-pub const PUBLISHER: &str = "BetterRecall contributors";
-pub const URL_INFO_ABOUT: &str = "https://github.com/lnminh1411/BetterRecall";
+pub const PUBLISHER: &str = "Celarvel";
+pub const URL_INFO_ABOUT: &str = "https://celarvel.com";
 /// Uninstall `HelpLink`: where users report problems.
-pub const HELP_LINK: &str = "https://github.com/lnminh1411/BetterRecall/issues";
+pub const HELP_LINK: &str = "https://github.com/Celarvel/BetterRecall/issues";
 
 /// Writes the Uninstall key, Run value, and `Software\BetterRecall\InstallPath` under `HKCU\<reg_prefix>`.
 pub fn register(ctx: &Ctx, version: &str) -> Result<(), InstallError> {

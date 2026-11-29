@@ -87,6 +87,29 @@ impl Ctx {
             .unwrap_or_else(|e| panic!("invalid Ctx::for_test parameters: {e}"))
     }
 
+    /// True for test and `--dev-root` contexts (they always carry a test registry prefix).
+    pub fn is_dev(&self) -> bool {
+        !self.reg_prefix.is_empty()
+    }
+
+    /// Where the AI client configs (Claude Desktop, Cursor, Codex, ...) live. Production: the
+    /// user's real profile. Test and dev-root runs: a fake profile under the dev root
+    /// (`<root>\client-profile`), so they never read or edit the user's real client files.
+    pub fn mcp_client_env(&self) -> Option<br_mcp_clients::ClientEnv> {
+        if !self.is_dev() {
+            return br_mcp_clients::ClientEnv::from_system();
+        }
+        let root = self.home.parent().unwrap_or(&self.home);
+        let profile = root.join("client-profile");
+        Some(br_mcp_clients::ClientEnv {
+            appdata: profile.join(r"AppData\Roaming"),
+            local_appdata: Some(profile.join(r"AppData\Local")),
+            xdg_config_home: None,
+            codex_home: None,
+            home: profile,
+        })
+    }
+
     /// Prepends `self.reg_prefix` (if non-empty) to a relative HKCU subkey path.
     pub fn reg_key(&self, subkey: &str) -> String {
         let clean_sub = subkey.trim_start_matches('\\');

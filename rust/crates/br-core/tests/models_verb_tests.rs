@@ -16,7 +16,7 @@ use common::a3::VerbFixture;
 fn sample_models_list() -> ModelsList {
     ModelsList {
         models_dir: r"K:\scratch\models".to_string(),
-        repo: "lnminh1411/BetterRecall-models".to_string(),
+        repo: "Celarvel/BetterRecall-models".to_string(),
         revision: "893eb2c63a11443e9f5061745c69ecbd5e1bd16a".to_string(),
         components: vec![ModelComponent {
             id: "silero-vad".to_string(),

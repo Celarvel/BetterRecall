@@ -9,7 +9,10 @@
 mod clients;
 mod io;
 mod jsonc;
+mod target;
 mod toml_cfg;
+
+pub use target::{McpTarget, RELAY_INSTALL_FILE, read_relay_install_dir, relay_install_file};
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -29,21 +32,26 @@ pub struct ClientEnv {
     pub xdg_config_home: Option<PathBuf>,
     /// Optional Codex home (`CODEX_HOME`).
     pub codex_home: Option<PathBuf>,
+    /// Optional local AppData directory (`%LOCALAPPDATA%`), used to find the Microsoft Store
+    /// (MSIX) Claude Desktop's virtualised config under `Packages\Claude_*` (D6).
+    pub local_appdata: Option<PathBuf>,
 }
 
 impl ClientEnv {
-    /// Reads `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`, and `CODEX_HOME` from the process
-    /// environment. Returns `None` if `USERPROFILE` or `APPDATA` is unset or empty.
+    /// Reads `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`, `CODEX_HOME`, and `LOCALAPPDATA` from
+    /// the process environment. Returns `None` if `USERPROFILE` or `APPDATA` is unset or empty.
     pub fn from_system() -> Option<Self> {
         let home = non_empty_env("USERPROFILE")?;
         let appdata = non_empty_env("APPDATA")?;
         let xdg_config_home = non_empty_env("XDG_CONFIG_HOME");
         let codex_home = non_empty_env("CODEX_HOME");
+        let local_appdata = non_empty_env("LOCALAPPDATA");
         Some(Self {
             home,
             appdata,
             xdg_config_home,
             codex_home,
+            local_appdata,
         })
     }
 }
@@ -110,7 +118,25 @@ pub enum ChangeKind {
 pub struct Change {
     pub kind: ChangeKind,
     pub path: PathBuf,
+    /// Backup written by this change (the file as it was just before it).
     pub backup: Option<PathBuf>,
+    /// Older backup left untouched by this change: it holds the file from BetterRecall's first
+    /// edit, not the state just before this one (D5).
+    pub kept_backup: Option<PathBuf>,
+}
+
+impl Change {
+    /// Text for the backup after a change, `None` when no file was written: " (backup: X)" for
+    /// a fresh backup, " (backup from the first edit kept: X)" when an older one was reused.
+    pub fn backup_note(&self) -> Option<String> {
+        if let Some(bak) = &self.backup {
+            Some(format!(" (backup: {})", bak.display()))
+        } else {
+            self.kept_backup
+                .as_ref()
+                .map(|bak| format!(" (backup from the first edit kept: {})", bak.display()))
+        }
+    }
 }
 
 /// Copy-pasteable configuration snippet (and optional CLI command) for a client.
@@ -138,6 +164,9 @@ pub enum ClientError {
     },
     #[error("client '{0}' is not detected on this machine")]
     NotDetected(String),
+    /// The relay a new entry would name cannot serve this data folder (D3).
+    #[error("{0}")]
+    RelayUnusable(String),
 }
 
 /// Lists all known MCP clients along with their detection status and `betterrecall` entry state.
@@ -171,6 +200,37 @@ pub fn add(
 pub fn remove(env: &ClientEnv, id: &str) -> Result<Change, ClientError> {
     let spec = clients::find_client(id).ok_or_else(|| ClientError::UnknownClient(id.to_string()))?;
     clients::remove_client(spec, env)
+}
+
+/// Like [`add`], for the relay and `BETTERRECALL_HOME` rule of `target`, after checking that the
+/// relay exists and points at an installation for that data folder ([`McpTarget::check_relay`]).
+pub fn add_for(env: &ClientEnv, id: &str, target: &McpTarget) -> Result<Change, ClientError> {
+    clients::find_client(id).ok_or_else(|| ClientError::UnknownClient(id.to_string()))?;
+    target.check_relay()?;
+    add(env, id, target.relay(), target.server_env())
+}
+
+/// Removes the `betterrecall` entry from every writable client config file whose entry command
+/// lies inside `home` (the relay at `<home>\app\bin`), leaving entries that point elsewhere and
+/// every `.bak-betterrecall` file alone. Used by the uninstaller (C4). Sweep 9 review 7: every
+/// file the client may read is checked (Claude Desktop: classic `%APPDATA%\Claude` and the Store
+/// package copy). Returns one result per file whose entry pointed into `home`.
+pub fn remove_entries_into(
+    env: &ClientEnv,
+    home: &Path,
+) -> Vec<(&'static str, Result<Change, ClientError>)> {
+    let mut out = Vec::new();
+    for spec in clients::ALL_CLIENTS {
+        let clients::ClientMode::Writable(w) = spec.mode else {
+            continue;
+        };
+        for (path, command) in clients::entry_commands(spec, env) {
+            if target::path_is_inside(Path::new(&command), home) {
+                out.push((spec.id, clients::remove_client_file(&w, &path)));
+            }
+        }
+    }
+    out
 }
 
 /// Returns a copy-pasteable configuration snippet (and optional CLI command) for the given client.

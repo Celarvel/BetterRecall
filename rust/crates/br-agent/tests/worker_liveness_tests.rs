@@ -514,3 +514,111 @@ fn self_crash_blames_only_the_served_request() {
     assert_eq!(CRASHED_ELSEWHERE_MESSAGE, e2.message());
     sup.dispose();
 }
+
+/// A launcher whose worker exits at once with the given code (as on an integrity failure).
+struct ExitingLauncher {
+    code: i32,
+    starts: std::sync::atomic::AtomicUsize,
+}
+
+impl br_agent::worker::worker_supervisor::WorkerLauncher for ExitingLauncher {
+    fn start(&self, _pipe_name: &str, _home: &std::path::Path) -> Result<u32, WorkerError> {
+        self.starts.fetch_add(1, Ordering::AcqRel);
+        Ok(4242)
+    }
+    fn kill(&self, _pid: u32) {}
+    fn has_exited(&self, _pid: u32) -> bool {
+        true
+    }
+    fn exit_code(&self, _pid: u32) -> Option<i32> {
+        Some(self.code)
+    }
+}
+
+/// Sweep 9 F2: a worker that exits 86 (install integrity check failed) ends the start at once,
+/// is never retried, and is reported through `integrity_failed` (status warning `files-damaged`).
+#[test]
+fn worker_exit_86_stops_retries() {
+    let launcher = Arc::new(ExitingLauncher {
+        code: 86,
+        starts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let sup = WorkerSupervisor::with_options(
+        launcher.clone(),
+        PathBuf::from("x"),
+        || 120,
+        SupervisorOptions {
+            start_timer: false,
+            backoff_base_ms: 1,
+            integrity_dialog: false,
+            ..Default::default()
+        },
+    );
+    let started = std::time::Instant::now();
+    let err = sup.ensure(&CancelToken::none()).err().expect("start must fail");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "must not wait the 30 s connect timeout: {:?}",
+        started.elapsed()
+    );
+    assert!(err.message().contains("changed or are damaged"), "{}", err.message());
+    assert!(sup.integrity_failed());
+    thread::sleep(Duration::from_millis(20));
+    assert!(sup.ensure(&CancelToken::none()).is_err());
+    assert_eq!(launcher.starts.load(Ordering::Acquire), 1, "no retry after exit 86");
+}
+
+/// Sweep 9 F2: any other early exit also ends the wait at once but keeps the normal retry.
+#[test]
+fn worker_early_exit_other_code_retries() {
+    let launcher = Arc::new(ExitingLauncher {
+        code: 1,
+        starts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let sup = WorkerSupervisor::with_options(
+        launcher.clone(),
+        PathBuf::from("x"),
+        || 120,
+        SupervisorOptions {
+            start_timer: false,
+            backoff_base_ms: 1,
+            integrity_dialog: false,
+            ..Default::default()
+        },
+    );
+    let err = sup.ensure(&CancelToken::none()).err().expect("start must fail");
+    assert!(err.message().contains("exit code 1"), "{}", err.message());
+    assert!(!sup.integrity_failed());
+    thread::sleep(Duration::from_millis(50));
+    let _ = sup.ensure(&CancelToken::none());
+    assert_eq!(launcher.starts.load(Ordering::Acquire), 2);
+}
+
+/// Sweep 9 review 1: exit 87 (the integrity check could not read a file, e.g. an antivirus
+/// holding a DLL) is retried with backoff and never latches `integrity_failed`.
+#[test]
+fn worker_exit_87_io_error_retries_without_latch() {
+    let launcher = Arc::new(ExitingLauncher {
+        code: br_core::install_integrity::INTEGRITY_IO_EXIT_CODE,
+        starts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let sup = WorkerSupervisor::with_options(
+        launcher.clone(),
+        PathBuf::from("x"),
+        || 120,
+        SupervisorOptions {
+            start_timer: false,
+            backoff_base_ms: 1,
+            integrity_dialog: false,
+            ..Default::default()
+        },
+    );
+    let err = sup.ensure(&CancelToken::none()).err().expect("start must fail");
+    assert!(err.message().contains("exit code 87"), "{}", err.message());
+    assert!(!err.message().contains("damaged"), "{}", err.message());
+    assert!(!sup.integrity_failed());
+    thread::sleep(Duration::from_millis(50));
+    let _ = sup.ensure(&CancelToken::none());
+    assert_eq!(launcher.starts.load(Ordering::Acquire), 2, "exit 87 must be retried");
+    assert!(!sup.integrity_failed());
+}

@@ -4,7 +4,7 @@ For BetterRecall 0.4.1-dev on Windows 11. Checkpoint 4b of the 0.4 plan extends 
 
 ## Install
 
-1. Download `BetterRecall-Setup-<version>.exe` from [GitHub Releases](https://github.com/lnminh1411/BetterRecall/releases) and run it. It installs for your user only; no admin rights are needed.
+1. Download `BetterRecall-Setup-<version>.exe` from [GitHub Releases](https://github.com/Celarvel/BetterRecall/releases) and run it. It installs for your user only; no admin rights are needed.
 2. Choose how to get the models: all of them now, the minimum set, or later from Settings > Models. Downloads resume where they stopped.
 3. BetterRecall starts after install and every time you sign in; turn that off in Task Manager > Startup apps. Its icon sits in the notification area.
 
@@ -53,4 +53,4 @@ Settings > Update checks GitHub Releases and installs a signed update when you c
 
 ## Problems
 
-Report bugs on [GitHub Issues](https://github.com/lnminh1411/BetterRecall/issues). Security problems go to [private security advisories](https://github.com/lnminh1411/BetterRecall/security/advisories/new).
+Report bugs on [GitHub Issues](https://github.com/Celarvel/BetterRecall/issues). Security problems go to [private security advisories](https://github.com/Celarvel/BetterRecall/security/advisories/new).

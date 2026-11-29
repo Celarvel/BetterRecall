@@ -4,11 +4,8 @@
 //! Port of `src/BetterRecall.UI/Logic/ChatViewModel.cs`: one chat's messages, the streamed turn in flight, and the
 //! approval card the agent raises before captures leave the PC.
 
-use std::sync::Arc;
-
 use br_contracts::{ChatApprovalItem, ChatEvent, RemovedEvent};
 use chrono::{DateTime, Utc};
-use gpui::RenderImage;
 
 use crate::agent::convert::{to_ui_ai_usage, to_ui_chat_source};
 use crate::mock::{AiUsage, ChatDetail, ChatMessage, format_short_time};
@@ -18,7 +15,7 @@ use crate::mock::{AiUsage, ChatDetail, ChatMessage, format_short_time};
 pub struct ApprovalRow {
     pub item: ChatApprovalItem,
     pub include: bool,
-    pub thumb: Option<Arc<RenderImage>>,
+    pub thumb: Option<crate::views::templates::SharedImage>,
 }
 
 #[derive(Default)]

@@ -65,6 +65,8 @@ enum SettingsDialog {
 
 pub struct SettingsShellView {
     agent: Arc<dyn AgentApi>,
+    /// B5: a Save / passphrase / key / password call is running off the GPUI thread.
+    agent_busy: bool,
     active_group: String,
     editor: SettingsEditor,
     on_navigate: SettingsNavigateCb,
@@ -169,6 +171,7 @@ impl SettingsShellView {
             ai_key_input,
             ai_key_error: None,
             dialog: None,
+            agent_busy: false,
             focus_handle,
             _subscriptions: Vec::new(),
         };
@@ -215,6 +218,16 @@ impl SettingsShellView {
         } else {
             self.ensure_group_inputs(window, cx);
         }
+        cx.notify();
+    }
+
+    /// B1: the agent pushed new settings (`SettingsLoaded`). Rebase from the cache only;
+    /// fetching again here would emit another `SettingsLoaded` and loop forever.
+    pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fresh = self.agent.settings();
+        self.rebase_on(fresh, window, cx);
+        self.pw_status = self.agent.password_status();
+        self.ai_status = self.agent.ai_status();
         cx.notify();
     }
 
@@ -441,7 +454,36 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    /// B5: run a blocking agent call on a background thread; `done` runs on the GPUI thread in a
+    /// fresh update after `agent_busy` is cleared. A second call while one runs is ignored.
+    fn run_agent_call<T: Send + 'static>(
+        &mut self,
+        call: impl FnOnce(&dyn AgentApi) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_busy {
+            return;
+        }
+        self.agent_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { call(agent.as_ref()) }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.agent_busy = false;
+                done(this, res, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn save_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy {
+            return;
+        }
         if self.editor.changed_keys().is_empty() {
             return;
         }
@@ -472,7 +514,23 @@ impl SettingsShellView {
 
         let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme
             || self.editor.original.ui.catppuccin_accent != self.editor.working.ui.catppuccin_accent;
-        match self.agent.apply_settings(self.editor.working.clone()) {
+        let working = self.editor.working.clone();
+        self.run_agent_call(
+            move |agent| agent.apply_settings(working),
+            move |this, res, window, cx| this.finish_save(res, theme_changed, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn finish_save(
+        &mut self,
+        res: Result<crate::mock::Settings, crate::mock::AgentError>,
+        theme_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match res {
             Ok(saved) => {
                 let new_theme = saved.ui.clone();
                 self.editor.load(saved);
@@ -1153,27 +1211,15 @@ impl SettingsShellView {
                                         if key.is_empty() {
                                             return;
                                         }
+                                        if this.agent_busy {
+                                            return;
+                                        }
                                         this.ai_key_input.update(cx, |i, cx| {
                                             i.set_value(String::new(), window, cx);
                                         });
-                                        match this.agent.ai_set_key(&key) {
-                                            Ok(next) => {
-                                                this.ai_status = next;
-                                                this.ai_key_error = None;
-                                            }
-                                            Err(err) => {
-                                                this.ai_key_error = Some(err.message);
-                                            }
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .when(st.key_set, |row| {
-                                row.child(
-                                    FluentButton::new("settings-ai-key-remove")
-                                        .label("Remove key")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            match this.agent.ai_clear_key() {
+                                        this.run_agent_call(
+                                            move |agent| agent.ai_set_key(&key),
+                                            |this, res, _, _| match res {
                                                 Ok(next) => {
                                                     this.ai_status = next;
                                                     this.ai_key_error = None;
@@ -1181,8 +1227,31 @@ impl SettingsShellView {
                                                 Err(err) => {
                                                     this.ai_key_error = Some(err.message);
                                                 }
-                                            }
-                                            cx.notify();
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .when(st.key_set, |row| {
+                                row.child(
+                                    FluentButton::new("settings-ai-key-remove")
+                                        .label("Remove key")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.run_agent_call(
+                                                |agent| agent.ai_clear_key(),
+                                                |this, res, _, _| match res {
+                                                    Ok(next) => {
+                                                        this.ai_status = next;
+                                                        this.ai_key_error = None;
+                                                    }
+                                                    Err(err) => {
+                                                        this.ai_key_error = Some(err.message);
+                                                    }
+                                                },
+                                                window,
+                                                cx,
+                                            );
                                         })),
                                 )
                             }),
@@ -1445,24 +1514,32 @@ impl SettingsShellView {
                     t,
                     cx.listener(|this, _, window, cx| {
                         let pass = this.passphrase_input.read(cx).value().to_string();
-                        if pass.is_empty() {
+                        if pass.is_empty() || this.agent_busy {
                             return;
                         }
                         this.passphrase_input.update(cx, |i, cx| {
                             i.set_value(String::new(), window, cx);
                         });
-                        match this.agent.verify_passphrase(&pass) {
-                            Ok(()) => {
-                                this.dialog = None;
-                                this.save_changes(window, cx);
-                            }
-                            Err(err) => {
-                                this.dialog = Some(SettingsDialog::PassphrasePrompt {
-                                    error: Some(friendly_error_text(err.kind, Some(&err.message))),
-                                });
-                            }
-                        }
-                        cx.notify();
+                        // Argon2id runs on the agent: off the GPUI thread (B5).
+                        this.run_agent_call(
+                            move |agent| agent.verify_passphrase(&pass),
+                            |this, res, window, cx| match res {
+                                Ok(()) => {
+                                    this.dialog = None;
+                                    this.save_changes(window, cx);
+                                }
+                                Err(err) => {
+                                    this.dialog = Some(SettingsDialog::PassphrasePrompt {
+                                        error: Some(friendly_error_text(
+                                            err.kind,
+                                            Some(&err.message),
+                                        )),
+                                    });
+                                }
+                            },
+                            window,
+                            cx,
+                        );
                     }),
                     cx.listener(|this, _, window, cx| {
                         this.passphrase_input.update(cx, |i, cx| {
@@ -1506,22 +1583,29 @@ impl SettingsShellView {
                     false,
                     t,
                     cx.listener(|this, _, window, cx| {
+                        if this.agent_busy {
+                            return;
+                        }
                         let cur = this.pw_current_input.read(cx).value().to_string();
                         this.pw_current_input.update(cx, |i, cx| {
                             i.set_value(String::new(), window, cx);
                         });
-                        match this.agent.password_clear(&cur) {
-                            Ok(()) => {
-                                this.dialog = None;
-                                this.pw_status = this.agent.password_status();
-                            }
-                            Err(err) => {
-                                this.dialog = Some(SettingsDialog::PasswordRemove {
-                                    error: Some(err.message),
-                                });
-                            }
-                        }
-                        cx.notify();
+                        this.run_agent_call(
+                            move |agent| agent.password_clear(&cur),
+                            |this, res, _, _| match res {
+                                Ok(()) => {
+                                    this.dialog = None;
+                                    this.pw_status = this.agent.password_status();
+                                }
+                                Err(err) => {
+                                    this.dialog = Some(SettingsDialog::PasswordRemove {
+                                        error: Some(err.message),
+                                    });
+                                }
+                            },
+                            window,
+                            cx,
+                        );
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -1732,7 +1816,7 @@ impl SettingsShellView {
                             FluentButton::new("settings-save-btn")
                                 .accent()
                                 .label("Save")
-                                .disabled(pending_count == 0)
+                                .disabled(pending_count == 0 || self.agent_busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.save_changes(window, cx);
                                 })),

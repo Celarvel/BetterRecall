@@ -72,6 +72,13 @@ impl ShortcutsView {
         self.focus_handle.clone()
     }
 
+    /// B1: cache-only refresh for `SettingsLoaded` (a fetch here would loop).
+    pub fn on_settings_loaded(&mut self, cx: &mut Context<Self>) {
+        self.settings = self.agent.settings();
+        self.hotkeys_failed = self.agent.status().hotkeys_failed;
+        cx.notify();
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.settings = self.agent.settings();
         self.hotkeys_failed = self.agent.status().hotkeys_failed;

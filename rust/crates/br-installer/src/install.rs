@@ -6,7 +6,6 @@
 use std::cmp::Ordering;
 use std::env;
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -19,7 +18,6 @@ use br_fetch::{
     Catalog, ComponentState, FetchError, FetchProgress, InstallOptions, ModelSet,
     install_components, remove_components_from_catalog,
 };
-use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -40,7 +38,9 @@ use crate::payload::{
 };
 use crate::progress::{NoProgress, Progress, Step};
 use crate::registry;
-use crate::running::{agent_running, close_running, normalized_dir_prefix, path_is_under_prefix};
+use crate::running::{
+    Closed, agent_running, close_running_report, normalized_dir_prefix, path_is_under_prefix,
+};
 use crate::shims;
 use crate::shortcut;
 use crate::swap::{old_folder_path, rename_with_retry, swap_into_place};
@@ -228,8 +228,12 @@ fn is_start_agent_stubbed() -> bool {
 }
 
 fn close_running_hooked(ctx: &Ctx) -> Result<bool, InstallError> {
+    close_running_hooked_report(ctx).map(|c| c.agent)
+}
+
+fn close_running_hooked_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     record_hook(TestHookEvent::CloseRunning);
-    close_running(ctx)
+    close_running_report(ctx)
 }
 
 /// Resolves the models directory for `home`, honoring `settings.json` when present.
@@ -258,52 +262,8 @@ fn remaining_model_bytes(models_dir: &Path, cat: &Catalog, set: ModelSet) -> u64
 }
 
 fn remaining_bytes_for_component(models_dir: &Path, comp: &br_fetch::Component) -> u64 {
-    let comp_dir = models_dir.join(&comp.id);
-    let mut remaining = 0u64;
-    for f in &comp.files {
-        let dest = comp_dir.join(&f.path);
-        if file_matches_sha(&dest, f.size, &f.sha256) {
-            continue;
-        }
-        let mut part_os = dest.as_os_str().to_os_string();
-        part_os.push(".part");
-        let part_len = fs::metadata(PathBuf::from(part_os)).map_or(0, |m| m.len());
-        let file_rem = if part_len < f.size {
-            f.size - part_len
-        } else {
-            f.size
-        };
-        remaining = remaining.saturating_add(file_rem);
-    }
-    remaining
-}
-
-fn file_matches_sha(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() || meta.len() != expected_size {
-        return false;
-    }
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
-        }
-    }
-    let digest = hasher.finalize();
-    let mut actual_hex = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(&mut actual_hex, "{b:02x}");
-    }
-    actual_hex.eq_ignore_ascii_case(expected_sha256)
+    // Sweep 9 E3: shared with the agent's Models page sizes (`br_fetch::remaining_bytes`).
+    br_fetch::remaining_bytes(models_dir, comp, true)
 }
 
 /// C2: Full-only components (catalog set `full` minus `minimal`) that have a complete install
@@ -333,9 +293,14 @@ pub fn present_full_only_components<'a>(
         .collect()
 }
 
-/// C2: Returns `Some(Full)` when any Full-only component has a complete install on disk,
-/// else the stored `ModelMode` from the registry (`None` when neither is present).
+/// Sweep 9 E2: the stored `ModelMode` (the user's own choice) wins. Only without one (an install
+/// from before the value existed) is the mode read from disk: `Full` when every Full-only
+/// component is complete. A single Full-only model added on the Models page no longer turns
+/// the next upgrade or Modify into "Full".
 pub fn detect_existing_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<ModelMode> {
+    if let Some(stored) = registry::read_model_mode(ctx) {
+        return Some(stored);
+    }
     let owned_cat;
     let cat = match catalog {
         Some(c) => Some(c),
@@ -346,15 +311,34 @@ pub fn detect_existing_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Optio
     };
     if let Some(c) = cat {
         let models_dir = resolve_models_dir(&ctx.home);
-        if !installed_full_only_components(&models_dir, c).is_empty() {
+        let full_only = c
+            .components_for(ModelSet::Full)
+            .into_iter()
+            .filter(|comp| !comp.sets.iter().any(|s| s == ModelSet::Minimal.as_str()))
+            .count();
+        if full_only > 0 && installed_full_only_components(&models_dir, c).len() == full_only {
             return Some(ModelMode::Full);
         }
     }
-    registry::read_model_mode(ctx)
+    None
 }
 
-/// C2: Effective current model mode: `Full` when any Full-only component has a complete install
-/// on disk (`manifest.json` present), else the stored `ModelMode`, else `Later`.
+/// Sweep 9 E2: the Full-only components a Modify to Minimal removes. Only models Setup put there
+/// (stored mode `Full`, or no stored mode on an old install) go; Full-only models the user added
+/// on the Models page under a Minimal or Later choice stay.
+pub fn full_only_to_remove_on_modify<'a>(
+    prev_mode: Option<ModelMode>,
+    models_dir: &Path,
+    catalog: &'a Catalog,
+) -> Vec<&'a br_fetch::Component> {
+    match prev_mode {
+        Some(ModelMode::Minimal | ModelMode::Later) => Vec::new(),
+        Some(ModelMode::Full) | None => present_full_only_components(models_dir, catalog),
+    }
+}
+
+/// Effective current model mode: the stored `ModelMode`, else the mode read from disk (see
+/// [`detect_existing_model_mode`]), else `Later`.
 pub fn effective_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> ModelMode {
     detect_existing_model_mode(ctx, catalog).unwrap_or(ModelMode::Later)
 }
@@ -526,8 +510,16 @@ where
     )?;
     let version = staged.manifest.version.clone();
 
+    // Sweep 8 S7-2: the stub goes into the staging folder and the whole folder, stub included, is
+    // checked before anything is closed or swapped. A failed copy or check now leaves the old
+    // install untouched (it used to run after the swap had already deleted the old folder).
+    if let Err(e) = copy_stub_exe(exe, stub_len(&trailer), &staged.dir) {
+        let _ = fs::remove_dir_all(&staged.dir);
+        log_line(&ctx.home, &format!("install: copying {SETUP_EXE} failed: {e}"));
+        return Err(e);
+    }
     if let Some(key_pem) = resolve_integrity_key(opts.integrity_key.as_deref())
-        && let Err(e) = br_integrity::check_dir_with_exempt(&staged.dir, key_pem, &[SETUP_EXE])
+        && let Err(e) = br_integrity::check_dir(&staged.dir, key_pem)
     {
         let _ = fs::remove_dir_all(&staged.dir);
         log_line(
@@ -543,23 +535,11 @@ where
         return Err(InstallError::Cancelled);
     }
 
-    // C2: determine the mode actually in effect after install (Full if Full-only models are on disk).
-    let effective_mode_after = {
-        let owned_cat;
-        let cat = match opts.catalog.as_ref() {
-            Some(c) => Some(c),
-            None => {
-                owned_cat = Catalog::embedded().ok();
-                owned_cat.as_ref()
-            }
-        };
-        if let Some(c) = cat
-            && !installed_full_only_components(&resolve_models_dir(&ctx.home), c).is_empty()
-        {
-            ModelMode::Full
-        } else {
-            opts.model_mode
-        }
+    // Sweep 9 E2: store the mode the user chose. "Install models later" changes no models, so
+    // on an upgrade it keeps the stored choice instead of overwriting it.
+    let effective_mode_after = match (opts.model_mode, registry::read_model_mode(ctx)) {
+        (ModelMode::Later, Some(stored)) => stored,
+        (chosen, _) => chosen,
     };
 
     let agent_started = {
@@ -590,19 +570,9 @@ where
 
         progress.step(Step::Swapping);
         swap_into_place(ctx, staged)?;
-        copy_stub_exe(exe, stub_len(&trailer), &ctx.install_dir)?;
-
-        if let Some(key_pem) = resolve_integrity_key(opts.integrity_key.as_deref())
-            && let Err(e) = br_integrity::check_single_file(&ctx.install_dir, key_pem, SETUP_EXE)
-        {
-            log_line(
-                &ctx.home,
-                &format!("install integrity check failed on {SETUP_EXE}: {e}"),
-            );
-            return Err(InstallError::Integrity(e.to_string()));
-        }
 
         shims::place_relay_and_shim(ctx)?;
+        verify_relay_copy(ctx, resolve_integrity_key(opts.integrity_key.as_deref()));
 
         progress.step(Step::Registering);
         registry::register(ctx, &version)?;
@@ -632,11 +602,16 @@ where
             // Checkpoint 5 X1: leave DownloadingModels so "Stop download" no longer applies.
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
-            let _ = close_running_hooked(ctx)?;
+            let closed = close_running_hooked_report(ctx)?;
             if measure {
                 check_speed(ctx, set == ModelSet::Full, progress);
             }
             start_agent(ctx)?;
+            // Sweep 9 E4: the user opened BetterRecall while the models downloaded; bring the
+            // window back instead of leaving only the (tray) agent running.
+            if closed.ui_visible {
+                start_ui(ctx);
+            }
         } else if measure {
             check_speed(ctx, set == ModelSet::Full, progress);
         }
@@ -833,6 +808,9 @@ fn uninstall_with_progress_inner(
     }
 
     shims::remove_relay_and_shim(ctx);
+    // Sweep 9 C4 (fixer G2): drop AI client entries that point at the relay just removed.
+    // Test and dev-root runs use a fake client profile (`Ctx::mcp_client_env`).
+    shims::remove_client_entries(ctx);
 
     if opts.delete_data {
         progress.step(Step::DeletingData);
@@ -923,6 +901,7 @@ fn modify_with_progress_inner(
     registry::write_model_mode(ctx, opts.model_mode)?;
     if ctx.install_dir.is_dir() {
         shims::place_relay_and_shim(ctx)?;
+        verify_relay_copy(ctx, resolve_integrity_key(opts.integrity_key.as_deref()));
     }
 
     let models = match opts.model_mode.to_model_set() {
@@ -931,9 +910,10 @@ fn modify_with_progress_inner(
             let cat = resolve_catalog(opts.catalog.as_ref())?;
             let models_dir = resolve_models_dir(&ctx.home);
 
-            // C6: Modify to Minimal removes full-only components present on disk regardless of prev_mode
+            // C6 / sweep 9 E2: Modify to Minimal removes the Full-only components Setup put there,
+            // never ones the user added on the Models page under a Minimal or Later choice.
             let full_only: Vec<&str> = if opts.model_mode == ModelMode::Minimal {
-                present_full_only_components(&models_dir, &cat)
+                full_only_to_remove_on_modify(prev_mode, &models_dir, &cat)
                     .into_iter()
                     .map(|c| c.id.as_str())
                     .collect()
@@ -1025,6 +1005,26 @@ fn modify_with_progress_inner(
     })
 }
 
+/// Sweep 9 F4: the relay copy in `<home>\app\bin` sits outside the signed folder; check it
+/// against the manifest entry of the install's `betterrecall-mcp.exe` right after copying. A copy
+/// that does not match is removed (AI clients then fail to start it instead of running it).
+fn verify_relay_copy(ctx: &Ctx, key: Option<&str>) {
+    let Some(pem) = key else {
+        return;
+    };
+    let relay = shims::relay_path(&ctx.home);
+    if !relay.is_file() {
+        return;
+    }
+    if let Err(e) = br_integrity::check_copy_of(&ctx.install_dir, pem, InstallLayout::MCP_EXE, &relay) {
+        log_line(
+            &ctx.home,
+            &format!("shims: MCP relay copy failed its integrity check ({e}); removing it"),
+        );
+        let _ = fs::remove_file(&relay);
+    }
+}
+
 fn resolve_integrity_key(override_key: Option<&str>) -> Option<&str> {
     match override_key {
         Some(k) => Some(k),
@@ -1039,11 +1039,31 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
     if is_start_agent_stubbed() {
         return Ok(());
     }
+    // Sweep 9 review 3: Setup still holds SETUP_MUTEX here; the flag makes this agent wait for
+    // the release, where any other start exits at once.
     Command::new(&agent)
+        .arg(InstallLayout::FROM_SETUP_FLAG)
         .current_dir(&ctx.install_dir)
         .spawn()
         .map_err(|e| InstallError::io(format!("starting {}", agent.display()), e))?;
     Ok(())
+}
+
+/// Starts `ui\BetterRecall.UI.exe --page home` (best effort; failures are only logged).
+fn start_ui(ctx: &Ctx) {
+    let ui = ctx.install_dir.join(InstallLayout::UI_EXE);
+    log_line(&ctx.home, &format!("reopening {}", ui.display()));
+    if is_start_agent_stubbed() || !ui.is_file() {
+        return;
+    }
+    let mut cmd = Command::new(&ui);
+    cmd.args(["--page", "home"]);
+    if let Some(dir) = ui.parent() {
+        cmd.current_dir(dir);
+    }
+    if let Err(e) = cmd.spawn() {
+        log_line(&ctx.home, &format!("reopening the UI failed: {e}"));
+    }
 }
 
 fn resolve_catalog(override_cat: Option<&Catalog>) -> Result<Catalog, InstallError> {
@@ -1095,7 +1115,12 @@ fn download_models_set(
             .filter(|c| complete(c) && !before.contains(&c.id.as_str()))
             .count() as u64
     };
-    let fetch_opts = InstallOptions::for_catalog(catalog);
+    // Sweep 9 E1: the agent may be downloading into the same folder (Models page); wait for it
+    // (Stop download still works) instead of failing on its .part file.
+    let fetch_opts = InstallOptions::for_catalog(catalog).waiting_for_other_download();
+    if br_fetch::models_download_running(&models_dir) {
+        log_line(home, "another model download is running; waiting for it to finish");
+    }
     let bridge = InstallerFetchProgress {
         progress,
         done: AtomicU64::new(0),
@@ -1282,7 +1307,8 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, whisper: bool, progress: &P) {
     }
     progress.step(Step::CheckingSpeed);
     let tokens = configured_image_tokens(&ctx.home);
-    match speed::run_bench(&worker, &ctx.home, speed::BENCH_TIMEOUT) {
+    let skip = || progress.stop_models_requested();
+    match speed::run_bench(&worker, &ctx.home, speed::BENCH_TIMEOUT, &skip) {
         Ok(bench) => match speed::evaluate_speed(&bench, tokens, whisper) {
             Some(check) => {
                 log_line(&ctx.home, &check.log_line());
@@ -1300,11 +1326,28 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, whisper: bool, progress: &P) {
 /// `inference.imageTokens` from `settings.json`, or the default.
 fn configured_image_tokens(home: &Path) -> i32 {
     fs::read_to_string(DataPaths::settings_file(home))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Settings>(&strip_jsonc(&raw)).ok())
-        .unwrap_or_default()
-        .inference
-        .image_tokens
+        .map(|raw| image_tokens_from_settings(&raw))
+        .unwrap_or_else(|_| Settings::default().inference.image_tokens)
+}
+
+/// Token budgets the worker accepts (`WorkerSettings::TOKEN_BUDGETS`).
+const IMAGE_TOKEN_BUDGETS: [i32; 3] = [70, 140, 280];
+
+/// Sweep 9 C5: reads `inference.imageTokens` the way the worker's `--bench-once` does (one key
+/// of the wrong type elsewhere in the file keeps every other key), so stage 2 judges the
+/// measured run with the token budget it really used. Unknown or invalid values give 140.
+pub fn image_tokens_from_settings(raw: &str) -> i32 {
+    let default = Settings::default().inference.image_tokens;
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(raw)) else {
+        return default;
+    };
+    value
+        .get("inference")
+        .and_then(|inf| inf.get("imageTokens"))
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|t| i32::try_from(t).ok())
+        .filter(|t| IMAGE_TOKEN_BUDGETS.contains(t))
+        .unwrap_or(default)
 }
 
 fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
@@ -1719,6 +1762,22 @@ mod tests {
     use crate::payload::{SETUP_JSON, SetupManifest, append_payload};
     use zip::CompressionMethod;
     use zip::write::{SimpleFileOptions, ZipWriter};
+
+    #[test]
+    fn image_tokens_read_leniently_like_the_worker_c5() {
+        // One wrong-typed key elsewhere keeps the user's token budget (strict parse gave 140).
+        let raw = r#"{"capture": {"intervalMs": "2000"}, "inference": {"imageTokens": 280}}"#;
+        assert_eq!(image_tokens_from_settings(raw), 280);
+        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 70}}"#), 70);
+        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 99}}"#), 140);
+        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": "x"}}"#), 140);
+        assert_eq!(image_tokens_from_settings("not json"), 140);
+        // JSONC comments and trailing commas, as the agent writes and users edit.
+        assert_eq!(
+            image_tokens_from_settings("{\n // c\n \"inference\": {\"imageTokens\": 280,},\n}"),
+            280
+        );
+    }
 
     #[test]
     fn separate_volume_models_dir_checks_each_volume_s7_8() {

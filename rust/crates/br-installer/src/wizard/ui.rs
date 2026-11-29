@@ -41,7 +41,7 @@ use crate::log::log_line;
 use crate::install::{
     InstallOpts, ModelMode, ModelsResult, ModifyOpts, Outcome, UninstallOpts,
     detect_existing_model_mode, effective_model_mode, install_with_progress, modify_with_progress,
-    present_full_only_components, resolve_models_dir, uninstall_with_progress,
+    full_only_to_remove_on_modify, resolve_models_dir, uninstall_with_progress,
 };
 use crate::payload::read_license_text;
 use crate::progress::{CancelGate, Press, Progress, Step};
@@ -616,6 +616,11 @@ unsafe extern "system" fn progress_proc(
                     if state.model.can_cancel() {
                         // Checkpoint 5 C1: route the press by the step the worker is really in.
                         let label = match state.gate.press() {
+                            Press::StopDownload
+                                if state.model.current_step == Some(Step::CheckingSpeed) =>
+                            {
+                                Some(strings::PROGRESS_SKIPPING_CHECK)
+                            }
                             Press::StopDownload => Some(strings::PROGRESS_STOPPING_DOWNLOAD),
                             Press::Cancel => Some(strings::PROGRESS_CANCELLING),
                             Press::Ignored => None,
@@ -1007,7 +1012,8 @@ fn update_models_note(hwnd: HWND, state: &WizardState) {
         && let Some(ref cat) = state.catalog
     {
         let models_dir = resolve_models_dir(&state.ctx.home);
-        let to_remove = present_full_only_components(&models_dir, cat);
+        let prev = crate::registry::read_model_mode(&state.ctx);
+        let to_remove = full_only_to_remove_on_modify(prev, &models_dir, cat);
         if !to_remove.is_empty() {
             let names: Vec<&str> = to_remove.iter().map(|c| c.id.as_str()).collect();
             let total_bytes: u64 = to_remove

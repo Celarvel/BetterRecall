@@ -1,7 +1,7 @@
 {
-  "repo": "lnminh1411/BetterRecall-models",
+  "repo": "Celarvel/BetterRecall-models",
   "revision": "893eb2c63a11443e9f5061745c69ecbd5e1bd16a",
-  "baseUrl": "https://huggingface.co/lnminh1411/BetterRecall-models/resolve/893eb2c63a11443e9f5061745c69ecbd5e1bd16a/",
+  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/893eb2c63a11443e9f5061745c69ecbd5e1bd16a/",
   "components": [
     {
       "id": "embeddinggemma-2",

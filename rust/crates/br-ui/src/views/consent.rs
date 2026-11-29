@@ -9,8 +9,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -28,6 +29,8 @@ pub struct ConsentView {
     on_navigate: SettingsNavigateCb,
     on_not_now: ConsentHideCb,
     consented_here: bool,
+    /// B5: the consent call is running off the GPUI thread.
+    agree_busy: bool,
     error: Option<String>,
     focus_handle: FocusHandle,
     agree_focus_handle: FocusHandle,
@@ -47,6 +50,7 @@ impl ConsentView {
             on_navigate,
             on_not_now,
             consented_here: false,
+            agree_busy: false,
             error: None,
             focus_handle,
             agree_focus_handle,
@@ -166,17 +170,33 @@ impl Render for ConsentView {
                                         .accent()
                                         .focus_handle(self.agree_focus_handle.clone())
                                         .label("I agree, start capturing")
+                                        .disabled(self.agree_busy)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            match this.agent.consent() {
-                                                Ok(()) => {
-                                                    this.error = None;
-                                                    this.consented_here = true;
-                                                }
-                                                Err(e) => {
-                                                    this.error = Some(e.message);
-                                                }
+                                            if this.agree_busy {
+                                                return;
                                             }
+                                            this.agree_busy = true;
                                             cx.notify();
+                                            let agent = this.agent.clone();
+                                            cx.spawn(async move |weak, cx| {
+                                                let res = cx
+                                                    .background_spawn(async move { agent.consent() })
+                                                    .await;
+                                                let _ = weak.update(cx, |this, cx| {
+                                                    this.agree_busy = false;
+                                                    match res {
+                                                        Ok(()) => {
+                                                            this.error = None;
+                                                            this.consented_here = true;
+                                                        }
+                                                        Err(e) => {
+                                                            this.error = Some(e.message);
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
                                         })),
                                 )
                                 .child(

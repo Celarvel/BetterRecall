@@ -69,14 +69,25 @@ const SHORTCUT_ACTIONS: [(&str, &str, bool); 7] = [
 
 pub type NavigateFn = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 pub type WindowFn = Rc<dyn Fn(&mut Window, &mut App)>;
-pub type RefreshFn = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
+
+/// An agent call from a Home button or switch; the shell runs it off the GPUI thread (B5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeAgentCall {
+    Pause,
+    Resume,
+    Lock,
+    SetBool(&'static str, bool),
+}
+
+pub type AgentCallFn = Rc<dyn Fn(HomeAgentCall, &mut Window, &mut App)>;
 
 pub struct HomeCallbacks {
     pub on_navigate: NavigateFn,
     pub on_show_launcher: WindowFn,
     pub on_show_unlock: WindowFn,
-    pub on_refresh: RefreshFn,
     pub on_dismiss_error: WindowFn,
+    /// Runs a Pause / Resume / Lock / feature switch call and refreshes when it answers.
+    pub on_agent_call: AgentCallFn,
 }
 
 /// Render `HomePage` matching `HomePage.xaml` measurements, typography, colors,
@@ -85,6 +96,7 @@ pub fn render_home_page(
     agent: &Arc<dyn AgentApi>,
     content_width: f32,
     error_message: Option<&str>,
+    call_busy: bool,
     callbacks: HomeCallbacks,
     window: &mut Window,
     cx: &App,
@@ -121,13 +133,11 @@ pub fn render_home_page(
     };
 
     // Pause button action
-    let agent_pause = agent.clone();
-    let refresh_pause = callbacks.on_refresh.clone();
+    let call_pause = callbacks.on_agent_call.clone();
     let user_paused = is_user_paused(&st);
 
     // Lock / Unlock button action
-    let agent_lock = agent.clone();
-    let refresh_lock = callbacks.on_refresh.clone();
+    let call_lock = callbacks.on_agent_call.clone();
     let show_unlock = callbacks.on_show_unlock.clone();
     let is_locked = st.locked;
 
@@ -219,30 +229,30 @@ pub fn render_home_page(
                                     FluentButton::new("home-pause-btn")
                                         .accent()
                                         .min_w(px(96.0))
-                                        .disabled(is_offline || is_connecting)
+                                        .disabled(is_offline || is_connecting || call_busy)
                                         .label(pause_button_label(&st))
                                         .on_click(move |_, window, cx| {
-                                            let res = if user_paused {
-                                                agent_pause.resume()
+                                            let call = if user_paused {
+                                                HomeAgentCall::Resume
                                             } else {
-                                                agent_pause.pause(None)
+                                                HomeAgentCall::Pause
                                             };
-                                            let err = res.err().map(|e| e.message);
-                                            refresh_pause(err, window, cx);
+                                            call_pause(call, window, cx);
                                         }),
                                 )
                                 .child(
                                     FluentButton::new("home-lock-btn")
                                         .min_w(px(96.0))
-                                        .disabled(is_offline || is_connecting)
+                                        .disabled(
+                                            is_offline || is_connecting || (call_busy && !is_locked),
+                                        )
                                         .label(if is_locked { "Unlock" } else { "Lock" })
                                         .on_click(move |_, window, cx| {
                                             if is_locked {
                                                 show_unlock(window, cx);
                                                 return;
                                             }
-                                            let err = agent_lock.lock().err().map(|e| e.message);
-                                            refresh_lock(err, window, cx);
+                                            call_lock(HomeAgentCall::Lock, window, cx);
                                         }),
                                 ),
                         ),
@@ -407,7 +417,7 @@ pub fn render_home_page(
                     |(idx, (key, glyph, label, group))| {
                         let checked = settings.get_bool(key).unwrap_or(false);
                         let agent_toggle = agent.clone();
-                        let refresh_toggle = callbacks.on_refresh.clone();
+                        let call_toggle = callbacks.on_agent_call.clone();
                         let key_owned = *key;
                         let nav_group = callbacks.on_navigate.clone();
                         let group_owned = (*group).to_string();
@@ -441,11 +451,7 @@ pub fn render_home_page(
                                             window.refresh();
                                             return;
                                         }
-                                        let err = agent_toggle
-                                            .set_bool_setting(key_owned, next)
-                                            .err()
-                                            .map(|e| e.message);
-                                        refresh_toggle(err, window, cx);
+                                        call_toggle(HomeAgentCall::SetBool(key_owned, next), window, cx);
                                     },
                                 ),
                             )
@@ -505,8 +511,7 @@ pub fn render_home_page(
         .and_then(|d| d.warning.map(|w| (d, w)))
         .map(|(d, warning)| {
             let key = d.key;
-            let agent_on = agent.clone();
-            let refresh_on = callbacks.on_refresh.clone();
+            let call_on = callbacks.on_agent_call.clone();
             let vp = window.viewport_size();
             let dialog = render_content_dialog(
                 "home-warn-dlg",
@@ -522,8 +527,7 @@ pub fn render_home_page(
                 &t,
                 move |_, window, cx| {
                     PENDING_WARNING.with(|p| p.set(None));
-                    let err = agent_on.set_bool_setting(key, true).err().map(|e| e.message);
-                    refresh_on(err, window, cx);
+                    call_on(HomeAgentCall::SetBool(key, true), window, cx);
                 },
                 |_, window, _cx| {
                     PENDING_WARNING.with(|p| p.set(None));

@@ -20,8 +20,10 @@ use br_contracts::{BenchDevice, BenchResult, InstallLayout};
 pub const KEYFRAMES_PER_SECOND: f64 = 0.15;
 /// Whisper large-v3-turbo on continuous speech, in TFLOP per second.
 pub const WHISPER_TFLOPS: f64 = 0.077;
-/// Longest Setup waits for the benchmark (first-time NPU compiles take tens of seconds).
-pub const BENCH_TIMEOUT: Duration = Duration::from_secs(600);
+/// Longest Setup waits for the benchmark (first-time NPU compiles take tens of seconds). Sweep 9
+/// C2: BetterRecall stays closed and `SETUP_MUTEX` held meanwhile, and the MCP relay waits at most
+/// 600 s for that mutex, so the bench gets 300 s; past that the stage 2 check is skipped.
+pub const BENCH_TIMEOUT: Duration = Duration::from_secs(300);
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -106,7 +108,13 @@ pub fn worker_exe(install_dir: &Path) -> PathBuf {
 }
 
 /// Runs `worker --bench-once <home>\cache\setup-bench.json --home <home>` and reads the result.
-pub fn run_bench(worker: &Path, home: &Path, timeout: Duration) -> Result<BenchResult, String> {
+/// `cancel` (the wizard's "Skip check") kills the worker and ends the check early.
+pub fn run_bench(
+    worker: &Path,
+    home: &Path,
+    timeout: Duration,
+    cancel: &dyn Fn() -> bool,
+) -> Result<BenchResult, String> {
     let dir = home.join("cache");
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let out = dir.join("setup-bench.json");
@@ -120,6 +128,11 @@ pub fn run_bench(worker: &Path, home: &Path, timeout: Duration) -> Result<BenchR
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("no result within {} s", timeout.as_secs()));
+            }
+            Ok(None) if cancel() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("skipped by the user".to_string());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(250)),
             Err(e) => return Err(format!("waiting for the worker: {e}")),
@@ -255,7 +268,7 @@ mod tests {
     #[test]
     fn missing_worker_is_an_error_not_a_panic() {
         let dir = std::path::PathBuf::from(env!("OUT_DIR")).join("br-speed-missing");
-        let r = run_bench(&dir.join("nope.exe"), &dir, Duration::from_secs(1));
+        let r = run_bench(&dir.join("nope.exe"), &dir, Duration::from_secs(1), &|| false);
         assert!(r.unwrap_err().starts_with("starting "));
     }
 }

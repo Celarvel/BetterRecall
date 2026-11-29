@@ -5,11 +5,10 @@
 //! single-connection two-step purge (`--yes` or console prompt), and streams `subscribe` lines.
 
 use std::io::Write;
-use std::path::Path;
 
 use br_contracts::{Envelope, LineError};
 use br_core::{CancelToken, CliPurge, CliPurgeOptions, PipeClient, PipeConnectResult};
-use br_mcp_clients::{ChangeKind, ClientEnv, ClientKind, EntryState};
+use br_mcp_clients::{Change, ChangeKind, ClientEnv, ClientKind, EntryState, McpTarget};
 
 /// Usage text written to stderr when arguments do not match a known command.
 pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>";
@@ -138,13 +137,35 @@ where
     0
 }
 
+fn change_verb(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Added => "added",
+        ChangeKind::Updated => "updated",
+        ChangeKind::Unchanged => "unchanged",
+        ChangeKind::Removed => "removed",
+        ChangeKind::NotPresent => "not present",
+    }
+}
+
+/// `<id>: <verb> <path>`, plus the backup note only when this change wrote or reused one (D5).
+fn write_change<W: Write>(stdout: &mut W, id: &str, change: &Change) {
+    let _ = writeln!(
+        stdout,
+        "{id}: {} {}{}",
+        change_verb(change.kind),
+        change.path.display(),
+        change.backup_note().unwrap_or_default()
+    );
+}
+
 /// Runs the local `betterrecall mcp <subcommand>` grammar without connecting to the IPC pipe.
-/// `args` is the slice of arguments after `"mcp"`. Returns 0 on success and 1 on error.
+/// `args` is the slice of arguments after `"mcp"`; `target` names the relay and the
+/// `BETTERRECALL_HOME` rule for this data folder. `add` refuses a relay that cannot serve the
+/// folder (D3); `clients` warns about it on stderr. Returns 0 on success and 1 on error.
 pub fn run_mcp_cli<W1, W2>(
     args: &[String],
     client_env: &ClientEnv,
-    relay: &Path,
-    server_env: Option<(&str, &str)>,
+    target: &McpTarget,
     stdout: &mut W1,
     stderr: &mut W2,
 ) -> i32
@@ -152,12 +173,17 @@ where
     W1: Write,
     W2: Write,
 {
+    let relay = target.relay();
+    let server_env = target.server_env();
     let Some(sub) = args.first().map(String::as_str) else {
         let _ = writeln!(stderr, "{USAGE}");
         return 1;
     };
 
     if sub.eq_ignore_ascii_case("clients") && args.len() == 1 {
+        if let Err(e) = target.check_relay() {
+            let _ = writeln!(stderr, "warning: {e}");
+        }
         for c in br_mcp_clients::list(client_env, relay, server_env) {
             let detected = if c.detected { "yes" } else { "no" };
             let state = match &c.state {
@@ -182,25 +208,9 @@ where
 
     if sub.eq_ignore_ascii_case("add") && args.len() == 2 {
         let id = &args[1];
-        return match br_mcp_clients::add(client_env, id, relay, server_env) {
+        return match br_mcp_clients::add_for(client_env, id, target) {
             Ok(change) => {
-                let verb = match change.kind {
-                    ChangeKind::Added => "added",
-                    ChangeKind::Updated => "updated",
-                    ChangeKind::Unchanged => "unchanged",
-                    ChangeKind::Removed => "removed",
-                    ChangeKind::NotPresent => "not present",
-                };
-                if let Some(bak) = &change.backup {
-                    let _ = writeln!(
-                        stdout,
-                        "{id}: {verb} {} (backup: {})",
-                        change.path.display(),
-                        bak.display()
-                    );
-                } else {
-                    let _ = writeln!(stdout, "{id}: {verb} {}", change.path.display());
-                }
+                write_change(stdout, id, &change);
                 0
             }
             Err(e) => {
@@ -214,23 +224,7 @@ where
         let id = &args[1];
         return match br_mcp_clients::remove(client_env, id) {
             Ok(change) => {
-                let verb = match change.kind {
-                    ChangeKind::Removed => "removed",
-                    ChangeKind::NotPresent => "not present",
-                    ChangeKind::Added => "added",
-                    ChangeKind::Updated => "updated",
-                    ChangeKind::Unchanged => "unchanged",
-                };
-                if let Some(bak) = &change.backup {
-                    let _ = writeln!(
-                        stdout,
-                        "{id}: {verb} {} (backup: {})",
-                        change.path.display(),
-                        bak.display()
-                    );
-                } else {
-                    let _ = writeln!(stdout, "{id}: {verb} {}", change.path.display());
-                }
+                write_change(stdout, id, &change);
                 0
             }
             Err(e) => {

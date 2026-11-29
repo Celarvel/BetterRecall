@@ -15,7 +15,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-REPO = "lnminh1411/BetterRecall-models"
+REPO = "Celarvel/BetterRecall-models"
 API = f"https://huggingface.co/api/models/{REPO}"
 OUT = Path(__file__).resolve().parents[2] / "rust" / "crates" / "br-fetch" / "models-catalog.json"
 UA = {"User-Agent": "br-catalog/1"}

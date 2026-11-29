@@ -176,7 +176,7 @@ impl WizardModel {
             return false;
         }
         match self.current_step {
-            Some(Step::DownloadingModels) => true,
+            Some(Step::DownloadingModels | Step::CheckingSpeed) => true,
             _ => !self.swap_started,
         }
     }
@@ -247,8 +247,12 @@ impl WizardModel {
                 finish: false,
                 cancel: self.can_cancel(),
                 next_label: None,
-                cancel_label: (self.current_step == Some(Step::DownloadingModels) && !self.work_done)
-                    .then_some(strings::BTN_STOP_DOWNLOAD),
+                cancel_label: match self.current_step {
+                    _ if self.work_done => None,
+                    Some(Step::DownloadingModels) => Some(strings::BTN_STOP_DOWNLOAD),
+                    Some(Step::CheckingSpeed) => Some(strings::BTN_SKIP_CHECK),
+                    _ => None,
+                },
             },
             PageId::Finish => WizardButtons {
                 back: false,
@@ -585,6 +589,14 @@ mod tests {
         assert_eq!(
             m.buttons_for(PageId::Progress).cancel_label,
             Some(strings::BTN_STOP_DOWNLOAD)
+        );
+
+        // Sweep 9 C2: the stage 2 speed check can be skipped.
+        m.on_step(Step::CheckingSpeed);
+        assert!(m.can_cancel());
+        assert_eq!(
+            m.buttons_for(PageId::Progress).cancel_label,
+            Some(strings::BTN_SKIP_CHECK)
         );
 
         m.on_step(Step::Done);

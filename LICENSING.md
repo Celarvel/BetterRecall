@@ -8,7 +8,7 @@ Until version 0.3, the WinUI app (`src/BetterRecall.UI`), the shared contracts (
 
 ## Models
 
-Model weights are not in this repository. The converted models (OpenVINO IR and ONNX) are published separately on Hugging Face at [`lnminh1411/BetterRecall-models`](https://huggingface.co/lnminh1411/BetterRecall-models), each folder under its upstream licence:
+Model weights are not in this repository. The converted models (OpenVINO IR and ONNX) are published separately on Hugging Face at [`Celarvel/BetterRecall-models`](https://huggingface.co/Celarvel/BetterRecall-models), each folder under its upstream licence:
 
 | Model | Upstream | Licence |
 |---|---|---|
@@ -28,4 +28,5 @@ The NudeNet ONNX repackaging is tagged Apache-2.0, but the original NudeNet proj
 ## Third-party runtime pieces
 
 - `src/BetterRecall.Agent/native/libvpl.dll`: oneVPL dispatcher (MIT, Intel), licence in `libvpl.LICENSE.txt`
-- NuGet runtimes with their own terms, including Windows App SDK, .NET, OpenVINO, ONNX Runtime, SQLite3MultipleCiphers and SkiaSharp
+- Native libraries from NuGet packages, each under its own terms: OpenVINO, ONNX Runtime, SQLite3MultipleCiphers and SkiaSharp
+- Rust crates built into the programs (the GPUI interface included), listed with their licences in `LICENSES/third-party/README.txt` of the installed app

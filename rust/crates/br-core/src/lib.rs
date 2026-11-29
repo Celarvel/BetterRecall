@@ -10,6 +10,7 @@ pub mod cancel;
 pub mod core_host;
 pub mod core_json;
 pub mod crypto;
+pub mod install_integrity;
 pub mod ipc;
 pub mod log;
 pub mod recommender;

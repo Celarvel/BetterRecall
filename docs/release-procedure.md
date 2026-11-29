@@ -45,7 +45,7 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 ## 5. Publish
 
 1. Tag `v<version>` on the release commit and push the tag.
-2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json` and `update.sig`. The agent's update check only accepts releases under `https://github.com/lnminh1411/BetterRecall/releases/`.
+2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json` and `update.sig`. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
 3. Release notes: what changed, known issues, the VirusTotal links, and any documented detections.
 
 ## 6. After release

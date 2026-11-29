@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use br_contracts::DataPaths;
+use br_core::{AgentPresence, SettingsStore};
 use br_mcp_clients::{
     Change, ChangeKind, ClientEnv, ClientError, ClientKind, ClientStatus, ConfigFormat, EntryState,
-    Snippet,
+    McpTarget, Snippet,
 };
 use gpui::{
     AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -49,22 +51,61 @@ fn detect_cline(env: &ClientEnv) -> bool {
         || env.home.join(".cline").exists()
 }
 
+/// Values of the "Server status" card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    /// Settings `mcp.enabled`.
+    pub mcp_enabled: bool,
+    /// The agent of this data folder holds its single-instance mutex.
+    pub agent_running: bool,
+    /// Relay path every client entry names (absolute in the real app).
+    pub relay: String,
+    /// Why a new entry would not work (relay missing, no install record), if so.
+    pub relay_problem: Option<String>,
+}
+
+impl ServerInfo {
+    /// Canned card for screenshots (`--mock`, `--mock-mcp-home`).
+    pub fn mock() -> Self {
+        Self {
+            mcp_enabled: true,
+            agent_running: true,
+            relay: MOCK_RELAY_PATH.to_string(),
+            relay_problem: None,
+        }
+    }
+}
+
 /// Abstraction over `br_mcp_clients` so mock mode never touches real user config files.
 pub trait McpBackend: Send + Sync {
     fn list(&self) -> Vec<ClientStatus>;
     fn add(&self, id: &str) -> Result<Change, ClientError>;
     fn remove(&self, id: &str) -> Result<Change, ClientError>;
     fn snippet(&self, id: &str) -> Result<Snippet, ClientError>;
+    fn server(&self) -> ServerInfo;
 }
 
-/// Real backend backed by `br_mcp_clients` using an explicitly injected [`ClientEnv`].
-/// Never calls `ClientEnv::from_system()`.
+/// Backend backed by `br_mcp_clients`. `system()` is the real app (sweep 9 D1): the machine's
+/// client configs, the relay of `DataPaths::home()` and the same `BETTERRECALL_HOME` rule as
+/// `betterrecall mcp ...` ([`McpTarget::for_home`]), with the relay checked before Add.
+/// `new`/`from_mock_home` use an injected [`ClientEnv`] and a canned server card.
 pub struct RealMcpBackend {
     env: ClientEnv,
-    relay: PathBuf,
+    target: McpTarget,
+    live: bool,
 }
 
 impl RealMcpBackend {
+    /// The real app's backend, `None` when `USERPROFILE` or `APPDATA` is unset.
+    pub fn system() -> Option<Self> {
+        let env = ClientEnv::from_system()?;
+        Some(Self {
+            env,
+            target: McpTarget::for_home(&DataPaths::home()),
+            live: true,
+        })
+    }
+
     pub fn from_mock_home(root: &Path, relay: PathBuf) -> Self {
         let home = root.join("home");
         let appdata = root.join("appdata");
@@ -76,19 +117,31 @@ impl RealMcpBackend {
                 appdata,
                 xdg_config_home: None,
                 codex_home: None,
+                local_appdata: None,
             },
             relay,
         )
     }
 
     pub fn new(env: ClientEnv, relay: PathBuf) -> Self {
-        Self { env, relay }
+        let home = relay
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        Self {
+            env,
+            target: McpTarget::new(&home, relay, true),
+            live: false,
+        }
     }
 }
 
 impl McpBackend for RealMcpBackend {
     fn list(&self) -> Vec<ClientStatus> {
-        let mut statuses = br_mcp_clients::list(&self.env, &self.relay, None);
+        let mut statuses =
+            br_mcp_clients::list(&self.env, self.target.relay(), self.target.server_env());
         for status in &mut statuses {
             if !status.detected {
                 match status.id {
@@ -102,7 +155,11 @@ impl McpBackend for RealMcpBackend {
     }
 
     fn add(&self, id: &str) -> Result<Change, ClientError> {
-        br_mcp_clients::add(&self.env, id, &self.relay, None)
+        if self.live {
+            br_mcp_clients::add_for(&self.env, id, &self.target)
+        } else {
+            br_mcp_clients::add(&self.env, id, self.target.relay(), self.target.server_env())
+        }
     }
 
     fn remove(&self, id: &str) -> Result<Change, ClientError> {
@@ -110,7 +167,55 @@ impl McpBackend for RealMcpBackend {
     }
 
     fn snippet(&self, id: &str) -> Result<Snippet, ClientError> {
-        br_mcp_clients::snippet(&self.env, id, &self.relay, None)
+        br_mcp_clients::snippet(&self.env, id, self.target.relay(), self.target.server_env())
+    }
+
+    fn server(&self) -> ServerInfo {
+        if !self.live {
+            return ServerInfo::mock();
+        }
+        let home = self.target.home();
+        ServerInfo {
+            mcp_enabled: SettingsStore::read_only(home).mcp.enabled,
+            agent_running: AgentPresence::running(home),
+            relay: self.target.relay().display().to_string(),
+            relay_problem: self.target.check_relay().err().map(|e| e.to_string()),
+        }
+    }
+}
+
+/// Real-app backend when the user profile folders are unknown: no clients, every action refused.
+struct NoEnvBackend {
+    target: McpTarget,
+}
+
+const NO_ENV: &str = "could not determine USERPROFILE or APPDATA";
+
+impl McpBackend for NoEnvBackend {
+    fn list(&self) -> Vec<ClientStatus> {
+        Vec::new()
+    }
+
+    fn add(&self, id: &str) -> Result<Change, ClientError> {
+        Err(ClientError::NotDetected(id.to_string()))
+    }
+
+    fn remove(&self, id: &str) -> Result<Change, ClientError> {
+        Err(ClientError::NotDetected(id.to_string()))
+    }
+
+    fn snippet(&self, id: &str) -> Result<Snippet, ClientError> {
+        Err(ClientError::NotDetected(id.to_string()))
+    }
+
+    fn server(&self) -> ServerInfo {
+        let home = self.target.home();
+        ServerInfo {
+            mcp_enabled: SettingsStore::read_only(home).mcp.enabled,
+            agent_running: AgentPresence::running(home),
+            relay: self.target.relay().display().to_string(),
+            relay_problem: Some(NO_ENV.to_string()),
+        }
     }
 }
 
@@ -209,7 +314,12 @@ impl McpBackend for FakeMcpBackend {
 
         let backup = matches!(kind, ChangeKind::Added | ChangeKind::Updated)
             .then(|| path.with_extension("json.bak-betterrecall"));
-        Ok(Change { kind, path, backup })
+        Ok(Change {
+            kind,
+            path,
+            backup,
+            kept_backup: None,
+        })
     }
 
     fn remove(&self, id: &str) -> Result<Change, ClientError> {
@@ -241,7 +351,12 @@ impl McpBackend for FakeMcpBackend {
 
         let backup =
             (kind == ChangeKind::Removed).then(|| path.with_extension("json.bak-betterrecall"));
-        Ok(Change { kind, path, backup })
+        Ok(Change {
+            kind,
+            path,
+            backup,
+            kept_backup: None,
+        })
     }
 
     fn snippet(&self, id: &str) -> Result<Snippet, ClientError> {
@@ -257,8 +372,13 @@ impl McpBackend for FakeMcpBackend {
             appdata: PathBuf::from("%APPDATA%"),
             xdg_config_home: None,
             codex_home: None,
+            local_appdata: None,
         };
         br_mcp_clients::snippet(&fake_env, id, Path::new(&self.relay), None)
+    }
+
+    fn server(&self) -> ServerInfo {
+        ServerInfo::mock()
     }
 }
 
@@ -272,6 +392,48 @@ pub fn build_mock_backend(mock_mcp_home: Option<&Path>) -> Arc<dyn McpBackend> {
     }
 }
 
+/// Which backend the page runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpMode {
+    /// `--mock` without `--mock-mcp-home`: canned rows, nothing touched (screenshots).
+    Fake,
+    /// `--mock-mcp-home <dir>`: real file edits inside `<dir>` only.
+    MockHome(PathBuf),
+    /// Normal run: the machine's client configs and this data folder's relay (D1).
+    System,
+}
+
+impl McpMode {
+    pub fn from_flags(mock: bool, mock_mcp_home: Option<&Path>) -> Self {
+        match (mock_mcp_home, mock) {
+            (Some(dir), _) => Self::MockHome(dir.to_path_buf()),
+            (None, true) => Self::Fake,
+            (None, false) => Self::System,
+        }
+    }
+
+    /// Mode from this process's command line; an unparsable one stays on the fake backend.
+    fn from_process_args(mock_mcp_home: Option<&Path>) -> Self {
+        let mock = crate::args::LaunchArgs::try_parse(std::env::args().skip(1))
+            .map(|a| a.mock)
+            .unwrap_or(true);
+        Self::from_flags(mock, mock_mcp_home)
+    }
+}
+
+pub fn build_backend(mode: &McpMode) -> Arc<dyn McpBackend> {
+    match mode {
+        McpMode::Fake => build_mock_backend(None),
+        McpMode::MockHome(dir) => build_mock_backend(Some(dir)),
+        McpMode::System => match RealMcpBackend::system() {
+            Some(real) => Arc::new(real),
+            None => Arc::new(NoEnvBackend {
+                target: McpTarget::for_home(&DataPaths::home()),
+            }),
+        },
+    }
+}
+
 fn format_change_message(change: &Change) -> String {
     let verb = match change.kind {
         ChangeKind::Added => "Added",
@@ -280,10 +442,8 @@ fn format_change_message(change: &Change) -> String {
         ChangeKind::Removed => "Removed",
         ChangeKind::NotPresent => "Not configured",
     };
-    match &change.backup {
-        Some(bak) => format!("{verb} (backup: {})", bak.display()),
-        None => verb.to_string(),
-    }
+    // D5: name a backup only when this change wrote one, or say the kept one is the first edit's.
+    format!("{verb}{}", change.backup_note().unwrap_or_default())
 }
 
 fn detected_status_label(client: &ClientStatus) -> &'static str {
@@ -320,9 +480,9 @@ fn entry_state_label(client: &ClientStatus) -> String {
     }
 }
 
-fn collect_clients_and_hints(
-    backend: &dyn McpBackend,
-) -> (Vec<ClientStatus>, HashMap<&'static str, String>) {
+type Snapshot = (Vec<ClientStatus>, HashMap<&'static str, String>, ServerInfo);
+
+fn collect_clients_and_hints(backend: &dyn McpBackend) -> Snapshot {
     let clients = backend.list();
     let mut hints = HashMap::with_capacity(clients.len());
     for client in &clients {
@@ -332,7 +492,7 @@ fn collect_clients_and_hints(
             hints.insert(client.id, snip.target_hint);
         }
     }
-    (clients, hints)
+    (clients, hints, backend.server())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -345,6 +505,7 @@ pub struct McpView {
     backend: Arc<dyn McpBackend>,
     clients: Vec<ClientStatus>,
     target_hints: HashMap<&'static str, String>,
+    server: ServerInfo,
     row_messages: HashMap<&'static str, (bool, String)>,
     busy_action: Option<(&'static str, BusyAction)>,
     refresh_gen: u64,
@@ -353,14 +514,22 @@ pub struct McpView {
 }
 
 impl McpView {
+    /// Picks the backend from the process command line (`--mock`, `--mock-mcp-home`): the real
+    /// clients in a normal run, the fake one only for mock screenshots (D1). `with_mode` takes
+    /// the mode directly.
     pub fn new(mock_mcp_home: Option<&Path>, show_tip: bool, cx: &mut Context<Self>) -> Self {
-        let backend = build_mock_backend(mock_mcp_home);
-        let (clients, target_hints) = collect_clients_and_hints(backend.as_ref());
+        Self::with_mode(McpMode::from_process_args(mock_mcp_home), show_tip, cx)
+    }
+
+    pub fn with_mode(mode: McpMode, show_tip: bool, cx: &mut Context<Self>) -> Self {
+        let backend = build_backend(&mode);
+        let (clients, target_hints, server) = collect_clients_and_hints(backend.as_ref());
         let focus_handle = cx.focus_handle();
         Self {
             backend,
             clients,
             target_hints,
+            server,
             row_messages: HashMap::new(),
             busy_action: None,
             refresh_gen: 0,
@@ -382,13 +551,14 @@ impl McpView {
         let epoch = self.refresh_gen;
         let backend = self.backend.clone();
         cx.spawn(async move |weak, cx| {
-            let (clients, hints) = cx
+            let (clients, hints, server) = cx
                 .background_spawn(async move { collect_clients_and_hints(backend.as_ref()) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.refresh_gen == epoch && this.busy_action.is_none() {
                     this.clients = clients;
                     this.target_hints = hints;
+                    this.server = server;
                     cx.notify();
                 }
             });
@@ -406,17 +576,19 @@ impl McpView {
 
         let backend = self.backend.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let (res, refreshed, hints) = cx
+            let (res, snapshot) = cx
                 .background_spawn(async move {
                     let res = backend.add(id);
-                    let (refreshed, hints) = collect_clients_and_hints(backend.as_ref());
-                    (res, refreshed, hints)
+                    let snapshot = collect_clients_and_hints(backend.as_ref());
+                    (res, snapshot)
                 })
                 .await;
 
             let _ = weak.update_in(cx, |this, window, cx| {
+                let (refreshed, hints, server) = snapshot;
                 this.clients = refreshed;
                 this.target_hints = hints;
+                this.server = server;
                 this.busy_action = None;
                 match res {
                     Ok(change) => {
@@ -458,17 +630,19 @@ impl McpView {
 
         let backend = self.backend.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let (res, refreshed, hints) = cx
+            let (res, snapshot) = cx
                 .background_spawn(async move {
                     let res = backend.remove(id);
-                    let (refreshed, hints) = collect_clients_and_hints(backend.as_ref());
-                    (res, refreshed, hints)
+                    let snapshot = collect_clients_and_hints(backend.as_ref());
+                    (res, snapshot)
                 })
                 .await;
 
             let _ = weak.update_in(cx, |this, window, cx| {
+                let (refreshed, hints, server) = snapshot;
                 this.clients = refreshed;
                 this.target_hints = hints;
+                this.server = server;
                 this.busy_action = None;
                 match res {
                     Ok(change) => {
@@ -519,7 +693,7 @@ impl Render for McpView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
 
-        let server_row = |label: &'static str, value: &'static str| {
+        let server_row = |label: &'static str, value: String| {
             h_flex()
                 .w_full()
                 .justify_between()
@@ -703,9 +877,23 @@ impl Render for McpView {
                             v_flex()
                                 .gap(px(8.0))
                                 .child(body_strong("Server status").text_color(t.text_primary))
-                                .child(server_row("MCP server", "On"))
-                                .child(server_row("Agent pipe", "Running"))
-                                .child(server_row("Relay", MOCK_RELAY_PATH)),
+                                .child(server_row(
+                                    "MCP server",
+                                    if self.server.mcp_enabled { "On" } else { "Off" }.to_string(),
+                                ))
+                                .child(server_row(
+                                    "Agent pipe",
+                                    if self.server.agent_running {
+                                        "Running"
+                                    } else {
+                                        "Not running"
+                                    }
+                                    .to_string(),
+                                ))
+                                .child(server_row("Relay", self.server.relay.clone()))
+                                .children(self.server.relay_problem.clone().map(|msg| {
+                                    caption(msg).text_color(t.system_critical)
+                                })),
                         ),
                     )
                     .child(body_strong("Clients").text_color(t.text_primary))
@@ -778,6 +966,7 @@ mod tests {
             appdata,
             xdg_config_home: None,
             codex_home: None,
+            local_appdata: None,
         };
         let backend = RealMcpBackend::new(env, relay);
 
@@ -879,11 +1068,66 @@ mod tests {
             appdata: PathBuf::from("%APPDATA%"),
             xdg_config_home: None,
             codex_home: None,
+            local_appdata: None,
         };
         let real_snip = br_mcp_clients::snippet(&env, "claude-code", Path::new(MOCK_RELAY_PATH), None)
             .expect("real snippet");
         assert_eq!(fake_snip.text, real_snip.text);
         assert_eq!(fake_snip.command, real_snip.command);
         assert_eq!(fake_snip.target_hint, real_snip.target_hint);
+    }
+
+    #[test]
+    fn mode_is_real_unless_mocked() {
+        assert_eq!(McpMode::from_flags(false, None), McpMode::System);
+        assert_eq!(McpMode::from_flags(true, None), McpMode::Fake);
+        let dir = Path::new(r"K:\scratch\mcp");
+        assert_eq!(
+            McpMode::from_flags(true, Some(dir)),
+            McpMode::MockHome(dir.to_path_buf())
+        );
+        assert_eq!(
+            McpMode::from_flags(false, Some(dir)),
+            McpMode::MockHome(dir.to_path_buf())
+        );
+    }
+
+    #[test]
+    fn change_message_names_backup_only_when_written() {
+        let base = Change {
+            kind: ChangeKind::Removed,
+            path: PathBuf::from(r"C:\u\.codex\config.toml"),
+            backup: None,
+            kept_backup: None,
+        };
+        assert_eq!(format_change_message(&base), "Removed");
+        let fresh = Change {
+            backup: Some(PathBuf::from(r"C:\u\.codex\config.toml.bak-betterrecall")),
+            ..base.clone()
+        };
+        assert_eq!(
+            format_change_message(&fresh),
+            r"Removed (backup: C:\u\.codex\config.toml.bak-betterrecall)"
+        );
+        let kept = Change {
+            kept_backup: Some(PathBuf::from(r"C:\u\.codex\config.toml.bak-betterrecall")),
+            ..base
+        };
+        assert_eq!(
+            format_change_message(&kept),
+            r"Removed (backup from the first edit kept: C:\u\.codex\config.toml.bak-betterrecall)"
+        );
+    }
+
+    #[test]
+    fn mock_backends_keep_the_canned_server_card() {
+        assert_eq!(
+            FakeMcpBackend::new(MOCK_RELAY_PATH).server(),
+            ServerInfo::mock()
+        );
+        let root = make_temp_dir("server-card");
+        let backend = RealMcpBackend::from_mock_home(&root, PathBuf::from(MOCK_RELAY_PATH));
+        assert_eq!(backend.server(), ServerInfo::mock());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

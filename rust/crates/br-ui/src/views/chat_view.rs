@@ -762,7 +762,7 @@ impl ChatView {
                     })
                     .when_some(r.thumb.clone(), |row, img| {
                         row.child(
-                            gpui::img(img)
+                            gpui::img(img.render_image())
                                 .w(px(100.0))
                                 .h(px(60.0))
                                 .object_fit(gpui::ObjectFit::Cover),

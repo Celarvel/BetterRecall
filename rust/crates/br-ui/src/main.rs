@@ -6,6 +6,7 @@
 mod agent;
 mod args;
 mod fluent;
+mod integrity_gate;
 mod links;
 mod mock;
 mod motion;
@@ -31,6 +32,7 @@ use crate::views::launcher::{LauncherView, ShowMainCallback};
 use crate::views::shell::MainShell;
 
 fn main() {
+    integrity_gate::enforce();
     let args = LaunchArgs::parse_from_env();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let event_names = EventNames::for_current_home(args.mock);

@@ -76,6 +76,15 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Backup outcome of one [`write_text_file`] call (D5).
+#[derive(Debug, Default)]
+pub(crate) struct BackupNote {
+    /// Backup copied from the file just before this write.
+    pub written: Option<PathBuf>,
+    /// Older backup (from the first edit) left as it was; it does not hold the file's latest state.
+    pub kept: Option<PathBuf>,
+}
+
 /// Normalizes line endings in `body` to match `style`, re-attaches BOM if needed, creates a backup
 /// if `existed` is true and no `.bak-betterrecall` exists yet, and atomically replaces the resolved
 /// target of `path` (writing through symlinks) via a temp file in the target's directory.
@@ -84,7 +93,7 @@ pub(crate) fn write_text_file(
     body: &str,
     style: FileStyle,
     existed: bool,
-) -> Result<Option<PathBuf>, ClientError> {
+) -> Result<BackupNote, ClientError> {
     let target = if existed {
         fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     } else {
@@ -104,18 +113,19 @@ pub(crate) fn write_text_file(
         source,
     })?;
 
-    let backup = if existed {
+    let mut backup = BackupNote::default();
+    if existed {
         let bak = backup_path(&target);
         if fs::symlink_metadata(&bak).is_err() {
             fs::copy(&target, &bak).map_err(|source| ClientError::Io {
                 path: strip_verbatim_prefix(bak.clone()),
                 source,
             })?;
+            backup.written = Some(strip_verbatim_prefix(bak));
+        } else {
+            backup.kept = Some(strip_verbatim_prefix(bak));
         }
-        Some(strip_verbatim_prefix(bak))
-    } else {
-        None
-    };
+    }
 
     let normalized = normalize_newlines(body, style.crlf);
     let mut bytes = Vec::with_capacity(normalized.len() + if style.has_bom { 3 } else { 0 });

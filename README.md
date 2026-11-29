@@ -3,10 +3,10 @@
 <p align="center"><img src="docs/images/banner.png" alt="BetterRecall" /></p>
 
 <p align="center">
-  <a href="https://github.com/lnminh1411/BetterRecall/releases">Download</a> ·
+  <a href="https://github.com/Celarvel/BetterRecall/releases">Download</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="#mcp-use-your-history-from-ai-tools">MCP</a> ·
-  <a href="https://github.com/lnminh1411/BetterRecall/issues">Report a problem</a>
+  <a href="https://github.com/Celarvel/BetterRecall/issues">Report a problem</a>
 </p>
 
 BetterRecall is a local alternative to Windows Recall. It keeps an encrypted history of your screen, and of speech it hears, and lets you search it in your own words: "the invoice from Acme", "that flight to Tokyo", "what was said in standup". It also keeps an instant replay buffer, so you can save the last minutes of your screen as a video.
@@ -33,7 +33,7 @@ Screenshots show the real app running on demo data (`--mock`).
 
 ## Install
 
-1. Download `BetterRecall-Setup-<version>.exe` from [Releases](https://github.com/lnminh1411/BetterRecall/releases).
+1. Download `BetterRecall-Setup-<version>.exe` from [Releases](https://github.com/Celarvel/BetterRecall/releases).
 2. Run it. It installs for your user only (no admin rights) and asks how to get the models: all of them now (about 4 to 6 GB), the minimum set, or later from the Models page. Downloads resume where they stopped.
 3. BetterRecall starts after install and on every sign-in (turn that off in Task Manager > Startup apps). Open search with `Ctrl+Alt+Space`.
 
@@ -105,18 +105,18 @@ Requirements on Windows x64:
 - .NET 10 SDK (`10.0.403` or later) and Visual Studio Build Tools with the C++ workload and a Windows 10/11 SDK (for Native AOT linking, the MSVC linker and `rc.exe`).
 - Rust toolchain via [`rustup`](https://rustup.rs): the toolchain pinned in `rust\rust-toolchain.toml` (1.100.1, `x86_64-pc-windows-msvc`); rustup installs it on the first build, or run `rustup toolchain install 1.100.1` beforehand on a machine that builds offline. The agent (`BetterRecall.Agent.exe`, `rust\crates\br-agent` with `br-core`) and the inference worker (`BetterRecall.Worker.exe`, `rust\crates\br-worker`) are written in Rust and built automatically through `src\BetterRecall.Agent\BetterRecall.Agent.csproj` and `src\BetterRecall.Worker\BetterRecall.Worker.csproj`.
 
-Build the solution with `dotnet build BetterRecall.slnx`, or build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (add `--test` to run `cargo test` and the `.NET` test suites first). See `Scripts/models/prepare_all.py` or download the exported models from [Hugging Face](https://huggingface.co/lnminh1411/BetterRecall-models).
+Build the solution with `dotnet build BetterRecall.slnx`, or build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (add `--test` to run `cargo test` and the `.NET` test suites first). See `Scripts/models/prepare_all.py` or download the exported models from [Hugging Face](https://huggingface.co/Celarvel/BetterRecall-models).
 
 ## Feedback and support
 
-- Bugs and ideas: [GitHub Issues](https://github.com/lnminh1411/BetterRecall/issues). Please paste logs only after reading them; they never contain captured text, but may contain app names.
-- Security problems: report them privately through [GitHub security advisories](https://github.com/lnminh1411/BetterRecall/security/advisories/new), not in public issues.
+- Bugs and ideas: [GitHub Issues](https://github.com/Celarvel/BetterRecall/issues). Please paste logs only after reading them; they never contain captured text, but may contain app names.
+- Security problems: report them privately through [GitHub security advisories](https://github.com/Celarvel/BetterRecall/security/advisories/new), not in public issues.
 - A donation link (Buy Me A Coffee) follows soon. <!-- TODO(links): Buy Me A Coffee page -->
 
 ## Links
 
-- Source: [github.com/lnminh1411/BetterRecall](https://github.com/lnminh1411/BetterRecall)
-- Models: [huggingface.co/lnminh1411/BetterRecall-models](https://huggingface.co/lnminh1411/BetterRecall-models)
+- Source: [github.com/Celarvel/BetterRecall](https://github.com/Celarvel/BetterRecall)
+- Models: [huggingface.co/Celarvel/BetterRecall-models](https://huggingface.co/Celarvel/BetterRecall-models)
 - Docs: [`docs/`](docs/documentations_summary.md)
 
 ## Licence
