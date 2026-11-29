@@ -621,16 +621,16 @@ fn concurrent_settings_updates_do_not_notify_out_of_order_e4() {
         *last_seen_cb.lock().unwrap() = s.ai.provider.clone();
     });
 
-    // Two writers that update concurrently
+    // Two writers that update concurrently (both values must pass validation).
     for _ in 0..10 {
         let s1 = store.clone();
         let s2 = store.clone();
 
         let t1 = thread::spawn(move || {
-            s1.try_update(&j(r#"{"ai":{"provider":"openai"}}"#));
+            assert_eq!(None, s1.try_update(&j(r#"{"ai":{"provider":"openai-compatible"}}"#)));
         });
         let t2 = thread::spawn(move || {
-            s2.try_update(&j(r#"{"ai":{"provider":"claude"}}"#));
+            assert_eq!(None, s2.try_update(&j(r#"{"ai":{"provider":"claude"}}"#)));
         });
 
         t1.join().unwrap();
@@ -639,6 +639,85 @@ fn concurrent_settings_updates_do_not_notify_out_of_order_e4() {
         let final_provider = store.current().ai.provider;
         assert_eq!(final_provider, *last_seen.lock().unwrap());
     }
+}
+
+/// Sweep 8 S3-4: overlapping concurrent commits deliver the newest settings last, and a listener
+/// that calls `try_update` re-entrantly does not deadlock.
+#[test]
+fn concurrent_settings_updates_deliver_latest_last_and_reentrant_safe_s3_4() {
+    use std::sync::Condvar;
+
+    let h = TempHome::new(Some("dpapi"));
+    let store = Arc::new(SettingsStore::load(h.path()));
+
+    let entered = Arc::new((Mutex::new(false), Condvar::new()));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let last_seen = Arc::new(Mutex::new(String::new()));
+
+    let e_cb = entered.clone();
+    let r_cb = release.clone();
+    let ls_cb = last_seen.clone();
+    let g = store.on_changed_guarded(move |s| {
+        if s.ai.provider == "openai-compatible" {
+            *e_cb.0.lock().unwrap() = true;
+            e_cb.1.notify_all();
+            let mut rel = r_cb.0.lock().unwrap();
+            while !*rel {
+                rel = r_cb.1.wait(rel).unwrap();
+            }
+        }
+        *ls_cb.lock().unwrap() = s.ai.provider.clone();
+    });
+
+    let s1 = store.clone();
+    let t1 = thread::spawn(move || {
+        assert_eq!(None, s1.try_update(&j(r#"{"ai":{"provider":"openai-compatible"}}"#)));
+    });
+
+    {
+        let mut ent = entered.0.lock().unwrap();
+        while !*ent {
+            ent = entered.1.wait(ent).unwrap();
+        }
+    }
+
+    // Commit a newer value while t1 is paused inside its listener.
+    let s2 = store.clone();
+    let t2 = thread::spawn(move || {
+        assert_eq!(None, s2.try_update(&j(r#"{"ai":{"provider":"claude"}}"#)));
+    });
+    // Wait until t2 has committed to store.current().
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while store.current().ai.provider != "claude" {
+        assert!(std::time::Instant::now() < deadline, "t2 did not commit");
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    // Unblock t1's listener; t1 must NOT overwrite last_seen with stale "openai-compatible" last.
+    *release.0.lock().unwrap() = true;
+    release.1.notify_all();
+    t1.join().unwrap();
+    t2.join().unwrap();
+
+    assert_eq!("claude", store.current().ai.provider);
+    assert_eq!("claude", *last_seen.lock().unwrap());
+    drop(g);
+
+    // Re-entrant update inside on_changed must not deadlock and must deliver the inner commit last.
+    let reentrant_done = Arc::new(AtomicBool::new(false));
+    let seen_themes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let s_re = store.clone();
+    let r_done = reentrant_done.clone();
+    let st_cb = seen_themes.clone();
+    let _g2 = store.on_changed_guarded(move |s| {
+        st_cb.lock().unwrap().push(s.ui.theme.clone());
+        if s.ui.theme == "dark" && !r_done.swap(true, Ordering::AcqRel) {
+            assert_eq!(None, s_re.try_update(&j(r#"{"ui":{"theme":"light"}}"#)));
+        }
+    });
+    assert_eq!(None, store.try_update(&j(r#"{"ui":{"theme":"dark"}}"#)));
+    assert_eq!("light", store.current().ui.theme);
+    assert_eq!(vec!["dark".to_string(), "light".to_string()], *seen_themes.lock().unwrap());
 }
 
 /// Sweep 8 S3-2: keys that only validate together survive a restart, and the store stays usable.

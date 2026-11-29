@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use br_contracts::{ReplaySettings, Settings};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use windows::Win32::System::SystemInformation::GetTickCount;
 
 use crate::audio::{AudioReplayEncoder, LoopbackHub};
 use crate::capture::change_map::CapturePolicy;
@@ -23,7 +22,7 @@ use crate::capture::output_capture::{KeyframeRequest, OutputCapture};
 use crate::guardrails::{
     AudioGate, GuardReason, GuardSnapshot, GuardrailService, WindowInfo, WindowInspector,
 };
-use crate::native::{MASK_EVERYTHING, Rect, idle_milliseconds, qpc, tick_count64};
+use crate::native::{MASK_EVERYTHING, Rect, last_input_and_idle_ms, qpc, tick_count64};
 use crate::privacy::{RedactionMasks, RedactionOptions};
 use crate::replay::{MediaFoundationRuntime, ReplayEngine, ReplayEngineConfig};
 use crate::seams::CaptureSubsystem;
@@ -328,6 +327,9 @@ impl CaptureService {
         if let Some(ref p) = self.pipeline {
             p.track_monitors(&indices);
         }
+        if let Some(ref r) = self.redactions {
+            r.clear();
+        }
         self.apply_settings();
         for o in &list {
             o.start();
@@ -626,13 +628,14 @@ impl CaptureService {
                     trigger = true;
                     self.pending_trigger_at.store(0, Ordering::Release);
                 }
-                let idle = idle_milliseconds().max(0) as u32;
-                let last_input = unsafe { GetTickCount() }.wrapping_sub(idle);
-                if last_input != ts.last_input_tick {
-                    ts.last_input_tick = last_input;
-                    ts.input_burst = true;
-                } else if ts.input_burst && idle >= 700 {
-                    ts.input_burst = false;
+                if let Some((last_input, idle)) = last_input_and_idle_ms()
+                    && Self::advance_input_burst(
+                        &mut ts.last_input_tick,
+                        &mut ts.input_burst,
+                        last_input,
+                        idle,
+                    )
+                {
                     trigger = true;
                 }
                 if trigger && now - ts.last_event_trigger < 1000 {
@@ -749,6 +752,26 @@ impl CaptureService {
                 bench: false,
             };
             o.set_pending_keyframe(Some(req));
+        }
+    }
+
+    /// Pure input-burst state step for `eventTriggers`: tracks `LASTINPUTINFO.dwTime` directly
+    /// so `GetTickCount()` advancing while idle cannot fire a spurious burst.
+    pub fn advance_input_burst(
+        last_input_tick: &mut u32,
+        input_burst: &mut bool,
+        dw_time: u32,
+        idle_ms: u32,
+    ) -> bool {
+        if dw_time != *last_input_tick {
+            *last_input_tick = dw_time;
+            *input_burst = true;
+            false
+        } else if *input_burst && idle_ms >= 700 {
+            *input_burst = false;
+            true
+        } else {
+            false
         }
     }
 

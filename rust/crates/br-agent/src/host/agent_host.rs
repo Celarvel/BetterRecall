@@ -869,6 +869,9 @@ impl AgentHost {
         AgentLog::info("agent running");
         window.run();
         AgentLog::info("message loop ended");
+        if let Some(w) = self.window.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            w.dispose();
+        }
         Ok(())
     }
 
@@ -1651,6 +1654,7 @@ impl AgentHost {
                 self.session_locked.store(true, Ordering::Release);
                 if s.security.lock_on_session_lock {
                     self.gate.close();
+                    self.thumbs.clear_cache();
                 }
                 self.sampler.clear();
             }

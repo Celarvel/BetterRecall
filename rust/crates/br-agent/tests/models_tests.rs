@@ -453,3 +453,65 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
         "models_downloading must be cleared when refused due to update download"
     );
 }
+
+#[test]
+fn models_download_restarts_worker_after_partial_failure_s2_10() {
+    let dir = TempDir::new("s2-10-models");
+    let host = make_test_host(&dir);
+
+    let vad_weights = vec![0x11u8; 512];
+    let vad_manifest = br#"{"id":"silero-vad","version":1}"#.to_vec();
+    let ocr_weights = vec![0x22u8; 512];
+    let ocr_manifest = br#"{"id":"ocr","version":1}"#.to_vec();
+
+    // Serve only the first component; the second 404s so install_components returns Err.
+    let mut files = HashMap::new();
+    files.insert("/silero-vad/silero_vad.onnx".to_string(), vad_weights.clone());
+    files.insert("/silero-vad/manifest.json".to_string(), vad_manifest.clone());
+    let server = LocalHttpServer::start(files);
+
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![
+            Component {
+                id: "silero-vad".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: (vad_weights.len() + vad_manifest.len()) as u64,
+                files: vec![
+                    catalog_file("manifest.json", &vad_manifest),
+                    catalog_file("silero_vad.onnx", &vad_weights),
+                ],
+            },
+            Component {
+                id: "ocr".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: (ocr_weights.len() + ocr_manifest.len()) as u64,
+                files: vec![
+                    catalog_file("manifest.json", &ocr_manifest),
+                    catalog_file("ocr.onnx", &ocr_weights),
+                ],
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    let restarts = Arc::new(AtomicUsize::new(0));
+    let restarts_cb = restarts.clone();
+    host.set_on_worker_restart_for_test(Some(Arc::new(move |why| {
+        assert_eq!(why, "models");
+        restarts_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+
+    let mut events: Vec<ModelsProgress> = Vec::new();
+    host.models_download("full", &mut |p| events.push(p), &CancelToken::none())
+        .expect("partial failure emits failed phase and returns Ok");
+
+    assert_eq!(events.last().map(|e| e.phase.as_str()), Some("failed"));
+    assert_eq!(
+        1,
+        restarts.load(Ordering::Acquire),
+        "already-completed component must still trigger worker restart on later failure"
+    );
+
+    host.shutdown();
+}

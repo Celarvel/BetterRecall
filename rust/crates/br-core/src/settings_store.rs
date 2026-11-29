@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -32,9 +32,17 @@ pub struct SettingsStore {
     /// Serialises saves (merge, write, swap). Readers of `current()` never wait on it.
     write_gate: Mutex<()>,
     changed: Arc<Mutex<Vec<(u64, ChangedHandler)>>>,
-    // E4: sequence numbers to raise notifications in commit order and drop stale ones
+    // E4 / S3-4: sequence numbers and serialized delivery to raise notifications in commit order
     commit_seq: AtomicU64,
-    notified_seq: AtomicU64,
+    notify_gate: Mutex<NotifyState>,
+    notify_cv: Condvar,
+}
+
+struct NotifyState {
+    owner: Option<thread::ThreadId>,
+    started_seq: u64,
+    delivered_seq: u64,
+    pending: Option<(u64, Settings)>,
 }
 
 struct State {
@@ -105,7 +113,13 @@ impl SettingsStore {
             write_gate: Mutex::new(()),
             changed: Arc::new(Mutex::new(Vec::new())),
             commit_seq: AtomicU64::new(1),
-            notified_seq: AtomicU64::new(0),
+            notify_gate: Mutex::new(NotifyState {
+                owner: None,
+                started_seq: 0,
+                delivered_seq: 0,
+                pending: None,
+            }),
+            notify_cv: Condvar::new(),
         };
         if write
             && let Err(e) = store.save()
@@ -373,34 +387,62 @@ impl SettingsStore {
         true
     }
 
-    // E4: Drop stale notifications if a newer commit was already raised
+    // E4 / S3-4: Deliver notifications strictly in commit order, dropping stale snapshots, without
+    // holding a lock across listeners and without deadlocking if a listener calls try_update.
     fn raise_changed(&self, seq: u64, s: &Settings) {
-        let mut last = self.notified_seq.load(Ordering::Acquire);
-        loop {
-            if seq <= last {
+        let me = thread::current().id();
+        let mut to_deliver = {
+            let mut st = self.notify_gate.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(owner) = st.owner {
+                let latest = st.pending.as_ref().map_or(st.started_seq, |(p, _)| *p);
+                if seq > latest {
+                    st.pending = Some((seq, s.clone()));
+                }
+                if owner == me {
+                    return;
+                }
+                while st.delivered_seq < seq && st.owner.is_some() {
+                    st = self.notify_cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                }
                 return;
             }
-            match self.notified_seq.compare_exchange_weak(
-                last,
-                seq,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(actual) => last = actual,
+            if seq <= st.started_seq {
+                return;
             }
-        }
-        let handlers: Vec<ChangedHandler> = self
-            .changed
-            .lock()
-            .expect("changed lock")
-            .iter()
-            .map(|(_, h)| h.clone())
-            .collect();
-        for h in handlers {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h(s))).is_err() {
-                Log::error("settings Changed handler failed");
+            st.owner = Some(me);
+            st.started_seq = seq;
+            (seq, s.clone())
+        };
+
+        loop {
+            let (cur_seq, cur_settings) = to_deliver;
+            let handlers: Vec<ChangedHandler> = self
+                .changed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(_, h)| h.clone())
+                .collect();
+            for h in handlers {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h(&cur_settings)))
+                    .is_err()
+                {
+                    Log::error("settings Changed handler failed");
+                }
             }
+            let mut st = self.notify_gate.lock().unwrap_or_else(|e| e.into_inner());
+            if cur_seq > st.delivered_seq {
+                st.delivered_seq = cur_seq;
+            }
+            if let Some((next_seq, next_settings)) = st.pending.take() {
+                st.started_seq = next_seq;
+                to_deliver = (next_seq, next_settings);
+                self.notify_cv.notify_all();
+                continue;
+            }
+            st.owner = None;
+            self.notify_cv.notify_all();
+            return;
         }
     }
 

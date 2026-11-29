@@ -337,17 +337,19 @@ impl PipelineInner {
         self.mark_unchecked_locked(&mut ms, monitor, grab_stamp);
     }
 
-    fn mark_checked(&self, monitor: i32, grab_stamp: i64) {
+    fn mark_checked(&self, monitor: i32, grab_stamp: i64) -> bool {
         let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
         let since = ms
             .by_monitor
             .get(&monitor)
             .copied()
             .unwrap_or(ms.all_unchecked_since);
-        if since == MASK_CHECKED || grab_stamp >= since {
+        let accepted = since == MASK_CHECKED || grab_stamp >= since;
+        if accepted {
             ms.by_monitor.insert(monitor, MASK_CHECKED);
         }
         self.recompute_masks_locked(&mut ms);
+        accepted
     }
 
     fn set_no_text_masks(&self, on: bool) {
@@ -609,13 +611,14 @@ impl KeyframePipeline {
     }
 
     pub fn track_monitors(&self, monitors: &[i32]) {
+        let stamp = Self::next_stamp();
         let mut ms = self
             .inner
             .mask_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         ms.by_monitor.clear();
-        let since = ms.all_unchecked_since;
+        let since = ms.all_unchecked_since.max(stamp);
         for &m in monitors {
             ms.by_monitor.insert(m, since);
         }
@@ -1063,6 +1066,7 @@ fn process_grab(
     };
 
     let mut ocr: Option<OcrResult> = None;
+    let mut mask_fresh = true;
     if s.ocr.enabled
         && let Some(ref reader) = inner.reader
     {
@@ -1084,7 +1088,7 @@ fn process_grab(
         }
         if let Some(res) = result {
             inner.set_no_text_masks(false);
-            inner.mark_checked(g.monitor, g.grab_ticks);
+            mask_fresh = inner.mark_checked(g.monitor, g.grab_ticks);
             inner.ocr_read.fetch_add(1, Ordering::AcqRel);
             if !req.keyframe {
                 inner.sample_ocr_reads.fetch_add(1, Ordering::AcqRel);
@@ -1162,7 +1166,7 @@ fn process_grab(
             RedactionMasks::fill(g.pixels_mut().as_mut_ptr(), w, h, st, &r.boxes);
         }
     }
-    if has_bounds && let Some(ref masks) = inner.masks {
+    if has_bounds && mask_fresh && let Some(ref masks) = inner.masks {
         masks.set(
             g.monitor,
             RedactionMasks::to_desktop(&r.boxes, g.width, g.height, req.bounds),

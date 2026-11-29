@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 struct Entry {
-    start: Instant,
+    start: Option<Instant>,
     merged: i32,
 }
 
@@ -55,33 +55,46 @@ impl AuditThrottle {
             st.rows = 0;
         }
         if let Some(e) = st.keys.get_mut(&lower)
-            && now.saturating_duration_since(e.start) < self.window
+            && e.start
+                .is_some_and(|s| now.saturating_duration_since(s) < self.window)
         {
             e.merged += 1;
             return 0;
         }
         let merged = st.keys.get(&lower).map_or(0, |e| e.merged);
         if st.rows >= self.max_per_window {
-            // Over the total budget: remember the event for this key's next row.
-            if st.keys.len() < self.max_keys || st.keys.contains_key(&lower) {
+            // Over the total budget: remember the event for this key's next row without starting
+            // a per-key cooldown since no row was emitted.
+            if let Some(e) = st.keys.get_mut(&lower) {
+                e.merged += 1;
+            } else if st.keys.len() < self.max_keys {
                 st.keys.insert(
                     lower,
                     Entry {
-                        start: now,
-                        merged: merged + 1,
+                        start: None,
+                        merged: 1,
                     },
                 );
             }
             return 0;
         }
         if st.keys.len() >= self.max_keys && !st.keys.contains_key(&lower) {
-            st.keys
-                .retain(|_, v| !(now.saturating_duration_since(v.start) >= self.window && v.merged == 0));
+            st.keys.retain(|_, v| {
+                !(v.start
+                    .is_none_or(|s| now.saturating_duration_since(s) >= self.window)
+                    && v.merged == 0)
+            });
             if st.keys.len() >= self.max_keys {
                 return 0;
             }
         }
-        st.keys.insert(lower, Entry { start: now, merged: 0 });
+        st.keys.insert(
+            lower,
+            Entry {
+                start: Some(now),
+                merged: 0,
+            },
+        );
         st.rows += 1;
         merged + 1
     }

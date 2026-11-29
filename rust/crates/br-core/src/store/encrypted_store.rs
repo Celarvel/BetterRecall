@@ -308,7 +308,7 @@ impl EncryptedStore {
         hex.push_str("'\"");
         conn.exec_batch("PRAGMA cipher='sqlcipher'")?;
         conn.exec_batch("PRAGMA legacy=4")?;
-        conn.exec_batch(&hex)?;
+        conn.exec_batch_sensitive(&hex)?;
         drop(hex);
         drop(key);
 
@@ -615,8 +615,6 @@ impl EncryptedStore {
             return Ok(());
         }
 
-        write_space(st.w()?, info)?;
-        st.space = Some(info.clone());
         if old.is_none() {
             let other = st
                 .w()?
@@ -629,6 +627,8 @@ impl EncryptedStore {
                 )?
                 .unwrap_or(0);
             if other == 0 {
+                write_space(st.w()?, info)?;
+                st.space = Some(info.clone());
                 self.load_index_locked(&st)?;
                 return Ok(());
             }
@@ -638,6 +638,7 @@ impl EncryptedStore {
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
+            write_space(w, info)?;
             w.execute(
                 "INSERT OR IGNORE INTO jobs(rid, created)
                  SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
@@ -652,6 +653,7 @@ impl EncryptedStore {
             )?;
             tx.commit()?;
         }
+        st.space = Some(info.clone());
         Log::info("embedding model changed, rows queued for re-embedding");
         let _rl = self.rl.lock().expect("rl");
         self.load_index_locked(&st)?;
@@ -1198,18 +1200,20 @@ impl EncryptedStore {
     }
 
     pub fn drop_capture(&self, id: &str, reason: &str) -> Result<(), StoreError> {
-        let notice = {
+        let (res, notice) = {
             let mut st = self.wl.lock();
             st.check_open()?;
             let Some(rid) = rid_of(st.w()?, id)? else {
                 return Ok(());
             };
-            self.delete_rows_locked(&mut st, &[rid])?;
-            Log::info(&format!("capture dropped ({})", safe_reason(reason)));
-            take_notice_locked(&mut st, "drop", None, None, None)
+            let res = self.delete_rows_locked(&mut st, &[rid]).map(|_| {
+                Log::info(&format!("capture dropped ({})", safe_reason(reason)));
+            });
+            let notice = take_notice_locked(&mut st, "drop", None, None, None);
+            (res, notice)
         };
         self.raise(notice);
-        Ok(())
+        res
     }
 
     // ---------------------------------------------------------------- deletes & purge
@@ -1232,7 +1236,6 @@ impl EncryptedStore {
                     chunk_deleted.push((stmt.get_string(0)?, stmt.get_i64(1)?));
                 }
             }
-            st.deleted.extend(chunk_deleted);
             let mut months: HashMap<String, Vec<i64>> = HashMap::new();
             {
                 let mut stmt = st.w()?.prepare(&format!(
@@ -1254,14 +1257,17 @@ impl EncryptedStore {
                 total += w.execute(&format!("DELETE FROM captures WHERE rid IN ({list})"), &[])?;
                 tx.commit()?;
             }
+            // S3-6: record deleted rows and drop RAM index entries immediately after store.db
+            // commits, before touching month keyframe files that may fail to open/delete.
+            st.deleted.extend(chunk_deleted);
+            for &rid in chunk {
+                self.index.remove(rid);
+                st.inflight.remove(&rid);
+            }
             for (m, l) in months {
                 if let Some(kc) = self.kf_conn(st, &m, false)? {
                     kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(&l)))?;
                 }
-            }
-            for &rid in chunk {
-                self.index.remove(rid);
-                st.inflight.remove(&rid);
             }
         }
         Ok(total)
@@ -1356,49 +1362,56 @@ impl EncryptedStore {
 
     /// Deletes the scope, then `wal_checkpoint(TRUNCATE)` on every open file.
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
-        let (n, notice) = {
+        let (res, notice) = {
             let mut st = self.enter_write_priority();
             st.check_open()?;
             let rids = Self::select_scope(st.w()?, scope)?;
-            let n = self.delete_rows_locked(&mut st, &rids)?;
-            fence_locked(&mut st, scope);
-            if matches!(scope.kind.as_str(), "last" | "range")
-                && let (Some(from), Some(to)) = (scope.from, scope.to)
-            {
-                let upper = upper_bound_ms(scope, from, to);
-                let from_ms = from.timestamp_millis();
-                st.w()?.execute(
-                    "DELETE FROM search_history WHERE ts >= $from AND ts <= $to",
-                    &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
-                )?;
-                st.w()?.execute(
-                    "UPDATE audit SET sha = '' WHERE verb = 'search' AND ts >= $from AND ts <= $to",
-                    &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
-                )?;
-                Self::delete_chats_in_window_locked(st.w()?, from_ms, upper)?;
-            }
-            if matches!(scope.kind.as_str(), "app" | "site") {
-                delete_history_containing_locked(st.w()?, &Self::history_needles(scope))?;
-            }
-            checkpoint_locked(&st);
-            Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
-            let window = matches!(scope.kind.as_str(), "last" | "range");
-            let notice_scope = if matches!(scope.kind.as_str(), "app" | "site") {
-                Some(scope.kind.clone())
+            let res = (|| -> Result<usize, StoreError> {
+                let n = self.delete_rows_locked(&mut st, &rids)?;
+                fence_locked(&mut st, scope);
+                if matches!(scope.kind.as_str(), "last" | "range")
+                    && let (Some(from), Some(to)) = (scope.from, scope.to)
+                {
+                    let upper = upper_bound_ms(scope, from, to);
+                    let from_ms = from.timestamp_millis();
+                    st.w()?.execute(
+                        "DELETE FROM search_history WHERE ts >= $from AND ts <= $to",
+                        &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
+                    )?;
+                    st.w()?.execute(
+                        "UPDATE audit SET sha = '' WHERE verb = 'search' AND ts >= $from AND ts <= $to",
+                        &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
+                    )?;
+                    Self::delete_chats_in_window_locked(st.w()?, from_ms, upper)?;
+                }
+                if matches!(scope.kind.as_str(), "app" | "site") {
+                    delete_history_containing_locked(st.w()?, &Self::history_needles(scope))?;
+                }
+                checkpoint_locked(&st);
+                Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
+                Ok(n)
+            })();
+            let notice = if res.is_ok() || !st.deleted.is_empty() {
+                let window = matches!(scope.kind.as_str(), "last" | "range");
+                let notice_scope = if matches!(scope.kind.as_str(), "app" | "site") {
+                    Some(scope.kind.clone())
+                } else {
+                    None
+                };
+                take_notice_locked(
+                    &mut st,
+                    "purge",
+                    if window { scope.from } else { None },
+                    if window { scope.to } else { None },
+                    notice_scope,
+                )
             } else {
                 None
             };
-            let notice = take_notice_locked(
-                &mut st,
-                "purge",
-                if window { scope.from } else { None },
-                if window { scope.to } else { None },
-                notice_scope,
-            );
-            (n, notice)
+            (res, notice)
         };
         self.raise(notice);
-        Ok(n)
+        res
     }
 
     pub fn clear_audit_query_hashes(&self, hashes: &[String]) -> Result<usize, StoreError> {
@@ -1414,6 +1427,9 @@ impl EncryptedStore {
                 "UPDATE audit SET sha = '' WHERE verb = 'search' AND sha = $sha",
                 &[("$sha", Value::Text(h))],
             )?;
+        }
+        if n > 0 {
+            checkpoint_locked(&st);
         }
         Ok(n)
     }
@@ -2132,6 +2148,10 @@ impl EncryptedStore {
         }
     }
 
+    fn fold_snippet_char(c: char) -> impl Iterator<Item = char> {
+        c.to_lowercase().map(|lc| if lc == 'ς' { 'σ' } else { lc })
+    }
+
     pub fn screen_snippet(title: &str, text: Option<&str>, tokens: &[String]) -> String {
         let Some(text) = text else {
             return Self::cut(title, SNIPPET_MAX);
@@ -2139,10 +2159,14 @@ impl EncryptedStore {
         if text.is_empty() || tokens.is_empty() {
             return Self::cut(title, SNIPPET_MAX);
         }
-        let title_lc = title.to_lowercase();
-        let text_lc = text.to_lowercase();
-        let in_title = tokens.iter().any(|t| title_lc.contains(&t.to_lowercase()));
-        let in_text = tokens.iter().any(|t| text_lc.contains(&t.to_lowercase()));
+        let title_lc: String = title.chars().flat_map(Self::fold_snippet_char).collect();
+        let text_lc: String = text.chars().flat_map(Self::fold_snippet_char).collect();
+        let tokens_lc: Vec<String> = tokens
+            .iter()
+            .map(|t| t.chars().flat_map(Self::fold_snippet_char).collect())
+            .collect();
+        let in_title = tokens_lc.iter().any(|t| title_lc.contains(t.as_str()));
+        let in_text = tokens_lc.iter().any(|t| text_lc.contains(t.as_str()));
         if in_text && !in_title {
             Self::snippet(text, tokens)
         } else {
@@ -2160,11 +2184,10 @@ impl EncryptedStore {
         // Build lowercase char string and map each lowercase char index back to original char index.
         // E4: fold per char (mapping Greek final ς -> σ too) on both text and query tokens so
         // word-final Σ matches regardless of casing.
-        let fold_char = |c: char| c.to_lowercase().map(|lc| if lc == 'ς' { 'σ' } else { lc });
         let mut lc_chars = Vec::new();
         let mut lc_to_orig = Vec::new();
         for (orig_idx, &c) in chars.iter().enumerate() {
-            for lc_c in fold_char(c) {
+            for lc_c in Self::fold_snippet_char(c) {
                 lc_chars.push(lc_c);
                 lc_to_orig.push(orig_idx);
             }
@@ -2173,7 +2196,7 @@ impl EncryptedStore {
 
         let mut at_char: Option<usize> = None;
         for t in tokens {
-            let t_lc: String = t.chars().flat_map(fold_char).collect();
+            let t_lc: String = t.chars().flat_map(Self::fold_snippet_char).collect();
             if let Some(byte_pos) = text_lc.find(&t_lc) {
                 let lc_idx = text_lc[..byte_pos].chars().count();
                 at_char = Some(lc_to_orig.get(lc_idx).copied().unwrap_or(chars.len()));

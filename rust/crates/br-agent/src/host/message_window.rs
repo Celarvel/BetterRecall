@@ -305,6 +305,7 @@ impl MessageWindow {
                 DispatchMessageW(&msg);
             }
         }
+        self.dispose();
     }
 
     pub fn quit(&self) {

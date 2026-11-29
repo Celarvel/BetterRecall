@@ -220,29 +220,32 @@ impl EncryptedStore {
         if max_rows == 0 {
             return Ok(0);
         }
-        let (total, notice) = {
+        let (res, notice) = {
             let mut st = self.wl.lock();
             st.check_open()?;
-            let mut total = 0usize;
-            while total < max_rows {
-                let rids = Self::space_order_locked(st.w()?, max_rows - total)?;
-                if rids.is_empty() {
-                    break;
+            let res = (|| -> Result<usize, StoreError> {
+                let mut total = 0usize;
+                while total < max_rows {
+                    let rids = Self::space_order_locked(st.w()?, max_rows - total)?;
+                    if rids.is_empty() {
+                        break;
+                    }
+                    total += self.delete_rows_locked(&mut st, &rids)?;
                 }
-                total += self.delete_rows_locked(&mut st, &rids)?;
-            }
-            if total > 0 {
-                self.drop_empty_month_files_locked(&mut st)?;
-                for m in self.kf_months() {
-                    let _ = self.release_free_pages_one_locked(&mut st, &m, false)?;
+                if total > 0 {
+                    self.drop_empty_month_files_locked(&mut st)?;
+                    for m in self.kf_months() {
+                        let _ = self.release_free_pages_one_locked(&mut st, &m, false)?;
+                    }
+                    Log::info(&format!("storage: {total} oldest rows deleted for space"));
                 }
-                Log::info(&format!("storage: {total} oldest rows deleted for space"));
-            }
+                Ok(total)
+            })();
             let notice = take_notice_locked(&mut st, "space", None, None, None);
-            (total, notice)
+            (res, notice)
         };
         self.raise(notice);
-        Ok(total)
+        res
     }
 
     fn drop_empty_month_files_locked(&self, st: &mut WriteState) -> Result<(), StoreError> {

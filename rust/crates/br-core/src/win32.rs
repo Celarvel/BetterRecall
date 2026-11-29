@@ -64,7 +64,7 @@ pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
             None,
         )
     }
-    .map_err(|e| io::Error::from_raw_os_error(e.code().0))
+    .map_err(win32_to_io)
 }
 
 /// Moves `source` over `target` (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`).
@@ -78,7 +78,7 @@ pub fn move_replace(source: &Path, target: &Path) -> io::Result<()> {
             MOVEFILE_REPLACE_EXISTING,
         )
     }
-    .map_err(|e| io::Error::from_raw_os_error(e.code().0))
+    .map_err(win32_to_io)
 }
 
 /// Fills `buf` with cryptographically strong random bytes via `BCryptGenRandom`.

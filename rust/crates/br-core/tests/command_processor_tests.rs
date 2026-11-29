@@ -921,3 +921,30 @@ fn replay_save_when_replay_off_returns_exact_error_b2() {
     assert!(!ok);
     assert_eq!(Some(CommandProcessor::ERR_REPLAY_OFF), err.as_deref());
 }
+
+#[test]
+fn replay_export_marks_export_running_for_auto_update_s3_10() {
+    let f = Arc::new(CmdFixture::new());
+    let mut ui_s = CmdFixture::ui_sess();
+    let saw_running = Arc::new(AtomicBool::new(false));
+    let saw_cb = saw_running.clone();
+    let f_cb = f.clone();
+    *f.agent.on_export_replay.lock().unwrap() = Some(Box::new(move |_, _, _| {
+        saw_cb.store(f_cb.p.is_export_running(), Ordering::Release);
+        Ok(())
+    }));
+
+    assert!(!f.p.is_export_running());
+    let out = f.home.path().join("out.mp4");
+    let cmd = format!("replay export clip1 {}", out.display());
+    let (ok, _, err) = f.call(&mut ui_s, &cmd);
+    assert!(ok, "expected replay export ok, got err={err:?}");
+    assert!(
+        saw_running.load(Ordering::Acquire),
+        "is_export_running must be true while replay export executes"
+    );
+    assert!(
+        !f.p.is_export_running(),
+        "is_export_running must reset to false once replay export finishes"
+    );
+}

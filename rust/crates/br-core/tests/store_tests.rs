@@ -1457,3 +1457,186 @@ fn snippet_centres_on_greek_final_sigma_e4() {
         "expected snippet centred on ΟΔΟΣ for lowercase query, got: {snip_lower}"
     );
 }
+
+#[test]
+fn clear_audit_query_hashes_checkpoints_wal_s3_5() {
+    let t = TempStore::new();
+    let hash = "abc123deadbeef".to_string();
+    t.store()
+        .append_audit(&AuditEntry {
+            ts: Utc::now(),
+            pipe: "ui".to_string(),
+            client_pid: 1,
+            client_image: "ui.exe".to_string(),
+            verb: "search".to_string(),
+            result_count: 1,
+            query_sha256: hash.clone(),
+        })
+        .expect("append audit");
+    t.store().checkpoint().expect("initial checkpoint");
+
+    let cleared = t
+        .store()
+        .clear_audit_query_hashes(&[hash])
+        .expect("clear audit hashes");
+    assert_eq!(1, cleared);
+
+    let wal = {
+        let mut s = DataPaths::store_db(t.home.path()).into_os_string();
+        s.push("-wal");
+        std::path::PathBuf::from(s)
+    };
+    let wal_len = fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+    assert_eq!(
+        0, wal_len,
+        "clear_audit_query_hashes must checkpoint and truncate the WAL"
+    );
+    let rows = t.store().read_audit(10).expect("read audit");
+    assert_eq!(1, rows.len());
+    assert!(rows[0].query_sha256.is_empty());
+}
+
+#[test]
+fn purge_clears_vector_index_and_raises_notice_on_keyframe_db_failure_s3_6() {
+    use std::sync::Mutex;
+    use br_contracts::PurgeNotice;
+
+    let mut t = TempStore::new();
+    t.store().ensure_embedding_space(&vec_info()).expect("space");
+    let ts = Utc::now() - ChronoDuration::hours(2);
+    let v = vec_seeded(42);
+    let id = add_ready(t.store(), ts, "secret page", &v, "chrome.exe", true);
+    let month = ts.format("%Y-%m").to_string();
+    let kf_path = DataPaths::keyframes_dir(t.home.path()).join(format!("{month}.db"));
+    assert!(kf_path.exists());
+
+    // Close and corrupt the month keyframe DB so kf_conn fails when purge tries to open it.
+    t.close();
+    fs::write(&kf_path, b"not a sqlite database").expect("corrupt month db");
+    t.reopen();
+
+    // Vector is loaded in RAM before purge.
+    assert_eq!(
+        1,
+        find(t.store(), "", &v, SearchMode::Vector, 10, 0)
+            .results
+            .len()
+    );
+
+    let notices: Arc<Mutex<Vec<PurgeNotice>>> = Arc::new(Mutex::new(Vec::new()));
+    let n_cb = notices.clone();
+    t.store().on_purged(move |n| n_cb.lock().unwrap().push(n.clone()));
+
+    let res = t.store().purge(&PurgeScope::for_app("chrome.exe"));
+    assert!(res.is_err(), "corrupt month DB must cause purge to return Err");
+
+    // Store row and RAM BinaryVectorIndex entry must both be gone despite the month DB error.
+    assert!(t.store().get(&id).expect("get").is_none());
+    assert!(
+        find(t.store(), "", &v, SearchMode::Vector, 10, 0)
+            .results
+            .is_empty(),
+        "deleted row must be removed from BinaryVectorIndex even if keyframe DB delete fails"
+    );
+
+    // Purged notice must still have been raised and st.deleted drained.
+    let got = notices.lock().unwrap().clone();
+    assert_eq!(1, got.len());
+    assert_eq!(vec![id.clone()], got[0].ids);
+
+    // A later unrelated drop must not carry stale IDs from the earlier failed purge.
+    let audio_id = t
+        .store()
+        .add_audio_capture(&audio(Utc::now() - ChronoDuration::minutes(5), "hello", ""))
+        .expect("add audio");
+    t.store().drop_capture(&audio_id, "test").expect("drop audio");
+    let got2 = notices.lock().unwrap().clone();
+    assert_eq!(2, got2.len());
+    assert_eq!(vec![audio_id], got2[1].ids);
+}
+
+#[test]
+fn ensure_embedding_space_is_atomic_with_job_requeue_s3_7() {
+    let t = TempStore::new();
+    let old_info = vec_info();
+    t.store().ensure_embedding_space(&old_info).expect("space1");
+    let _id = add_ready(
+        t.store(),
+        Utc::now() - ChronoDuration::hours(1),
+        "s3-7 capture",
+        &vec_seeded(7),
+        "chrome.exe",
+        true,
+    );
+    assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
+
+    // Inject a failure during INSERT INTO jobs via a trigger on a separate connection.
+    let aux = Connection::open(&DataPaths::store_db(t.home.path())).expect("open aux");
+    aux.exec_batch("PRAGMA cipher='sqlcipher'").unwrap();
+    aux.exec_batch("PRAGMA legacy=4").unwrap();
+    aux.exec_batch_sensitive(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key)))
+        .unwrap();
+    aux.exec_batch(
+        "CREATE TRIGGER fail_jobs_s3_7 BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'inject_fail'); END;",
+    )
+    .unwrap();
+
+    let new_info = EmbeddingInfo {
+        model_id: "new-model".to_string(),
+        revision: "r2".to_string(),
+        dim: 768,
+    };
+    assert!(t.store().ensure_embedding_space(&new_info).is_err());
+    let cur = t.store().space().expect("space still set");
+    assert_eq!(
+        (old_info.model_id.as_str(), old_info.revision.as_str()),
+        (cur.model_id.as_str(), cur.revision.as_str()),
+        "failed requeue must roll back meta.space and in-memory space"
+    );
+
+    aux.exec_batch("DROP TRIGGER fail_jobs_s3_7").unwrap();
+    drop(aux);
+
+    t.store()
+        .ensure_embedding_space(&new_info)
+        .expect("retry space switch");
+    let cur2 = t.store().space().expect("space updated");
+    assert_eq!(
+        (new_info.model_id.as_str(), new_info.revision.as_str()),
+        (cur2.model_id.as_str(), cur2.revision.as_str())
+    );
+    assert_eq!(
+        1,
+        t.store().stats().expect("stats").pending_embeddings,
+        "retrying after rollback must queue the old-model capture for re-embedding"
+    );
+}
+
+#[test]
+fn exec_batch_sensitive_executes_and_rejects_interior_nul_s3_16() {
+    let h = TempHome::new(None);
+    let path = h.path().join("s3_16.db");
+    let conn = Connection::open(&path).expect("open");
+    conn.exec_batch_sensitive("CREATE TABLE t(x INT); INSERT INTO t VALUES(42);")
+        .expect("exec_batch_sensitive");
+    assert_eq!(Some(42), conn.query_scalar_i64("SELECT x FROM t", &[]).unwrap());
+    let err = conn.exec_batch_sensitive("SELECT 1\0;").unwrap_err();
+    assert!(matches!(err, br_core::SqliteError::NulByte));
+}
+
+#[test]
+fn screen_snippet_folds_greek_final_sigma_s3_17() {
+    let text = "Αυτό είναι λόγος εδώ";
+    let snip_lower = EncryptedStore::screen_snippet("Window Title", Some(text), &["λογοσ".to_string()]);
+    assert!(
+        snip_lower.contains("λόγος"),
+        "expected OCR text snippet for lowercase non-final sigma query, got: {snip_lower}"
+    );
+    let snip_upper = EncryptedStore::screen_snippet("Window Title", Some(text), &["ΛΟΓΟΣ".to_string()]);
+    assert!(
+        snip_upper.contains("λόγος"),
+        "expected OCR text snippet for uppercase sigma query, got: {snip_upper}"
+    );
+    let snip_title = EncryptedStore::screen_snippet("Ελληνικός λόγος", Some("άλλο κείμενο"), &["λογοσ".to_string()]);
+    assert_eq!("Ελληνικός λόγος", snip_title);
+}

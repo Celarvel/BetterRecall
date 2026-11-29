@@ -82,6 +82,21 @@ struct PurgeTicket {
     span: Option<ChronoDuration>,
 }
 
+struct ActiveExportGuard<'a>(&'a AtomicUsize);
+
+impl<'a> ActiveExportGuard<'a> {
+    fn acquire(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+impl Drop for ActiveExportGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 struct DescribeTicket {
     capture_id: String,
     image: OutgoingImage,
@@ -89,6 +104,12 @@ struct DescribeTicket {
     provider: String,
     endpoint: String,
     model: String,
+}
+
+impl Drop for DescribeTicket {
+    fn drop(&mut self) {
+        self.image.bytes.zeroize();
+    }
 }
 
 impl DescribeTicket {
@@ -1624,14 +1645,7 @@ impl CommandProcessor {
         let _reg = linked_tok.on_cancel(move || cancel_flag_cb.store(true, Ordering::Release));
 
         let thumbs = self.d.thumbnailer.clone();
-        struct ActiveExportGuard<'a>(&'a AtomicUsize);
-        impl Drop for ActiveExportGuard<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, Ordering::AcqRel);
-            }
-        }
-        self.active_exports.fetch_add(1, Ordering::AcqRel);
-        let _export_guard = ActiveExportGuard(&self.active_exports);
+        let _export_guard = ActiveExportGuard::acquire(&self.active_exports);
 
         let is_locked = || self.is_locked(s.kind);
         let res = CaptureExporter::write_with_lock(
@@ -2529,9 +2543,13 @@ impl CommandProcessor {
                 };
                 let id = args[1];
                 let mut img = store.get_keyframe(id).ok().flatten();
-                if let Some(ref kf) = img
-                    && !Self::SENDABLE_MIMES.contains(&kf.mime.as_str())
+                if img
+                    .as_ref()
+                    .is_some_and(|kf| !Self::SENDABLE_MIMES.contains(&kf.mime.as_str()))
                 {
+                    if let Some(ref mut kf) = img {
+                        kf.bytes.zeroize();
+                    }
                     img = self.d.thumbnailer.get_thumb(id, 1280, ct);
                 }
                 let Some(img) = img else {
@@ -2826,6 +2844,7 @@ impl CommandProcessor {
                 }
                 let lock_tok = self.lock_token(s.kind);
                 let linked = CancelSource::linked2(ct, &lock_tok);
+                let _export_guard = ActiveExportGuard::acquire(&self.active_exports);
                 self.d
                     .agent
                     .export_replay(id, Path::new(path), &linked.token())

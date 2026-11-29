@@ -235,18 +235,24 @@ pub fn current_thread_cpu_ms() -> f64 {
     }
 }
 
-/// Milliseconds since last user input (`GetLastInputInfo`).
-pub fn idle_milliseconds() -> i64 {
+/// Last user input tick (`LASTINPUTINFO.dwTime`) and milliseconds idle since it, computed from a
+/// single `GetLastInputInfo` + `GetTickCount` read.
+pub fn last_input_and_idle_ms() -> Option<(u32, u32)> {
     let mut info = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
     };
     if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
         let now = unsafe { GetTickCount() };
-        now.wrapping_sub(info.dwTime) as i64
+        Some((info.dwTime, now.wrapping_sub(info.dwTime)))
     } else {
-        0
+        None
     }
+}
+
+/// Milliseconds since last user input (`GetLastInputInfo`).
+pub fn idle_milliseconds() -> i64 {
+    last_input_and_idle_ms().map_or(0, |(_, idle)| idle as i64)
 }
 
 /// The current session is locked or disconnected right now (`WTSSessionInfoEx`); `None` when unknown.

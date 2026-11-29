@@ -626,14 +626,6 @@ impl WorkerSupervisor {
             .clone()
             .unwrap_or_else(|| Arc::new(liveness_now_ms));
         let conn = WorkerConnection::new(Arc::new(PipeWorkerStream::new(server.clone())), Some(clock));
-        let sup_weak = Arc::downgrade(self);
-        let conn_for_cb = conn.clone();
-        let conn_pid = pid;
-        conn.set_closed_handler(Arc::new(move |err, pending| {
-            if let Some(sup) = sup_weak.upgrade() {
-                sup.on_closed(&conn_for_cb, conn_pid, err, pending);
-            }
-        }));
 
         let hello_res = wait_with_timeout(self.inner.opts.hello_timeout, ct, |t| {
             conn.send(
@@ -669,6 +661,21 @@ impl WorkerSupervisor {
             cleanup(&server, pid, &self.inner.launcher);
             return Err(WorkerError::Transport("Worker hello failed.".to_string()));
         };
+        if conn.is_closed() {
+            conn.dispose();
+            cleanup(&server, pid, &self.inner.launcher);
+            return Err(WorkerError::Transport(
+                "Worker closed right after hello.".to_string(),
+            ));
+        }
+        let sup_weak = Arc::downgrade(self);
+        let conn_for_cb = conn.clone();
+        let conn_pid = pid;
+        conn.set_closed_handler(Arc::new(move |err, pending| {
+            if let Some(sup) = sup_weak.upgrade() {
+                sup.on_closed(&conn_for_cb, conn_pid, err, pending);
+            }
+        }));
 
         *self.inner.hello.lock().unwrap_or_else(|e| e.into_inner()) = Some(hello.clone());
         AgentLog::info(&format!(
