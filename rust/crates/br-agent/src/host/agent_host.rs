@@ -1934,6 +1934,10 @@ impl AgentHost {
         if !VcRuntime::present() {
             list.push("vc-runtime-missing".to_string());
         }
+        // Sweep 9 F2: a worker refused to start on its install integrity check (exit 86).
+        if self.supervisor.integrity_failed() {
+            list.push("files-damaged".to_string());
+        }
         if self.capture().is_some_and(|c| c.replay_text_unchecked()) {
             list.push("replay-text-unchecked".to_string());
         }
@@ -2584,11 +2588,10 @@ impl AgentControl for AgentHost {
         let (catalog, _) = self.effective_catalog()?;
         let live_settings = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
-        Ok(crate::host::models::list_models(
-            &models_dir,
-            &catalog,
-            self.models_downloading.load(Ordering::Acquire),
-        ))
+        // Sweep 9 E1: also busy while Setup downloads into the same folder.
+        let downloading = self.models_downloading.load(Ordering::Acquire)
+            || br_fetch::models_download_running(&models_dir);
+        Ok(crate::host::models::list_models(&models_dir, &catalog, downloading))
     }
 
     fn models_download(
@@ -2602,6 +2605,11 @@ impl AgentControl for AgentHost {
                 br_core::CommandProcessor::ERR_UPDATE_RUNNING_FOR_MODELS.to_string(),
             ));
         }
+        if self.updater.is_applying() {
+            return Err(AgentError::InvalidOperation(
+                br_core::CommandProcessor::ERR_UPDATE_APPLYING_FOR_MODELS.to_string(),
+            ));
+        }
         let (catalog, is_test) = self.effective_catalog()?;
         let live_settings = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
@@ -2611,6 +2619,7 @@ impl AgentControl for AgentHost {
             fast_retries: is_test,
             downloading_flag: &self.models_downloading,
             update_downloading_flag: Some(&self.update_downloading),
+            update_applying: Some(&|| self.updater.is_applying()),
         };
         crate::host::models::download_models(&ctx, target, emit, ct, || {
             if let Some(ref hook) = *self

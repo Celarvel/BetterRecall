@@ -31,7 +31,7 @@ use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::mock::{
-    AgentApi, AgentErrorKind, friendly_error_text, is_user_paused, pause_button_label,
+    AgentApi, AgentError, AgentErrorKind, friendly_error_text, is_user_paused, pause_button_label,
     status_detail_parts, status_state_parts,
 };
 use crate::views::about::AboutView;
@@ -42,7 +42,8 @@ use crate::views::consent::ConsentView;
 use crate::views::danger::DangerZoneView;
 use crate::views::first_run::{FirstRunEvent, FirstRunView};
 use crate::views::help::{HelpEvent, HelpView};
-use crate::views::home::{HomeCallbacks, render_home_page};
+use crate::views::home::{HomeAgentCall, HomeCallbacks, render_home_page};
+use crate::views::templates::{flush_retired_images, flush_retired_images_later};
 use crate::views::mcp::McpView;
 use crate::views::player::PlayerView;
 use crate::views::replays::ReplaysView;
@@ -95,6 +96,8 @@ pub struct MainShell {
     start_busy: bool,
     reset_confirm_open: bool,
     player_full_window: bool,
+    /// B5: a Pause/Resume/Lock/feature call is running off the GPUI thread; its buttons stay disabled.
+    agent_call_busy: bool,
     on_show_launcher: ShowLauncherCallback,
     on_settings_changed: SettingsChangedCallback,
     // Ported WinUI pages
@@ -138,7 +141,12 @@ impl MainShell {
             let weak = cx.entity().downgrade();
             Rc::new(move |window, cx| {
                 ext(window, cx);
-                let _ = weak.update(cx, |_, cx| cx.notify());
+                // N2: children call this from inside a MainShell update too; a direct
+                // `weak.update` there is a double lease (abort). Defer the repaint.
+                let weak = weak.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
             })
         };
 
@@ -162,9 +170,14 @@ impl MainShell {
                 cx,
             );
             p.set_on_full_window(Rc::new(move |full, _window, cx| {
-                let _ = weak_for_player.update(cx, |this, cx| {
-                    this.player_full_window = full;
-                    cx.notify();
+                // N2: `exit_full_window` runs from MainShell's own navigate / on_hidden / lock
+                // handlers, so a direct update here would lease MainShell twice. Defer it.
+                let weak = weak_for_player.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.player_full_window = full;
+                        cx.notify();
+                    });
                 });
             }));
             p
@@ -282,7 +295,12 @@ impl MainShell {
             window,
             |this, _, _ev: &FirstRunEvent, window, cx| {
                 this.show_intro_wizard = false;
-                let _ = this.agent.consent();
+                // B5: the consent round trip runs off the GPUI thread.
+                let agent = this.agent.clone();
+                cx.background_spawn(async move {
+                    let _ = agent.consent();
+                })
+                .detach();
                 this.active_page = Page::Home;
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
@@ -351,8 +369,10 @@ impl MainShell {
             start_busy: false,
             reset_confirm_open: false,
             player_full_window: false,
+            agent_call_busy: false,
             on_show_launcher,
-            on_settings_changed: on_settings_changed_shell,
+            // N2: the shell's own handlers run inside its update; keep the external hook here.
+            on_settings_changed,
             timeline_view,
             chat_view,
             replays_view,
@@ -415,6 +435,7 @@ impl MainShell {
                 });
                 self.player_full_window = false;
             }
+            Page::Timeline => self.timeline_view.update(cx, |v, cx| v.on_leave(cx)),
             Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
             Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
             Page::Bench => self.bench_view.update(cx, |b, cx| b.on_leave(cx)),
@@ -464,6 +485,7 @@ impl MainShell {
         cx: &mut Context<Self>,
     ) {
         if locked {
+            self.drop_data_pages(window, cx);
             if is_data_page(self.active_page) && !self.danger_wipe_mode {
                 self.unlock_view
                     .update(cx, |v, cx| v.refresh(true, window, cx));
@@ -475,12 +497,118 @@ impl MainShell {
         cx.notify();
     }
 
+    /// B3/A3 (WinUI `UpdateLock`: data pages dropped, `s.Thumbs.Clear()`, sensitive dialogs closed):
+    /// on Lock or Panic the in-app replay player and the Player page stop, Timeline / Ask / Replays
+    /// drop their decrypted items, details, thumbnails and dialogs (a Describe dialog's agent
+    /// session included), whichever page is shown. The unlock reloads the page shown.
+    fn drop_data_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_page == Page::Player {
+            self.player_view.update(cx, |p, cx| {
+                p.exit_full_window(window, cx);
+                p.on_leave(cx);
+            });
+            self.player_full_window = false;
+        }
+        self.replays_view.update(cx, |r, cx| r.on_lock(window, cx));
+        self.timeline_view.update(cx, |v, cx| v.on_lock(cx));
+        self.chat_view.update(cx, |c, cx| c.on_lock(window, cx));
+        flush_retired_images_later(cx);
+    }
+
+    /// B5: run a blocking agent call on a background thread, then `done` on the GPUI thread in a
+    /// fresh update (no lease held, so `done` may update MainShell and its children).
+    fn run_agent_call(
+        &mut self,
+        call: impl FnOnce(&dyn AgentApi) -> Result<(), AgentError> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<(), AgentError>, &mut Window, &mut Context<Self>)
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_call_busy {
+            return;
+        }
+        self.agent_call_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { call(agent.as_ref()) }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.agent_call_busy = false;
+                done(this, res, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_pause_from_status_bar(
+        &mut self,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_agent_call(
+            move |agent| if resume { agent.resume() } else { agent.pause(None) },
+            |this, res, window, cx| match res {
+                Ok(()) => {
+                    this.action_bar = None;
+                    this.reload_active_data_page(window, cx);
+                }
+                Err(e) => {
+                    this.action_bar = Some((InfoBarSeverity::Warning, e.message));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn lock_from_status_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_agent_call(
+            |agent| agent.lock(),
+            |this, res, window, cx| match res {
+                Ok(()) => {
+                    this.action_bar = None;
+                    if is_data_page(this.active_page) {
+                        this.unlock_view
+                            .update(cx, |v, cx| v.refresh(true, window, cx));
+                    }
+                    (this.on_settings_changed)(window, cx);
+                }
+                Err(e) => {
+                    this.action_bar = Some((InfoBarSeverity::Warning, e.message));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Home card buttons and feature switches (B5: off the GPUI thread, like the status bar).
+    fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_agent_call(
+            move |agent| match call {
+                HomeAgentCall::Pause => agent.pause(None),
+                HomeAgentCall::Resume => agent.resume(),
+                HomeAgentCall::Lock => agent.lock(),
+                HomeAgentCall::SetBool(key, value) => agent.set_bool_setting(key, value).map(|_| ()),
+            },
+            |this, res, window, cx| {
+                this.home_error = res.err().map(|e| e.message);
+                (this.on_settings_changed)(window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page == Page::Settings {
             self.settings_view
-                .update(cx, |v, cx| v.reload_from_agent(window, cx));
+                .update(cx, |v, cx| v.on_settings_loaded(window, cx));
         } else if self.active_page == Page::Shortcuts {
-            self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
+            self.shortcuts_view.update(cx, |v, cx| v.on_settings_loaded(cx));
         }
         cx.notify();
     }
@@ -508,6 +636,9 @@ impl MainShell {
                 p.on_leave(cx);
             });
             self.player_full_window = false;
+        } else if prev == Page::Timeline && page != Page::Timeline {
+            // WinUI TimelinePage.Unloaded: the day's items and the detail leave memory.
+            self.timeline_view.update(cx, |v, cx| v.on_leave(cx));
         } else if prev == Page::Replays && page != Page::Replays {
             self.replays_view.update(cx, |r, cx| r.on_leave(cx));
         } else if prev == Page::Chat && page != Page::Chat {
@@ -653,6 +784,7 @@ impl MainShell {
         let user_paused = is_user_paused(&st);
         let is_locked = st.locked;
         let show_launcher = self.on_show_launcher.clone();
+        let call_busy = self.agent_call_busy;
 
         h_flex()
             .id("main-status-bar")
@@ -688,51 +820,22 @@ impl MainShell {
                     .items_center()
                     .child(
                         FluentButton::new("status-pause-btn")
-                            .disabled(is_offline || is_connecting)
+                            .disabled(is_offline || is_connecting || call_busy)
                             .label(pause_button_label(&st))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let res = if user_paused {
-                                    this.agent.resume()
-                                } else {
-                                    this.agent.pause(None)
-                                };
-                                match res {
-                                    Ok(()) => {
-                                        this.action_bar = None;
-                                        this.reload_active_data_page(window, cx);
-                                    }
-                                    Err(e) => {
-                                        this.action_bar =
-                                            Some((InfoBarSeverity::Warning, e.message));
-                                    }
-                                }
-                                cx.notify();
+                                this.toggle_pause_from_status_bar(user_paused, window, cx);
                             })),
                     )
                     .child(
                         FluentButton::new("status-lock-btn")
-                            .disabled(is_offline || is_connecting)
+                            .disabled(is_offline || is_connecting || (call_busy && !is_locked))
                             .label(if is_locked { "Unlock" } else { "Lock" })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if is_locked {
                                     this.show_unlock_overlay(window, cx);
                                     return;
                                 }
-                                match this.agent.lock() {
-                                    Ok(()) => {
-                                        this.action_bar = None;
-                                        if is_data_page(this.active_page) {
-                                            this.unlock_view
-                                                .update(cx, |v, cx| v.refresh(true, window, cx));
-                                        }
-                                        (this.on_settings_changed)(window, cx);
-                                    }
-                                    Err(e) => {
-                                        this.action_bar =
-                                            Some((InfoBarSeverity::Warning, e.message));
-                                    }
-                                }
-                                cx.notify();
+                                this.lock_from_status_bar(window, cx);
                             })),
                     )
                     .child(
@@ -748,6 +851,8 @@ impl MainShell {
 
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A1: free atlas tiles of images nothing holds any more (before this frame paints).
+        flush_retired_images(Some(window), cx);
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(1.0);
         let display_mode = NavDisplayMode::from_width(viewport_w);
@@ -848,8 +953,8 @@ impl Render for MainShell {
                 Page::Home => {
                     let entity_nav = cx.entity().downgrade();
                     let entity_unlock = cx.entity().downgrade();
-                    let entity_refresh = cx.entity().downgrade();
                     let entity_dismiss = cx.entity().downgrade();
+                    let entity_call = cx.entity().downgrade();
                     let show_launcher = self.on_show_launcher.clone();
                     let callbacks = HomeCallbacks {
                         on_navigate: Rc::new(move |page, group, window, cx| {
@@ -863,17 +968,15 @@ impl Render for MainShell {
                                 this.show_unlock_overlay(window, cx);
                             });
                         }),
-                        on_refresh: Rc::new(move |err, window, cx| {
-                            let _ = entity_refresh.update(cx, |this, cx| {
-                                this.home_error = err;
-                                (this.on_settings_changed)(window, cx);
-                                cx.notify();
-                            });
-                        }),
                         on_dismiss_error: Rc::new(move |_window, cx| {
                             let _ = entity_dismiss.update(cx, |this, cx| {
                                 this.home_error = None;
                                 cx.notify();
+                            });
+                        }),
+                        on_agent_call: Rc::new(move |call, window, cx| {
+                            let _ = entity_call.update(cx, |this, cx| {
+                                this.run_home_call(call, window, cx);
                             });
                         }),
                     };
@@ -881,6 +984,7 @@ impl Render for MainShell {
                         &self.agent,
                         content_width,
                         self.home_error.as_deref(),
+                        self.agent_call_busy,
                         callbacks,
                         window,
                         cx,
@@ -1092,7 +1196,7 @@ impl Render for MainShell {
             .relative()
             .track_focus(&self.focus_handle)
             .size_full()
-            .when(t.is_high_contrast(), |d| d.bg(t.window_bg))
+            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)
@@ -1205,6 +1309,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             "ner-unavailable" => (
                 "Names and addresses are not redacted".to_string(),
                 "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy.".to_string(),
+                true,
+                false,
+            ),
+            "files-damaged" => (
+                "BetterRecall's files were changed or are damaged".to_string(),
+                "A program file failed its integrity check, so that part of BetterRecall will not start. Reinstall BetterRecall to repair it.".to_string(),
                 true,
                 false,
             ),

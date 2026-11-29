@@ -22,7 +22,7 @@ BetterRecall is a local alternative to Windows Recall. It keeps an encrypted his
 
 Screenshots show the real app running on demo data (`--mock`).
 
-**Status:** early development (0.4.0-dev), Windows 11 x64 only. Linux is planned; macOS is not.
+**Status:** early development (0.4.1-dev), Windows 11 x64 only. Linux is planned; macOS is not.
 
 ## Privacy
 
@@ -93,6 +93,10 @@ Estimates for 0.4.0-dev, from the code's defaults and the dev PC's measurements.
 | GPU | GPU with an AV1 encoder (Intel Arc or Xe, NVIDIA RTX 40, AMD RX 7000) | Smallest replay clips, with encoding off the CPU |
 | Disk | NVMe SSD with 64 GB or more free | Room for the default 20 GB history cap, the 25 GB free-space reserve, models and replay clips |
 | Security | TPM 2.0 plus Windows Hello (face or fingerprint) | Silent key unlock and a quick read gate |
+
+**Setup's hardware check**
+
+The app runs on the minimum above, but Setup warns that the experience is not guaranteed when the PC has fewer than 6 CPU cores, less than 12 GB of RAM, or no AI accelerator. An Intel NPU counts as the accelerator. Without one, a dedicated GPU of about 3.2 TFLOPS (FP32, theoretical) or more counts, such as a GTX 1060, RX 570 or RTX 3050. After the models download, Setup also runs them once and warns when the default settings would keep the chosen device more than 20 % busy.
 
 ## Build
 

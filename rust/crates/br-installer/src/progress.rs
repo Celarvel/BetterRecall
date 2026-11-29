@@ -19,6 +19,8 @@ pub enum Step {
     Done = 10,
     DownloadingModels = 11,
     RemovingModels = 12,
+    /// Hardware check stage 2: the worker benchmarks the freshly downloaded models.
+    CheckingSpeed = 13,
 }
 
 impl Step {
@@ -37,6 +39,7 @@ impl Step {
             10 => Some(Self::Done),
             11 => Some(Self::DownloadingModels),
             12 => Some(Self::RemovingModels),
+            13 => Some(Self::CheckingSpeed),
             _ => None,
         }
     }
@@ -56,6 +59,8 @@ pub trait Progress {
     fn commit(&self) -> bool {
         !self.cancelled()
     }
+    /// Hardware check stage 2 finished with a verdict.
+    fn speed_checked(&self, _check: &crate::hwcheck::SpeedCheck) {}
     /// Returns `true` when the user asked to stop only the model download ("Stop download").
     fn stop_models_requested(&self) -> bool {
         self.cancelled()
@@ -131,8 +136,10 @@ impl CancelGate {
     /// Worker side: called synchronously on every step, so a press is routed by the step the
     /// worker is really in, not by the step the UI has seen (posted messages lag).
     pub fn on_step(&self, step: Step) {
+        // Sweep 9 C2: the stage 2 speed check can be skipped the same way ("Skip check"); it
+        // reads the same stop flag and only ends the measurement, never the install.
         self.downloading.store(
-            step == Step::DownloadingModels,
+            matches!(step, Step::DownloadingModels | Step::CheckingSpeed),
             std::sync::atomic::Ordering::SeqCst,
         );
     }
@@ -185,5 +192,15 @@ mod tests {
         assert!(!g.cancelled());
         g.on_step(Step::Closing);
         assert_eq!(g.press(), Press::Ignored);
+    }
+
+    #[test]
+    fn press_while_checking_speed_skips_only_the_check() {
+        let g = CancelGate::new();
+        assert!(g.commit());
+        g.on_step(Step::CheckingSpeed);
+        assert_eq!(g.press(), Press::StopDownload);
+        assert!(g.stop_models_requested());
+        assert!(!g.cancelled());
     }
 }

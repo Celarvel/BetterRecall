@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! NPU detection for stage 1: a present device in the Compute Accelerator setup class
+//! (`{F01A9D53-3FF6-48D2-9F97-C8A7004BE10C}`, where NPU drivers install) whose hardware ID is
+//! Intel's (`VEN_8086`). The class is only set once the vendor driver is installed, which the
+//! worker's OpenVINO NPU plugin needs anyway. AMD and Qualcomm NPUs are not used by the worker
+//! yet, so they are not reported.
+
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    DIGCF_PRESENT, SETUP_DI_REGISTRY_PROPERTY, SP_DEVINFO_DATA, SPDRP_DEVICEDESC,
+    SPDRP_FRIENDLYNAME, SPDRP_HARDWAREID, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+    SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
+};
+use windows::Win32::Foundation::HWND;
+use windows::core::{GUID, PCWSTR};
+
+const COMPUTE_ACCELERATOR_CLASS: GUID = GUID::from_u128(0xf01a9d53_3ff6_48d2_9f97_c8a7004be10c);
+
+/// Whether a device's hardware IDs (a `REG_MULTI_SZ`, joined) name an NPU the worker uses.
+pub fn is_used_npu(hardware_ids: &str) -> bool {
+    hardware_ids.to_ascii_uppercase().contains("VEN_8086")
+}
+
+/// Name of the first Intel NPU present, or `None`.
+pub fn probe_npu() -> Option<String> {
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            Some(&COMPUTE_ACCELERATOR_CLASS),
+            PCWSTR::null(),
+            None::<HWND>,
+            DIGCF_PRESENT,
+        )
+    }
+    .ok()?;
+    let mut found = None;
+    for i in 0..32u32 {
+        let mut data = SP_DEVINFO_DATA {
+            cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        if unsafe { SetupDiEnumDeviceInfo(set, i, &mut data) }.is_err() {
+            break;
+        }
+        let ids = property(set, &data, SPDRP_HARDWAREID).unwrap_or_default();
+        if is_used_npu(&ids) {
+            found = Some(
+                property(set, &data, SPDRP_FRIENDLYNAME)
+                    .or_else(|| property(set, &data, SPDRP_DEVICEDESC))
+                    .unwrap_or_else(|| "Intel NPU".to_string()),
+            );
+            break;
+        }
+    }
+    let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
+    found
+}
+
+/// A string or multi-string device property, with its NULs turned into spaces.
+fn property(
+    set: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
+    data: &SP_DEVINFO_DATA,
+    prop: SETUP_DI_REGISTRY_PROPERTY,
+) -> Option<String> {
+    let mut buf = vec![0u8; 2048];
+    let mut needed = 0u32;
+    unsafe {
+        SetupDiGetDeviceRegistryPropertyW(set, data, prop, None, Some(&mut buf), Some(&mut needed))
+    }
+    .ok()?;
+    let len = (needed as usize).min(buf.len()) / 2;
+    let wide: Vec<u16> = buf[..len * 2]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
+    let s: String = String::from_utf16_lossy(&wide)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!s.trim().is_empty()).then(|| s.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_intel_npus_count() {
+        assert!(is_used_npu(
+            r"PCI\VEN_8086&DEV_7D1D&SUBSYS_00000000&REV_04 PCI\VEN_8086&DEV_7D1D"
+        ));
+        assert!(is_used_npu(r"pci\ven_8086&dev_643e"));
+        assert!(!is_used_npu(r"PCI\VEN_1022&DEV_1502")); // AMD XDNA
+        assert!(!is_used_npu(r"ACPI\VEN_QCOM&DEV_0D0A")); // Qualcomm Hexagon
+        assert!(!is_used_npu(""));
+    }
+}

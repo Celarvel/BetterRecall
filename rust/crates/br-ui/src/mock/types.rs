@@ -1226,6 +1226,7 @@ impl Default for LogSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct UiSettings {
     pub theme: String,
+    pub catppuccin_accent: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
 }
@@ -1234,6 +1235,7 @@ impl Default for UiSettings {
     fn default() -> Self {
         Self {
             theme: "system".to_string(),
+            catppuccin_accent: "mauve".to_string(),
             search_always_on_top: true,
             start_minimized: true,
         }

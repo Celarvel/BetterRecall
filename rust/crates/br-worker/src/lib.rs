@@ -33,8 +33,12 @@ use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 /// - `3`: pipe connect failed
 /// - `4`: pipe server is not the expected agent
 /// - `5`: protocol error
+/// - `6`: `--bench-once` failed (no device passed, or the result could not be written)
 pub fn run() -> i32 {
     let raw_args: Vec<String> = std::env::args().collect();
+    if raw_args.get(1).map(String::as_str) == Some(BENCH_ONCE_FLAG) {
+        return bench_once(&raw_args[2..]);
+    }
     let Some(parsed) = WorkerArgs::parse(&raw_args[1..]) else {
         return 2;
     };
@@ -123,6 +127,59 @@ pub fn run() -> i32 {
     } else {
         0
     }
+}
+
+/// Setup's hardware check, stage 2: `--bench-once <out.json> --home <dir>` runs the engine's
+/// device benchmark on the installed models with the settings in `<home>`, writes the
+/// [`br_contracts::BenchResult`] JSON to `<out.json>` and exits. No pipe and no agent.
+pub const BENCH_ONCE_FLAG: &str = "--bench-once";
+
+/// Parses `<out.json> --home <dir>` (the arguments after [`BENCH_ONCE_FLAG`]).
+pub fn parse_bench_once<S: AsRef<str>>(args: &[S]) -> Option<(PathBuf, PathBuf)> {
+    match args {
+        [out, flag, home] if flag.as_ref() == "--home" => {
+            let out = out.as_ref().trim();
+            let home = home.as_ref().trim();
+            if out.is_empty() || home.is_empty() {
+                return None;
+            }
+            let out = br_contracts::full_path(std::path::Path::new(out)).ok()?;
+            let home = br_contracts::full_path(std::path::Path::new(home)).ok()?;
+            Some((out, home))
+        }
+        _ => None,
+    }
+}
+
+fn bench_once(args: &[String]) -> i32 {
+    let Some((out, home)) = parse_bench_once(args) else {
+        return 2;
+    };
+    Log::init(Some(DataPaths::logs_dir(&home)), "info");
+    let settings = WorkerSettings::load(&home);
+    Log::info(&format!(
+        "bench-once modelDir={} device={} tokens={}",
+        settings.model_dir.display(),
+        settings.device,
+        settings.image_tokens
+    ));
+    let engine = EngineFactory::create(&settings, &home);
+    let result = match engine.bench() {
+        Ok(r) => r,
+        Err(e) => {
+            Log::error(&format!("bench-once failed: {e}"));
+            return 6;
+        }
+    };
+    let Ok(json) = br_contracts::to_json_string(&result) else {
+        return 6;
+    };
+    if let Err(e) = std::fs::write(&out, json) {
+        Log::error(&format!("bench-once could not write the result: {e}"));
+        return 6;
+    }
+    Log::info(&format!("bench-once chosen={}", result.chosen));
+    0
 }
 
 fn exe_dir() -> PathBuf {

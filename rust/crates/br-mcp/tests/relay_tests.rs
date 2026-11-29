@@ -693,3 +693,62 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.restarts, 1);
 }
+
+// Sweep 9 D3: the relay reads the install record next to itself before the registry.
+#[test]
+fn install_record_next_to_relay_wins_over_registry() {
+    assert_eq!(
+        br_mcp::RELAY_INSTALL_FILE,
+        br_mcp_clients::RELAY_INSTALL_FILE,
+        "installer, CLI check and relay must agree on the record name"
+    );
+    let base = std::env::var("BR_TEST_TMP")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("CARGO_TARGET_DIR")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(|d| PathBuf::from(d).join("test-tmp"))
+        })
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| {
+                    p.parent()
+                        .and_then(|d| d.parent())
+                        .map(|d| d.join("test-tmp"))
+                })
+                .expect("unable to determine cargo target dir for test temp folder")
+        });
+    let bin = base.join(format!("mcp-record-{}", std::process::id()));
+    std::fs::create_dir_all(&bin).unwrap();
+
+    assert_eq!(br_mcp::read_install_record(&bin), None);
+    std::fs::write(bin.join(br_mcp::RELAY_INSTALL_FILE), "  \r\n").unwrap();
+    assert_eq!(
+        br_mcp::read_install_record(&bin),
+        None,
+        "empty record is ignored"
+    );
+
+    let dev_install = r"C:\Users\José\Desktop\Tést root\install";
+    std::fs::write(
+        bin.join(br_mcp::RELAY_INSTALL_FILE),
+        format!("\u{feff}{dev_install}\r\n"),
+    )
+    .unwrap();
+    let record = br_mcp::read_install_record(&bin);
+    assert_eq!(record.as_deref(), Some(Path::new(dev_install)));
+
+    let (dir, rest) = resolve_install_dir(
+        &["--x".to_string()],
+        || record.clone().or_else(|| Some(PathBuf::from(r"C:\reg\br"))),
+        || PathBuf::from(r"C:\default\br"),
+    )
+    .unwrap();
+    assert_eq!(dir, PathBuf::from(dev_install));
+    assert_eq!(rest, vec!["--x".to_string()]);
+    let _ = std::fs::remove_dir_all(&bin);
+}

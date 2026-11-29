@@ -6,6 +6,7 @@
 mod agent;
 mod args;
 mod fluent;
+mod integrity_gate;
 mod links;
 mod mock;
 mod motion;
@@ -31,6 +32,7 @@ use crate::views::launcher::{LauncherView, ShowMainCallback};
 use crate::views::shell::MainShell;
 
 fn main() {
+    integrity_gate::enforce();
     let args = LaunchArgs::parse_from_env();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let event_names = EventNames::for_current_home(args.mock);
@@ -64,6 +66,19 @@ fn main() {
                     Some(now) => Arc::new(MockAgent::with_now(args.mock_options(), now)),
                     None => Arc::new(MockAgent::new(args.mock_options())),
                 };
+                if args.mock_theme.is_some() || args.mock_accent.is_some() {
+                    let mut s = m.settings();
+                    if let Some(t) = &args.mock_theme {
+                        s.ui.theme = t.clone();
+                    }
+                    if let Some(a) = &args.mock_accent {
+                        s.ui.catppuccin_accent = a.clone();
+                    }
+                    match m.apply_settings(s) {
+                        Ok(saved) => theme::apply_theme_setting(&saved.ui.theme, &saved.ui.catppuccin_accent, cx),
+                        Err(e) => eprintln!("br-ui: --mock-theme rejected: {}", e.message),
+                    }
+                }
                 (m, None)
             } else {
                 let pipe = PipeAgent::new(platform::current_exe_dir(), pipe_tx);
@@ -254,7 +269,8 @@ fn main() {
                 Rc::new(move |_window, cx| {
                     let cap = cap_fn();
                     if !is_mock {
-                        theme::apply_theme_setting(&agent_s.settings().ui.theme, cx);
+                        let ui = agent_s.settings().ui;
+                        theme::apply_theme_setting(&ui.theme, &ui.catppuccin_accent, cx);
                     }
                     if let Some(handle) = *handle_slot.borrow() {
                         let view_opt = view_slot.borrow().clone();
@@ -539,9 +555,9 @@ fn main() {
                             }
                             PipeUiEvent::SettingsLoaded => {
                                 let cap = cap_fn();
-                                let theme_mode = agent_ev.settings().ui.theme;
+                                let theme_ui = agent_ev.settings().ui;
                                 cx.update(|cx| {
-                                    theme::apply_theme_setting(&theme_mode, cx);
+                                    theme::apply_theme_setting(&theme_ui.theme, &theme_ui.catppuccin_accent, cx);
                                 });
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();

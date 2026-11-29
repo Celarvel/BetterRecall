@@ -842,6 +842,12 @@ impl AgentApi for MockAgent {
                 "No unlock password is set. Set one in Settings > Security first.",
             ));
         }
+        if !br_contracts::settings::UI_THEMES.contains(&next.ui.theme.as_str()) {
+            return Err(AgentError::server("Invalid ui.theme."));
+        }
+        if !br_contracts::settings::CATPPUCCIN_ACCENTS.contains(&next.ui.catppuccin_accent.as_str()) {
+            return Err(AgentError::server("Invalid ui.catppuccinAccent."));
+        }
         if next.ipc.default_results > next.ipc.max_results {
             return Err(AgentError::server("Invalid ipc.defaultResults."));
         }
@@ -928,6 +934,7 @@ impl AgentApi for MockAgent {
         let s = &mut st.settings;
         match key {
             "ui.theme" => s.ui.theme = value,
+            "ui.catppuccinAccent" => s.ui.catppuccin_accent = value,
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
             "hotkeys.replay" => s.hotkeys.replay = value,
@@ -1524,6 +1531,10 @@ impl AgentApi for MockAgent {
             capture_app,
             bytes: None,
         })
+    }
+
+    fn describe_cancel(&self, token: &str) {
+        self.state.lock().unwrap().describe_tokens.remove(token);
     }
 
     fn describe_send(&self, token: &str) -> Result<DescribeResult, AgentError> {
@@ -2589,6 +2600,11 @@ mod tests {
         let desc = agent.describe_send(&prev.token).unwrap();
         assert!(desc.text.contains("(Mock description)"));
         assert!(agent.describe_send(&prev.token).is_err());
+
+        // A4: a cancelled preview drops its ticket; Send with it fails afterwards.
+        let cancelled = agent.describe_preview(&first_screen.id).unwrap();
+        agent.describe_cancel(&cancelled.token);
+        assert!(agent.describe_send(&cancelled.token).is_err());
 
         // Purge preview + confirm single item
         let purge = agent

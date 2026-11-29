@@ -28,4 +28,5 @@ The NudeNet ONNX repackaging is tagged Apache-2.0, but the original NudeNet proj
 ## Third-party runtime pieces
 
 - `src/BetterRecall.Agent/native/libvpl.dll`: oneVPL dispatcher (MIT, Intel), licence in `libvpl.LICENSE.txt`
-- NuGet runtimes with their own terms, including Windows App SDK, .NET, OpenVINO, ONNX Runtime, SQLite3MultipleCiphers and SkiaSharp
+- Native libraries from NuGet packages, each under its own terms: OpenVINO, ONNX Runtime, SQLite3MultipleCiphers and SkiaSharp
+- Rust crates built into the programs (the GPUI interface included), listed with their licences in `LICENSES/third-party/README.txt` of the installed app

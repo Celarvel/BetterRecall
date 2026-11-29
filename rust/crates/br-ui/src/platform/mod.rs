@@ -19,5 +19,5 @@ pub mod window;
 pub use window::{
     apply_display_affinity, center_launcher_on_cursor_monitor, client_area_animation_enabled,
     configure_launcher_hwnd, current_exe_dir, display_for_cursor, hwnd_from_window,
-    set_launcher_topmost, show_hwnd, working_set_mb,
+    save_dialog_dir, set_launcher_topmost, show_hwnd, working_set_mb,
 };

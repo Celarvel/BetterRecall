@@ -31,7 +31,9 @@ use br_contracts::{
 };
 use br_core::{AgentControl, CancelToken, CoreHost};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
-use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE,
+};
 use windows::core::PCWSTR;
 
 use crate::host::{
@@ -71,6 +73,56 @@ impl Drop for OwnedMutex {
 }
 
 /// Process entry point for `BetterRecall.Agent.exe` (`Program.cs`).
+/// Longest an agent start waits for Setup: the stage 2 bench (5 min) plus closing and swapping.
+pub const SETUP_WAIT_MAX: Duration = Duration::from_secs(7 * 60);
+
+/// True while an installer holds `SETUP_MUTEX` for `home`.
+pub fn setup_running(home: &Path) -> bool {
+    let name = to_wide_z(&PipeNames::setup_mutex_for(home));
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) } {
+        Ok(h) => {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// What an agent start does about a running Setup (sweep 9 review 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupGate {
+    /// No Setup running: start normally.
+    Start,
+    /// Started by Setup (`--from-setup`) while it still holds its mutex: wait for the release.
+    WaitThenStart,
+    /// Any other start while Setup runs: exit at once. A hidden agent waiting minutes would keep
+    /// the old install's exe mapped (outside the process tree Setup closes) and could block the
+    /// folder swap; Setup starts the agent itself when it finishes.
+    Exit,
+}
+
+pub fn setup_gate(from_setup: bool, setup_running: bool) -> SetupGate {
+    match (setup_running, from_setup) {
+        (false, _) => SetupGate::Start,
+        (true, true) => SetupGate::WaitThenStart,
+        (true, false) => SetupGate::Exit,
+    }
+}
+
+/// Polls [`setup_running`] until it is false or `max` passed; returns whether it waited.
+pub fn wait_for_setup(home: &Path, max: Duration) -> bool {
+    if !setup_running(home) {
+        return false;
+    }
+    let started = Instant::now();
+    while setup_running(home) && started.elapsed() < max {
+        thread::sleep(Duration::from_millis(250));
+    }
+    true
+}
+
 pub fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     run_with_args(&args)
@@ -98,6 +150,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
     let mut dev_export: Option<String> = None;
     let mut dev_bench: Option<String> = None;
     let mut allow_default_home = false;
+    let mut from_setup = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -141,6 +194,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
                 dev_bench = Some(args[i].clone());
             }
             flag if flag == InstallLayout::ALLOW_DEFAULT_HOME_FLAG => allow_default_home = true,
+            flag if flag == InstallLayout::FROM_SETUP_FLAG => from_setup = true,
             _ => {}
         }
         i += 1;
@@ -161,6 +215,25 @@ pub fn run_with_args(args: &[String]) -> i32 {
             InstallLayout::ALLOW_DEFAULT_HOME_FLAG
         );
         return 3;
+    }
+
+    // Sweep 9 C2: while Setup holds its mutex for this data folder (closing the app, swapping
+    // files, measuring the models with the worker), no agent runs beside it. Review 3: only
+    // Setup's own start (`--from-setup`, right before it releases) waits; any other start (UI, MCP
+    // host, Start menu, Run key) exits at once instead of sitting hidden on the old exe.
+    match setup_gate(from_setup, setup_running(&home)) {
+        SetupGate::Start => {}
+        SetupGate::WaitThenStart => {
+            wait_for_setup(&home, SETUP_WAIT_MAX);
+        }
+        SetupGate::Exit => {
+            AgentLog::init(DataPaths::logs_dir(&home), "info");
+            AgentLog::info(&format!(
+                "agent start refused: Setup is running (exit {})",
+                InstallLayout::SETUP_RUNNING_EXIT_CODE
+            ));
+            return InstallLayout::SETUP_RUNNING_EXIT_CODE;
+        }
     }
 
     let mutex_name = PipeNames::agent_mutex_for(&home);

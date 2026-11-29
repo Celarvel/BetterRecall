@@ -386,6 +386,15 @@ impl UpdateManager {
     }
 
     /// Returns current update status from memory and `state.json` without any network call.
+    /// True while `apply` has started (or is starting) the update installer.
+    pub fn is_applying(&self) -> bool {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state
+            == "applying"
+    }
+
     pub fn status(&self, auto_enabled: bool) -> UpdateStatus {
         let cfg = self.effective_config();
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -857,6 +866,13 @@ impl UpdateManager {
                     "No downloaded update is ready to install.".to_string(),
                 ));
             };
+            // Sweep 8 S2-9 part 3: check the model download again under the runtime lock, right
+            // before `applying` is set (models_download sets its flag first, then checks this).
+            if self.models_downloading.load(Ordering::Acquire) {
+                return Err(AgentError::InvalidOperation(
+                    CommandProcessor::ERR_MODELS_RUNNING_FOR_UPDATE.to_string(),
+                ));
+            }
             let prev_state = std::mem::replace(&mut rt.state, "applying".to_string());
             let prev_error = rt.error.take();
             let prev_install_error = std::mem::replace(&mut rt.install_error, false);

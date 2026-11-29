@@ -1097,3 +1097,88 @@ fn redirect_with_query_resolves_against_path_not_query_slash_s7_7() {
     .expect("relative redirect from URL with slash in query must resolve to /a/c.bin");
     assert_eq!(fs::read(&dest).unwrap(), payload);
 }
+
+// Sweep 9 E1: one writer per models folder across processes; a second run fails fast with InUse
+// (agent) or waits until the first ends (Setup, `waiting_for_other_download`).
+#[test]
+fn models_dir_lock_blocks_second_writer_e1() {
+    let dir = TestDir::new("e1-lock");
+    assert!(!br_fetch::models_download_running(dir.path()));
+    let held = br_fetch::ModelsDirLock::try_acquire(dir.path())
+        .expect("lock io")
+        .expect("first lock");
+    assert!(br_fetch::models_download_running(dir.path()));
+    assert!(br_fetch::ModelsDirLock::try_acquire(dir.path()).expect("io").is_none());
+
+    let comp = Component {
+        id: "comp".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 1,
+        files: vec![CatalogFile {
+            path: "manifest.json".to_string(),
+            size: 1,
+            sha256: sha256_hex(b"x"),
+        }],
+    };
+    let cat = Catalog {
+        repo: "t/m".to_string(),
+        revision: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        base_url: "http://127.0.0.1:1/".to_string(),
+        components: vec![comp.clone()],
+    };
+    let opts = InstallOptions::for_catalog(&cat);
+    let res = install_components(dir.path(), &[&comp], &opts, &NoFetchProgress, &|| false);
+    assert!(matches!(res, Err(FetchError::InUse)), "{res:?}");
+
+    // The waiting variant blocks until the holder lets go, then proceeds (the file is already
+    // there, so it only verifies it).
+    fs::create_dir_all(dir.path().join("comp")).unwrap();
+    fs::write(dir.path().join("comp").join("manifest.json"), b"x").unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(400));
+        drop(held);
+    });
+    let waited = std::time::Instant::now();
+    let opts = InstallOptions::for_catalog(&cat).waiting_for_other_download();
+    let report = install_components(dir.path(), &[&comp], &opts, &NoFetchProgress, &|| false)
+        .expect("runs after the other download ends");
+    release.join().unwrap();
+    assert_eq!(report.skipped_files, 1);
+    assert!(waited.elapsed() >= Duration::from_millis(350));
+    assert!(!br_fetch::models_download_running(dir.path()));
+}
+
+// Sweep 9 E3: remaining bytes count `.part` progress and finished files.
+#[test]
+fn remaining_bytes_counts_part_files_e3() {
+    let dir = TestDir::new("e3-remaining");
+    let big = vec![7u8; 1000];
+    let comp = Component {
+        id: "comp".to_string(),
+        sets: vec!["minimal".to_string()],
+        bytes: 1010,
+        files: vec![
+            CatalogFile {
+                path: "w.bin".to_string(),
+                size: 1000,
+                sha256: sha256_hex(&big),
+            },
+            CatalogFile {
+                path: "manifest.json".to_string(),
+                size: 10,
+                sha256: sha256_hex(b"0123456789"),
+            },
+        ],
+    };
+    let cdir = dir.path().join("comp");
+    fs::create_dir_all(&cdir).unwrap();
+    assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, false), 1010);
+    fs::write(cdir.join("w.bin.part"), &big[..900]).unwrap();
+    assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, false), 110);
+    fs::rename(cdir.join("w.bin.part"), cdir.join("w.bin")).unwrap();
+    // 900 bytes under the final name: wrong size counts in full.
+    assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, true), 1010);
+    fs::write(cdir.join("w.bin"), &big).unwrap();
+    assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, true), 10);
+    assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, false), 10);
+}

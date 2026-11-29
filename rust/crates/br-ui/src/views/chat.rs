@@ -30,7 +30,9 @@ use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, AgentErrors, CaptureItem, ChatSource, ChatSummary,
     DescribePreview, format_date_time_g, friendly_server_error, provider_display_name,
 };
-use crate::views::templates::{CaptureImageSource, decode_wire_image};
+use crate::views::templates::{
+    CaptureImageSource, SharedImage, decode_wire_image, flush_retired_images_later,
+};
 use crate::views::chat_view::ChatView;
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::settings::SettingsNavigateCb;
@@ -49,7 +51,8 @@ enum ChatDialog {
     DeleteOne { id: String },
     DeleteAll,
     /// Preview (provider, model, the exact image) and an explicit Send; nothing leaves the PC before Send.
-    DescribeConfirm { preview: Box<DescribePreview> },
+    /// A1: `image` is decoded once when the dialog opens and freed with it.
+    DescribeConfirm { preview: Box<DescribePreview>, image: Option<SharedImage> },
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +74,9 @@ pub struct ChatPageView {
     thumbs: ThumbnailCache,
     context_menu: Option<ChatContextMenu>,
     dialog: Option<ChatDialog>,
+    /// Bumped when the page is left or locked: a Describe preview that finishes after it is
+    /// discarded, not shown (sweep 9 review 2).
+    describe_seq: u64,
     rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
 }
@@ -121,6 +127,7 @@ impl ChatPageView {
             thumbs: ThumbnailCache::default(),
             context_menu: None,
             dialog: None,
+            describe_seq: 0,
             rename_input,
             focus_handle,
         };
@@ -143,7 +150,35 @@ impl ChatPageView {
         self.detail_open = false;
         self.selected_id = None;
         self.context_menu = None;
-        self.dialog = None;
+        self.close_dialog();
+        self.describe_seq = self.describe_seq.wrapping_add(1);
+        flush_retired_images_later(cx);
+    }
+
+    /// B3/A3: locked: the open chat, its citations and thumbnails, the saved-chat list and any
+    /// dialog leave memory (WinUI dropped the page); the unlock reloads the list.
+    pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_leave(window, cx);
+        self.saved = Vec::new();
+        self.thumbs.clear();
+        flush_retired_images_later(cx);
+        cx.notify();
+    }
+
+    /// Close any dialog; a Describe dialog closed without Send ends its agent session (A4).
+    fn close_dialog(&mut self) {
+        if let Some(ChatDialog::DescribeConfirm { preview, .. }) = self.dialog.take() {
+            self.agent.describe_cancel(&preview.token);
+        }
+    }
+
+    /// B5: run a chat delete / clear off the GPUI thread, then reload the saved list.
+    fn run_then_reload_list(&mut self, work: impl FnOnce() + Send + 'static, cx: &mut Context<Self>) {
+        cx.spawn(async move |weak, cx| {
+            cx.background_spawn(async move { work() }).await;
+            let _ = weak.update(cx, |this, cx| this.reload_list(cx));
+        })
+        .detach();
     }
 
     fn reload_list(&mut self, cx: &mut Context<Self>) {
@@ -242,14 +277,35 @@ impl ChatPageView {
         self.detail.describe_busy = true;
         cx.notify();
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
             let id = capture_id.clone();
-            let res = cx.background_spawn(async move { agent.describe_preview(&id) }).await;
+            let res = cx
+                .background_spawn(async move {
+                    agent.describe_preview(&id).map(|preview| {
+                        let image = preview
+                            .bytes
+                            .as_deref()
+                            .and_then(decode_wire_image)
+                            .map(|(img, _)| img);
+                        (preview, image)
+                    })
+                })
+                .await;
             let _ = weak.update(cx, |this, cx| {
                 this.detail.describe_busy = false;
                 match res {
-                    Ok(preview) => {
-                        this.dialog = Some(ChatDialog::DescribeConfirm { preview: Box::new(preview) })
+                    Ok((preview, image)) => {
+                        // Sweep 9 review 2: page left or locked while the preview ran: drop the
+                        // screenshot and end the agent session instead of showing it.
+                        if seq != this.describe_seq || this.agent.status().locked {
+                            this.agent.describe_cancel(&preview.token);
+                            return;
+                        }
+                        this.dialog = Some(ChatDialog::DescribeConfirm {
+                            preview: Box::new(preview),
+                            image,
+                        })
                     }
                     Err(err) => {
                         this.detail.describe_banner = Some(DescribeBanner {
@@ -267,7 +323,9 @@ impl ChatPageView {
     }
 
     fn confirm_describe(&mut self, preview: DescribePreview, cx: &mut Context<Self>) {
+        // Send uses the session (closed after the reply), so this is not a cancel.
         self.dialog = None;
+        flush_retired_images_later(cx);
         self.detail.describe_busy = true;
         cx.notify();
         let agent = self.agent.clone();
@@ -404,14 +462,29 @@ impl ChatPageView {
                     t,
                     cx.listener(move |this, _, _, cx| {
                         let next = this.rename_input.read(cx).value().trim().to_string();
-                        if !next.is_empty() && this.agent.chat_rename(&id, &next).is_ok() {
-                            if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
-                                this.chat_view.update(cx, |v, cx| v.set_title(next, cx));
-                            }
-                            this.reload_list(cx);
-                        }
                         this.dialog = None;
                         cx.notify();
+                        if next.is_empty() {
+                            return;
+                        }
+                        // B5: the rename round trip runs off the GPUI thread.
+                        let agent = this.agent.clone();
+                        let id = id.clone();
+                        cx.spawn(async move |weak, cx| {
+                            let (rid, rnext) = (id.clone(), next.clone());
+                            let ok = cx
+                                .background_spawn(async move { agent.chat_rename(&rid, &rnext).is_ok() })
+                                .await;
+                            if ok {
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
+                                        this.chat_view.update(cx, |v, cx| v.set_title(next, cx));
+                                    }
+                                    this.reload_list(cx);
+                                });
+                            }
+                        })
+                        .detach();
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -433,12 +506,16 @@ impl ChatPageView {
                     false,
                     t,
                     cx.listener(move |this, _, window, cx| {
-                        let _ = this.agent.chat_delete(&id);
                         if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
                             this.chat_view.update(cx, |v, cx| v.reset(window, cx));
                         }
                         this.dialog = None;
-                        this.reload_list(cx);
+                        cx.notify();
+                        let agent = this.agent.clone();
+                        let id = id.clone();
+                        this.run_then_reload_list(move || {
+                            let _ = agent.chat_delete(&id);
+                        }, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -458,17 +535,20 @@ impl ChatPageView {
                 false,
                 t,
                 cx.listener(|this, _, window, cx| {
-                    let _ = this.agent.chat_clear();
                     this.chat_view.update(cx, |v, cx| v.reset(window, cx));
                     this.dialog = None;
-                    this.reload_list(cx);
+                    cx.notify();
+                    let agent = this.agent.clone();
+                    this.run_then_reload_list(move || {
+                        let _ = agent.chat_clear();
+                    }, cx);
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.dialog = None;
                     cx.notify();
                 }),
             )),
-            ChatDialog::DescribeConfirm { preview } => {
+            ChatDialog::DescribeConfirm { preview, image } => {
                 let send_preview = preview.clone();
                 let provider_name = provider_display_name(&preview.provider).to_string();
                 let mut info = v_flex().gap(px(8.0)).child(
@@ -478,9 +558,7 @@ impl ChatPageView {
                     ))
                     .text_color(t.text_primary),
                 );
-                if let Some(ref raw) = preview.bytes
-                    && let Some((img, _)) = decode_wire_image(raw)
-                {
+                if let Some(img) = image.clone() {
                     info = info.child(
                         div()
                             .w_full()
@@ -514,7 +592,8 @@ impl ChatPageView {
                         this.confirm_describe((*send_preview).clone(), cx);
                     }),
                     cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
+                        this.close_dialog();
+                        flush_retired_images_later(cx);
                         cx.notify();
                     }),
                 ))
@@ -813,7 +892,8 @@ impl Render for ChatPageView {
                 match ev.keystroke.key.as_str() {
                     "escape" => {
                         if this.dialog.is_some() {
-                            this.dialog = None;
+                            this.close_dialog();
+                            flush_retired_images_later(cx);
                             cx.notify();
                             cx.stop_propagation();
                         } else if this.context_menu.is_some() {

@@ -43,6 +43,20 @@ pub const MANIFEST_FORMAT: u32 = 1;
 pub const SIGNATURE_LEN: usize = 64;
 /// Process exit code used by [`enforce_or_exit`] when an integrity check fails.
 pub const INTEGRITY_EXIT_CODE: i32 = 86;
+/// Process exit code used by [`enforce_or_exit`] when the check could not read a file (sharing
+/// violation while an antivirus scans it, a read failing mid-update): not proof of damage, so a
+/// supervisor retries instead of latching (sweep 9 review 1).
+pub const INTEGRITY_IO_EXIT_CODE: i32 = 87;
+
+/// Exit code [`enforce_or_exit`] uses for `err`: [`INTEGRITY_IO_EXIT_CODE`] for an I/O error,
+/// [`INTEGRITY_EXIT_CODE`] for a real mismatch (missing, changed, unlisted, bad signature or
+/// manifest).
+pub fn exit_code_for(err: &IntegrityError) -> i32 {
+    match err {
+        IntegrityError::Io { .. } => INTEGRITY_IO_EXIT_CODE,
+        _ => INTEGRITY_EXIT_CODE,
+    }
+}
 
 const HASH_BUF_LEN: usize = 1024 * 1024;
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
@@ -492,6 +506,44 @@ pub fn check_single_file(
     Ok(())
 }
 
+/// Sweep 9 F4: verifies the signed manifest in `root` and that `copy` (a file outside `root`,
+/// such as the MCP relay `<home>\app\bin\betterrecall-mcp.exe`) has the size and SHA-256 that
+/// the manifest lists for `rel_path`.
+pub fn check_copy_of(
+    root: &Path,
+    public_key_pem: &str,
+    rel_path: &str,
+    copy: &Path,
+) -> Result<(), IntegrityError> {
+    let manifest = read_and_verify_manifest(root, public_key_pem)?;
+    let entry = manifest
+        .files
+        .iter()
+        .find(|f| f.path.eq_ignore_ascii_case(rel_path))
+        .ok_or_else(|| IntegrityError::Unlisted(rel_path.to_string()))?;
+    let label = copy.display().to_string();
+    let meta = match fs::metadata(copy) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(IntegrityError::Missing(label));
+        }
+        Err(e) => {
+            return Err(IntegrityError::Io {
+                path: label,
+                source: e,
+            });
+        }
+    };
+    if !meta.is_file() || meta.len() != entry.size {
+        return Err(IntegrityError::Changed(label));
+    }
+    let mut buf = vec![0u8; HASH_BUF_LEN];
+    if hash_file(copy, &label, &mut buf)? != entry.sha256 {
+        return Err(IntegrityError::Changed(label));
+    }
+    Ok(())
+}
+
 /// Checks `root` using the compile-time embedded release key, or returns [`CheckOutcome::Skipped`] in dev/test builds.
 pub fn check_install(root: &Path) -> CheckOutcome {
     let Some(pem) = embedded_public_key_pem() else {
@@ -524,17 +576,33 @@ pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
         return;
     };
 
-    let msg = format!(
-        "BetterRecall's files were changed or are damaged ({}). Reinstall BetterRecall.",
-        err.offending_path()
-    );
+    let msg = failure_message(&err);
     log_failure(root, kind, &err);
 
     match kind {
         ProgramKind::Gui => show_error_dialog(&msg),
         ProgramKind::Headless => eprintln!("{msg}"),
     }
-    std::process::exit(INTEGRITY_EXIT_CODE);
+    std::process::exit(exit_code_for(&err));
+}
+
+/// The user-facing text every program shows when the install check fails.
+pub fn failure_message(err: &IntegrityError) -> String {
+    format!(
+        "BetterRecall's files were changed or are damaged ({}). Reinstall BetterRecall.",
+        err.offending_path()
+    )
+}
+
+/// Same text as [`failure_message`] when only the program that refused is known (sweep 9 F2:
+/// the agent learns from the worker's exit code 86, not from the error itself).
+pub fn failure_message_for(rel_path: &str) -> String {
+    format!("BetterRecall's files were changed or are damaged ({rel_path}). Reinstall BetterRecall.")
+}
+
+/// Shows the integrity error box (`MB_OK | MB_ICONERROR`, title "BetterRecall"); blocks until closed.
+pub fn show_failure_dialog(msg: &str) {
+    show_error_dialog(msg);
 }
 
 fn read_and_verify_manifest(

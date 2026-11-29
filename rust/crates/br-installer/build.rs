@@ -144,6 +144,15 @@ BEGIN
   LTEXT "", 1501, 0, 8, 317, 32, 0x0080
   LTEXT "", 1502, 0, 46, 317, 96, 0x0080
 END
+
+107 DIALOGEX 0, 0, 317, 165
+STYLE 0x40000040
+FONT 9, "Segoe UI"
+BEGIN
+  LTEXT "", 1601, 0, 4, 317, 20, 0x0080
+  LTEXT "", 1602, 10, 28, 307, 60, 0x0080
+  LTEXT "", 1603, 0, 96, 317, 40, 0x0080
+END
 "#,
         icon = rc_string(icon),
         manifest = rc_string(manifest),

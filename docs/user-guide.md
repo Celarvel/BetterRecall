@@ -1,6 +1,6 @@
 # BetterRecall user guide
 
-For BetterRecall 0.4.0-dev on Windows 11. Checkpoint 4b of the 0.4 plan extends this guide with the first-start tutorial.
+For BetterRecall 0.4.1-dev on Windows 11. Checkpoint 4b of the 0.4 plan extends this guide with the first-start tutorial.
 
 ## Install
 

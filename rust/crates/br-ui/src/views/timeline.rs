@@ -22,7 +22,8 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentCalendarDatePicker, FluentSlider, FluentToggleButton, InfoBarSeverity,
+    FluentButton, FluentCalendarDatePicker, FluentInfoBar, FluentSlider, FluentToggleButton,
+    InfoBarSeverity,
     MenuFlyoutEntry, render_calendar_popup, render_content_dialog, render_menu_flyout,
 };
 use crate::fluent::icons::{
@@ -35,8 +36,8 @@ use crate::mock::{
     format_hour_label, format_int_commas, format_short_naive_date, provider_display_name,
 };
 use crate::views::templates::{
-    CaptureImageSource, ThumbnailCache, capture_png_bytes, decode_wire_image, render_capture_tile,
-    wire_image_to_png,
+    CaptureImageSource, SharedImage, ThumbnailCache, capture_png_bytes, decode_wire_image,
+    flush_retired_images_later, render_capture_tile, visible_tile_range, wire_image_to_png,
 };
 use crate::platform::clipboard;
 use crate::views::detail_pane::{
@@ -48,6 +49,10 @@ pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut 
 const MAX_TIMELINE_ITEMS: usize = 5000;
 const DETAIL_WIDE_BREAKPOINT: f32 = 900.0;
 const DETAIL_OVERLAY_BREAKPOINT: f32 = 720.0;
+/// `CaptureTileTemplate` height (180) plus the grid gap (4).
+const TILE_ROW_H: f32 = 184.0;
+/// Rows above and below the viewport whose thumbnails are fetched ahead of scrolling (A2).
+const TILE_MARGIN_ROWS: usize = 2;
 
 #[derive(Debug, Clone)]
 struct CardMenuState {
@@ -66,6 +71,8 @@ enum TimelineDialog {
     },
     DescribeConfirm {
         preview: DescribePreview,
+        /// A1: decoded once when the dialog opens; dropping the dialog frees its atlas tiles.
+        image: Option<SharedImage>,
     },
 }
 
@@ -93,6 +100,12 @@ pub(crate) fn filter_items_by_hour(
             .cloned()
             .collect(),
     }
+}
+
+fn save_display_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<Utc>) {
@@ -136,9 +149,17 @@ pub struct TimelineView {
     truncated: bool,
     card_menu: Option<CardMenuState>,
     dialog: Option<TimelineDialog>,
+    /// Bumped when the page's data is dropped (leave, Lock): a Describe preview that finishes
+    /// after it is discarded, not shown (sweep 9 review 2).
+    describe_seq: u64,
     last_grid_cols: usize,
     day_seq: u64,
     detail_seq: u64,
+    grid_scroll: gpui::ScrollHandle,
+    /// A5: save dialog open (a second Ctrl+S waits for it).
+    save_picker_open: bool,
+    /// A5: result of the last Save as, shown in an InfoBar above the grid.
+    save_result: Option<(InfoBarSeverity, String)>,
     focus_handle: FocusHandle,
 }
 
@@ -174,9 +195,13 @@ impl TimelineView {
             truncated: false,
             card_menu: None,
             dialog: None,
+            describe_seq: 0,
             last_grid_cols: 3,
             day_seq: 0,
             detail_seq: 0,
+            grid_scroll: gpui::ScrollHandle::new(),
+            save_picker_open: false,
+            save_result: None,
             focus_handle,
         };
         view.load_day(cx);
@@ -188,9 +213,52 @@ impl TimelineView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.close_dialog();
         self.thumbs.clear_live();
+        flush_retired_images_later(cx);
         self.load_day(cx);
         cx.notify();
+    }
+
+    /// Close any dialog; a Describe dialog closed without Send ends its agent session (A4).
+    fn close_dialog(&mut self) {
+        if let Some(TimelineDialog::DescribeConfirm { preview, .. }) = self.dialog.take() {
+            self.agent.describe_cancel(&preview.token);
+        }
+    }
+
+    /// WinUI `TimelinePage.Unloaded` (`_vm.Clear(); _detail.Clear()`) and `UpdateLock` dropping the
+    /// page: the day's items, the detail, decoded thumbnails/keyframes and any open dialog leave
+    /// memory, and loads still in flight are discarded. The day picked stays.
+    pub fn drop_data(&mut self, cx: &mut Context<Self>) {
+        self.close_dialog();
+        self.describe_seq = self.describe_seq.wrapping_add(1);
+        self.card_menu = None;
+        self.cal_open = false;
+        self.day_seq = self.day_seq.wrapping_add(1);
+        self.detail_seq = self.detail_seq.wrapping_add(1);
+        self.busy = false;
+        self.all_items = Vec::new();
+        self.visible = Vec::new();
+        self.hour_counts = [0; 24];
+        self.selected_id = None;
+        self.detail.clear();
+        self.error_message = None;
+        self.save_result = None;
+        self.thumbs.clear();
+        flush_retired_images_later(cx);
+        cx.notify();
+    }
+
+    /// Page left (navigation or window hidden).
+    pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+        self.drop_data(cx);
+    }
+
+    /// B3/A3: BetterRecall locked (Lock, Panic, session lock): drop everything decrypted.
+    pub fn on_lock(&mut self, cx: &mut Context<Self>) {
+        self.drop_data(cx);
+        self.locked = true;
     }
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
@@ -203,6 +271,7 @@ impl TimelineView {
         for id in &ev.ids {
             self.thumbs.invalidate_capture(id);
         }
+        flush_retired_images_later(cx);
         if self.detail.item.as_ref().is_some_and(|d| matches(&d.id, d.ts)) {
             self.detail.clear();
         }
@@ -228,6 +297,7 @@ impl TimelineView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.thumbs.finish_live_fetch(key, generation, decoded);
+                flush_retired_images_later(cx);
                 cx.notify();
             });
         })
@@ -250,6 +320,7 @@ impl TimelineView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.thumbs.finish_live_fetch(key, generation, decoded);
+                flush_retired_images_later(cx);
                 cx.notify();
             });
         })
@@ -480,7 +551,13 @@ impl TimelineView {
         .detach();
     }
 
-    fn save_item_copy(&self, item: &CaptureItem, cx: &mut Context<Self>) {
+    /// A5: "Save as..." / Ctrl+S opens the save dialog (suggested name, the shell's Pictures
+    /// folder; the dialog asks before replacing a file). Cancel writes nothing. The result shows
+    /// in an InfoBar, with the launcher's "not encrypted" notice on success.
+    fn save_item_copy(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
+        if self.save_picker_open {
+            return;
+        }
         let is_live = self.agent.is_live();
         let id = item.id.clone();
         let app = item.app.clone();
@@ -488,37 +565,69 @@ impl TimelineView {
         let assets_dir = self.assets_dir.clone();
         let agent = self.agent.clone();
         let filename = format!("betterrecall-{id}.png");
-        let dir = std::env::var_os("USERPROFILE")
-            .map(|p| PathBuf::from(p).join("Pictures"))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
+        // No Pictures folder: Downloads, then the profile folder (sweep 9 review 8: never an
+        // empty folder; never a silent %TEMP% write).
+        let dir = crate::platform::save_dialog_dir();
+        let picked = cx.prompt_for_new_path(&dir, Some(&filename));
+        self.save_picker_open = true;
 
         cx.spawn(async move |weak, cx| {
-            let err_msg = cx
+            let picked = picked.await;
+            let _ = weak.update(cx, |this, _| this.save_picker_open = false);
+            let mut path = match picked {
+                Ok(Ok(Some(p))) => p,
+                Ok(Err(e)) => {
+                    let msg = format!("Could not open the save dialog: {e}");
+                    let _ = weak.update(cx, |this, cx| {
+                        this.save_result = Some((InfoBarSeverity::Error, msg));
+                        cx.notify();
+                    });
+                    return;
+                }
+                // Cancelled: nothing is written.
+                _ => return,
+            };
+            // The dialog's overwrite prompt saw the name typed; an added extension is checked here.
+            if path.extension().is_none() {
+                path.set_extension("png");
+                if path.exists() {
+                    let shown = save_display_name(&path);
+                    let _ = weak.update(cx, |this, cx| {
+                        this.save_result = Some((
+                            InfoBarSeverity::Error,
+                            format!("{shown} already exists. Nothing was saved."),
+                        ));
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
+            let shown = save_display_name(&path);
+            let res: Result<(), String> = cx
                 .background_spawn(async move {
                     let png = if is_live {
                         match agent.keyframe(&id) {
-                            Ok(Some(raw)) => match wire_image_to_png(&raw) {
-                                Some(p) => p,
-                                None => return Some("Could not decode image.".to_string()),
-                            },
-                            Ok(None) => return Some("Image unavailable.".to_string()),
-                            Err(e) => return Some(e.message),
+                            Ok(Some(raw)) => wire_image_to_png(&raw)
+                                .ok_or_else(|| "Could not decode image.".to_string())?,
+                            Ok(None) => return Err("Image unavailable.".to_string()),
+                            Err(e) => return Err(e.message),
                         }
                     } else {
                         capture_png_bytes(assets_dir.as_deref(), &id, &app, &title)
                     };
-                    std::fs::write(dir.join(filename), png)
-                        .err()
-                        .map(|e| e.to_string())
+                    std::fs::write(&path, png).map_err(|e| e.to_string())
                 })
                 .await;
-            if let Some(err) = err_msg {
-                let _ = weak.update(cx, |this, cx| {
-                    this.error_message = Some(err);
-                    cx.notify();
+            let _ = weak.update(cx, |this, cx| {
+                this.save_result = Some(match res {
+                    Ok(()) => (
+                        InfoBarSeverity::Success,
+                        format!("Saved {shown}. The file is not encrypted."),
+                    ),
+                    Err(e) => (InfoBarSeverity::Error, format!("Could not save {shown}: {e}")),
                 });
-            }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -601,14 +710,31 @@ impl TimelineView {
         self.card_menu = None;
         let id = capture_id.to_string();
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.describe_preview(&id).map_err(|e| (e, id)) })
+                .background_spawn(async move {
+                    agent.describe_preview(&id).map_err(|e| (e, id)).map(|preview| {
+                        let image = preview
+                            .bytes
+                            .as_deref()
+                            .and_then(decode_wire_image)
+                            .map(|(img, _)| img);
+                        (preview, image)
+                    })
+                })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
-                    Ok(preview) => {
-                        this.dialog = Some(TimelineDialog::DescribeConfirm { preview });
+                    Ok((preview, image)) => {
+                        // Sweep 9 review 2: page dropped or locked while the preview ran: drop
+                        // the screenshot and end the agent session instead of showing it.
+                        if seq != this.describe_seq || this.locked || this.agent.status().locked {
+                            this.agent.describe_cancel(&preview.token);
+                            return;
+                        }
+                        // A newer preview already replaced the old agent session; nothing to cancel.
+                        this.dialog = Some(TimelineDialog::DescribeConfirm { preview, image });
                     }
                     Err((err, id)) => {
                         this.detail.describe_banner = Some(DescribeBanner {
@@ -626,7 +752,9 @@ impl TimelineView {
     }
 
     fn confirm_describe(&mut self, preview: &DescribePreview, cx: &mut Context<Self>) {
+        // Send uses the session (closed after the reply), so this is not a cancel.
         self.dialog = None;
+        flush_retired_images_later(cx);
         self.detail.describe_busy = true;
         cx.notify();
         let capture_id = preview.capture_id.clone();
@@ -942,7 +1070,7 @@ impl TimelineView {
                     }),
                 ))
             }
-            TimelineDialog::DescribeConfirm { preview } => {
+            TimelineDialog::DescribeConfirm { preview, image } => {
                 let preview_clone = preview.clone();
                 let provider_name = provider_display_name(&preview.provider).to_string();
                 let mut info = v_flex().gap(px(8.0)).child(
@@ -952,9 +1080,7 @@ impl TimelineView {
                     ))
                     .text_color(t.text_primary),
                 );
-                if let Some(ref raw) = preview.bytes
-                    && let Some((img, _)) = decode_wire_image(raw)
-                {
+                if let Some(img) = image.clone() {
                     let src = CaptureImageSource::Fallback(img);
                     info = info.child(
                         div()
@@ -986,12 +1112,33 @@ impl TimelineView {
                         this.confirm_describe(&preview_clone, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
+                        this.close_dialog();
+                        flush_retired_images_later(cx);
                         cx.notify();
                     }),
                 ))
             }
         }
+    }
+
+    /// Indices of `visible` laid out in the grid viewport (from the last layout), plus margin rows.
+    fn shown_tile_range(&self) -> std::ops::Range<usize> {
+        let bounds = self.grid_scroll.bounds();
+        let width = f32::from(bounds.size.width);
+        // Tiles are 232 wide with a 4 px gap inside 8 px right padding.
+        let cols = if width > 0.0 {
+            (((width - 8.0 + 4.0) / 236.0).floor() as usize).max(1)
+        } else {
+            self.last_grid_cols.max(1)
+        };
+        visible_tile_range(
+            -f32::from(self.grid_scroll.offset().y),
+            f32::from(bounds.size.height),
+            cols,
+            TILE_ROW_H,
+            self.visible.len(),
+            TILE_MARGIN_ROWS,
+        )
     }
 
     fn handle_key_down(
@@ -1006,7 +1153,8 @@ impl TimelineView {
 
         if self.dialog.is_some() {
             if key == "escape" {
-                self.dialog = None;
+                self.close_dialog();
+                flush_retired_images_later(cx);
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -1371,17 +1519,31 @@ impl Render for TimelineView {
         // Row 3: Scrollable CaptureTileTemplate grid
         let is_live = self.agent.is_live();
         if is_live {
+            // A2: fetch only the tiles in (or near) the viewport and pin them, so the cache bound
+            // evicts off-screen tiles only and a shown tile is never evicted and fetched again.
+            let range = self.shown_tile_range();
+            let mut pinned = std::collections::HashSet::new();
             let mut missing = Vec::new();
-            for item in &self.visible {
-                if item.has_image()
-                    && self
-                        .thumbs
-                        .resolve_thumb_nonblocking(true, None, &item.id, &item.app, &item.title)
-                        .is_none()
+            for item in &self.visible[range] {
+                if !item.has_image() {
+                    continue;
+                }
+                pinned.insert(ThumbnailCache::thumb_key(&item.id));
+                if self
+                    .thumbs
+                    .resolve_thumb_nonblocking(true, None, &item.id, &item.app, &item.title)
+                    .is_none()
                 {
                     missing.push(item.id.clone());
                 }
             }
+            if let Some(ref item) = self.detail.item
+                && item.has_image()
+            {
+                pinned.insert(ThumbnailCache::thumb_key(&item.id));
+                pinned.insert(ThumbnailCache::keyframe_key(&item.id));
+            }
+            self.thumbs.set_pinned(pinned);
             for id in missing {
                 self.schedule_thumb_fetch(id, cx);
             }
@@ -1429,6 +1591,7 @@ impl Render for TimelineView {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
+            .track_scroll(&self.grid_scroll)
             .child(
                 div()
                     .w_full()
@@ -1455,6 +1618,19 @@ impl Render for TimelineView {
             )
             .child(toolbar)
             .child(scrubber)
+            .when_some(self.save_result.clone(), |d, (sev, msg)| {
+                d.child(
+                    div().pr(px(24.0)).child(
+                        FluentInfoBar::new("timeline-save-bar", sev, "", msg)
+                            .closable(true)
+                            .available_width((left_w - 24.0).max(200.0))
+                            .on_close(cx.listener(|this, _, _, cx| {
+                                this.save_result = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
             .child(grid_scroll);
 
         // Right-hand DetailPane

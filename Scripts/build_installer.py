@@ -170,6 +170,42 @@ def assert_unsigned_stub_header(path: Path) -> None:
         )
 
 
+# Rust programs that run the release integrity check and so must embed the release key (R9).
+KEYED_LAYOUT_EXES = (
+    "BetterRecall.Agent.exe",
+    "betterrecall.exe",
+    "betterrecall-mcp.exe",
+    "worker/BetterRecall.Worker.exe",
+    "ui/BetterRecall.UI.exe",
+)
+
+
+def pem_body_lines(pem: bytes) -> list[bytes]:
+    """Base64 body lines of a PEM file (header and footer dropped)."""
+    lines = [ln.strip() for ln in pem.splitlines()]
+    return [ln for ln in lines if ln and not ln.startswith(b"-----")]
+
+
+def embeds_key(data: bytes, pem: bytes) -> bool:
+    """True when every body line of the public key PEM occurs in `data` (br-integrity embeds the file bytes)."""
+    body = pem_body_lines(pem)
+    return bool(body) and all(ln in data for ln in body)
+
+
+def assert_exes_embed_key(paths: list[Path], pubkey_path: Path) -> None:
+    """Sweep 9 F5: a signed build (also with --skip-build) refuses to pack programs built without the key,
+    which would skip every integrity and update check."""
+    pem = pubkey_path.read_bytes()
+    if not pem_body_lines(pem):
+        raise SystemExit(f"build_installer: {pubkey_path} has no PEM body")
+    missing = [str(p) for p in paths if not p.is_file() or not embeds_key(p.read_bytes(), pem)]
+    if missing:
+        raise SystemExit(
+            "build_installer: these programs do not embed the --pubkey release key (rebuild without --skip-build):\n  "
+            + "\n  ".join(missing)
+        )
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -345,6 +381,13 @@ def _self_test() -> None:
         "BetterRecallReleasePubKey": "a.pem",
     })
     assert list(cleaned.keys()) == ["PATH"]
+
+    # 6. Sweep 9 F5: embedded key detection.
+    pem = b"-----BEGIN PUBLIC KEY-----\r\nAAAA1111\r\nBBBB22\r\n-----END PUBLIC KEY-----\r\n"
+    assert pem_body_lines(pem) == [b"AAAA1111", b"BBBB22"]
+    assert embeds_key(b"MZ..-----BEGIN PUBLIC KEY-----\nAAAA1111\nBBBB22\n..", pem)
+    assert not embeds_key(b"MZ..AAAA1111..", pem)
+    assert not embeds_key(b"anything", b"no pem here")
     print("build_installer self-test ok")
 
 
@@ -455,6 +498,11 @@ def main() -> None:
 
     layout_mcp = layout_dir / "betterrecall-mcp.exe"
     shutil.copy2(static_mcp_exe, layout_mcp)
+
+    if signed and pubkey_path is not None:
+        assert_exes_embed_key(
+            [layout_dir / rel for rel in KEYED_LAYOUT_EXES] + [installer_stub], pubkey_path
+        )
 
     assert_no_vcruntime(installer_stub)
     assert_no_vcruntime(layout_mcp)

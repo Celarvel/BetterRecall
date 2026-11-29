@@ -123,9 +123,23 @@ struct ChildStdinState {
     stdin: Option<Box<dyn Write + Send>>,
 }
 
+/// Install record the installer writes next to the relay copy (`<home>\app\bin\install.path`);
+/// same name as `br_mcp_clients::RELAY_INSTALL_FILE` (checked by a test).
+pub const RELAY_INSTALL_FILE: &str = "install.path";
+
+/// Reads the install folder from `<relay_dir>\install.path` (UTF-8, one line), `None` when absent
+/// or empty. The relay reads it before the registry so a relay placed for a dev-root or other
+/// non-default data folder starts the server of the installation placed with it, not the
+/// production one the registry names (sweep 9 D3).
+pub fn read_install_record(relay_dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(relay_dir.join(RELAY_INSTALL_FILE)).ok()?;
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
 /// Resolves the install folder and remaining args for the relay:
-/// `--install <dir>` as first two args, else HKCU `Software\BetterRecall\InstallPath`,
-/// else `%LOCALAPPDATA%\Programs\BetterRecall`.
+/// `--install <dir>` as first two args, else `reg_reader` (the relay passes its install record,
+/// then HKCU `Software\BetterRecall\InstallPath`), else `%LOCALAPPDATA%\Programs\BetterRecall`.
 pub fn resolve_install_dir(
     args: &[String],
     reg_reader: impl FnOnce() -> Option<PathBuf>,

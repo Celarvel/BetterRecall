@@ -50,14 +50,19 @@ impl Page {
 
     /// Parse `--page <name[:group]>`, matching `MainWindow.xaml.cs` + br-ui extra page names.
     pub fn parse_spec(spec: &str) -> (Self, Option<String>) {
-        let lower = spec.trim().trim_matches('"').to_ascii_lowercase();
-        let mut parts = lower.splitn(2, ':');
-        let key = parts.next().unwrap_or("");
-        let sub = parts
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let page = Self::from_nav_id(key).unwrap_or(Self::Home);
+        let spec = spec.trim().trim_matches('"');
+        let mut parts = spec.splitn(2, ':');
+        let key = parts.next().unwrap_or("").to_ascii_lowercase();
+        let page = Self::from_nav_id(&key).unwrap_or(Self::Home);
+        // N3: a replay link carries a case-sensitive clip id (`20261129T110628323Z@5000`);
+        // only page names and groups (settings:storage, danger:wipe) are case-insensitive.
+        let sub = parts.next().filter(|s| !s.is_empty()).map(|s| {
+            if page == Self::Replays {
+                s.to_owned()
+            } else {
+                s.to_ascii_lowercase()
+            }
+        });
         (page, sub)
     }
 }
@@ -97,6 +102,9 @@ pub struct LaunchArgs {
     pub mock_mcp_home: Option<PathBuf>,
     pub mock_days_used: u32,
     pub mock_tips: bool,
+    /// `--mock-theme <ui.theme>` / `--mock-accent <name>`: seed the mock settings' theme (screenshots).
+    pub mock_theme: Option<String>,
+    pub mock_accent: Option<String>,
 }
 
 impl Default for LaunchArgs {
@@ -126,6 +134,8 @@ impl Default for LaunchArgs {
             mock_mcp_home: None,
             mock_days_used: 0,
             mock_tips: false,
+            mock_theme: None,
+            mock_accent: None,
         }
     }
 }
@@ -148,7 +158,7 @@ pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
-    [--mock-no-shell] [--mock-days-used <n>] [--mock-tips]";
+    [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
 
 fn next_value(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<String, String> {
     match it.next() {
@@ -223,6 +233,14 @@ impl LaunchArgs {
                         format!("--mock-now expects an ISO 8601 / RFC 3339 timestamp (got '{val}')")
                     })?;
                     args.mock_now = Some(parsed.with_timezone(&Utc));
+                }
+                "--mock-theme" => {
+                    args.mock = true;
+                    args.mock_theme = Some(next_value("--mock-theme", &mut it)?);
+                }
+                "--mock-accent" => {
+                    args.mock = true;
+                    args.mock_accent = Some(next_value("--mock-accent", &mut it)?);
                 }
                 "--mock-query" => {
                     args.mock = true;
@@ -334,6 +352,13 @@ mod tests {
         assert_eq!(rl.page, Page::Replays);
         assert_eq!(rl.replay_link.as_deref(), Some("r_001@45000"));
         assert_eq!(rl.settings_group, None);
+
+        // N3: the clip id keeps its case; the page name and settings group do not.
+        let up = parse_slice(&["--page", "Replays:20261129T110628323Z@5000"]).unwrap();
+        assert_eq!(up.page, Page::Replays);
+        assert_eq!(up.replay_link.as_deref(), Some("20261129T110628323Z@5000"));
+        let sg_up = parse_slice(&["--page", "Settings:Storage"]).unwrap();
+        assert_eq!(sg_up.settings_group.as_deref(), Some("storage"));
 
         assert_eq!(parse_slice(&["--replays"]).unwrap().page, Page::Replays);
         assert_eq!(parse_slice(&["--settings"]).unwrap().page, Page::Settings);

@@ -8,7 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use br_mcp_clients::{
-    ChangeKind, ClientEnv, ClientError, ClientKind, EntryState, add, list, remove, snippet,
+    ChangeKind, ClientEnv, ClientError, ClientKind, EntryState, McpTarget, add, add_for, list,
+    remove, snippet,
 };
 use tempfile::TempDir;
 
@@ -44,6 +45,7 @@ fn env_in(root: &Path) -> ClientEnv {
         appdata: root.join("appdata"),
         xdg_config_home: None,
         codex_home: None,
+        local_appdata: None,
     }
 }
 
@@ -1038,4 +1040,328 @@ fn switching_back_to_default_home_clears_stale_home_env_s6_6() {
     let toml_clean = fs::read_to_string(&codex_cfg).unwrap();
     assert!(!toml_clean.contains("BETTERRECALL_HOME"));
     assert!(!toml_clean.contains("env"));
+}
+
+// --- Sweep 9 D5: the backup note names only a backup written by this change. ---
+#[test]
+fn d5_backup_reported_only_when_written_this_time() {
+    let tmp = new_test_dir("br-mcp-d5-");
+    let env = env_in(tmp.path());
+    let relay = sample_relay();
+
+    let dir = env.home.join(".codex");
+    fs::create_dir_all(&dir).unwrap();
+    let cfg = dir.join("config.toml");
+    fs::write(&cfg, "[mcp_servers.a]\ncommand = \"a.exe\"\n").unwrap();
+
+    let first = add(&env, "codex", &relay, None).expect("first add");
+    let bak = first.backup.clone().expect("first edit writes a backup");
+    assert!(first.kept_backup.is_none());
+    assert_eq!(
+        first.backup_note().unwrap(),
+        format!(" (backup: {})", bak.display())
+    );
+
+    // Hand-added server `b`, then remove: the old backup is reused and said to be the first one.
+    let mut text = fs::read_to_string(&cfg).unwrap();
+    text.push_str("\n[mcp_servers.b]\ncommand = \"b.exe\"\n");
+    fs::write(&cfg, &text).unwrap();
+    let removed = remove(&env, "codex").expect("remove");
+    assert_eq!(removed.kind, ChangeKind::Removed);
+    assert!(removed.backup.is_none(), "no new backup was written");
+    assert_eq!(removed.kept_backup.as_deref(), Some(bak.as_path()));
+    let note = removed.backup_note().unwrap();
+    assert!(note.contains("first edit kept"), "{note}");
+    assert!(!fs::read_to_string(&bak).unwrap().contains("mcp_servers.b"));
+
+    // Nothing written -> no note at all.
+    let again = remove(&env, "codex").expect("remove again");
+    assert_eq!(again.kind, ChangeKind::NotPresent);
+    assert_eq!(again.backup_note(), None);
+}
+
+// --- Sweep 9 D6: Microsoft Store (MSIX) Claude Desktop config path selection. ---
+fn claude_path(env: &ClientEnv) -> PathBuf {
+    let st = list(env, &sample_relay(), None)
+        .into_iter()
+        .find(|s| s.id == "claude-desktop")
+        .unwrap();
+    match st.kind {
+        ClientKind::File { path, .. } => path,
+        ClientKind::Snippet => panic!("claude-desktop is a file client"),
+    }
+}
+
+#[test]
+fn d6_claude_desktop_msix_path_selection() {
+    let tmp = new_test_dir("br-mcp-d6-");
+    let mut env = env_in(tmp.path());
+    let local = tmp.path().join("local");
+    env.local_appdata = Some(local.clone());
+    let classic_dir = env.appdata.join("Claude");
+    let pkg = local.join("Packages").join("Claude_pzs8sxrjxfjjc");
+    let private_dir = pkg.join("LocalCache").join("Roaming").join("Claude");
+
+    // No package: classic path, not detected without the folder.
+    assert_eq!(
+        claude_path(&env),
+        classic_dir.join("claude_desktop_config.json")
+    );
+
+    // Package installed, no classic folder: the private folder, detected, and add writes there.
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(local.join("Packages").join("Other.App_123")).unwrap();
+    assert_eq!(
+        claude_path(&env),
+        private_dir.join("claude_desktop_config.json")
+    );
+    let added = add(&env, "claude-desktop", &sample_relay(), None).expect("add msix");
+    assert_eq!(added.path, private_dir.join("claude_desktop_config.json"));
+    assert!(added.path.is_file());
+    assert!(!classic_dir.exists());
+    fs::remove_dir_all(&private_dir).unwrap();
+
+    // Package and classic folder, no private copy yet: the app still reads the classic file.
+    fs::create_dir_all(&classic_dir).unwrap();
+    assert_eq!(
+        claude_path(&env),
+        classic_dir.join("claude_desktop_config.json")
+    );
+
+    // Private copy exists: it wins over the classic folder.
+    fs::create_dir_all(&private_dir).unwrap();
+    assert_eq!(
+        claude_path(&env),
+        private_dir.join("claude_desktop_config.json")
+    );
+
+    // Without LOCALAPPDATA the classic path is used.
+    env.local_appdata = None;
+    assert_eq!(
+        claude_path(&env),
+        classic_dir.join("claude_desktop_config.json")
+    );
+}
+
+// --- Sweep 9 D3: `add_for` refuses a relay that cannot serve the data folder. ---
+fn fake_install(root: &Path, home: &Path, record: bool) -> PathBuf {
+    let install = root.join("install");
+    fs::create_dir_all(&install).unwrap();
+    fs::write(install.join("BetterRecall.Agent.exe"), b"agent").unwrap();
+    fs::write(install.join("betterrecall-mcp.exe"), b"mcp").unwrap();
+    let relay = home.join("app").join("bin").join("betterrecall-mcp.exe");
+    fs::create_dir_all(relay.parent().unwrap()).unwrap();
+    fs::write(&relay, b"relay").unwrap();
+    if record {
+        fs::write(
+            br_mcp_clients::relay_install_file(&relay),
+            install.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+    }
+    relay
+}
+
+#[test]
+fn d3_add_for_checks_relay_and_install_record() {
+    let tmp = new_test_dir("br-mcp-d3-");
+    let env = env_in(tmp.path());
+    fs::create_dir_all(env.home.join(".cursor")).unwrap();
+    let home = tmp.path().join("brhome");
+    let relay = home.join("app").join("bin").join("betterrecall-mcp.exe");
+    let cfg = env.home.join(".cursor").join("mcp.json");
+
+    // Relay missing (dev build, moved home): refused, nothing written.
+    let target = McpTarget::new(&home, relay.clone(), false);
+    let err = add_for(&env, "cursor", &target).unwrap_err();
+    assert!(matches!(err, ClientError::RelayUnusable(_)), "{err}");
+    assert!(err.to_string().contains("not at"), "{err}");
+    assert!(!cfg.exists());
+
+    // Unknown id is reported before the relay check.
+    assert!(matches!(
+        add_for(&env, "nope", &target).unwrap_err(),
+        ClientError::UnknownClient(_)
+    ));
+
+    // Relay present but no install record, non-default home: refused (would pair with the
+    // registry's installation).
+    fake_install(tmp.path(), &home, false);
+    let err = add_for(&env, "cursor", &target).unwrap_err();
+    assert!(err.to_string().contains("no install record"), "{err}");
+    assert!(!cfg.exists());
+
+    // Same relay for the default home: accepted (the registry install serves it).
+    let default_target = McpTarget::new(&home, relay.clone(), true);
+    assert!(default_target.check_relay().is_ok());
+
+    // Install record pointing at a folder without BetterRecall: refused.
+    fs::write(
+        br_mcp_clients::relay_install_file(&relay),
+        tmp.path().join("gone").to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let err = add_for(&env, "cursor", &target).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("holds no BetterRecall installation"),
+        "{err}"
+    );
+
+    // Valid record: added with the relay and env.BETTERRECALL_HOME of this home.
+    fake_install(tmp.path(), &home, true);
+    let ch = add_for(&env, "cursor", &target).expect("add_for");
+    assert_eq!(ch.kind, ChangeKind::Added);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    let entry = &parsed["mcpServers"]["betterrecall"];
+    assert_eq!(entry["command"], relay.to_string_lossy().as_ref());
+    assert_eq!(
+        entry["env"]["BETTERRECALL_HOME"],
+        home.to_string_lossy().as_ref()
+    );
+}
+
+// --- Sweep 9 C4: uninstall removes only entries pointing into the removed home. ---
+#[test]
+fn c4_remove_entries_into_home_only() {
+    let tmp = new_test_dir("br-mcp-c4-");
+    let env = env_in(tmp.path());
+    let home = tmp.path().join("BR Home");
+    let our_relay = home.join("app").join("bin").join("betterrecall-mcp.exe");
+    let other_relay = tmp.path().join("other").join("betterrecall-mcp.exe");
+
+    fs::create_dir_all(env.appdata.join("Claude")).unwrap();
+    fs::create_dir_all(env.home.join(".codex")).unwrap();
+    fs::create_dir_all(env.home.join(".cursor")).unwrap();
+    let claude_cfg = env
+        .appdata
+        .join("Claude")
+        .join("claude_desktop_config.json");
+    fs::write(
+        &claude_cfg,
+        "{\n  \"mcpServers\": {\n    \"keep\": {\"command\": \"k.exe\"}\n  }\n}\n",
+    )
+    .unwrap();
+    add(&env, "claude-desktop", &our_relay, None).unwrap();
+    add(&env, "codex", &our_relay, Some(("BETTERRECALL_HOME", "x"))).unwrap();
+    add(&env, "cursor", &other_relay, None).unwrap();
+    let claude_bak = PathBuf::from(format!("{}.bak-betterrecall", claude_cfg.display()));
+    assert!(claude_bak.is_file());
+
+    let results = br_mcp_clients::remove_entries_into(&env, &home);
+    let mut ids: Vec<_> = results.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec!["claude-desktop", "codex"]);
+    for (id, r) in &results {
+        assert_eq!(
+            r.as_ref().expect("removed").kind,
+            ChangeKind::Removed,
+            "{id}"
+        );
+    }
+
+    let claude_text = fs::read_to_string(&claude_cfg).unwrap();
+    assert!(!claude_text.contains("betterrecall\""), "{claude_text}");
+    assert!(claude_text.contains("\"keep\""));
+    assert!(claude_bak.is_file(), "user's backup is left in place");
+    assert!(
+        !fs::read_to_string(env.home.join(".codex").join("config.toml"))
+            .unwrap()
+            .contains("betterrecall")
+    );
+    // Entry for another home stays.
+    assert!(
+        fs::read_to_string(env.home.join(".cursor").join("mcp.json"))
+            .unwrap()
+            .contains("betterrecall")
+    );
+
+    // Second run finds nothing.
+    assert!(br_mcp_clients::remove_entries_into(&env, &home).is_empty());
+}
+
+// --- Sweep 9 review 7: classic and Store Claude Desktop configs are both covered. ---
+#[test]
+fn d6_claude_desktop_both_configs_removed_and_newest_used() {
+    let tmp = new_test_dir("br-mcp-d6b-");
+    let mut env = env_in(tmp.path());
+    let local = tmp.path().join("local");
+    env.local_appdata = Some(local.clone());
+    let home = tmp.path().join("BR Home");
+    let our_relay = home.join("app").join("bin").join("betterrecall-mcp.exe");
+    let classic_dir = env.appdata.join("Claude");
+    let private_dir = local
+        .join("Packages")
+        .join("Claude_pzs8sxrjxfjjc")
+        .join("LocalCache")
+        .join("Roaming")
+        .join("Claude");
+    let classic_cfg = classic_dir.join("claude_desktop_config.json");
+    let private_cfg = private_dir.join("claude_desktop_config.json");
+    fs::create_dir_all(&classic_dir).unwrap();
+    fs::create_dir_all(&private_dir).unwrap();
+
+    // Store copy written first, classic in use (modified last): the classic file is picked.
+    fs::write(&private_cfg, "{\n  \"mcpServers\": {}\n}\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    fs::write(&classic_cfg, "{\n  \"mcpServers\": {}\n}\n").unwrap();
+    assert_eq!(claude_path(&env), classic_cfg);
+    let added = add(&env, "claude-desktop", &our_relay, None).unwrap();
+    assert_eq!(added.path, classic_cfg);
+
+    // An older version's entry in the Store copy too (written last, so it is now the main file).
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    fs::write(
+        &private_cfg,
+        format!(
+            "{{\n  \"mcpServers\": {{\n    \"betterrecall\": {{\"command\": {}}}\n  }}\n}}\n",
+            serde_json::to_string(&our_relay.to_string_lossy()).unwrap()
+        ),
+    )
+    .unwrap();
+    assert_eq!(claude_path(&env), private_cfg);
+
+    // Uninstall cleans both files.
+    let results = br_mcp_clients::remove_entries_into(&env, &home);
+    let mut paths: Vec<_> = results
+        .iter()
+        .map(|(id, r)| {
+            assert_eq!(*id, "claude-desktop");
+            let c = r.as_ref().expect("removed");
+            assert_eq!(c.kind, ChangeKind::Removed);
+            c.path.clone()
+        })
+        .collect();
+    paths.sort();
+    let mut want = vec![classic_cfg.clone(), private_cfg.clone()];
+    want.sort();
+    assert_eq!(paths, want);
+    assert!(!fs::read_to_string(&classic_cfg).unwrap().contains("betterrecall"));
+    assert!(!fs::read_to_string(&private_cfg).unwrap().contains("betterrecall"));
+    assert!(br_mcp_clients::remove_entries_into(&env, &home).is_empty());
+
+    // `remove` also cleans the file that is not the main one.
+    add(&env, "claude-desktop", &our_relay, None).unwrap();
+    let main = claude_path(&env);
+    let other = if main == classic_cfg { &private_cfg } else { &classic_cfg };
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    fs::write(&main, "{\n  \"mcpServers\": {}\n}\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    fs::write(
+        other,
+        format!(
+            "{{\n  \"mcpServers\": {{\n    \"betterrecall\": {{\"command\": {}}}\n  }}\n}}\n",
+            serde_json::to_string(&our_relay.to_string_lossy()).unwrap()
+        ),
+    )
+    .unwrap();
+    // `other` was written last, so it is the main file now; write `main` again to flip it back.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    fs::write(&main, "{\n  \"mcpServers\": {}\n}\n").unwrap();
+    assert_eq!(claude_path(&env), main);
+    let removed = br_mcp_clients::remove(&env, "claude-desktop").unwrap();
+    assert_eq!(removed.kind, ChangeKind::Removed);
+    assert_eq!(&removed.path, other);
+    assert!(!fs::read_to_string(other).unwrap().contains("betterrecall"));
 }

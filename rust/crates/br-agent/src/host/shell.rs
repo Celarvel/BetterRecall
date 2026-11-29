@@ -113,6 +113,14 @@ impl UiLauncher {
             AgentLog::warn("UI exe not found");
             return false;
         }
+        // Sweep 9 F1: the agent checked the folder once at its own start; the UI exe can change
+        // later. A release build starts it only while it still matches the signed manifest.
+        if !br_core::install_integrity::verify_install_file(install_dir, InstallLayout::UI_EXE) {
+            br_core::install_integrity::show_failure_dialog_async(
+                br_core::install_integrity::failure_message_for(InstallLayout::UI_EXE),
+            );
+            return false;
+        }
         let mut cmd = Command::new(&exe);
         cmd.args(args);
         if let Some(dir) = exe.parent() {

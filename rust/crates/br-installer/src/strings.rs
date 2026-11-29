@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use br_fetch::{Catalog, ModelSet};
 
+use crate::hwcheck::{self, HwIssue};
 use crate::install::ModelMode;
 use crate::progress::Step;
 
@@ -20,6 +21,49 @@ pub const LICENCE_MISSING: &str = "Licence text not found in this installer.";
 pub const LICENCE_THIRD_PARTY: &str =
     r"Third-party licences are listed in LICENSES\third-party\README.txt in the install folder.";
 pub const LICENCE_ACCEPT: &str = "I accept the licence";
+
+pub const SYSCHECK_HEADER: &str = "System Check";
+pub const SYSCHECK_INTRO: &str = "This PC is below what BetterRecall is built for:";
+pub const SYSCHECK_NOTE: &str = "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.";
+
+/// One bullet line of the System check page.
+pub fn hw_issue_line(issue: &HwIssue) -> String {
+    match issue {
+        HwIssue::NoAccelerator => {
+            "\u{2022} No Intel NPU and no dedicated graphics card. The AI would run on the CPU or the built-in graphics."
+                .to_string()
+        }
+        HwIssue::WeakGpu { name, tflops } => format!(
+            "\u{2022} {name}: about {tflops:.1} TFLOPS. BetterRecall needs about {:.1} TFLOPS or more.",
+            hwcheck::WEAK_GPU_TFLOPS
+        ),
+        HwIssue::FewCores(n) => format!(
+            "\u{2022} {n} CPU cores. {} or more are recommended.",
+            hwcheck::MIN_CORES
+        ),
+        HwIssue::LowRam(mb) => format!(
+            "\u{2022} {} GB of memory. {} GB or more are recommended.",
+            (*mb as f64 / 1024.0).round() as u64,
+            hwcheck::MIN_RAM_MB / 1024
+        ),
+    }
+}
+
+/// Finish page note when stage 2 found the PC too slow for the default settings.
+pub fn speed_weak_note(check: &crate::hwcheck::SpeedCheck) -> String {
+    format!(
+        "Measured on this PC: the AI would keep the {} about {:.0} % busy with the default settings \
+         (BetterRecall aims for {:.0} % or less). Expect a performance impact while it records and searches.",
+        check.device,
+        check.share * 100.0,
+        hwcheck::GPU_SHARE * 100.0
+    )
+}
+
+/// All bullet lines, one per issue.
+pub fn hw_issue_lines(issues: &[HwIssue]) -> String {
+    issues.iter().map(hw_issue_line).collect::<Vec<_>>().join("\r\n")
+}
 
 pub const MODELS_HEADER: &str = "Choose Models";
 pub const MODELS_NOTE: &str = "Models are downloaded from Hugging Face after the app is installed.";
@@ -53,6 +97,10 @@ pub const BTN_NEXT: &str = "Next";
 pub const BTN_CANCEL: &str = "Cancel";
 /// Cancel button label while models download: it stops only the download.
 pub const BTN_STOP_DOWNLOAD: &str = "Stop download";
+/// Cancel button label during the stage 2 speed check: it skips only the measurement.
+pub const BTN_SKIP_CHECK: &str = "Skip check";
+/// Progress status after "Skip check".
+pub const PROGRESS_SKIPPING_CHECK: &str = "Skipping the speed check...";
 
 pub const FINISH_MODIFIED: &str = "Model selection has been saved.";
 pub const FINISH_UNINSTALLED: &str = "BetterRecall has been uninstalled.";
@@ -254,6 +302,7 @@ pub fn step_label(step: Step) -> &'static str {
         Step::Registering => "Registering BetterRecall...",
         Step::DownloadingModels => "Downloading models...",
         Step::RemovingModels => "Removing unused models...",
+        Step::CheckingSpeed => "Measuring how fast this PC runs the AI models...",
         Step::SavingSettings => "Saving model selection...",
         Step::Unregistering => "Removing registration...",
         Step::RemovingFiles => "Removing installed files...",

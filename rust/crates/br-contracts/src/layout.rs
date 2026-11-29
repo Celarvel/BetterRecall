@@ -119,6 +119,11 @@ impl InstallLayout {
     pub const DEV_BUILD_MARKER: &'static str = ".devbuild";
     pub const INSTALL_MARKER: &'static str = ".install";
     pub const ALLOW_DEFAULT_HOME_FLAG: &'static str = "--allow-default-home";
+    /// Passed by Setup when it starts the agent (sweep 9 review 3): such an agent waits for Setup
+    /// to release `SETUP_MUTEX`; any other start exits at once while Setup runs.
+    pub const FROM_SETUP_FLAG: &'static str = "--from-setup";
+    /// Agent exit code for a start refused because Setup is running (review 3).
+    pub const SETUP_RUNNING_EXIT_CODE: i32 = 4;
 
     /// Default per-user install folder: `%LOCALAPPDATA%\Programs\BetterRecall`.
     pub fn default_install_dir() -> PathBuf {

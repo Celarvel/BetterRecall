@@ -44,8 +44,8 @@ use crate::platform;
 use crate::views::chat_view::ChatView;
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::templates::{
-    CaptureImageSource, ThumbnailCache, capture_png_bytes, decode_wire_image, render_result_card,
-    wire_image_to_png,
+    CaptureImageSource, SharedImage, ThumbnailCache, capture_png_bytes, decode_wire_image,
+    flush_retired_images, flush_retired_images_later, render_result_card, wire_image_to_png,
 };
 use crate::views::unlock::UnlockPanelView;
 
@@ -87,6 +87,8 @@ enum ModalDialog {
     },
     Describe {
         preview: DescribePreview,
+        /// A1: decoded once when the dialog opens; dropping the dialog frees its atlas tiles.
+        image: Option<SharedImage>,
     },
 }
 
@@ -142,6 +144,9 @@ pub struct LauncherView {
     active_dropdown: Option<(ActiveDropdown, Option<usize>)>,
     card_menu: Option<CardMenuState>,
     modal_dialog: Option<ModalDialog>,
+    /// Bumped when the launcher's data is dropped (hide, Lock): a Describe preview that finishes
+    /// after it is discarded, not shown (sweep 9 review 2).
+    describe_seq: u64,
     focus_region: FocusRegion,
 
     /// Remembered client width for arrow-key column math.
@@ -216,7 +221,7 @@ impl LauncherView {
                         cx.notify();
                     } else if !this.agent.status().locked {
                         this.run_search(cx);
-                        this.commit_history();
+                        this.commit_history(cx);
                         cx.notify();
                     }
                 }
@@ -343,6 +348,7 @@ impl LauncherView {
             active_dropdown: None,
             card_menu: None,
             modal_dialog: None,
+            describe_seq: 0,
             focus_region: FocusRegion::Search,
             last_viewport_w: 1204.0,
             last_viewport_h: 732.0,
@@ -405,6 +411,7 @@ impl LauncherView {
     ) {
         if locked {
             self.drop_data();
+            flush_retired_images_later(cx);
             if self.is_shown {
                 self.hide_launcher(window, cx);
             }
@@ -469,6 +476,7 @@ impl LauncherView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.thumbs.finish_live_fetch(key, generation, decoded);
+                flush_retired_images_later(cx);
                 cx.notify();
             });
         })
@@ -491,6 +499,7 @@ impl LauncherView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.thumbs.finish_live_fetch(key, generation, decoded);
+                flush_retired_images_later(cx);
                 cx.notify();
             });
         })
@@ -547,7 +556,7 @@ impl LauncherView {
         }
         self.active_dropdown = None;
         self.card_menu = None;
-        self.modal_dialog = None;
+        self.close_modal_dialog();
 
         if self.agent.is_live() {
             let agent = self.agent.clone();
@@ -615,24 +624,33 @@ impl LauncherView {
     /// Hide the launcher and drop decrypted data from memory (matches `HideLauncher` + `DropData`).
     pub fn hide_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.query_text.trim().is_empty() && !self.flat_results.is_empty() {
-            self.commit_history();
+            self.commit_history(cx);
         }
         self.is_shown = false;
         self.pending_open_menu = false;
         window.set_visible(false);
         self.chat_view.update(cx, |v, cx| v.reset(window, cx));
         self.drop_data();
+        flush_retired_images_later(cx);
         if let Some(ref cb) = self.on_visibility_changed {
             cb(false, cx);
         }
         cx.notify();
     }
 
+    /// Close the modal dialog; a Describe dialog closed without Send ends its agent session (A4).
+    fn close_modal_dialog(&mut self) {
+        if let Some(ModalDialog::Describe { preview, .. }) = self.modal_dialog.take() {
+            self.agent.describe_cancel(&preview.token);
+        }
+    }
+
     pub fn drop_data(&mut self) {
         self.ask_mode = false;
         self.active_dropdown = None;
         self.card_menu = None;
-        self.modal_dialog = None;
+        self.close_modal_dialog();
+        self.describe_seq = self.describe_seq.wrapping_add(1);
         self.clear_results();
         self.history.clear();
         self.history_selected = None;
@@ -901,15 +919,28 @@ impl LauncherView {
         cx.notify();
     }
 
-    fn commit_history(&mut self) {
+    fn commit_history(&mut self, cx: &mut Context<Self>) {
         let q = self.query_text.trim().to_string();
         if q.is_empty() || q.len() > 1024 {
             return;
         }
-        if self.agent.history_add(&q).is_ok() {
-            self.history.retain(|h| h != &q);
-            self.history.insert(0, q);
-        }
+        // B5: the history round trip runs off the GPUI thread; the list changes when it succeeds.
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let add = q.clone();
+            let ok = cx.background_spawn(async move { agent.history_add(&add).is_ok() }).await;
+            if ok {
+                let _ = weak.update(cx, |this, cx| {
+                    // Hidden or locked since: the history was dropped with the rest of the data.
+                    if this.is_shown && !this.agent.status().locked {
+                        this.history.retain(|h| h != &q);
+                        this.history.insert(0, q);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn show_history(&self) -> bool {
@@ -1347,18 +1378,33 @@ impl LauncherView {
 
     fn request_describe(&mut self, capture_id: String, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
                     agent
                         .describe_preview(&capture_id)
                         .map_err(|e| (e, capture_id))
+                        .map(|preview| {
+                            let image = preview
+                                .bytes
+                                .as_deref()
+                                .and_then(decode_wire_image)
+                                .map(|(img, _)| img);
+                            (preview, image)
+                        })
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
-                    Ok(preview) => {
-                        this.modal_dialog = Some(ModalDialog::Describe { preview });
+                    Ok((preview, image)) => {
+                        // Sweep 9 review 2: launcher hidden or locked while the preview ran: drop
+                        // the screenshot and end the agent session instead of showing it.
+                        if seq != this.describe_seq || this.agent.status().locked {
+                            this.agent.describe_cancel(&preview.token);
+                            return;
+                        }
+                        this.modal_dialog = Some(ModalDialog::Describe { preview, image });
                     }
                     Err((err, id)) => {
                         this.detail.describe_banner = Some(DescribeBanner {
@@ -1376,7 +1422,7 @@ impl LauncherView {
     }
 
     fn confirm_describe(&mut self, cx: &mut Context<Self>) {
-        let Some(ModalDialog::Describe { preview }) = self.modal_dialog.take() else {
+        let Some(ModalDialog::Describe { preview, .. }) = self.modal_dialog.take() else {
             return;
         };
         self.detail.describe_busy = true;
@@ -1517,7 +1563,8 @@ impl LauncherView {
         // 1. Modal dialog captures Escape / Enter
         if self.modal_dialog.is_some() {
             if key == "escape" {
-                self.modal_dialog = None;
+                self.close_modal_dialog();
+                flush_retired_images_later(cx);
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -1675,7 +1722,7 @@ impl LauncherView {
                     cx.stop_propagation();
                 }
                 "enter" => {
-                    self.commit_history();
+                    self.commit_history(cx);
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -1782,7 +1829,7 @@ impl LauncherView {
             .update(cx, |inp, cx| inp.set_value(q, window, cx));
         self.focus_search(window, cx);
         self.run_search(cx);
-        self.commit_history();
+        self.commit_history(cx);
         cx.notify();
     }
 
@@ -2138,7 +2185,7 @@ impl LauncherView {
                         t,
                         cx.listener(move |this, _, window, cx| {
                             this.set_selected_index(Some(flat_idx), cx);
-                            this.commit_history();
+                            this.commit_history(cx);
                             this.focus_region = FocusRegion::Results;
                             window.focus(&this.results_focus, cx);
                             cx.notify();
@@ -2227,7 +2274,12 @@ impl LauncherView {
                                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                                 .content(glyph_icon(DISMISS, 11.0).text_color(t.text_primary))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.agent.history_delete(&q_del);
+                                    let agent = this.agent.clone();
+                                    let q = q_del.clone();
+                                    cx.background_spawn(async move {
+                                        let _ = agent.history_delete(&q);
+                                    })
+                                    .detach();
                                     this.history.retain(|h| h != &q_del);
                                     cx.notify();
                                     cx.stop_propagation();
@@ -2262,7 +2314,11 @@ impl LauncherView {
                                 .child(
                                     FluentHyperlinkButton::new("history-clear", "Clear history")
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            let _ = this.agent.history_clear();
+                                            let agent = this.agent.clone();
+                                            cx.background_spawn(async move {
+                                                let _ = agent.history_clear();
+                                            })
+                                            .detach();
                                             this.history.clear();
                                             this.history_selected = None;
                                             cx.notify();
@@ -2555,10 +2611,8 @@ impl LauncherView {
                     .into_any_element(),
                 )
             }
-            ModalDialog::Describe { preview } => {
-                let src = if let Some(ref raw) = preview.bytes
-                    && let Some((img, _)) = decode_wire_image(raw)
-                {
+            ModalDialog::Describe { preview, image } => {
+                let src = if let Some(img) = image.clone() {
                     Some(CaptureImageSource::Fallback(img))
                 } else {
                     self.thumbs.resolve_keyframe_nonblocking(
@@ -2617,7 +2671,8 @@ impl LauncherView {
                             this.confirm_describe(cx);
                         }),
                         cx.listener(|this, _, _, cx| {
-                            this.modal_dialog = None;
+                            this.close_modal_dialog();
+                            flush_retired_images_later(cx);
                             cx.notify();
                         }),
                     )
@@ -2630,6 +2685,8 @@ impl LauncherView {
 
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A1: free atlas tiles of images nothing holds any more (before this frame paints).
+        flush_retired_images(Some(window), cx);
         let t = FluentTheme::of(cx);
         let vp = window.viewport_size();
         self.last_viewport_w = f32::from(vp.width).max(1.0);
@@ -2767,7 +2824,7 @@ impl Render for LauncherView {
             .relative()
             .track_focus(&self.root_focus)
             .size_full()
-            .when(t.is_high_contrast(), |d| d.bg(t.window_bg))
+            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_root_key_down(ev, window, cx);

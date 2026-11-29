@@ -13,7 +13,7 @@ use br_contracts::{ModelComponent, ModelsList, ModelsProgress};
 use br_core::{AgentError, CancelToken, CommandProcessor};
 use br_fetch::{
     Catalog, Component, ComponentState, Downloader, FetchError, FetchProgress, InstallOptions,
-    ModelSet, available_disk_space, install_components, installed_state,
+    ModelSet, available_disk_space, install_components, installed_state, remaining_bytes,
 };
 
 use crate::util::AgentLog;
@@ -51,10 +51,21 @@ fn state_str(state: ComponentState) -> &'static str {
 }
 
 /// Builds the `ModelsList` snapshot for `models_dir` against `catalog`.
+///
+/// Sweep 9 E3: `bytes` of a partly downloaded component and the set totals count only what is
+/// left to download (finished files and `.part` bytes excluded), as Setup and `br-fetch` do, so
+/// the free-space check after Setup's "Stop download" does not ask for the whole size again.
 pub fn list_models(models_dir: &Path, catalog: &Catalog, downloading: bool) -> ModelsList {
     let states: HashMap<String, ComponentState> = installed_state(models_dir, catalog)
         .into_iter()
         .collect();
+    let left = |c: &Component| -> u64 {
+        match states.get(&c.id).copied() {
+            Some(ComponentState::Complete) => 0,
+            Some(ComponentState::Partial) => remaining_bytes(models_dir, c, false),
+            _ => c.bytes,
+        }
+    };
     let components = catalog
         .components
         .iter()
@@ -69,7 +80,11 @@ pub fn list_models(models_dir: &Path, catalog: &Catalog, downloading: bool) -> M
                 title: title.to_string(),
                 description: desc.to_string(),
                 sets: c.sets.clone(),
-                bytes: c.bytes,
+                bytes: if state == ComponentState::Partial {
+                    left(c)
+                } else {
+                    c.bytes
+                },
                 state: state_str(state).to_string(),
             }
         })
@@ -80,8 +95,7 @@ pub fn list_models(models_dir: &Path, catalog: &Catalog, downloading: bool) -> M
         catalog
             .components_for(mode)
             .into_iter()
-            .filter(|c| states.get(&c.id).copied() != Some(ComponentState::Complete))
-            .fold(0u64, |acc, c| acc.saturating_add(c.bytes))
+            .fold(0u64, |acc, c| acc.saturating_add(left(c)))
     };
 
     ModelsList {
@@ -207,7 +221,10 @@ fn sanitize_error(err: &FetchError) -> String {
         FetchError::Cancelled => "Download cancelled.".to_string(),
         FetchError::Io { context, .. } => format!("Disk error while {context}."),
         FetchError::Catalog(msg) => format!("Invalid model catalog: {msg}"),
-        FetchError::InUse => "Another download is writing this file.".to_string(),
+        FetchError::InUse => {
+            "Another model download is running (BetterRecall Setup or this page). Try again when it ends."
+                .to_string()
+        }
     }
 }
 
@@ -218,6 +235,8 @@ pub struct DownloadContext<'a> {
     pub fast_retries: bool,
     pub downloading_flag: &'a AtomicBool,
     pub update_downloading_flag: Option<&'a AtomicBool>,
+    /// Sweep 8 S2-9 part 3: true while an update is being applied (Setup about to close the agent).
+    pub update_applying: Option<&'a dyn Fn() -> bool>,
 }
 
 /// Runs a single model download against `ctx.catalog` into `ctx.models_dir`, streaming throttled
@@ -255,6 +274,13 @@ pub fn download_models(
     {
         return Err(AgentError::InvalidOperation(
             CommandProcessor::ERR_UPDATE_RUNNING_FOR_MODELS.to_string(),
+        ));
+    }
+    // Checked after the flag is set; `UpdateManager::apply` sets `applying` first and then
+    // checks this flag, so one of the two always sees the other.
+    if ctx.update_applying.is_some_and(|f| f()) {
+        return Err(AgentError::InvalidOperation(
+            CommandProcessor::ERR_UPDATE_APPLYING_FOR_MODELS.to_string(),
         ));
     }
 

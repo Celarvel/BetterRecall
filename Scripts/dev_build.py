@@ -82,6 +82,11 @@ def _self_test() -> None:
     })
     assert list(cleaned.keys()) == ["PATH"], f"unexpected keys: {cleaned}"
 
+    # Sweep 9 F1: the UI build gets the release key when one is given, and never an ambient one.
+    ambient = {"PATH": "x", "BR_RELEASE_PUBKEY": "ambient.pem"}
+    assert "BR_RELEASE_PUBKEY" not in ui_build_env(ambient, None)
+    assert ui_build_env(ambient, Path("k.pem"))["BR_RELEASE_PUBKEY"] == str(Path("k.pem"))
+
     # S7-17: full build cleans root, `--only` build preserves existing files.
     scratch = Path(r"K:\scratch")
     tmp_parent = scratch if scratch.is_dir() else None
@@ -103,11 +108,20 @@ def crt_static_target_dir(env: dict[str, str]) -> Path:
     return base.resolve() / "crt-static"
 
 
-def build_ui(dest: Path, config: str, env: dict[str, str]) -> None:
+def ui_build_env(env: dict[str, str], pubkey: Path | None) -> dict[str, str]:
+    """Env for the br-ui build: the release key when given (sweep 9 F1: the UI runs the same start check as
+    every other exe, R9), never an ambient one."""
+    ui_env = strip_release_pubkey_env(env)
+    if pubkey is not None:
+        ui_env["BR_RELEASE_PUBKEY"] = str(pubkey)
+    return ui_env
+
+
+def build_ui(dest: Path, config: str, env: dict[str, str], pubkey: Path | None = None) -> None:
     """br-ui with a static CRT: the UI then starts on a PC without the VC++ runtime (docs/gpui-spike-report.md)."""
     if not shutil.which("cargo"):
         sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
-    ui_env = strip_release_pubkey_env(env)
+    ui_env = ui_build_env(env, pubkey)
     ui_env["RUSTFLAGS"] = (ui_env.get("RUSTFLAGS", "").strip() + " -C target-feature=+crt-static").strip()
     target = crt_static_target_dir(env)
     release = config.lower() == "release"
@@ -166,6 +180,7 @@ def main() -> None:
 
     publish_env = env.copy()
     publish_extra: list[str] = []
+    pubkey: Path | None = None
     if a.release_pubkey:
         pubkey = Path(a.release_pubkey).resolve()
         if not pubkey.is_file():
@@ -183,7 +198,7 @@ def main() -> None:
             shutil.rmtree(dest)  # subfolder belongs to one project only
         dest.mkdir(parents=True, exist_ok=True)
         if p == "UI":
-            build_ui(dest, a.config, env)
+            build_ui(dest, a.config, env, pubkey)
             continue
         run(["dotnet", "publish", f"src/BetterRecall.{p}", "-c", a.config, "-o", str(dest), *publish_extra], publish_env)
 

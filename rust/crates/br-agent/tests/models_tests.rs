@@ -428,6 +428,7 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
         fast_retries: true,
         downloading_flag: &downloading_flag,
         update_downloading_flag: Some(&update_flag),
+        update_applying: None,
     };
 
     let err = match br_agent::host::download_models(
@@ -452,6 +453,45 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
         !downloading_flag.load(Ordering::Acquire),
         "models_downloading must be cleared when refused due to update download"
     );
+}
+
+// Sweep 8 S2-9 part 3: `models download` is refused while an update is being applied.
+#[test]
+fn models_download_refused_while_update_applies_s2_9p3() {
+    let dir = TempDir::new("s2-9p3-models");
+    let downloading_flag = std::sync::atomic::AtomicBool::new(false);
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![Component {
+            id: "silero-vad".to_string(),
+            sets: vec!["full".to_string()],
+            bytes: 10,
+            files: vec![catalog_file("manifest.json", b"{}")],
+        }],
+    );
+    let applying = || true;
+    let ctx = br_agent::host::DownloadContext {
+        models_dir: dir.path(),
+        catalog: &catalog,
+        fast_retries: true,
+        downloading_flag: &downloading_flag,
+        update_downloading_flag: None,
+        update_applying: Some(&applying),
+    };
+    let res = br_agent::host::download_models(
+        &ctx,
+        "silero-vad",
+        &mut |_| {},
+        &CancelToken::none(),
+        || {},
+    );
+    match res {
+        Err(AgentError::InvalidOperation(msg)) => {
+            assert_eq!(msg, CommandProcessor::ERR_UPDATE_APPLYING_FOR_MODELS);
+        }
+        other => panic!("expected ERR_UPDATE_APPLYING_FOR_MODELS, got {other:?}"),
+    }
+    assert!(!downloading_flag.load(Ordering::Acquire));
 }
 
 #[test]

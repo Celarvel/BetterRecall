@@ -45,6 +45,11 @@ pub trait WorkerLauncher: Send + Sync {
     fn start(&self, pipe_name: &str, home: &Path) -> Result<u32, WorkerError>;
     fn kill(&self, pid: u32);
     fn has_exited(&self, pid: u32) -> bool;
+    /// Exit code of a started worker that has exited, `None` while it runs or when unknown
+    /// (sweep 9 F2: exit 86 means the worker refused its install integrity check).
+    fn exit_code(&self, _pid: u32) -> Option<i32> {
+        None
+    }
 }
 
 static WORKER_JOB: LazyLock<Option<KillOnCloseJob>> = LazyLock::new(|| {
@@ -219,6 +224,14 @@ impl WorkerLauncher for ProcessWorkerLauncher {
             Some(child) => matches!(child.try_wait(), Ok(Some(_))),
         }
     }
+
+    fn exit_code(&self, pid: u32) -> Option<i32> {
+        let mut procs = self.processes.lock().unwrap_or_else(|e| e.into_inner());
+        match procs.get_mut(&pid)?.try_wait() {
+            Ok(Some(status)) => status.code(),
+            _ => None,
+        }
+    }
 }
 
 pub type HelloCallback = Arc<dyn Fn(&WorkerHello) + Send + Sync>;
@@ -278,6 +291,8 @@ pub struct SupervisorOptions {
     pub start_timer: bool,
     /// Base restart backoff in milliseconds (default 1000; overridable for tests).
     pub backoff_base_ms: i64,
+    /// Show the "files were changed or are damaged" box once when a worker exits 86 (off in tests).
+    pub integrity_dialog: bool,
 }
 
 impl Default for SupervisorOptions {
@@ -291,6 +306,7 @@ impl Default for SupervisorOptions {
             check_clock: None,
             start_timer: true,
             backoff_base_ms: 1000,
+            integrity_dialog: true,
         }
     }
 }
@@ -315,6 +331,7 @@ struct SupervisorInner {
     last_pid: AtomicU32,
     timer_stop: Mutex<bool>,
     timer_cv: Condvar,
+    integrity_failed: AtomicBool,
 }
 
 /// Owns the worker process: private pipe (DACL current user only, NETWORK denied), launch with
@@ -367,6 +384,7 @@ impl WorkerSupervisor {
             last_pid: AtomicU32::new(0),
             timer_stop: Mutex::new(false),
             timer_cv: Condvar::new(),
+            integrity_failed: AtomicBool::new(false),
         });
 
         let sup = Arc::new(Self {
@@ -470,6 +488,12 @@ impl WorkerSupervisor {
             .is_some()
     }
 
+    /// Sweep 9 F2: a worker refused to start because the install folder failed its integrity
+    /// check (exit 86). No further worker is started until the agent restarts.
+    pub fn integrity_failed(&self) -> bool {
+        self.inner.integrity_failed.load(Ordering::Acquire)
+    }
+
     pub fn mark_healthy(&self) {
         self.inner.failures.store(0, Ordering::Release);
     }
@@ -492,6 +516,9 @@ impl WorkerSupervisor {
                 return Err(WorkerError::Transport(
                     "WorkerSupervisor is disposed.".to_string(),
                 ));
+            }
+            if self.integrity_failed() {
+                return Err(WorkerError::Transport(integrity_message()));
             }
             if let Some(ref s) = st.in_flight {
                 s.clone()
@@ -561,6 +588,18 @@ impl WorkerSupervisor {
         }
     }
 
+    fn note_integrity_failure(&self) {
+        if self.inner.integrity_failed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        AgentLog::error(
+            "worker refused to start: the install folder failed its integrity check (exit 86); no further worker starts until BetterRecall is reinstalled and restarted",
+        );
+        if self.inner.opts.integrity_dialog {
+            br_core::install_integrity::show_failure_dialog_async(integrity_message());
+        }
+    }
+
     fn note_failure(&self) {
         let f = self.inner.failures.fetch_add(1, Ordering::AcqRel) + 1;
         let shift = (f - 1).clamp(0, 6) as u32;
@@ -603,12 +642,32 @@ impl WorkerSupervisor {
             st.pid = pid;
         }
 
-        // Wait for connection with connect_timeout linked to ct.
-        let conn_res = wait_with_timeout(self.inner.opts.connect_timeout, ct, |t| {
+        // Wait for connection with connect_timeout linked to ct. Sweep 9 F2: a worker that exits
+        // before connecting ends the wait at once, and exit 86 stops all further starts.
+        let exit_watch = ExitWatch::start(self.inner.launcher.clone(), pid, ct);
+        let watch_ct = exit_watch.token();
+        let conn_res = wait_with_timeout(self.inner.opts.connect_timeout, &watch_ct, |t| {
             server.wait_for_connection(t)
         });
+        let exit_code = exit_watch.finish();
         if conn_res.is_err() {
             cleanup(&server, pid, &self.inner.launcher);
+            if exit_code == Some(br_core::install_integrity::INTEGRITY_EXIT_CODE) {
+                self.note_integrity_failure();
+                return Err(WorkerError::Transport(integrity_message()));
+            }
+            // Sweep 9 review 1: exit 87 = the check could not read a file (antivirus holding a
+            // DLL, a read failing mid-update). Not proof of damage: normal retry with backoff.
+            if exit_code == Some(br_core::install_integrity::INTEGRITY_IO_EXIT_CODE) {
+                return Err(WorkerError::Transport(
+                    "Worker could not read its install files (exit code 87); retrying.".to_string(),
+                ));
+            }
+            if let Some(code) = exit_code {
+                return Err(WorkerError::Transport(format!(
+                    "Worker exited before connecting (exit code {code})."
+                )));
+            }
             return Err(WorkerError::Transport("Worker start timed out.".to_string()));
         }
 
@@ -1075,6 +1134,70 @@ fn client_pid(server: &PipeStream) -> u32 {
 }
 
 /// Runs `op` with a child `CancelToken` cancelled when either `parent` cancels or `timeout` elapses.
+fn integrity_message() -> String {
+    br_core::install_integrity::failure_message_for(br_contracts::InstallLayout::WORKER_EXE)
+}
+
+/// Polls a started worker for an early exit while the supervisor waits for its pipe connection.
+struct ExitWatch {
+    source: Arc<CancelSource>,
+    code: Arc<Mutex<Option<i32>>>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ExitWatch {
+    const POLL: Duration = Duration::from_millis(100);
+
+    fn start(launcher: Arc<dyn WorkerLauncher>, pid: u32, parent: &CancelToken) -> Self {
+        let source = Arc::new(CancelSource::linked(parent));
+        let code = Arc::new(Mutex::new(None));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let (src, code_bg, done_bg) = (source.clone(), code.clone(), done.clone());
+        let thread = thread::Builder::new()
+            .name("BetterRecall.WorkerExitWatch".to_string())
+            .spawn(move || {
+                let (lock, cv) = &*done_bg;
+                let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while !*finished {
+                    if let Some(c) = launcher.exit_code(pid) {
+                        *code_bg.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+                        src.cancel();
+                        return;
+                    }
+                    finished = cv
+                        .wait_timeout(finished, Self::POLL)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+            })
+            .ok();
+        Self {
+            source,
+            code,
+            done,
+            thread,
+        }
+    }
+
+    fn token(&self) -> CancelToken {
+        self.source.token()
+    }
+
+    /// Stops polling and returns the exit code seen, if the worker exited.
+    fn finish(mut self) -> Option<i32> {
+        {
+            let (lock, cv) = &*self.done;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+        }
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
+        }
+        *self.code.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 fn wait_with_timeout<T, E>(
     timeout: Duration,
     parent: &CancelToken,

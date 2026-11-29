@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "br-agent"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "br-cli"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "br-contracts"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "chrono",
  "serde",
@@ -853,14 +853,17 @@ dependencies = [
 
 [[package]]
 name = "br-core"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "aes-gcm",
  "argon2",
  "br-contracts",
+ "br-integrity",
  "chrono",
  "fancy-regex",
  "libloading 0.9.1",
+ "p256",
+ "rand_core 0.6.4",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -874,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "br-fetch"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "serde",
  "serde_json",
@@ -886,11 +889,12 @@ dependencies = [
 
 [[package]]
 name = "br-installer"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "br-contracts",
  "br-fetch",
  "br-integrity",
+ "br-mcp-clients",
  "p256",
  "rand_core 0.6.4",
  "serde",
@@ -903,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "br-integrity"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "br-contracts",
  "p256",
@@ -917,11 +921,12 @@ dependencies = [
 
 [[package]]
 name = "br-mcp"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "br-contracts",
  "br-core",
  "br-integrity",
+ "br-mcp-clients",
  "serde",
  "serde_json",
  "windows 0.62.2",
@@ -929,8 +934,9 @@ dependencies = [
 
 [[package]]
 name = "br-mcp-clients"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
+ "br-contracts",
  "jsonc-parser",
  "serde_json",
  "tempfile",
@@ -940,7 +946,7 @@ dependencies = [
 
 [[package]]
 name = "br-sign"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "br-contracts",
  "br-installer",
@@ -954,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "br-ui"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "async-channel",
  "br-contracts",
@@ -975,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "br-worker"
-version = "0.4.0-dev"
+version = "0.4.1-dev"
 dependencies = [
  "br-contracts",
  "br-integrity",

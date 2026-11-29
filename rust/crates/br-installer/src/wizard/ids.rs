@@ -12,6 +12,7 @@ pub const IDD_READY: u16 = 103;
 pub const IDD_UNINSTALL_CONFIRM: u16 = 104;
 pub const IDD_PROGRESS: u16 = 105;
 pub const IDD_FINISH: u16 = 106;
+pub const IDD_SYSCHECK: u16 = 107;
 
 // Licence page controls.
 pub const IDC_LICENCE_WELCOME: u16 = 1001;
@@ -48,6 +49,11 @@ pub const IDC_UNINSTALL_UNDERSTAND: u16 = 1304;
 pub const IDC_PROGRESS_STATUS: u16 = 1401;
 pub const IDC_PROGRESS_BAR: u16 = 1402;
 pub const IDC_PROGRESS_DETAIL: u16 = 1403;
+
+// System check page controls.
+pub const IDC_SYSCHECK_INTRO: u16 = 1601;
+pub const IDC_SYSCHECK_LIST: u16 = 1602;
+pub const IDC_SYSCHECK_NOTE: u16 = 1603;
 
 // Finish page controls.
 pub const IDC_FINISH_SUMMARY: u16 = 1501;

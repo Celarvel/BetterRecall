@@ -180,6 +180,8 @@ impl HighContrastColors {
 #[derive(Debug, Clone)]
 pub struct FluentTheme {
     pub variant: ThemeVariant,
+    /// Flat colors (Catppuccin): the window paints `window_bg` itself instead of letting Mica show through.
+    pub flat: bool,
 
     // ---- Text fills ----
     pub text_primary: Hsla,
@@ -346,6 +348,7 @@ impl FluentTheme {
 
         Self {
             variant: ThemeVariant::Dark,
+            flat: false,
 
             text_primary,
             text_secondary,
@@ -495,6 +498,7 @@ impl FluentTheme {
 
         Self {
             variant: ThemeVariant::Light,
+            flat: false,
 
             text_primary,
             text_secondary,
@@ -620,6 +624,7 @@ impl FluentTheme {
 
         Self {
             variant: ThemeVariant::HighContrast,
+            flat: false,
 
             text_primary: hc.window_text,
             text_secondary: hc.window_text,
@@ -751,6 +756,11 @@ impl FluentTheme {
 
     pub fn is_high_contrast(&self) -> bool {
         self.variant == ThemeVariant::HighContrast
+    }
+
+    /// The window roots paint `window_bg` (High Contrast, flat themes); otherwise they stay clear for Mica.
+    pub fn paints_window_bg(&self) -> bool {
+        self.flat || self.is_high_contrast()
     }
 
     /// Read the active `FluentTheme` global, falling back to Dark default if not yet installed.

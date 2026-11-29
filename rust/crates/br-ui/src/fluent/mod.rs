@@ -4,6 +4,7 @@
 //! WinUI 3 / Fluent Design System foundation: theme tokens (Dark, Light, High Contrast),
 //! typography ramp, Segoe Fluent Icons glyphs, controls, title bar, and NavigationView.
 
+pub mod catppuccin;
 pub mod controls;
 pub mod icons;
 pub mod nav_view;

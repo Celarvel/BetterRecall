@@ -159,6 +159,22 @@ impl ReplaysView {
         self.cancel_export();
     }
 
+    /// B3: Lock or Panic closes the in-app player (WinUI C2: `SensitiveDialogs` hidden, then
+    /// `mp.Pause()`), stops a running export and drops the clip list, so no clip keeps playing
+    /// (audio included) behind the unlock panel and no dialog comes back after the unlock.
+    pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_app_player
+            .update(cx, |p, cx| p.stop_and_clear(window, cx));
+        self.cancel_export();
+        self.dialog = None;
+        self.row_menu = None;
+        self.banner = None;
+        self.busy = false;
+        self.locked = true;
+        self.replays = Vec::new();
+        cx.notify();
+    }
+
     /// WinUI `CancelExport`: page unloaded or BetterRecall locked stops a running export.
     fn cancel_export(&mut self) {
         if let Some((_, source)) = &self.export_cancel {

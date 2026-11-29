@@ -96,7 +96,8 @@ public static class AiDefaults
 
 public sealed class UiSettings
 {
-    public string Theme { get; set; } = "system"; // system | light | dark (UI windows; the tray icon follows the taskbar)
+    public string Theme { get; set; } = "system"; // system | light | dark | catppuccin-latte | catppuccin-frappe | catppuccin-macchiato | catppuccin-mocha (UI windows; the tray icon follows the taskbar)
+    public string CatppuccinAccent { get; set; } = "mauve"; // one of the 14 Catppuccin accents, used by the catppuccin-* themes
     public bool SearchAlwaysOnTop { get; set; } = true;   // search window stays above other windows
     public bool StartMinimized { get; set; } = true;      // agent start shows only the tray icon; off opens Home
 }

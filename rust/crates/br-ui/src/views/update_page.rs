@@ -289,16 +289,26 @@ impl UpdateView {
     }
 
     fn toggle_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.agent.set_bool_setting("update.auto", next) {
-            Ok(_) => {
-                self.status.auto = next;
-                (self.on_settings_changed)(window, cx);
-            }
-            Err(err) => {
-                self.result_banner = Some((InfoBarSeverity::Error, err.message));
-            }
-        }
-        cx.notify();
+        // B5: the settings round trip runs off the GPUI thread.
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.set_bool_setting("update.auto", next) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(_) => {
+                        this.status.auto = next;
+                        (this.on_settings_changed)(window, cx);
+                    }
+                    Err(err) => {
+                        this.result_banner = Some((InfoBarSeverity::Error, err.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_install_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {

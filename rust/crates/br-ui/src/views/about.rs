@@ -56,6 +56,7 @@ impl AboutView {
 
     fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
         let theme_mode = match cx.try_global::<NativeThemeInfo>() {
+            Some(NativeThemeInfo { label: Some(l), .. }) => l,
             Some(i) if i.high_contrast => "High Contrast",
             Some(i) if i.is_dark => "Dark",
             Some(_) => "Light",
