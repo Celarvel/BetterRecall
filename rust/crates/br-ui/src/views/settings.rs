@@ -602,6 +602,7 @@ impl SettingsShellView {
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
+                    .accessible_name(d.label)
                     .disabled(!enabled)
                     .on_off_content("On", "Off")
                     .on_toggle(move |next, _window, cx| {

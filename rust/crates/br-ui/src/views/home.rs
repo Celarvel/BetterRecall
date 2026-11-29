@@ -292,6 +292,7 @@ pub fn render_home_page(
                             let launch = callbacks.on_show_launcher.clone();
                             let target = *target;
                             FluentButton::new(("home-tile", idx))
+                                .accessible_name(*label)
                                 .subtle()
                                 .size(px(116.0), px(84.0))
                                 .padding(px(4.0), px(4.0), px(4.0), px(4.0))
@@ -426,7 +427,9 @@ pub fn render_home_page(
                                     .whitespace_nowrap(),
                             )
                             .child(
-                                FluentToggleSwitch::new(("home-feat-sw", idx), checked).on_toggle(
+                                FluentToggleSwitch::new(("home-feat-sw", idx), checked)
+                                    .accessible_name(*label)
+                                    .on_toggle(
                                     move |next, window, cx| {
                                         // HomePage.Feature_Toggled: turning on a key with a WarningKey asks first;
                                         // the switch stays off (Cancel reverts it) until "Turn on" saves it.
@@ -448,6 +451,10 @@ pub fn render_home_page(
                             )
                             .child(
                                 FluentButton::new(("home-feat-open", idx))
+                                    .accessible_name(format!(
+                                        "Open {} settings",
+                                        crate::views::settings_schema::group_label(group)
+                                    ))
                                     .subtle()
                                     .size(px(34.0), px(30.0))
                                     .padding(px(8.0), px(10.0), px(8.0), px(10.0))

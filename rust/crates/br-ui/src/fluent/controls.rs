@@ -24,7 +24,8 @@ use crate::motion;
 
 use super::icons::{
     CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP_DOWN,
-    DISMISS, ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
+    DISMISS, STATUS_CIRCLE_CHECKMARK, STATUS_CIRCLE_ERROR_X, STATUS_CIRCLE_EXCLAMATION, STATUS_CIRCLE_INFO,
+    STATUS_CIRCLE_OUTER, glyph_icon,
 };
 use super::tokens::{FluentTheme, ThemeVariant, hex_argb};
 use super::typography::{
@@ -488,6 +489,8 @@ pub struct FluentToggleSwitch {
     checked: bool,
     disabled: bool,
     header: Option<SharedString>,
+    /// Screen-reader name when there is no header (WinUI `AutomationProperties.Name`).
+    accessible_name: Option<SharedString>,
     on_content: Option<SharedString>,
     off_content: Option<SharedString>,
     on_toggle: Option<ToggleHandler>,
@@ -500,6 +503,7 @@ impl FluentToggleSwitch {
             checked,
             disabled: false,
             header: None,
+            accessible_name: None,
             on_content: None,
             off_content: None,
             on_toggle: None,
@@ -508,6 +512,11 @@ impl FluentToggleSwitch {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessible_name = Some(name.into());
         self
     }
 
@@ -682,6 +691,7 @@ impl RenderOnce for FluentToggleSwitch {
         let switch_row = h_flex()
             .id(self.id)
             .role(Role::Switch)
+            .when_some(self.accessible_name.clone().or_else(|| self.header.clone()), |d, n| d.aria_label(n))
             .aria_toggled(if checked { Toggled::True } else { Toggled::False })
             .h(px(40.0))
             .when(state_label.is_none(), |d| d.min_w(px(52.0)))
@@ -836,22 +846,20 @@ impl RenderOnce for FluentInfoBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let (bg, icon_bg, glyph) = match self.severity {
-            InfoBarSeverity::Informational => (t.system_attention_bg, t.system_attention, INFO_GLYPH),
-            InfoBarSeverity::Success => (t.system_success_bg, t.system_success, CHECKMARK_GLYPH),
-            InfoBarSeverity::Warning => (t.system_caution_bg, t.system_caution, EXCLAMATION_GLYPH),
-            InfoBarSeverity::Error => (t.system_critical_bg, t.system_critical, ERROR_GLYPH),
+            InfoBarSeverity::Informational => (t.system_attention_bg, t.system_attention, STATUS_CIRCLE_INFO),
+            InfoBarSeverity::Success => (t.system_success_bg, t.system_success, STATUS_CIRCLE_CHECKMARK),
+            InfoBarSeverity::Warning => (t.system_caution_bg, t.system_caution, STATUS_CIRCLE_EXCLAMATION),
+            InfoBarSeverity::Error => (t.system_critical_bg, t.system_critical, STATUS_CIRCLE_ERROR_X),
         };
 
+        // Two stacked 16 px glyphs, as WinUI draws it; a small glyph inside a drawn circle sits off-centre.
         let badge = div()
+            .relative()
             .w(px(16.0))
             .h(px(16.0))
-            .rounded_full()
-            .bg(icon_bg)
             .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(glyph_icon(glyph, 9.0).text_color(t.text_inverse));
+            .child(glyph_icon(STATUS_CIRCLE_OUTER, 16.0).absolute().top_0().left_0().text_color(icon_bg))
+            .child(glyph_icon(glyph, 16.0).absolute().top_0().left_0().text_color(t.text_inverse));
 
         let has_title = !self.title.is_empty();
         let has_msg = !self.message.is_empty();
