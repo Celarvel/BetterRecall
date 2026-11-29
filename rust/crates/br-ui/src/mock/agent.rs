@@ -354,10 +354,38 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+fn chat_source_of(m: &CaptureMeta) -> ChatSource {
+    ChatSource {
+        id: m.id.clone(),
+        ts: m.ts,
+        kind: m.kind,
+        app: m.app.clone(),
+        title: m.title.clone(),
+        site: m.site.clone(),
+        replay_id: m.replay_id.clone(),
+        replay_offset_ms: m.replay_offset_ms,
+    }
+}
+
 impl MockState {
     fn now(&self) -> DateTime<Utc> {
         let elapsed = Duration::from_std(self.started_at.elapsed()).unwrap_or_default();
         self.clock_base + elapsed
+    }
+
+    fn password_mode(&self) -> bool {
+        self.settings
+            .security
+            .unlock_method
+            .eq_ignore_ascii_case("password")
+            || (!self.hello_available && self.password_set)
+    }
+
+    fn pass_mode(&self) -> bool {
+        self.settings
+            .security
+            .key_protection
+            .eq_ignore_ascii_case("passphrase")
     }
 }
 
@@ -577,16 +605,7 @@ impl MockAgent {
             .iter()
             .filter(|r| r.meta.kind == CaptureKind::Screen)
             .take(2)
-            .map(|r| ChatSource {
-                id: r.meta.id.clone(),
-                ts: r.meta.ts,
-                kind: r.meta.kind,
-                app: r.meta.app.clone(),
-                title: r.meta.title.clone(),
-                site: r.meta.site.clone(),
-                replay_id: r.meta.replay_id.clone(),
-                replay_offset_ms: r.meta.replay_offset_ms,
-            })
+            .map(|r| chat_source_of(&r.meta))
             .collect();
         let sample_summary = ChatSummary {
             id: sample_id.clone(),
@@ -999,17 +1018,8 @@ impl AgentApi for MockAgent {
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError> {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
-        let password_mode = st
-            .settings
-            .security
-            .unlock_method
-            .eq_ignore_ascii_case("password")
-            || (!st.hello_available && st.password_set);
-        let pass_mode = st
-            .settings
-            .security
-            .key_protection
-            .eq_ignore_ascii_case("passphrase");
+        let password_mode = st.password_mode();
+        let pass_mode = st.pass_mode();
 
         if !password_mode && !pass_mode && !st.hello_available {
             return Err(AgentError::server(
@@ -1439,17 +1449,8 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
         if !wipe_locked {
-            let pass_mode = st
-                .settings
-                .security
-                .key_protection
-                .eq_ignore_ascii_case("passphrase");
-            let password_mode = st
-                .settings
-                .security
-                .unlock_method
-                .eq_ignore_ascii_case("password")
-                || (!st.hello_available && st.password_set);
+            let pass_mode = st.pass_mode();
+            let password_mode = st.password_mode();
 
             if pass_mode {
                 let pp = secret.unwrap_or("");
@@ -1686,16 +1687,7 @@ impl AgentApi for MockAgent {
                     })
             })
             .take(2)
-            .map(|r| ChatSource {
-                id: r.meta.id.clone(),
-                ts: r.meta.ts,
-                kind: r.meta.kind,
-                app: r.meta.app.clone(),
-                title: r.meta.title.clone(),
-                site: r.meta.site.clone(),
-                replay_id: r.meta.replay_id.clone(),
-                replay_offset_ms: r.meta.replay_offset_ms,
-            })
+            .map(|r| chat_source_of(&r.meta))
             .collect();
         if matched.is_empty() {
             matched = st
@@ -1703,16 +1695,7 @@ impl AgentApi for MockAgent {
                 .iter()
                 .filter(|r| r.meta.kind == CaptureKind::Screen)
                 .take(2)
-                .map(|r| ChatSource {
-                    id: r.meta.id.clone(),
-                    ts: r.meta.ts,
-                    kind: r.meta.kind,
-                    app: r.meta.app.clone(),
-                    title: r.meta.title.clone(),
-                    site: r.meta.site.clone(),
-                    replay_id: r.meta.replay_id.clone(),
-                    replay_offset_ms: r.meta.replay_offset_ms,
-                })
+                .map(|r| chat_source_of(&r.meta))
                 .collect();
         }
         let reply_text = if let Some(first) = matched.first() {
