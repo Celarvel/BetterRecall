@@ -341,6 +341,9 @@ pub fn dispatch_silent_for_exe(
     let dev_catalog = load_dev_catalog(args)?;
     let outcome = match args.action {
         Action::Install => {
+            // Stage 1 hardware check (0.4.1): a silent install only logs it.
+            let hw = crate::hwcheck::probe();
+            log_line(&ctx.home, &crate::hwcheck::evaluate(&hw).log_line(&hw));
             let (model_mode, skip_model_download) = match args.model_mode {
                 Some(explicit) => (explicit, false),
                 None => match detect_existing_model_mode(ctx, dev_catalog.as_ref()) {

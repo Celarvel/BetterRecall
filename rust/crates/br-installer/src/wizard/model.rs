@@ -11,13 +11,14 @@ use crate::progress::Step;
 use crate::strings;
 use crate::wizard::ids::{
     IDC_MODELS_FULL, IDC_MODELS_LATER, IDC_MODELS_MINIMAL, IDD_FINISH, IDD_LICENCE, IDD_MODELS,
-    IDD_PROGRESS, IDD_READY, IDD_UNINSTALL_CONFIRM,
+    IDD_PROGRESS, IDD_READY, IDD_SYSCHECK, IDD_UNINSTALL_CONFIRM,
 };
 
 /// Logical wizard page identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageId {
     Licence,
+    SystemCheck,
     Models,
     Ready,
     UninstallConfirm,
@@ -30,6 +31,7 @@ impl PageId {
     pub fn dialog_id(self) -> u16 {
         match self {
             Self::Licence => IDD_LICENCE,
+            Self::SystemCheck => IDD_SYSCHECK,
             Self::Models => IDD_MODELS,
             Self::Ready => IDD_READY,
             Self::UninstallConfirm => IDD_UNINSTALL_CONFIRM,
@@ -42,6 +44,7 @@ impl PageId {
     pub fn header_title(self, action: Action) -> &'static str {
         match self {
             Self::Licence => strings::LICENCE_HEADER,
+            Self::SystemCheck => strings::SYSCHECK_HEADER,
             Self::Models => strings::MODELS_HEADER,
             Self::Ready => strings::READY_HEADER,
             Self::UninstallConfirm => strings::UNINSTALL_HEADER,
@@ -72,6 +75,16 @@ pub fn pages_for_action(action: Action) -> &'static [PageId] {
         Action::Modify => &[PageId::Models, PageId::Progress, PageId::Finish],
         Action::Uninstall => &[PageId::UninstallConfirm, PageId::Progress, PageId::Finish],
     }
+}
+
+/// Pages for `action`, with the System check page after the licence when stage 1 of the hardware
+/// check found issues (fresh installs and upgrades only).
+pub fn pages_for(action: Action, system_check: bool) -> Vec<PageId> {
+    let mut pages = pages_for_action(action).to_vec();
+    if system_check && action == Action::Install {
+        pages.insert(1, PageId::SystemCheck);
+    }
+    pages
 }
 
 /// Button state for the active wizard page.
@@ -191,6 +204,14 @@ impl WizardModel {
             PageId::Licence => WizardButtons {
                 back: false,
                 next: self.licence_found && self.licence_accepted,
+                finish: false,
+                cancel: true,
+                next_label: None,
+                cancel_label: None,
+            },
+            PageId::SystemCheck => WizardButtons {
+                back: true,
+                next: true,
                 finish: false,
                 cancel: true,
                 next_label: None,
@@ -415,6 +436,35 @@ mod tests {
         assert_eq!(
             pages_for_action(Action::Uninstall),
             &[PageId::UninstallConfirm, PageId::Progress, PageId::Finish]
+        );
+    }
+
+    #[test]
+    fn system_check_page_only_on_install_with_issues() {
+        assert_eq!(
+            pages_for(Action::Install, true),
+            vec![
+                PageId::Licence,
+                PageId::SystemCheck,
+                PageId::Models,
+                PageId::Ready,
+                PageId::Progress,
+                PageId::Finish
+            ]
+        );
+        assert_eq!(pages_for(Action::Install, false), pages_for_action(Action::Install));
+        assert_eq!(pages_for(Action::Modify, true), pages_for_action(Action::Modify));
+        assert_eq!(pages_for(Action::Uninstall, true), pages_for_action(Action::Uninstall));
+        let b = WizardModel::new(WizardInit::default()).buttons_for(PageId::SystemCheck);
+        assert!(b.back && b.next && b.cancel && !b.finish);
+        assert_eq!(PageId::SystemCheck.dialog_id(), IDD_SYSCHECK);
+        let lines = strings::hw_issue_lines(&[
+            crate::hwcheck::HwIssue::FewCores(4),
+            crate::hwcheck::HwIssue::LowRam(8 * 1024),
+        ]);
+        assert_eq!(
+            lines,
+            "\u{2022} 4 CPU cores. 6 or more are recommended.\r\n\u{2022} 8 GB of memory. 12 GB or more are recommended."
         );
     }
 

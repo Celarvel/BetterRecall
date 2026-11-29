@@ -36,6 +36,8 @@ use crate::cli::{Action, CliArgs, load_dev_catalog};
 use crate::ctx::Ctx;
 use crate::error::{InstallError, exit_code};
 use crate::extract::available_disk_space;
+use crate::hwcheck;
+use crate::log::log_line;
 use crate::install::{
     InstallOpts, ModelMode, ModelsResult, ModifyOpts, Outcome, UninstallOpts,
     detect_existing_model_mode, effective_model_mode, install_with_progress, modify_with_progress,
@@ -51,12 +53,13 @@ use crate::wizard::ids::{
     IDC_MODELS_NOTE, IDC_PROGRESS_BAR, IDC_PROGRESS_DETAIL, IDC_PROGRESS_STATUS,
     IDC_READY_DATA_LABEL, IDC_READY_DATA_PATH, IDC_READY_DOWNLOAD_INFO, IDC_READY_INSTALL_LABEL,
     IDC_READY_INSTALL_PATH, IDC_READY_MODELS_LABEL, IDC_READY_MODELS_PATH, IDC_READY_START_CHECK,
+    IDC_SYSCHECK_INTRO, IDC_SYSCHECK_LIST, IDC_SYSCHECK_NOTE,
     IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
     IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
     FinishMessage, PageId, WizardButtons, WizardInit, WizardModel, format_finish_error,
-    format_finish_outcome, model_mode_from_radio, pages_for_action, radio_from_model_mode,
+    format_finish_outcome, model_mode_from_radio, pages_for, radio_from_model_mode,
     scale_progress,
 };
 
@@ -85,6 +88,9 @@ struct WizardState {
     worker_handle: Option<JoinHandle<()>>,
     finish_message: Option<FinishMessage>,
     exit_code: i32,
+    /// System check page bullets (stage 1 hardware check); empty when the page is not shown.
+    hw_lines: String,
+    page_count: usize,
 }
 
 struct WizardProgress {
@@ -169,6 +175,17 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         licence_found,
     });
 
+    // Stage 1 hardware check (0.4.1): fresh installs and upgrades only.
+    let hw_lines = if args.action == Action::Install {
+        let hw = hwcheck::probe();
+        let verdict = hwcheck::evaluate(&hw);
+        log_line(&ctx.home, &verdict.log_line(&hw));
+        strings::hw_issue_lines(&verdict.issues)
+    } else {
+        String::new()
+    };
+    let page_ids = pages_for(args.action, !hw_lines.is_empty());
+
     let mut state = Box::new(WizardState {
         ctx,
         exe,
@@ -185,6 +202,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         worker_handle: None,
         finish_message: None,
         exit_code: exit_code::CANCELLED,
+        hw_lines,
+        page_count: page_ids.len(),
     });
 
     let hinstance = match unsafe { GetModuleHandleW(None) } {
@@ -192,7 +211,6 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         Err(_) => return exit_code::OTHER,
     };
 
-    let page_ids = pages_for_action(args.action);
     let header_wides: Vec<Vec<u16>> = page_ids
         .iter()
         .map(|p| to_wide_nul(p.header_title(args.action)))
@@ -253,6 +271,7 @@ type DlgProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> isize;
 fn page_proc_for(page: PageId) -> DlgProcFn {
     match page {
         PageId::Licence => licence_proc,
+        PageId::SystemCheck => syscheck_proc,
         PageId::Models => models_proc,
         PageId::Ready => ready_proc,
         PageId::UninstallConfirm => uninstall_confirm_proc,
@@ -300,6 +319,35 @@ unsafe extern "system" fn licence_proc(
                     apply_buttons(hwnd, state.model.buttons_for(PageId::Licence));
                 }
                 clear_selection_later(hwnd, &[IDC_LICENCE_EDIT]);
+                return 1;
+            }
+            0
+        }
+        _ => 0,
+    }
+}
+
+unsafe extern "system" fn syscheck_proc(
+    hwnd: HWND,
+    msg: u32,
+    _wparam: WPARAM,
+    lparam: LPARAM,
+) -> isize {
+    match msg {
+        WM_INITDIALOG => {
+            let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
+                return 0;
+            };
+            set_item_text(hwnd, IDC_SYSCHECK_INTRO, strings::SYSCHECK_INTRO);
+            set_item_text(hwnd, IDC_SYSCHECK_LIST, &state.hw_lines);
+            set_item_text(hwnd, IDC_SYSCHECK_NOTE, strings::SYSCHECK_NOTE);
+            1
+        }
+        WM_NOTIFY => {
+            if notify_code(lparam) == PSN_SETACTIVE {
+                if let Some(state) = unsafe { page_state(hwnd) } {
+                    apply_buttons(hwnd, state.model.buttons_for(PageId::SystemCheck));
+                }
                 return 1;
             }
             0
@@ -682,7 +730,7 @@ unsafe extern "system" fn finish_proc(
                     if let Some(ref msg) = state.finish_message {
                         set_item_text(hwnd, IDC_FINISH_SUMMARY, &msg.summary);
                         set_item_text(hwnd, IDC_FINISH_DETAIL, &msg.detail);
-                        set_finish_header(hwnd, state.model.action, msg.header);
+                        set_finish_header(hwnd, state.page_count, msg.header);
                     }
                     apply_buttons(hwnd, state.model.buttons_for(PageId::Finish));
                 }
@@ -756,11 +804,11 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
     state.worker_handle = Some(handle);
 }
 
-fn set_finish_header(hwnd: HWND, action: Action, header: &str) {
+fn set_finish_header(hwnd: HWND, page_count: usize, header: &str) {
     let Ok(sheet) = (unsafe { GetParent(hwnd) }) else {
         return;
     };
-    let page_index = pages_for_action(action).len().saturating_sub(1);
+    let page_index = page_count.saturating_sub(1);
     let wide = to_wide_nul(header);
     unsafe {
         SendMessageW(

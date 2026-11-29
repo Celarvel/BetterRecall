@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use br_fetch::{Catalog, ModelSet};
 
+use crate::hwcheck::{self, HwIssue};
 use crate::install::ModelMode;
 use crate::progress::Step;
 
@@ -20,6 +21,38 @@ pub const LICENCE_MISSING: &str = "Licence text not found in this installer.";
 pub const LICENCE_THIRD_PARTY: &str =
     r"Third-party licences are listed in LICENSES\third-party\README.txt in the install folder.";
 pub const LICENCE_ACCEPT: &str = "I accept the licence";
+
+pub const SYSCHECK_HEADER: &str = "System Check";
+pub const SYSCHECK_INTRO: &str = "This PC is below what BetterRecall is built for:";
+pub const SYSCHECK_NOTE: &str = "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.";
+
+/// One bullet line of the System check page.
+pub fn hw_issue_line(issue: &HwIssue) -> String {
+    match issue {
+        HwIssue::NoDiscreteGpu => {
+            "\u{2022} No dedicated graphics card. The AI would run on the CPU or the built-in graphics."
+                .to_string()
+        }
+        HwIssue::WeakGpu { name, tflops } => format!(
+            "\u{2022} {name}: about {tflops:.1} TFLOPS. BetterRecall needs about {:.1} TFLOPS or more.",
+            hwcheck::WEAK_GPU_TFLOPS
+        ),
+        HwIssue::FewCores(n) => format!(
+            "\u{2022} {n} CPU cores. {} or more are recommended.",
+            hwcheck::MIN_CORES
+        ),
+        HwIssue::LowRam(mb) => format!(
+            "\u{2022} {} GB of memory. {} GB or more are recommended.",
+            (*mb as f64 / 1024.0).round() as u64,
+            hwcheck::MIN_RAM_MB / 1024
+        ),
+    }
+}
+
+/// All bullet lines, one per issue.
+pub fn hw_issue_lines(issues: &[HwIssue]) -> String {
+    issues.iter().map(hw_issue_line).collect::<Vec<_>>().join("\r\n")
+}
 
 pub const MODELS_HEADER: &str = "Choose Models";
 pub const MODELS_NOTE: &str = "Models are downloaded from Hugging Face after the app is installed.";
