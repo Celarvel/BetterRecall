@@ -363,13 +363,16 @@ impl Render for ChatPageView {
                     })
                     .child(
                         body_strong(c.title.clone())
+                            .w_full()
+                            .min_w_0()
                             .text_color(if ai_on {
                                 t.text_primary
                             } else {
                                 t.text_disabled
                             })
                             .overflow_hidden()
-                            .whitespace_nowrap(),
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
                     )
                     .child(
                         caption(format_date_time_g(c.updated))

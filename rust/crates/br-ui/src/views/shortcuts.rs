@@ -231,8 +231,17 @@ impl ShortcutsView {
 }
 
 impl Render for ShortcutsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let nav_w = if viewport_w >= 1008.0 {
+            261.0
+        } else if viewport_w >= 641.0 {
+            49.0
+        } else {
+            28.0
+        };
+        let col_w = (viewport_w - nav_w).clamp(320.0, 692.0);
 
         let rows: Vec<AnyElement> = SHORTCUT_SPECS
             .iter()
@@ -315,14 +324,17 @@ impl Render for ShortcutsView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(
-                div()
+                v_flex()
                     .id("shortcuts-scroll")
                     .size_full()
+                    .min_w_0()
+                    .min_h_0()
                     .overflow_y_scroll()
+                    .overflow_x_hidden()
                     .child(
                         v_flex()
-                            .w_full()
-                            .max_w(px(692.0))
+                            .w(px(col_w))
+                            .min_w_0()
                             .pt(px(8.0))
                             .px(px(24.0))
                             .pb(px(24.0))
@@ -337,6 +349,8 @@ impl Render for ShortcutsView {
                                 body(
                                     "Global shortcuts work in any app while BetterRecall runs. A shortcut needs Ctrl, Alt or Win.",
                                 )
+                                .w_full()
+                                .min_w_0()
                                 .text_color(t.text_secondary),
                             )
                             .when_some(self.error_message.clone(), |d, err| {
@@ -359,6 +373,7 @@ impl Render for ShortcutsView {
                                     .w_full()
                                     .px(px(16.0))
                                     .py(px(4.0))
+                                    .when(self.error_message.is_none(), |c| c.mt(px(12.0)))
                                     .child(v_flex().w_full().children(rows)),
                             ),
                     ),

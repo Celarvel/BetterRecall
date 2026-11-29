@@ -103,6 +103,8 @@ pub struct MainShell {
     first_run_view: Entity<FirstRunView>,
     /// Keeps the window's focus path inside Root, so Tab / Shift+Tab reach the first tab stop.
     focus_handle: FocusHandle,
+    /// Focus handle for the NavigationView hamburger toggle button (initial keyboard focus on launch).
+    nav_toggle_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -299,19 +301,14 @@ impl MainShell {
         }
 
         let focus_handle = cx.focus_handle();
-        let initial_focus = match initial_page {
-            Page::Consent => consent_view.read(cx).focus_handle(),
-            Page::Timeline => timeline_view.read(cx).focus_handle(),
-            Page::Chat => chat_view.read(cx).focus_handle(),
-            Page::Replays => replays_view.read(cx).focus_handle(),
-            Page::Bench => bench_view.read(cx).focus_handle(),
-            Page::Danger => danger_view.read(cx).focus_handle(),
-            Page::Audit => audit_view.read(cx).focus_handle(),
-            Page::Settings => settings_view.read(cx).focus_handle(),
-            Page::Shortcuts => shortcuts_view.read(cx).focus_handle(),
-            Page::Player => player_view.read(cx).focus_handle(),
-            Page::Mcp => mcp_view.read(cx).focus_handle(),
-            _ => focus_handle.clone(),
+        let nav_toggle_focus = cx.focus_handle().tab_stop(true);
+        // WinUI MainWindow initial keyboard focus:
+        // - Consent / --mock-firstrun: "I agree, start capturing" button
+        // - Every other page: NavigationView TogglePaneButton (hamburger)
+        let initial_focus = if initial_page == Page::Consent {
+            consent_view.read(cx).agree_focus_handle()
+        } else {
+            nav_toggle_focus.clone()
         };
         window.focus(&initial_focus, cx);
 
@@ -347,8 +344,19 @@ impl MainShell {
             help_view,
             first_run_view,
             focus_handle,
+            nav_toggle_focus,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn focus_initial(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if self.active_page == Page::Consent {
+            self.consent_view.read(cx).agree_focus_handle()
+        } else {
+            self.nav_toggle_focus.clone()
+        };
+        window.focus(&target, cx);
+        cx.notify();
     }
 
     fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,7 +490,7 @@ impl MainShell {
             }
             Page::Consent => {
                 self.consent_view.update(cx, |v, cx| v.reset(cx));
-                let h = self.consent_view.read(cx).focus_handle();
+                let h = self.consent_view.read(cx).agree_focus_handle();
                 window.focus(&h, cx);
             }
             Page::Player => {
@@ -543,7 +551,8 @@ impl MainShell {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .whitespace_nowrap(),
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
             )
             .child(
                 h_flex()
@@ -655,11 +664,13 @@ impl Render for MainShell {
                 selected: !self.show_intro_wizard && self.active_page == *page,
             })
             .collect();
+        // WinUI MainWindow leaves the left-rail Settings footer unhighlighted while a Settings
+        // group is open (selection is shown in SettingsShellPage's inner group nav).
         let footer_item = Some(NavItemSpec {
             id: "settings",
             label: "Settings",
             glyph: SETTINGS,
-            selected: !self.show_intro_wizard && self.active_page == Page::Settings,
+            selected: false,
         });
 
         let st = self.agent.status();
@@ -744,6 +755,7 @@ impl Render for MainShell {
             }
         };
 
+        let bar_avail_w = (content_width - 48.0).max(240.0);
         let content_host = v_flex()
             .id("content-host")
             .size_full()
@@ -759,6 +771,7 @@ impl Render for MainShell {
                             "Free up space on the data drive, raise the maximum size, or turn on Overwrite oldest.",
                         )
                         .closable(true)
+                        .available_width(bar_avail_w)
                         .action(
                             "Storage settings",
                             cx.listener(|this, _, window, cx| {
@@ -782,6 +795,7 @@ impl Render for MainShell {
                     div().pt(px(8.0)).px(px(24.0)).child(
                         FluentInfoBar::new("main-action-bar", sev, "", msg)
                             .closable(true)
+                            .available_width(bar_avail_w)
                             .on_close(cx.listener(|this, _, _window, cx| {
                                 this.action_bar = None;
                                 cx.notify();
@@ -802,6 +816,7 @@ impl Render for MainShell {
             footer_item,
             content_host,
         )
+        .toggle_focus(self.nav_toggle_focus.clone(), true)
         .on_select(move |id, window, cx| {
             if let Some(page) = Page::from_nav_id(id) {
                 let _ = entity_select.update(cx, |this, cx| {

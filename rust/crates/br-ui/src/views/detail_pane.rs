@@ -287,12 +287,12 @@ pub fn render_detail_pane(
                             .w_full()
                             .mt(px(4.0))
                             .gap(px(4.0))
-                            .child(body_strong("Text on screen").text_color(t.text_primary))
+                            .child(body_strong("On-screen text").text_color(t.text_primary))
                             .child(v_flex().w_full().children(
                                 state.detail_text.split('\n').map(|line| {
                                     body(line.to_string())
                                         .line_height(px(19.0))
-                                        .text_color(t.text_secondary)
+                                        .text_color(t.text_primary)
                                 }),
                             )),
                     )

@@ -65,7 +65,7 @@ struct CardMenuState {
     item: CaptureItem,
     x: f32,
     y: f32,
-    highlighted: usize,
+    highlighted: Option<usize>,
     show_focus_ring: bool,
 }
 
@@ -416,18 +416,22 @@ impl LauncherView {
             self.message_text.clear();
         }
 
-        self.focus_search_and_select_all(window, cx);
-
         if open_menu && let Some(first) = self.flat_results.first().cloned() {
             // Matches LauncherWindow.xaml.cs line 67: Placement = RightEdgeAlignedTop on first card
             // Card 0 is at client (12, 157), width 264 -> right edge at 276 + 4px gap = 280, y = 157.
+            // Opening the flyout moves focus off the search box (so query text is unselected and no
+            // keyboard focus outline is drawn on the first menu item until Arrow keys are pressed).
+            self.focus_region = FocusRegion::Results;
+            window.focus(&self.root_focus, cx);
             self.card_menu = Some(CardMenuState {
                 item: first,
                 x: 280.0,
                 y: 157.0,
-                highlighted: 0,
-                show_focus_ring: true,
+                highlighted: None,
+                show_focus_ring: false,
             });
+        } else {
+            self.focus_search_and_select_all(window, cx);
         }
 
         cx.notify();
@@ -987,6 +991,7 @@ impl LauncherView {
         x: f32,
         y: f32,
         show_focus_ring: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(item) = self.flat_results.get(flat_idx).cloned() else {
@@ -994,11 +999,13 @@ impl LauncherView {
         };
         self.set_selected_index(Some(flat_idx));
         self.active_dropdown = None;
+        self.focus_region = FocusRegion::Results;
+        window.focus(&self.root_focus, cx);
         self.card_menu = Some(CardMenuState {
             item,
             x,
             y,
-            highlighted: 0,
+            highlighted: show_focus_ring.then_some(0),
             show_focus_ring,
         });
         cx.notify();
@@ -1063,20 +1070,27 @@ impl LauncherView {
                     cx.stop_propagation();
                 }
                 "down" => {
-                    menu.highlighted = (menu.highlighted + 1) % count;
+                    menu.highlighted = Some(match menu.highlighted {
+                        Some(idx) => (idx + 1) % count,
+                        None => 0,
+                    });
                     menu.show_focus_ring = true;
                     cx.notify();
                     cx.stop_propagation();
                 }
                 "up" => {
-                    menu.highlighted = (menu.highlighted + count - 1) % count;
+                    menu.highlighted = Some(match menu.highlighted {
+                        Some(idx) => (idx + count - 1) % count,
+                        None => count.saturating_sub(1),
+                    });
                     menu.show_focus_ring = true;
                     cx.notify();
                     cx.stop_propagation();
                 }
                 "enter" | "space" => {
-                    let idx = menu.highlighted;
-                    self.invoke_menu_action(idx, cx);
+                    if let Some(idx) = menu.highlighted {
+                        self.invoke_menu_action(idx, cx);
+                    }
                     cx.stop_propagation();
                 }
                 _ => {}
@@ -1215,7 +1229,7 @@ impl LauncherView {
                 }
                 "f10" if shift => {
                     let (ax, ay) = self.card_anchor_for_index(cur);
-                    self.open_card_menu(cur, ax + 268.0, ay, true, cx);
+                    self.open_card_menu(cur, ax + 268.0, ay, true, window, cx);
                     cx.stop_propagation();
                 }
                 _ => {}
@@ -1390,7 +1404,7 @@ impl LauncherView {
                         t.text_control_border_bottom_rest
                     }),
             )
-            .when(has_query && !locked && !self.is_busy, |d| {
+            .when(has_query && search_focused && !locked && !self.is_busy, |d| {
                 d.child(
                     div().absolute().right(px(6.0)).child(
                         FluentButton::new("launcher-clear-query")
@@ -1557,7 +1571,9 @@ impl LauncherView {
                     .flex_1()
                     .min_w_0()
                     .max_h(px(40.0))
-                    .overflow_hidden(),
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
             )
             .into_any_element()
     }
@@ -1659,17 +1675,17 @@ impl LauncherView {
                             window.focus(&this.results_focus, cx);
                             cx.notify();
                         }),
-                        cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                             let pos = ev.position();
-                            // BottomEdgeAlignedRight under the "..." button (~282px menu width).
+                            // BottomEdgeAlignedRight under the "..." button (284px menu width).
                             let x = (f32::from(pos.x) - 270.0).max(8.0);
                             let y = f32::from(pos.y) + 14.0;
-                            this.open_card_menu(flat_idx, x, y, false, cx);
+                            this.open_card_menu(flat_idx, x, y, false, window, cx);
                         }),
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                             let x = f32::from(ev.position.x);
                             let y = f32::from(ev.position.y);
-                            this.open_card_menu(flat_idx, x, y, false, cx);
+                            this.open_card_menu(flat_idx, x, y, false, window, cx);
                         }),
                     );
                     cards.push(card);
@@ -1732,7 +1748,8 @@ impl LauncherView {
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .whitespace_nowrap(),
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
                         )
                         .child(
                             FluentButton::new(("history-del", idx))
@@ -1841,7 +1858,8 @@ impl LauncherView {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .whitespace_nowrap(),
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
             )
             .child(
                 h_flex()
@@ -1968,12 +1986,12 @@ impl LauncherView {
             });
         }
 
-        let est_w = 302.0f32;
-        let est_h = 194.0f32;
+        let est_w = 284.0f32;
+        let est_h = 214.0f32;
         let clamped_x = menu.x.clamp(8.0, (self.last_viewport_w - est_w - 8.0).max(8.0));
         let clamped_y = menu.y.clamp(8.0, (self.last_viewport_h - est_h - 8.0).max(8.0));
 
-        let flyout = render_menu_flyout(entries, Some(menu.highlighted), menu.show_focus_ring, t);
+        let flyout = render_menu_flyout(entries, menu.highlighted, menu.show_focus_ring, t);
 
         Some(
             div()

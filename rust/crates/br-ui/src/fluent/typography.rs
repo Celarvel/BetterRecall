@@ -35,6 +35,9 @@ pub struct TypeSpec {
 }
 
 impl TypeStyle {
+    /// WinUI 3 Typography Ramp matching measured DirectWrite line heights on Windows 11
+    /// (`BodyTextBlockStyle` 14px natural line height = 19px, `Caption` 12px = 16px,
+    /// `Subtitle` 20px = 27px, `Title` 28px = 38px).
     pub const fn spec(self) -> TypeSpec {
         match self {
             Self::Caption => TypeSpec {
@@ -45,25 +48,25 @@ impl TypeStyle {
             },
             Self::Body => TypeSpec {
                 size_px: 14.0,
-                line_height_px: 20.0,
+                line_height_px: 19.0,
                 weight: FontWeight::NORMAL,
                 font_family: FONT_TEXT,
             },
             Self::BodyStrong => TypeSpec {
                 size_px: 14.0,
-                line_height_px: 20.0,
+                line_height_px: 19.0,
                 weight: FontWeight::SEMIBOLD,
                 font_family: FONT_TEXT,
             },
             Self::Subtitle => TypeSpec {
                 size_px: 20.0,
-                line_height_px: 28.0,
+                line_height_px: 27.0,
                 weight: FontWeight::SEMIBOLD,
                 font_family: FONT_TEXT,
             },
             Self::Title => TypeSpec {
                 size_px: 28.0,
-                line_height_px: 36.0,
+                line_height_px: 38.0,
                 weight: FontWeight::SEMIBOLD,
                 font_family: FONT_DISPLAY,
             },
@@ -112,10 +115,10 @@ mod tests {
     fn ramp_matches_winui3_metrics() {
         let cases = [
             (TypeStyle::Caption, 12.0, 16.0, FONT_TEXT),
-            (TypeStyle::Body, 14.0, 20.0, FONT_TEXT),
-            (TypeStyle::BodyStrong, 14.0, 20.0, FONT_TEXT),
-            (TypeStyle::Subtitle, 20.0, 28.0, FONT_TEXT),
-            (TypeStyle::Title, 28.0, 36.0, FONT_DISPLAY),
+            (TypeStyle::Body, 14.0, 19.0, FONT_TEXT),
+            (TypeStyle::BodyStrong, 14.0, 19.0, FONT_TEXT),
+            (TypeStyle::Subtitle, 20.0, 27.0, FONT_TEXT),
+            (TypeStyle::Title, 28.0, 38.0, FONT_DISPLAY),
         ];
         for (style, size, lh, family) in cases {
             let spec = style.spec();

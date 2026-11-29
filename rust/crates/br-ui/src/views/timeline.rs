@@ -1010,7 +1010,10 @@ impl Render for TimelineView {
                 body(self.message_text())
                     .text_color(t.text_secondary)
                     .flex_1()
-                    .min_w_0(),
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
             );
 
         // Row 2: 24-hour histogram + Whole day toggle + 24-step slider with bottom ticks

@@ -367,6 +367,7 @@ impl Render for ChatView {
                                             .min_w_0()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .child(caption(header).text_color(t.text_primary))
                                             .child(
                                                 caption(" · ")

@@ -257,7 +257,7 @@ fn format_reason(reason: &str, args: &[String]) -> String {
 }
 
 impl Render for BenchView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
 
         let hardware_card = self.report.as_ref().map(|rep| {
@@ -390,7 +390,7 @@ impl Render for BenchView {
                                 .items_start()
                                 .child(
                                     v_flex()
-                                        .w(gpui::relative(0.5))
+                                        .w(gpui::relative(0.63))
                                         .min_w_0()
                                         .gap(px(2.0))
                                         .child(body_strong(setting_label).text_color(t.text_primary))
@@ -401,13 +401,13 @@ impl Render for BenchView {
                                 )
                                 .child(
                                     div()
-                                        .w(gpui::relative(0.25))
+                                        .w(gpui::relative(0.17))
                                         .min_w_0()
                                         .child(body(cur).text_color(t.text_primary)),
                                 )
                                 .child(
                                     div()
-                                        .w(gpui::relative(0.25))
+                                        .w(gpui::relative(0.17))
                                         .min_w_0()
                                         .child(body_strong(prop).text_color(t.text_primary)),
                                 ),
@@ -460,7 +460,7 @@ impl Render for BenchView {
                         .children(rec_rows)
                         .when(has_recs, |col| {
                             col.child(
-                                div().child(
+                                h_flex().child(
                                     FluentButton::new("bench-apply-btn")
                                         .accent()
                                         .label("Apply selected")
@@ -594,6 +594,7 @@ impl Render for BenchView {
                                     .w(px(170.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_color(t.text_primary),
                             )
                             .child(body(e.codec.clone()).w(px(50.0)).text_color(t.text_primary))
@@ -603,6 +604,7 @@ impl Render for BenchView {
                                     .w(px(170.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_color(t.text_primary),
                             )
                             .child(
@@ -648,6 +650,7 @@ impl Render for BenchView {
                                 .min_w(px(100.0))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_color(if e.ok {
                                     t.system_success
                                 } else {
@@ -731,17 +734,29 @@ impl Render for BenchView {
                 .into_any_element()
         });
 
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let nav_w = if viewport_w >= 1008.0 {
+            261.0
+        } else if viewport_w >= 641.0 {
+            49.0
+        } else {
+            28.0
+        };
         let stack_max_w = if self.raw_expanded { 1100.0 } else { 833.0 };
+        let col_w = (viewport_w - nav_w).max(320.0).min(stack_max_w);
 
-        div()
+        v_flex()
             .id("bench-scroll")
             .track_focus(&self.focus_handle)
             .size_full()
+            .min_w_0()
+            .min_h_0()
             .overflow_y_scroll()
+            .overflow_x_hidden()
             .child(
                 v_flex()
-                    .w_full()
-                    .max_w(px(stack_max_w))
+                    .w(px(col_w))
+                    .min_w_0()
                     .pt(px(8.0))
                     .px(px(24.0))
                     .pb(px(24.0))
@@ -754,11 +769,15 @@ impl Render for BenchView {
                     )
                     .child(
                         body("Measures this PC's graphics adapters, AI devices and capture, then proposes settings. Nothing changes until you apply.")
+                            .w_full()
+                            .min_w_0()
                             .mt(px(-8.0))
                             .text_color(t.text_secondary),
                     )
                     .child(
                         caption("A run may switch the search model. Your history is then indexed again in the background, which can take a while.")
+                            .w_full()
+                            .min_w_0()
                             .text_color(t.text_secondary),
                     )
                     .child(

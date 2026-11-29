@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use chrono::{DateTime, Utc};
+
 use crate::mock::MockOptions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +81,7 @@ pub struct LaunchArgs {
     pub mock_storage: bool,
     pub mock_query: Option<String>,
     pub mock_menu: bool,
+    pub mock_now: Option<DateTime<Utc>>,
     pub hidden: bool,
     pub page: Page,
     pub page_explicit: bool,
@@ -108,6 +111,7 @@ impl Default for LaunchArgs {
             mock_storage: false,
             mock_query: None,
             mock_menu: false,
+            mock_now: None,
             hidden: false,
             page: Page::Home,
             page_explicit: false,
@@ -142,7 +146,7 @@ impl LaunchArgs {
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-query <text>] [--mock-menu] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips]";
 
@@ -211,6 +215,14 @@ impl LaunchArgs {
                 "--mock-menu" => {
                     args.mock = true;
                     args.mock_menu = true;
+                }
+                "--mock-now" => {
+                    args.mock = true;
+                    let val = next_value("--mock-now", &mut it)?;
+                    let parsed = DateTime::parse_from_rfc3339(&val).map_err(|_| {
+                        format!("--mock-now expects an ISO 8601 / RFC 3339 timestamp (got '{val}')")
+                    })?;
+                    args.mock_now = Some(parsed.with_timezone(&Utc));
                 }
                 "--mock-query" => {
                     args.mock = true;
@@ -352,6 +364,12 @@ mod tests {
         let g = parse_slice(&["--mock-query", " "]).unwrap();
         assert!(g.mock);
         assert_eq!(g.mock_query.as_deref(), Some(""));
+
+        let h = parse_slice(&["--mock-now", "2026-11-28T20:20:25+07:00"]).unwrap();
+        assert!(h.mock);
+        assert!(h.mock_now.is_some());
+        assert!(parse_slice(&["--mock-now", "not-a-timestamp"]).is_err());
+        assert!(parse_slice(&["--mock-now"]).is_err());
     }
 
     #[test]

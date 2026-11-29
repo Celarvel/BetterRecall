@@ -266,6 +266,7 @@ pub fn render_result_card(
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .font_family(SharedString::new_static(FONT_TEXT))
                 .text_size(px(13.0))
                 .line_height(px(18.0))
@@ -325,6 +326,7 @@ pub fn render_result_card(
                         .max_w(px(190.0))
                         .overflow_hidden()
                         .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_color(t.text_primary)
                         .child(item.badge_text().to_string()),
                 ),
@@ -487,6 +489,8 @@ pub fn render_capture_tile(
                 .gap(px(2.0))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .font_family(SharedString::new_static(FONT_TEXT))
                         .text_size(px(13.0))
                         .line_height(px(18.0))
@@ -494,13 +498,17 @@ pub fn render_capture_tile(
                         .text_color(t.text_primary)
                         .overflow_hidden()
                         .whitespace_nowrap()
+                        .text_ellipsis()
                         .child(item.display_title().to_string()),
                 )
                 .child(
                     caption(item.subtitle())
+                        .w_full()
+                        .min_w_0()
                         .text_color(t.text_secondary)
                         .overflow_hidden()
-                        .whitespace_nowrap(),
+                        .whitespace_nowrap()
+                        .text_ellipsis(),
                 ),
         )
         .into_any_element()

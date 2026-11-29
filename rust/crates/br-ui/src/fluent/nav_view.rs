@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, ElementId,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, ElementId, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, ease_out_quint,
     point, prelude::FluentBuilder as _, px,
@@ -80,6 +80,8 @@ pub struct FluentNavigationView {
     items: Vec<NavItemSpec>,
     footer_item: Option<NavItemSpec>,
     content: AnyElement,
+    toggle_focus: Option<FocusHandle>,
+    show_toggle_focus_ring: bool,
     on_select: Option<SelectCallback>,
     on_toggle_pane: Option<TogglePaneCallback>,
 }
@@ -100,9 +102,17 @@ impl FluentNavigationView {
             items,
             footer_item,
             content: content.into_any_element(),
+            toggle_focus: None,
+            show_toggle_focus_ring: false,
             on_select: None,
             on_toggle_pane: None,
         }
+    }
+
+    pub fn toggle_focus(mut self, handle: FocusHandle, show_ring_when_focused: bool) -> Self {
+        self.toggle_focus = Some(handle);
+        self.show_toggle_focus_ring = show_ring_when_focused;
+        self
     }
 
     pub fn on_select(
@@ -125,17 +135,28 @@ impl FluentNavigationView {
 fn render_toggle_button(
     id: &'static str,
     t: &FluentTheme,
+    explicit_focus: Option<FocusHandle>,
+    show_ring_when_focused: bool,
     on_toggle: Option<TogglePaneCallback>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let focus_handle = window
-        .use_keyed_state(gpui::ElementId::Name(format!("fluent-nav-toggle-focus-{id}").into()), cx, |_, cx| {
-            cx.focus_handle().tab_stop(true)
-        })
-        .read(cx)
-        .clone();
+    let focus_handle = match explicit_focus {
+        Some(h) => h,
+        None => window
+            .use_keyed_state(
+                gpui::ElementId::Name(format!("fluent-nav-toggle-focus-{id}").into()),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone(),
+    };
+    let force_ring = show_ring_when_focused
+        && window.is_window_active()
+        && focus_handle.is_focused(window);
     let shadows = focus_visual_shadows(t);
+    let shadows_now = shadows.clone();
     let hover_bg = t.nav_item_hover_bg;
     let active_bg = t.nav_item_pressed_bg;
     let fg = t.text_primary;
@@ -157,6 +178,7 @@ fn render_toggle_button(
         .cursor_pointer()
         .text_color(fg)
         .track_focus(&focus_handle)
+        .when(force_ring, |d| d.shadow(shadows_now))
         .focus_visible(move |s| s.shadow(shadows.clone()))
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg).text_color(hover_fg))
@@ -350,6 +372,8 @@ impl RenderOnce for FluentNavigationView {
                 .child(render_toggle_button(
                     toggle_id,
                     &t,
+                    self.toggle_focus.clone(),
+                    self.show_toggle_focus_ring,
                     self.on_toggle_pane.clone(),
                     window,
                     cx,
@@ -521,6 +545,8 @@ impl RenderOnce for FluentNavigationView {
                     .child(render_toggle_button(
                         "nav-toggle-minimal",
                         &t,
+                        self.toggle_focus.clone(),
+                        self.show_toggle_focus_ring,
                         self.on_toggle_pane,
                         window,
                         cx,

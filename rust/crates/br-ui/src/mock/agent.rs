@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone as _, Timelike, Utc};
+use chrono::{DateTime, Duration, Local, Timelike, Utc};
 
 use super::types::*;
 use super::{AgentApi, AgentError};
@@ -354,21 +354,6 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-/// Deterministic reference mock clock (`2026-11-28 20:20:25` local time) matching the WinUI
-/// reference screenshots (823 captures / 32.2 MB, 191 timeline captures on 11/28/2026,
-/// identical replay timestamps and sizes, identical unlock time 8:35 PM).
-pub fn default_mock_now() -> DateTime<Utc> {
-    let naive = NaiveDate::from_ymd_opt(2026, 11, 28)
-        .unwrap()
-        .and_hms_opt(20, 20, 25)
-        .unwrap();
-    Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(Utc::now)
-}
-
 impl MockState {
     fn now(&self) -> DateTime<Utc> {
         let elapsed = Duration::from_std(self.started_at.elapsed()).unwrap_or_default();
@@ -377,8 +362,11 @@ impl MockState {
 }
 
 impl MockAgent {
+    /// Creates a `MockAgent` using real system time (`Utc::now()`), matching WinUI's
+    /// `MockAgent(TimeProvider.System)`. Use [`MockAgent::with_now`] (or `--mock-now <ISO 8601>`)
+    /// to pin the clock in tests.
     pub fn new(options: MockOptions) -> Self {
-        Self::with_now(options, default_mock_now())
+        Self::with_now(options, Utc::now())
     }
 
     pub fn with_now(options: MockOptions, now: DateTime<Utc>) -> Self {
@@ -562,6 +550,7 @@ impl MockAgent {
                 "ipc" => r"C:\Program Files\BetterRecall\betterrecall.exe",
                 _ => r"C:\Program Files\BetterRecall\ui\BetterRecall.UI.exe",
             };
+            let client_pid = 4000 + rng.next_range(30_000) as i32;
             let count = if verb == "search" {
                 rng.next_range(11) as i32
             } else {
@@ -570,7 +559,7 @@ impl MockAgent {
             audit.push(AuditEntry {
                 ts: now - Duration::minutes((i as i64) * 37),
                 pipe: pipe.to_string(),
-                client_pid: 4000 + rng.next_range(30_000) as i32,
+                client_pid,
                 client_image: image.to_string(),
                 verb: verb.to_string(),
                 result_count: count,
@@ -2597,12 +2586,23 @@ mod tests {
 
     #[test]
     fn dotnet_random_sha256_and_reference_data_match_winui() {
+        use chrono::{NaiveDate, TimeZone as _};
+
         // Matches MockAgent.cs SHA256.HashData(BitConverter.GetBytes(i))
         assert!(sha256_hex(&4i32.to_le_bytes()).starts_with("fb5e512425fc9449"));
         assert!(sha256_hex(&12i32.to_le_bytes()).starts_with("42f4aeb81c1ef81f"));
 
-        // Default mock clock (2026-11-28 20:20:25 local) matches WinUI ref captures & replays.
-        let agent = MockAgent::new(MockOptions::default());
+        // With an explicit `--mock-now` clock (2026-11-28 20:20:25 local), matches WinUI ref data.
+        let ref_naive = NaiveDate::from_ymd_opt(2026, 11, 28)
+            .unwrap()
+            .and_hms_opt(20, 20, 25)
+            .unwrap();
+        let ref_now = Local
+            .from_local_datetime(&ref_naive)
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
+        let agent = MockAgent::with_now(MockOptions::default(), ref_now);
         let st = agent.status();
         assert_eq!(st.store.rows, 823);
         assert_eq!(format_bytes(st.store.bytes), "32.2 MB");

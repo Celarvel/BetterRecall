@@ -375,7 +375,7 @@ impl DangerZoneView {
     ) -> AnyElement {
         let hover_bg = t.control_fill_secondary;
         v_flex()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .child(body(header).text_color(t.text_primary))
             .child(
                 h_flex()
@@ -408,7 +408,7 @@ impl DangerZoneView {
     ) -> AnyElement {
         let hover_bg = t.control_fill_secondary;
         v_flex()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .child(body(header).text_color(t.text_primary))
             .child(
                 h_flex()
@@ -571,20 +571,32 @@ impl Render for DangerZoneView {
             }
         });
 
+        let nav_w = if viewport_w >= 1008.0 {
+            261.0
+        } else if viewport_w >= 641.0 {
+            49.0
+        } else {
+            28.0
+        };
+        let col_w = (viewport_w - nav_w).clamp(320.0, 997.0);
+
         div()
             .id("danger-root")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
             .child(
-                div()
+                v_flex()
                     .id("danger-scroll")
                     .size_full()
+                    .min_w_0()
+                    .min_h_0()
                     .overflow_y_scroll()
+                    .overflow_x_hidden()
                     .child(
                         v_flex()
-                            .w_full()
-                            .max_w(px(997.0))
+                            .w(px(col_w))
+                            .min_w_0()
                             .pt(px(8.0))
                             .px(px(24.0))
                             .pb(px(24.0))
@@ -735,7 +747,7 @@ impl Render for DangerZoneView {
                                             .child(exp_to)
                                             .child(
                                                 v_flex()
-                                                    .gap(px(6.0))
+                                                    .gap(px(8.0))
                                                     .child(
                                                         body("Process name (optional)")
                                                             .text_color(t.text_primary),
@@ -768,7 +780,7 @@ impl Render for DangerZoneView {
                                                 })
                                             })
                                             .child(
-                                                div().child(
+                                                h_flex().child(
                                                     FluentButton::new("danger-export-btn")
                                                         .label("Export\u{2026}")
                                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -856,7 +868,7 @@ impl Render for DangerZoneView {
                                             .child(rng_from)
                                             .child(rng_to)
                                             .child(
-                                                div().child(
+                                                h_flex().child(
                                                     FluentButton::new("danger-range-btn")
                                                         .label("Delete range\u{2026}")
                                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -888,7 +900,7 @@ impl Render for DangerZoneView {
                                                     .items_end()
                                                     .child(
                                                         v_flex()
-                                                            .gap(px(6.0))
+                                                            .gap(px(8.0))
                                                             .child(
                                                                 body("Process name")
                                                                     .text_color(t.text_primary),
@@ -939,7 +951,7 @@ impl Render for DangerZoneView {
                                             )
                                             .when(!self.all_confirm_open, |c| {
                                                 c.child(
-                                                    div().child(
+                                                    h_flex().child(
                                                         FluentButton::new("danger-all-start")
                                                             .label("Delete everything\u{2026}")
                                                             .on_click(cx.listener(

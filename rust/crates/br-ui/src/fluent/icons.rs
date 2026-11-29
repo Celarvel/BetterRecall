@@ -39,6 +39,7 @@ pub const CHEVRON_LEFT: &str = "\u{E76B}";
 pub const CHEVRON_RIGHT: &str = "\u{E76C}";
 pub const CHEVRON_DOWN: &str = "\u{E70D}";
 pub const CHEVRON_UP: &str = "\u{E70E}";
+pub const CHEVRON_UP_DOWN: &str = "\u{EC8F}"; // NumberBox compact spin indicator (generic.xaml)
 pub const CALENDAR: &str = "\u{E787}";
 pub const DELETE: &str = "\u{E74D}";
 pub const MORE: &str = "\u{E712}";

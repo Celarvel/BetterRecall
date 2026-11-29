@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Window, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -30,6 +30,7 @@ pub struct ConsentView {
     consented_here: bool,
     error: Option<String>,
     focus_handle: FocusHandle,
+    agree_focus_handle: FocusHandle,
 }
 
 impl ConsentView {
@@ -40,6 +41,7 @@ impl ConsentView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
+        let agree_focus_handle = cx.focus_handle().tab_stop(true);
         Self {
             agent,
             on_navigate,
@@ -47,11 +49,12 @@ impl ConsentView {
             consented_here: false,
             error: None,
             focus_handle,
+            agree_focus_handle,
         }
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus_handle.clone()
+    pub fn agree_focus_handle(&self) -> FocusHandle {
+        self.agree_focus_handle.clone()
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {
@@ -62,21 +65,35 @@ impl ConsentView {
 }
 
 impl Render for ConsentView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let on_not_now = self.on_not_now.clone();
         let on_nav_bench = self.on_navigate.clone();
         let on_nav_skip = self.on_navigate.clone();
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let col_w = viewport_w.min(991.0);
+        let inner_card_w = (col_w - 48.0).max(240.0);
+        let bullet_w = (inner_card_w - 34.0).max(200.0);
 
-        div()
+        let wrap_body = |text: &'static str| {
+            body(text)
+                .w(px(bullet_w))
+                .min_w_0()
+                .text_color(t.text_primary)
+        };
+
+        v_flex()
             .id("consent-scroll")
             .track_focus(&self.focus_handle)
             .size_full()
+            .min_w_0()
+            .min_h_0()
             .overflow_y_scroll()
+            .overflow_x_hidden()
             .child(
                 v_flex()
-                    .w_full()
-                    .max_w(px(991.0))
+                    .w(px(col_w))
+                    .min_w_0()
                     .pt(px(8.0))
                     .px(px(24.0))
                     .pb(px(24.0))
@@ -89,66 +106,44 @@ impl Render for ConsentView {
                     )
                     .child(
                         body("BetterRecall keeps a searchable history of what you see and hear on this PC. Nothing is captured until you agree.")
+                            .w(px(inner_card_w))
+                            .min_w_0()
                             .text_color(t.text_primary),
                     )
                     .child(
                         fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                             v_flex()
                                 .w_full()
+                                .min_w_0()
                                 .gap(px(6.0))
                                 .child(body_strong("What is captured").text_color(t.text_primary))
-                                .child(
-                                    body("• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name.")
-                                        .text_color(t.text_primary),
-                                )
-                                .child(
-                                    body("• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay.")
-                                        .text_color(t.text_primary),
-                                )
-                                .child(
-                                    body("• Audio transcripts, only if you turn on system audio or the microphone in Settings.")
-                                        .text_color(t.text_primary),
-                                )
-                                .child(
-                                    body("• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. Screen images are also searched by an AI model that runs on this PC.")
-                                        .text_color(t.text_primary),
-                                ),
+                                .child(wrap_body("• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name."))
+                                .child(wrap_body("• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay."))
+                                .child(wrap_body("• Audio transcripts, only if you turn on system audio or the microphone in Settings."))
+                                .child(wrap_body("• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. Screen images are also searched by an AI model that runs on this PC.")),
                         ),
                     )
                     .child(
                         fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                             v_flex()
                                 .w_full()
+                                .min_w_0()
                                 .gap(px(6.0))
                                 .child(body_strong("Where it is stored").text_color(t.text_primary))
-                                .child(
-                                    body("• Only on this PC, in your user profile (%LOCALAPPDATA%\\BetterRecall), encrypted with a key protected by the TPM, a passphrase or Windows.")
-                                        .text_color(t.text_primary),
-                                )
-                                .child(
-                                    body("• Kept for 30 days by default. You can delete a time range, an app, or everything at any time.")
-                                        .text_color(t.text_primary),
-                                )
-                                .child(
-                                    body("• BetterRecall makes no network connections while Cloud describe is off, which is the default. Turned on in Settings, it sends only what you approve to the AI provider you choose.")
-                                        .text_color(t.text_primary),
-                                ),
+                                .child(wrap_body("• Only on this PC, in your user profile (%LOCALAPPDATA%\\BetterRecall), encrypted with a key protected by the TPM, a passphrase or Windows."))
+                                .child(wrap_body("• Kept for 30 days by default. You can delete a time range, an app, or everything at any time."))
+                                .child(wrap_body("• BetterRecall makes no network connections while Cloud describe is off, which is the default. Turned on in Settings, it sends only what you approve to the AI provider you choose.")),
                         ),
                     )
                     .child(
                         fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                             v_flex()
                                 .w_full()
+                                .min_w_0()
                                 .gap(px(6.0))
                                 .child(body_strong("What is never captured").text_color(t.text_primary))
-                                .child(
-                                    body("• Password managers, remote desktop, sign-in and UAC screens, and private browser windows.")
-                                        .text_color(t.text_primary),
-                                )
-                                .child(
-                                    body("• Explicit images are filtered out before indexing. BetterRecall's own windows are hidden from capture.")
-                                        .text_color(t.text_primary),
-                                ),
+                                .child(wrap_body("• Password managers, remote desktop, sign-in and UAC screens, and private browser windows."))
+                                .child(wrap_body("• Explicit images are filtered out before indexing. BetterRecall's own windows are hidden from capture.")),
                         ),
                     )
                     .child(
@@ -158,7 +153,8 @@ impl Render for ConsentView {
                             "The limit",
                             "Windows Hello unlock protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in.",
                         )
-                        .closable(false),
+                        .closable(false)
+                        .available_width(inner_card_w),
                     )
                     .when(!self.consented_here, |col| {
                         col.child(
@@ -168,6 +164,8 @@ impl Render for ConsentView {
                                 .child(
                                     FluentButton::new("consent-agree-btn")
                                         .accent()
+                                        .focus_handle(self.agree_focus_handle.clone())
+                                        .show_focus_ring_when_focused(true)
                                         .label("I agree, start capturing")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             match this.agent.consent() {

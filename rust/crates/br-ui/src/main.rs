@@ -57,7 +57,10 @@ fn main() {
             theme::start_theme_watcher(cx);
             motion::init(args.motion.into(), cx);
 
-            let agent: Arc<dyn AgentApi> = Arc::new(MockAgent::new(args.mock_options()));
+            let agent: Arc<dyn AgentApi> = match args.mock_now {
+                Some(now) => Arc::new(MockAgent::with_now(args.mock_options(), now)),
+                None => Arc::new(MockAgent::new(args.mock_options())),
+            };
             let cursor_display = platform::display_for_cursor(cx);
             let assets_dir = resolve_demo_assets_dir(args.assets_dir.as_ref());
             let capturable = args.mock_capturable;
@@ -156,7 +159,9 @@ fn main() {
                             platform::show_hwnd(hwnd);
                         }
                         window.activate();
-                        view.update(cx, |v, cx| v.focus_search_and_select_all(window, cx));
+                        if !open_menu_on_start {
+                            view.update(cx, |v, cx| v.focus_search_and_select_all(window, cx));
+                        }
                     }
                     *launcher_view_slot_init.borrow_mut() = Some(view.clone());
                     cx.new(|cx| Root::new(view, window, cx))
@@ -246,6 +251,7 @@ fn main() {
                             platform::show_hwnd(hwnd);
                         }
                         window.activate();
+                        shell.update(cx, |s, cx| s.focus_initial(window, cx));
                     }
                     *main_shell_slot_init.borrow_mut() = Some(shell.clone());
                     cx.new(|cx| Root::new(shell, window, cx))

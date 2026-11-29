@@ -1392,6 +1392,15 @@ impl SettingsShellView {
                 .into_any_element(),
         );
 
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let settings_bar_w = (match group {
+            "ai" => 985.0,
+            "security" => 987.0,
+            _ => 960.0,
+        } as f32)
+            .min((viewport_w - 290.0).max(320.0))
+            - 48.0;
+
         if group == "ai" {
             if self.editor.original.ai.enabled {
                 cards.push(
@@ -1402,6 +1411,7 @@ impl SettingsShellView {
                         "",
                     )
                     .closable(false)
+                    .available_width(settings_bar_w)
                     .into_any_element(),
                 );
             }
@@ -1413,6 +1423,7 @@ impl SettingsShellView {
                     "This is the only BetterRecall feature that connects to the internet. Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply.",
                 )
                 .closable(false)
+                .available_width(settings_bar_w)
                 .into_any_element(),
             );
         }
@@ -1426,6 +1437,7 @@ impl SettingsShellView {
                     "Windows Hello unlock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.",
                 )
                 .closable(false)
+                .available_width(settings_bar_w)
                 .into_any_element(),
             );
         }
@@ -1446,7 +1458,8 @@ impl SettingsShellView {
                                 "",
                                 warn,
                             )
-                            .closable(false),
+                            .closable(false)
+                            .available_width(settings_bar_w),
                         )
                         .into_any_element(),
                 );
@@ -1767,6 +1780,7 @@ impl Render for SettingsShellView {
                         .relative()
                         .w_full()
                         .h(px(36.0))
+                        .flex_shrink_0()
                         .px(px(12.0))
                         .gap(px(14.0))
                         .items_center()

@@ -11,10 +11,11 @@ use std::time::Duration;
 use chrono::{Datelike as _, NaiveDate};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
-    ColorExt as _, Div, ElementId, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    canvas, div, ease_out_quint, point, prelude::FluentBuilder as _, px,
+    ColorExt as _, Div, ElementId, Entity, FocusHandle, Font, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, PathBuilder, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div, ease_out_quint,
+    point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -22,8 +23,8 @@ use gpui_component::{h_flex, v_flex};
 use crate::motion;
 
 use super::icons::{
-    CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP, DISMISS,
-    ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
+    CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP_DOWN,
+    DISMISS, ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
 };
 use super::tokens::{FluentTheme, ThemeVariant, hex_argb};
 use super::typography::{
@@ -60,6 +61,8 @@ pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
 /// `OverlayCornerRadius = 8px`, default padding `16px`).
 pub fn fluent_card(t: &FluentTheme) -> Div {
     div()
+        .w_full()
+        .min_w_0()
         .bg(t.card_bg_default)
         .border_1()
         .border_color(t.card_stroke_default)
@@ -113,6 +116,8 @@ pub struct FluentButton {
     width: Option<Pixels>,
     height: Option<Pixels>,
     padding: Option<(Pixels, Pixels, Pixels, Pixels)>, // top, right, bottom, left
+    focus_handle: Option<FocusHandle>,
+    show_focus_ring_when_focused: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -129,6 +134,8 @@ impl FluentButton {
             width: None,
             height: None,
             padding: None,
+            focus_handle: None,
+            show_focus_ring_when_focused: false,
             on_click: None,
         }
     }
@@ -180,6 +187,16 @@ impl FluentButton {
         self
     }
 
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn show_focus_ring_when_focused(mut self, show: bool) -> Self {
+        self.show_focus_ring_when_focused = show;
+        self
+    }
+
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
         self
@@ -189,12 +206,23 @@ impl FluentButton {
 impl RenderOnce for FluentButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = window
-            .use_keyed_state(gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-btn-focus".into()), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
+        let focus_handle = match self.focus_handle {
+            Some(h) => h,
+            None => window
+                .use_keyed_state(
+                    gpui::ElementId::NamedChild(
+                        std::sync::Arc::new(self.id.clone()),
+                        "fluent-btn-focus".into(),
+                    ),
+                    cx,
+                    |_, cx| cx.focus_handle().tab_stop(true),
+                )
+                .read(cx)
+                .clone(),
+        };
+        let force_focus_ring = self.show_focus_ring_when_focused
+            && window.is_window_active()
+            && focus_handle.is_focused(window);
 
         let (bg, bg_hover, bg_active, bg_dis, fg, fg_hover, fg_active, fg_dis, bd, bd_hover, bd_active, bd_dis) =
             match self.kind {
@@ -305,9 +333,11 @@ impl RenderOnce for FluentButton {
         base = apply_type_style(base, TypeStyle::Body);
 
         if !disabled {
+            let shadows_now = shadows.clone();
             base = base
                 .cursor_pointer()
                 .track_focus(&focus_handle)
+                .when(force_focus_ring, |d| d.shadow(shadows_now))
                 .focus_visible(move |s| s.shadow(shadows.clone()))
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover).text_color(fg_hover))
                 .active(move |s| {
@@ -721,6 +751,7 @@ pub struct FluentInfoBar {
     title: SharedString,
     message: SharedString,
     closable: bool,
+    available_width_px: Option<f32>,
     action_label: Option<SharedString>,
     on_action: Option<ClickHandler>,
     on_close: Option<ClickHandler>,
@@ -739,6 +770,7 @@ impl FluentInfoBar {
             title: title.into(),
             message: message.into(),
             closable: true,
+            available_width_px: None,
             action_label: None,
             on_action: None,
             on_close: None,
@@ -747,6 +779,11 @@ impl FluentInfoBar {
 
     pub fn closable(mut self, closable: bool) -> Self {
         self.closable = closable;
+        self
+    }
+
+    pub fn available_width(mut self, width_px: f32) -> Self {
+        self.available_width_px = Some(width_px);
         self
     }
 
@@ -766,8 +803,32 @@ impl FluentInfoBar {
     }
 }
 
+fn measure_text_px(text: &SharedString, weight: FontWeight, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let font = Font {
+        family: SharedString::new_static(FONT_TEXT),
+        weight,
+        ..Default::default()
+    };
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        letter_spacing: None,
+    };
+    let shaped = window
+        .text_system()
+        .shape_line(text.clone(), px(14.0), &[run]);
+    f32::from(shaped.width)
+}
+
 impl RenderOnce for FluentInfoBar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let (bg, icon_bg, glyph) = match self.severity {
             InfoBarSeverity::Informational => (t.system_attention_bg, t.system_attention, INFO_GLYPH),
@@ -789,10 +850,43 @@ impl RenderOnce for FluentInfoBar {
 
         let has_title = !self.title.is_empty();
         let has_msg = !self.message.is_empty();
-        // WinUI InfoBar stacks vertically whenever both title+message exceed one line,
-        // and wraps single-field (title-only or message-only) text in a full-width column
-        // so long messages never overflow horizontally.
-        let inline_pair = has_title && has_msg && (self.title.len() + self.message.len() <= 56);
+        let has_action = self.action_label.is_some();
+
+        // Measure actual shaped widths (DirectWrite) and compare against available InfoBar width,
+        // matching WinUI InfoBar's single-row vs stacked transition rule.
+        let title_w = measure_text_px(&self.title, FontWeight::SEMIBOLD, window);
+        let msg_w = measure_text_px(&self.message, FontWeight::NORMAL, window);
+        let action_w = self
+            .action_label
+            .as_ref()
+            .map(|lbl| measure_text_px(lbl, FontWeight::NORMAL, window) + 24.0)
+            .unwrap_or(0.0);
+
+        let chrome_w = 2.0 // 1px left + 1px right border
+            + 16.0 // left padding
+            + 16.0 // severity badge
+            + 14.0 // icon-to-content gap
+            + if self.closable { 14.0 + 38.0 + 5.0 } else { 16.0 };
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let has_explicit_w = self.available_width_px.is_some();
+        let bar_w = self
+            .available_width_px
+            .unwrap_or_else(|| {
+                let nav_w = if viewport_w >= 1008.0 {
+                    261.0
+                } else if viewport_w >= 641.0 {
+                    49.0
+                } else {
+                    28.0
+                };
+                (viewport_w - nav_w - 48.0).max(240.0)
+            });
+        let content_avail_w = (bar_w - chrome_w).max(80.0);
+        let inline_needed_w = title_w
+            + if has_title && has_msg { 12.0 } else { 0.0 }
+            + msg_w
+            + if has_action { 16.0 + action_w } else { 0.0 };
+        let single_row = inline_needed_w <= content_avail_w;
 
         let action_btn = self.action_label.map(|label| {
             let on_action = self.on_action;
@@ -803,54 +897,82 @@ impl RenderOnce for FluentInfoBar {
             btn
         });
 
-        let content_el: AnyElement = if inline_pair {
+        let content_el: AnyElement = if single_row {
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .items_center()
                 .gap_x(px(12.0))
-                .child(
-                    body_strong(self.title)
-                        .text_color(t.text_primary)
-                        .flex_shrink_0(),
-                )
-                .child(
-                    body(self.message)
-                        .text_color(t.text_primary)
-                        .flex_1()
-                        .min_w_0(),
-                )
-                .when_some(action_btn, |d, btn| d.child(btn))
+                .when(has_title, |d| {
+                    d.child(
+                        body_strong(self.title)
+                            .text_color(t.text_primary)
+                            .flex_shrink_0(),
+                    )
+                })
+                .when(has_msg, |d| {
+                    d.child(
+                        body(self.message)
+                            .text_color(t.text_primary)
+                            .flex_shrink_0(),
+                    )
+                })
+                .when_some(action_btn, |d, btn| {
+                    d.child(h_flex().ml(px(4.0)).flex_shrink_0().child(btn))
+                })
                 .into_any_element()
         } else {
             v_flex()
-                .flex_1()
+                .w_full()
                 .min_w_0()
                 .gap(px(4.0))
                 .when(has_title, |d| {
-                    d.child(body_strong(self.title).w_full().text_color(t.text_primary))
+                    d.child(
+                        body_strong(self.title)
+                            .w_full()
+                            .when(has_explicit_w, |el| el.w(px(content_avail_w)))
+                            .min_w_0()
+                            .text_color(t.text_primary),
+                    )
                 })
                 .when(has_msg, |d| {
-                    d.child(body(self.message).w_full().text_color(t.text_primary))
+                    d.child(
+                        body(self.message)
+                            .w_full()
+                            .when(has_explicit_w, |el| el.w(px(content_avail_w)))
+                            .min_w_0()
+                            .text_color(t.text_primary),
+                    )
                 })
-                .when_some(action_btn, |d, btn| d.child(div().mt(px(4.0)).child(btn)))
+                .when_some(action_btn, |d, btn| {
+                    d.child(h_flex().mt(px(8.0)).child(btn))
+                })
                 .into_any_element()
         };
 
         h_flex()
             .id(self.id.clone())
             .w_full()
-            .min_h(px(48.0))
+            .min_w_0()
+            .min_h(px(50.0))
             .pl(px(16.0))
             .pr(if self.closable { px(5.0) } else { px(16.0) })
             .gap(px(14.0))
-            .items_start()
+            .when(single_row, |d| d.items_center())
+            .when(!single_row, |d| d.items_start())
             .bg(bg)
             .border_1()
             .border_color(t.card_stroke_default)
             .rounded(px(4.0))
-            .child(badge.mt(px(16.0)))
-            .child(div().flex_1().min_w_0().py(px(14.0)).child(content_el))
+            .child(if single_row { badge } else { badge.mt(px(16.0)) })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .when(single_row, |d| d.py(px(8.0)))
+                    .when(!single_row, |d| d.pt(px(14.0)).pb(px(18.0)))
+                    .child(content_el),
+            )
             .when(self.closable, |d| {
                 let on_close = self.on_close;
                 let mut close_btn = FluentButton::new((self.id.clone(), "close"))
@@ -861,7 +983,12 @@ impl RenderOnce for FluentInfoBar {
                 if let Some(cb) = on_close {
                     close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
                 }
-                d.child(div().mt(px(5.0)).flex_shrink_0().child(close_btn))
+                d.child(
+                    div()
+                        .when(!single_row, |c| c.mt(px(5.0)))
+                        .flex_shrink_0()
+                        .child(close_btn),
+                )
             })
     }
 }
@@ -1328,14 +1455,14 @@ pub fn render_menu_flyout(
     };
 
     v_flex()
-        .w(px(302.0))
+        .w(px(284.0))
         .bg(surface_bg)
         .border_1()
         .border_color(t.surface_stroke_flyout)
         .rounded(px(8.0))
         .shadow(flyout_shadows(t))
         .p(px(4.0))
-        .gap(px(2.0))
+        .gap(px(4.0))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -1343,7 +1470,7 @@ pub fn render_menu_flyout(
             MenuFlyoutEntry::Separator => div()
                 .mx(px(-4.0))
                 .h(px(1.0))
-                .my(px(4.0))
+                .my(px(-1.0))
                 .bg(divider_color)
                 .into_any_element(),
             MenuFlyoutEntry::Item {
@@ -1364,7 +1491,7 @@ pub fn render_menu_flyout(
                 h_flex()
                     .id(id)
                     .w_full()
-                    .h(px(32.0))
+                    .h(px(37.0))
                     .px(px(10.0))
                     .gap(px(12.0))
                     .items_center()
@@ -2356,45 +2483,46 @@ pub fn render_fluent_number_box(
         t.text_secondary
     };
 
-    let spin_col = v_flex()
-        .w(px(26.0))
+    // WinUI NumberBox SpinButtonPlacementMode=Compact: single centered combined up/down glyph
+    // (`&#xEC8F;`, 12px, Margin="0,0,8,0") with upper/lower interactive hit halves.
+    let spin_col = div()
+        .relative()
+        .w(px(28.0))
         .h(px(30.0))
         .flex_shrink_0()
-        .justify_center()
+        .flex()
         .items_center()
+        .justify_center()
+        .pr(px(4.0))
+        .child(glyph_icon(CHEVRON_UP_DOWN, 12.0).text_color(glyph_col))
         .child(
-            div()
-                .id((id_prefix, 1usize))
-                .w(px(24.0))
-                .h(px(14.0))
-                .rounded(px(3.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(!disabled, |d| {
-                    d.cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
-                        .on_click(on_increment)
-                })
-                .child(glyph_icon(CHEVRON_UP, 8.0).text_color(glyph_col)),
-        )
-        .child(
-            div()
-                .id((id_prefix, 2usize))
-                .w(px(24.0))
-                .h(px(14.0))
-                .rounded(px(3.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(!disabled, |d| {
-                    d.cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
-                        .on_click(on_decrement)
-                })
-                .child(glyph_icon(CHEVRON_DOWN, 8.0).text_color(glyph_col)),
+            v_flex()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id((id_prefix, 1usize))
+                        .w_full()
+                        .h(px(15.0))
+                        .when(!disabled, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .active(move |s| s.bg(active_bg))
+                                .on_click(on_increment)
+                        }),
+                )
+                .child(
+                    div()
+                        .id((id_prefix, 2usize))
+                        .w_full()
+                        .h(px(15.0))
+                        .when(!disabled, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .active(move |s| s.bg(active_bg))
+                                .on_click(on_decrement)
+                        }),
+                ),
         );
 
     div()
@@ -2536,7 +2664,7 @@ impl RenderOnce for FluentCheckBox {
 
         h_flex()
             .id(self.id)
-            .min_h(px(28.0))
+            .min_h(px(32.0))
             .gap(px(8.0))
             .items_center()
             .rounded(px(4.0))

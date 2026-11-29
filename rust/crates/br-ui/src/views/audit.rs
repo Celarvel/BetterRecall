@@ -114,6 +114,7 @@ impl Render for AuditView {
                             .flex_shrink_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_color(t.text_primary),
                     )
                     .child(
@@ -122,6 +123,7 @@ impl Render for AuditView {
                             .flex_shrink_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_color(t.text_primary),
                     )
                     .child(
@@ -130,6 +132,7 @@ impl Render for AuditView {
                             .flex_shrink_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_color(t.text_primary),
                     )
                     .when(!narrow, |r| {
@@ -152,15 +155,21 @@ impl Render for AuditView {
                             .min_w(px(120.0))
                             .child(
                                 body(e.client_image.clone())
+                                    .w_full()
+                                    .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_color(t.text_primary),
                             )
                             .child(
                                 caption(hash_line.unwrap_or_default())
+                                    .w_full()
+                                    .min_w_0()
                                     .h(px(16.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_color(t.text_secondary),
                             ),
                     )

@@ -137,7 +137,7 @@ impl UpdateView {
 }
 
 impl Render for UpdateView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let st = &self.status;
         let busy = self.checking
@@ -286,14 +286,17 @@ impl Render for UpdateView {
                 }
             }))
             .child(
-                div()
+                v_flex()
                     .id("update-scroll")
                     .size_full()
+                    .min_w_0()
+                    .min_h_0()
                     .overflow_y_scroll()
+                    .overflow_x_hidden()
                     .child(
                         v_flex()
-                            .w_full()
-                            .max_w(px(920.0))
+                            .w(px((f32::from(window.viewport_size().width) - 290.0).clamp(320.0, 920.0)))
+                            .min_w_0()
                             .pt(px(8.0))
                             .px(px(24.0))
                             .pb(px(24.0))
