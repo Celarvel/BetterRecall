@@ -34,7 +34,8 @@ use crate::fluent::icons::{MORE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
-    AgentApi, AiStatus, BenchResult, PasswordStatus, format_int_commas, provider_display_name,
+    AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, format_int_commas, friendly_error_text,
+    provider_display_name,
 };
 use crate::theme;
 use crate::views::models_page::ModelsView;
@@ -58,6 +59,8 @@ enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
     PasswordSet { is_change: bool, error: Option<String> },
     PasswordRemove { error: Option<String> },
+    /// `SecretCards.PromptPassphraseAsync`: Save hit PassphraseNeeded; verify, then save again.
+    PassphrasePrompt { error: Option<String> },
 }
 
 pub struct SettingsShellView {
@@ -91,6 +94,7 @@ pub struct SettingsShellView {
     /// Security password status + modal inputs.
     pw_status: PasswordStatus,
     pw_current_input: Entity<InputState>,
+    passphrase_input: Entity<InputState>,
     pw_new_input: Entity<InputState>,
     pw_again_input: Entity<InputState>,
 
@@ -132,6 +136,8 @@ impl SettingsShellView {
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Current password"));
         let pw_new_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("New password"));
+        let passphrase_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Passphrase"));
         let pw_again_input = cx
             .new(|cx| InputState::new(window, cx).masked(true).placeholder("New password again"));
         let ai_key_input =
@@ -156,6 +162,7 @@ impl SettingsShellView {
             bench_result: None,
             pw_status,
             pw_current_input,
+            passphrase_input,
             pw_new_input,
             pw_again_input,
             ai_status,
@@ -461,8 +468,15 @@ impl SettingsShellView {
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, "Settings saved.".to_string()));
             }
+            Err(err) if err.message == AgentErrors::PASSPHRASE_NEEDED => {
+                // SettingsSaveFlow.SaveWithPassphraseAsync: ask, verify, then the same Save again.
+                self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
+            }
             Err(err) => {
-                self.save_bar = Some((InfoBarSeverity::Error, err.message));
+                self.save_bar = Some((
+                    InfoBarSeverity::Error,
+                    friendly_error_text(err.kind, Some(&err.message)),
+                ));
             }
         }
         cx.notify();
@@ -1363,6 +1377,67 @@ impl SettingsShellView {
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::PassphrasePrompt { error } => {
+                let body_el = v_flex()
+                    .gap(px(8.0))
+                    .min_w(px(320.0))
+                    .child(
+                        body("Your encryption key is protected by a passphrase. Enter the passphrase to change key protection.")
+                            .text_color(t.text_primary),
+                    )
+                    .child(render_fluent_text_box(
+                        "settings-passphrase-box",
+                        &self.passphrase_input,
+                        false,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))
+                    .when_some(error.clone(), |col, e| {
+                        col.child(caption(e).text_color(t.system_critical))
+                    })
+                    .into_any_element();
+
+                Some(render_content_dialog(
+                    "settings-passphrase-dlg",
+                    "Enter data-key passphrase",
+                    body_el,
+                    "Continue",
+                    "Cancel",
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        let pass = this.passphrase_input.read(cx).value().to_string();
+                        if pass.is_empty() {
+                            return;
+                        }
+                        this.passphrase_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        match this.agent.verify_passphrase(&pass) {
+                            Ok(()) => {
+                                this.dialog = None;
+                                this.save_changes(window, cx);
+                            }
+                            Err(err) => {
+                                this.dialog = Some(SettingsDialog::PassphrasePrompt {
+                                    error: Some(friendly_error_text(err.kind, Some(&err.message))),
+                                });
+                            }
+                        }
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, window, cx| {
+                        this.passphrase_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
                         this.dialog = None;
                         cx.notify();
                     }),

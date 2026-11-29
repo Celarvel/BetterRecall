@@ -107,6 +107,35 @@ pub fn friendly_error_text(kind: AgentErrorKind, error: Option<&str>) -> String 
     }
 }
 
+/// Outcome of one `PurgeFlow.ConfirmFreshAsync` round after the user confirmed `shown` rows.
+#[derive(Debug)]
+pub enum FreshPurge {
+    /// Purged with a fresh token (or the fresh preview / purge failed).
+    Done(Result<usize, AgentError>),
+    /// More rows match now than were confirmed: confirm this count first.
+    More(usize),
+}
+
+/// `PurgeFlow.ConfirmFreshAsync`, one round: a purge token lives 30 s and the confirm dialog can stay open longer, so
+/// the token comes from a fresh preview asked after the user confirmed. More matching rows than shown are confirmed
+/// again before anything is deleted.
+pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize) -> FreshPurge {
+    match agent.purge_preview(scope) {
+        Err(e) => FreshPurge::Done(Err(e)),
+        Ok(reply) => {
+            let rows = reply.rows.unwrap_or(0);
+            if rows <= shown {
+                FreshPurge::Done(agent.purge_confirm(&reply.confirm))
+            } else {
+                FreshPurge::More(rows)
+            }
+        }
+    }
+}
+
+/// Confirm rounds before giving up (`ConfirmFreshAsync` asks at most three times).
+pub const PURGE_CONFIRM_ROUNDS: u8 = 3;
+
 /// Maps known agent server errors to WinUI `Resources.resw` text; unknown messages pass through verbatim.
 pub fn friendly_server_error(error: Option<&str>) -> String {
     match error {

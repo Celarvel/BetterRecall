@@ -35,7 +35,8 @@ use crate::fluent::icons::{
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, body, body_strong, caption};
 use crate::mock::{
-    AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, KindFilter, PurgeScope,
+    AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, FreshPurge, KindFilter,
+    PURGE_CONFIRM_ROUNDS, PurgeScope, purge_confirm_fresh,
     ResultGroup, SearchQuery, TimeRange, app_name, friendly_error_text, provider_display_name,
     status_full_parts,
 };
@@ -82,7 +83,7 @@ enum ModalDialog {
         item: CaptureItem,
         scope: DeleteScope,
         rows: usize,
-        token: String,
+        round: u8,
     },
     Describe {
         preview: DescribePreview,
@@ -1146,12 +1147,16 @@ impl LauncherView {
         .detach();
     }
 
-    fn request_delete(&mut self, item: CaptureItem, scope: DeleteScope, cx: &mut Context<Self>) {
-        let api_scope = match scope {
+    fn purge_scope_for(item: &CaptureItem, scope: DeleteScope) -> PurgeScope {
+        match scope {
             DeleteScope::One => PurgeScope::Id(item.id.clone()),
             DeleteScope::App => PurgeScope::App(item.app.clone()),
             DeleteScope::Site => PurgeScope::Site(item.site.clone()),
-        };
+        }
+    }
+
+    fn request_delete(&mut self, item: CaptureItem, scope: DeleteScope, cx: &mut Context<Self>) {
+        let api_scope = Self::purge_scope_for(&item, scope);
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx
@@ -1168,7 +1173,7 @@ impl LauncherView {
                                 item,
                                 scope,
                                 rows,
-                                token: reply.confirm,
+                                round: 1,
                             });
                         }
                     }
@@ -1186,19 +1191,36 @@ impl LauncherView {
         let Some(ModalDialog::Delete {
             item,
             scope,
-            token,
-            ..
+            rows,
+            round,
         }) = self.modal_dialog.take()
         else {
             return;
         };
 
         let agent = self.agent.clone();
+        let api_scope = Self::purge_scope_for(&item, scope);
         cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.purge_confirm(&token) })
+            let fresh = cx
+                .background_spawn(async move { purge_confirm_fresh(&*agent, api_scope, rows) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                let res = match fresh {
+                    FreshPurge::Done(r) => r,
+                    FreshPurge::More(more) => {
+                        // More captures match now: confirm that count before anything is deleted.
+                        if round < PURGE_CONFIRM_ROUNDS {
+                            this.modal_dialog = Some(ModalDialog::Delete {
+                                item,
+                                scope,
+                                rows: more,
+                                round: round + 1,
+                            });
+                        }
+                        cx.notify();
+                        return;
+                    }
+                };
                 match res {
                     Ok(purged) => {
                         let selected_id = this

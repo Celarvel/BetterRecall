@@ -26,7 +26,8 @@ use crate::fluent::icons::{CALENDAR, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, title};
 use crate::mock::{
-    AgentApi, AgentError, EffectiveUnlockMode, PurgeScope, effective_unlock_mode, format_date_time_g,
+    AgentApi, AgentError, EffectiveUnlockMode, FreshPurge, PURGE_CONFIRM_ROUNDS, PurgeScope,
+    effective_unlock_mode, format_date_time_g, purge_confirm_fresh,
     format_int_commas,
 };
 
@@ -47,7 +48,8 @@ enum DangerDialog {
     PurgeConfirm {
         what: String,
         rows: usize,
-        token: String,
+        scope: PurgeScope,
+        round: u8,
     },
 }
 
@@ -270,7 +272,8 @@ impl DangerZoneView {
                         this.dialog = Some(DangerDialog::PurgeConfirm {
                             what,
                             rows,
-                            token: reply.confirm,
+                            scope: PurgeScope::Range { from, to },
+                            round: 1,
                         });
                     }
                     Err(e) => {
@@ -303,7 +306,8 @@ impl DangerZoneView {
                         this.dialog = Some(DangerDialog::PurgeConfirm {
                             what,
                             rows,
-                            token: reply.confirm,
+                            scope: PurgeScope::App(app),
+                            round: 1,
                         });
                     }
                     Err(e) => {
@@ -493,6 +497,25 @@ impl DangerZoneView {
 }
 
 impl DangerZoneView {
+    fn after_fresh_purge(
+        &mut self,
+        res: FreshPurge,
+        what: String,
+        scope: PurgeScope,
+        round: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match res {
+            FreshPurge::Done(r) => self.finish_purge_confirm(r, window, cx),
+            FreshPurge::More(rows) if round < PURGE_CONFIRM_ROUNDS => {
+                self.dialog = Some(DangerDialog::PurgeConfirm { what, rows, scope, round: round + 1 });
+                cx.notify();
+            }
+            FreshPurge::More(_) => cx.notify(),
+        }
+    }
+
     fn finish_purge_confirm(
         &mut self,
         res: Result<usize, AgentError>,
@@ -607,7 +630,7 @@ impl Render for DangerZoneView {
                     }),
                 )
             }
-            DangerDialog::PurgeConfirm { what, rows, token } => {
+            DangerDialog::PurgeConfirm { what, rows, scope, round } => {
                 let msg = format!(
                     "{what}\n\n{} captures will be deleted. This cannot be undone.",
                     format_int_commas(rows as i64)
@@ -623,20 +646,21 @@ impl Render for DangerZoneView {
                     &t,
                     cx.listener(move |this, _, window, cx| {
                         this.dialog = None;
+                        let (what, scope) = (what.clone(), scope.clone());
                         if !this.agent.is_live() {
-                            let res = this.agent.purge_confirm(&token);
-                            this.finish_purge_confirm(res, window, cx);
+                            let res = purge_confirm_fresh(&*this.agent, scope.clone(), rows);
+                            this.after_fresh_purge(res, what, scope, round, window, cx);
                             return;
                         }
-                        // A purge can take a while on a large store: keep the UI thread free.
+                        // A fresh preview, then the purge, which can take a while on a large store: off the UI thread.
                         let agent = this.agent.clone();
-                        let token = token.clone();
                         cx.spawn_in(window, async move |weak, cx| {
+                            let s = scope.clone();
                             let res = cx
-                                .background_spawn(async move { agent.purge_confirm(&token) })
+                                .background_spawn(async move { purge_confirm_fresh(&*agent, s, rows) })
                                 .await;
                             let _ = weak.update_in(cx, |this, window, cx| {
-                                this.finish_purge_confirm(res, window, cx);
+                                this.after_fresh_purge(res, what, scope, round, window, cx);
                             });
                         })
                         .detach();

@@ -72,8 +72,14 @@ fn is_data_page(page: Page) -> bool {
     )
 }
 
+/// `App.HideMain` (see main.rs).
+pub type HideMainFn = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type HideMainHook = Rc<std::cell::RefCell<Option<HideMainFn>>>;
+
 pub struct MainShell {
     agent: Arc<dyn AgentApi>,
+    /// `App.HideMain`: set by main.rs; hides the window, runs `on_hidden` and the exit-if-agent-dead check.
+    pub hide_main_hook: HideMainHook,
     active_page: Page,
     danger_wipe_mode: bool,
     show_intro_wizard: bool,
@@ -220,12 +226,19 @@ impl MainShell {
             cx.new(|cx| ShortcutsView::new(agent.clone(), on_settings_changed_shell.clone(), cx));
 
         let nav_consent = make_nav_cb(cx);
+        let hide_main_hook: HideMainHook = Rc::new(std::cell::RefCell::new(None));
+        let hook_consent = hide_main_hook.clone();
         let consent_view = cx.new(|cx| {
             ConsentView::new(
                 agent.clone(),
                 nav_consent,
-                Rc::new(|window, _cx| {
-                    window.set_visible(false);
+                // S8-14: "Not now" hides the main window the way closing it does.
+                Rc::new(move |window, cx| {
+                    let hook = hook_consent.borrow().clone();
+                    match hook {
+                        Some(f) => f(window, cx),
+                        None => window.set_visible(false),
+                    }
                 }),
                 cx,
             )
@@ -322,6 +335,7 @@ impl MainShell {
         let initial_pane_open = initial_page != Page::Settings;
 
         Self {
+            hide_main_hook,
             agent,
             active_page: initial_page,
             danger_wipe_mode: false,

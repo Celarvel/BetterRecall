@@ -322,10 +322,11 @@ fn main() {
                     let mv = main_vis_init.clone();
                     let lv = launcher_vis_for_main.clone();
                     let pipe_close = pipe_for_quit.clone();
-                    window.on_window_should_close(cx, move |window, cx| {
+                    // App.HideMain / MainWindow.HideMain: closing the window and Consent "Not now" both land here.
+                    let hide_main: crate::views::shell::HideMainFn = Rc::new(move |window, cx| {
                         if is_mock {
                             cx.quit();
-                            return true;
+                            return;
                         }
                         mv.set(false);
                         window.set_visible(false);
@@ -336,7 +337,11 @@ fn main() {
                             }
                             cx.quit();
                         }
-                        false
+                    });
+                    shell.read(cx).hide_main_hook.borrow_mut().replace(hide_main.clone());
+                    window.on_window_should_close(cx, move |window, cx| {
+                        hide_main(window, cx);
+                        is_mock
                     });
                     if show_main {
                         main_vis_init.set(true);
@@ -565,11 +570,28 @@ fn main() {
                                 }
                             }
                             PipeUiEvent::ConsentNeeded => {
-                                if mv_vis.get()
-                                    && let Some(handle) = main_window
+                                // App.ShowMain("consent"): a restarted agent reset capture.consented (D2), so the
+                                // consent page comes up even when the UI was hidden; the launcher goes away.
+                                if let Some(handle) = launcher_window
+                                    && lv_vis.get()
                                 {
-                                    let s_opt = ms_slot.borrow().clone();
+                                    let v_opt = lv_slot.borrow().clone();
                                     let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.hide_launcher(window, cx));
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let cap = cap_fn();
+                                    mv_vis.set(true);
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                            platform::apply_display_affinity(hwnd, cap);
+                                            platform::show_hwnd(hwnd);
+                                        }
+                                        window.activate();
                                         if let Some(s) = s_opt {
                                             s.update(cx, |s, cx| {
                                                 s.navigate(Page::Consent, None, window, cx)
