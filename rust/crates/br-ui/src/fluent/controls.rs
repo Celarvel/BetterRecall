@@ -1,0 +1,2698 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 / Fluent Design controls with exact metrics, states (rest, pointer over,
+//! pressed, disabled, keyboard focus with two-ring focus visual), and motion.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use chrono::{Datelike as _, NaiveDate};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
+    ColorExt as _, Div, ElementId, Entity, FocusHandle, Font, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, PathBuilder, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div, ease_out_quint,
+    point, prelude::FluentBuilder as _, px,
+};
+use gpui_component::input::{Input, InputState};
+use gpui_component::{h_flex, v_flex};
+
+use crate::motion;
+
+use super::icons::{
+    CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP_DOWN,
+    DISMISS, ERROR_GLYPH, EXCLAMATION_GLYPH, INFO_GLYPH, glyph_icon,
+};
+use super::tokens::{FluentTheme, ThemeVariant, hex_argb};
+use super::typography::{
+    FONT_TEXT, TypeStyle, apply_type_style, body, body_strong, caption, subtitle,
+};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type SliderValueHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
+
+/// WinUI 3 two-ring keyboard focus visual (`FocusVisualPrimaryThickness=2`, `SecondaryThickness=1`).
+pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: t.focus_stroke_outer.into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(3.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: t.focus_stroke_inner.into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(1.0),
+            inset: false,
+        },
+    ]
+}
+
+// ---------------- Card ----------------
+
+/// WinUI 3 `CardStyle` surface (`CardBackgroundFillColorDefault`, `1px` `CardStrokeColorDefault`,
+/// `OverlayCornerRadius = 8px`, default padding `16px`).
+pub fn fluent_card(t: &FluentTheme) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .bg(t.card_bg_default)
+        .border_1()
+        .border_color(t.card_stroke_default)
+        .rounded(px(8.0))
+        .p(px(16.0))
+}
+
+// ---------------- Keycap ----------------
+
+/// WinUI 3 `KeyChipStyle` from `App.xaml`:
+/// `ControlFillColorDefault`, `ControlStrokeColorDefault`, `BorderThickness="1,1,1,2"`,
+/// `CornerRadius="4"`, `Padding="8,2,8,3"`, `CaptionTextBlockStyle` (12/16).
+pub fn fluent_keycap(label: impl Into<SharedString>, t: &FluentTheme) -> Div {
+    div()
+        .bg(t.control_fill_default)
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_b_2()
+        .border_color(t.control_stroke_default)
+        .rounded(px(4.0))
+        .pl(px(8.0))
+        .pr(px(8.0))
+        .pt(px(2.0))
+        .pb(px(3.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(caption(label).text_color(t.text_primary))
+}
+
+// ---------------- Button ----------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FluentButtonKind {
+    Standard,
+    Accent,
+    Subtle,
+    Danger,
+}
+
+#[derive(IntoElement)]
+pub struct FluentButton {
+    id: ElementId,
+    kind: FluentButtonKind,
+    label: Option<SharedString>,
+    child: Option<AnyElement>,
+    disabled: bool,
+    min_width: Option<Pixels>,
+    min_height: Option<Pixels>,
+    width: Option<Pixels>,
+    height: Option<Pixels>,
+    padding: Option<(Pixels, Pixels, Pixels, Pixels)>, // top, right, bottom, left
+    focus_handle: Option<FocusHandle>,
+    on_click: Option<ClickHandler>,
+}
+
+impl FluentButton {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            kind: FluentButtonKind::Standard,
+            label: None,
+            child: None,
+            disabled: false,
+            min_width: None,
+            min_height: Some(px(32.0)),
+            width: None,
+            height: None,
+            padding: None,
+            focus_handle: None,
+            on_click: None,
+        }
+    }
+
+    pub fn accent(mut self) -> Self {
+        self.kind = FluentButtonKind::Accent;
+        self
+    }
+
+    pub fn subtle(mut self) -> Self {
+        self.kind = FluentButtonKind::Subtle;
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.kind = FluentButtonKind::Danger;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn content(mut self, child: impl IntoElement) -> Self {
+        self.child = Some(child.into_any_element());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn min_w(mut self, w: Pixels) -> Self {
+        self.min_width = Some(w);
+        self
+    }
+
+    pub fn size(mut self, w: Pixels, h: Pixels) -> Self {
+        self.width = Some(w);
+        self.height = Some(h);
+        self.min_height = None;
+        self
+    }
+
+    pub fn padding(mut self, top: Pixels, right: Pixels, bottom: Pixels, left: Pixels) -> Self {
+        self.padding = Some((top, right, bottom, left));
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = match self.focus_handle {
+            Some(h) => h,
+            None => window
+                .use_keyed_state(
+                    gpui::ElementId::NamedChild(
+                        std::sync::Arc::new(self.id.clone()),
+                        "fluent-btn-focus".into(),
+                    ),
+                    cx,
+                    |_, cx| cx.focus_handle().tab_stop(true),
+                )
+                .read(cx)
+                .clone(),
+        };
+
+        let (bg, bg_hover, bg_active, bg_dis, fg, fg_hover, fg_active, fg_dis, bd, bd_hover, bd_active, bd_dis) =
+            match self.kind {
+                FluentButtonKind::Standard => (
+                    t.control_fill_default,
+                    t.control_fill_secondary,
+                    t.control_fill_tertiary,
+                    t.control_fill_disabled,
+                    t.text_primary,
+                    if t.is_high_contrast() {
+                        t.text_on_accent_primary
+                    } else {
+                        t.text_primary
+                    },
+                    if t.is_high_contrast() {
+                        t.text_on_accent_primary
+                    } else {
+                        t.text_secondary
+                    },
+                    t.text_disabled,
+                    t.control_elevation_bottom,
+                    t.control_elevation_top,
+                    t.control_stroke_default,
+                    t.control_stroke_default,
+                ),
+                FluentButtonKind::Accent => (
+                    t.accent_fill_default,
+                    t.accent_fill_secondary,
+                    t.accent_fill_tertiary,
+                    t.accent_fill_disabled,
+                    t.text_on_accent_primary,
+                    t.text_on_accent_primary,
+                    t.text_on_accent_secondary,
+                    t.text_on_accent_disabled,
+                    t.accent_elevation_bottom,
+                    t.accent_elevation_top,
+                    t.control_fill_transparent,
+                    t.control_fill_transparent,
+                ),
+                FluentButtonKind::Subtle => (
+                    t.subtle_button_bg,
+                    t.subtle_fill_secondary,
+                    t.subtle_fill_tertiary,
+                    t.subtle_fill_disabled,
+                    t.text_primary,
+                    if t.is_high_contrast() {
+                        t.text_on_accent_primary
+                    } else {
+                        t.text_primary
+                    },
+                    if t.is_high_contrast() {
+                        t.text_on_accent_primary
+                    } else {
+                        t.text_secondary
+                    },
+                    t.text_disabled,
+                    t.subtle_button_border,
+                    t.subtle_button_border,
+                    t.subtle_button_border,
+                    t.subtle_button_border,
+                ),
+                FluentButtonKind::Danger => (
+                    t.system_critical,
+                    t.system_critical.opacity(0.9),
+                    t.system_critical.opacity(0.8),
+                    t.accent_fill_disabled,
+                    t.text_on_accent_primary,
+                    t.text_on_accent_primary,
+                    t.text_on_accent_secondary,
+                    t.text_on_accent_disabled,
+                    t.system_critical,
+                    t.system_critical,
+                    t.control_fill_transparent,
+                    t.control_fill_transparent,
+                ),
+            };
+
+        // WinUI ButtonPadding = 11,5,11,6
+        let (pt, pr, pb, pl) = self
+            .padding
+            .unwrap_or((px(5.0), px(11.0), px(6.0), px(11.0)));
+
+        let disabled = self.disabled;
+        let on_click_key = self.on_click.clone();
+        let on_click_mouse = self.on_click;
+        let shadows = focus_visual_shadows(&t);
+        let reduced = motion::is_reduced(cx);
+
+        let mut base = div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .border_1()
+            .pt(pt)
+            .pr(pr)
+            .pb(pb)
+            .pl(pl)
+            .when_some(self.min_width, |d, w| d.min_w(w))
+            .when_some(self.min_height, |d, h| d.min_h(h))
+            .when_some(self.width, |d, w| d.w(w))
+            .when_some(self.height, |d, h| d.h(h))
+            .bg(if disabled { bg_dis } else { bg })
+            .border_color(if disabled { bd_dis } else { bd })
+            .text_color(if disabled { fg_dis } else { fg });
+
+        base = apply_type_style(base, TypeStyle::Body);
+
+        if !disabled {
+            base = base
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .hover(move |s| s.bg(bg_hover).border_color(bd_hover).text_color(fg_hover))
+                .active(move |s| {
+                    let s = s.bg(bg_active).border_color(bd_active).text_color(fg_active);
+                    if reduced { s } else { s.opacity(0.95) }
+                })
+                .when_some(on_click_mouse, |d, cb| {
+                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                })
+                .when_some(on_click_key, |d, cb| {
+                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                            cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                });
+        }
+
+        if let Some(child) = self.child {
+            base.child(child)
+        } else if let Some(label) = self.label {
+            base.child(label)
+        } else {
+            base
+        }
+    }
+}
+
+// ---------------- HyperlinkButton ----------------
+
+#[derive(IntoElement)]
+pub struct FluentHyperlinkButton {
+    id: ElementId,
+    label: SharedString,
+    disabled: bool,
+    padding: (Pixels, Pixels, Pixels, Pixels),
+    on_click: Option<ClickHandler>,
+}
+
+impl FluentHyperlinkButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            disabled: false,
+            // WinUI DefaultHyperlinkButtonStyle Padding = 12,6,12,7
+            padding: (px(6.0), px(12.0), px(7.0), px(12.0)),
+            on_click: None,
+        }
+    }
+
+    pub fn padding(mut self, top: Pixels, right: Pixels, bottom: Pixels, left: Pixels) -> Self {
+        self.padding = (top, right, bottom, left);
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentHyperlinkButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-link-focus".into()), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+
+        let (pt, pr, pb, pl) = self.padding;
+        let shadows = focus_visual_shadows(&t);
+        let on_click_key = self.on_click.clone();
+        let on_click_mouse = self.on_click;
+
+        let mut base = div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(t.subtle_fill_transparent)
+            .bg(t.subtle_fill_transparent)
+            .pt(pt)
+            .pr(pr)
+            .pb(pb)
+            .pl(pl)
+            .text_color(if self.disabled {
+                t.accent_text_disabled
+            } else {
+                t.accent_text_primary
+            });
+
+        base = apply_type_style(base, TypeStyle::Body);
+
+        if !self.disabled {
+            let hover_bg = t.subtle_fill_secondary;
+            let active_bg = t.subtle_fill_tertiary;
+            let hover_fg = t.accent_text_secondary;
+            let active_fg = t.accent_text_tertiary;
+
+            base = base
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .active(move |s| s.bg(active_bg).text_color(active_fg))
+                .when_some(on_click_mouse, |d, cb| {
+                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                })
+                .when_some(on_click_key, |d, cb| {
+                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                            cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                });
+        }
+
+        base.child(self.label)
+    }
+}
+
+// ---------------- ToggleSwitch ----------------
+
+struct ToggleAnimState {
+    last_checked: bool,
+    generation: u64,
+    hovered: bool,
+}
+
+/// WinUI 3 `ToggleSwitch`:
+/// - `40x20` pill track (`CornerRadius = 10`)
+/// - `12x12` knob at rest (`14x14` on hover)
+/// - Animated knob transition (150ms cubic-out), instant when Limited Motion is enabled
+/// - Optional header and on/off content text
+#[derive(IntoElement)]
+pub struct FluentToggleSwitch {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    header: Option<SharedString>,
+    on_content: Option<SharedString>,
+    off_content: Option<SharedString>,
+    on_toggle: Option<ToggleHandler>,
+}
+
+impl FluentToggleSwitch {
+    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+        Self {
+            id: id.into(),
+            checked,
+            disabled: false,
+            header: None,
+            on_content: None,
+            off_content: None,
+            on_toggle: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn header(mut self, header: impl Into<SharedString>) -> Self {
+        self.header = Some(header.into());
+        self
+    }
+
+    pub fn on_off_content(
+        mut self,
+        on_text: impl Into<SharedString>,
+        off_text: impl Into<SharedString>,
+    ) -> Self {
+        self.on_content = Some(on_text.into());
+        self.off_content = Some(off_text.into());
+        self
+    }
+
+    pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentToggleSwitch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let checked = self.checked;
+        let disabled = self.disabled;
+        let reduced = motion::is_reduced(cx);
+
+        let focus_handle = window
+            .use_keyed_state(gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-toggle-focus".into()), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+
+        let anim_state = window.use_keyed_state(
+            gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-toggle-anim".into()),
+            cx,
+            |_, _| ToggleAnimState {
+                last_checked: checked,
+                generation: 0,
+                hovered: false,
+            },
+        );
+        let (prev_checked, anim_gen, hovered) = anim_state.update(cx, |st, _| {
+            let prev = st.last_checked;
+            if st.last_checked != checked {
+                st.last_checked = checked;
+                st.generation = st.generation.wrapping_add(1);
+            }
+            (prev, st.generation, st.hovered)
+        });
+
+        let (track_bg, track_bg_hover, track_bg_pressed, track_border, track_border_hover, knob_bg) =
+            if disabled {
+                if checked {
+                    (
+                        t.toggle_fill_on_disabled,
+                        t.toggle_fill_on_disabled,
+                        t.toggle_fill_on_disabled,
+                        t.toggle_fill_on_disabled,
+                        t.toggle_fill_on_disabled,
+                        t.toggle_knob_on_disabled,
+                    )
+                } else {
+                    (
+                        t.toggle_fill_off_disabled,
+                        t.toggle_fill_off_disabled,
+                        t.toggle_fill_off_disabled,
+                        t.toggle_stroke_off_disabled,
+                        t.toggle_stroke_off_disabled,
+                        t.toggle_knob_off_disabled,
+                    )
+                }
+            } else if checked {
+                (
+                    t.toggle_fill_on,
+                    t.toggle_fill_on_hover,
+                    t.toggle_fill_on_pressed,
+                    if t.is_high_contrast() {
+                        t.toggle_fill_on
+                    } else {
+                        t.control_fill_transparent
+                    },
+                    if t.is_high_contrast() {
+                        t.toggle_stroke_off
+                    } else {
+                        t.control_fill_transparent
+                    },
+                    if hovered {
+                        t.toggle_knob_on_hover
+                    } else {
+                        t.toggle_knob_on
+                    },
+                )
+            } else {
+                (
+                    t.toggle_fill_off,
+                    t.toggle_fill_off_hover,
+                    t.toggle_fill_off_pressed,
+                    t.toggle_stroke_off,
+                    t.toggle_stroke_off_hover,
+                    if hovered {
+                        t.toggle_knob_off_hover
+                    } else {
+                        t.toggle_knob_off
+                    },
+                )
+            };
+
+        let knob_size = if hovered && !disabled { 14.0 } else { 12.0 };
+        let knob_top = (18.0 - knob_size) / 2.0; // inside 20px track with 1px border (18px inner)
+        let off_x = if hovered && !disabled { 2.0 } else { 3.0 };
+        let on_x = 38.0 - knob_size - off_x;
+        let start_x = if prev_checked { on_x } else { off_x };
+        let end_x = if checked { on_x } else { off_x };
+
+        let knob_base = div()
+            .absolute()
+            .top(px(knob_top))
+            .w(px(knob_size))
+            .h(px(knob_size))
+            .rounded_full()
+            .bg(knob_bg);
+
+        let knob_el: AnyElement = if reduced || anim_gen == 0 {
+            knob_base.left(px(end_x)).into_any_element()
+        } else {
+            knob_base
+                .with_animation(
+                    ("fluent-toggle-knob", anim_gen),
+                    Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                    move |el, delta| {
+                        let x = start_x + (end_x - start_x) * delta;
+                        el.left(px(x))
+                    },
+                )
+                .into_any_element()
+        };
+
+        let track = div()
+            .id(gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-toggle-track".into()))
+            .relative()
+            .w(px(40.0))
+            .h(px(20.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(track_border)
+            .bg(track_bg)
+            .when(!disabled, |d| {
+                d.hover(move |s| s.bg(track_bg_hover).border_color(track_border_hover))
+                    .active(move |s| s.bg(track_bg_pressed))
+            })
+            .child(knob_el);
+
+        let state_label = if checked {
+            self.on_content.filter(|s| !s.is_empty())
+        } else {
+            self.off_content.filter(|s| !s.is_empty())
+        };
+
+        let on_toggle_click = self.on_toggle.clone();
+        let on_toggle_key = self.on_toggle;
+        let shadows = focus_visual_shadows(&t);
+        let anim_state_hover = anim_state.clone();
+
+        // WinUI ToggleSwitch hit container: 40px tall; 52px min width when no on/off text
+        // (HomePage UIA 52x40), 72px min width with "On"/"Off" text (Settings UIA 72x40).
+        let switch_row = h_flex()
+            .id(self.id)
+            .h(px(40.0))
+            .when(state_label.is_none(), |d| d.min_w(px(52.0)))
+            .when(state_label.is_some(), |d| d.min_w(px(72.0)))
+            .items_center()
+            .rounded(px(4.0))
+            .when(!disabled, |d| {
+                d.cursor_pointer()
+                    .track_focus(&focus_handle)
+                    .focus_visible(move |s| s.shadow(shadows.clone()))
+                    .on_hover(move |is_hover, _window, cx| {
+                        anim_state_hover.update(cx, |st, cx| {
+                            if st.hovered != *is_hover {
+                                st.hovered = *is_hover;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .when_some(on_toggle_click, |d, cb| {
+                        d.on_click(move |_, window, cx| cb(!checked, window, cx))
+                    })
+                    .when_some(on_toggle_key, |d, cb| {
+                        d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                                cb(!checked, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+            })
+            .child(track)
+            .when_some(state_label, |d, text| {
+                d.gap(px(12.0)).child(body(text).text_color(if disabled {
+                    t.text_disabled
+                } else {
+                    t.text_primary
+                }))
+            });
+
+        if let Some(header) = self.header {
+            v_flex()
+                .gap(px(4.0))
+                .child(body(header).text_color(if disabled {
+                    t.text_disabled
+                } else {
+                    t.text_primary
+                }))
+                .child(switch_row)
+        } else {
+            v_flex().child(switch_row)
+        }
+    }
+}
+
+// ---------------- InfoBar ----------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InfoBarSeverity {
+    Informational,
+    Success,
+    Warning,
+    Error,
+}
+
+/// WinUI 3 `InfoBar`:
+/// `MinHeight=48`, `BorderThickness=1`, `CornerRadius=4`, severity fill & 16x16 circular badge,
+/// Title (`BodyStrong`) + Message (`Body`) + optional action button + optional close button.
+#[derive(IntoElement)]
+pub struct FluentInfoBar {
+    id: ElementId,
+    severity: InfoBarSeverity,
+    title: SharedString,
+    message: SharedString,
+    closable: bool,
+    available_width_px: Option<f32>,
+    action_label: Option<SharedString>,
+    on_action: Option<ClickHandler>,
+    on_close: Option<ClickHandler>,
+}
+
+impl FluentInfoBar {
+    pub fn new(
+        id: impl Into<ElementId>,
+        severity: InfoBarSeverity,
+        title: impl Into<SharedString>,
+        message: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            severity,
+            title: title.into(),
+            message: message.into(),
+            closable: true,
+            available_width_px: None,
+            action_label: None,
+            on_action: None,
+            on_close: None,
+        }
+    }
+
+    pub fn closable(mut self, closable: bool) -> Self {
+        self.closable = closable;
+        self
+    }
+
+    pub fn available_width(mut self, width_px: f32) -> Self {
+        self.available_width_px = Some(width_px);
+        self
+    }
+
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action_label = Some(label.into());
+        self.on_action = Some(Rc::new(on_click));
+        self
+    }
+
+    pub fn on_close(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
+        self
+    }
+}
+
+fn measure_text_px(text: &SharedString, weight: FontWeight, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let font = Font {
+        family: SharedString::new_static(FONT_TEXT),
+        weight,
+        ..Default::default()
+    };
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        letter_spacing: None,
+    };
+    let shaped = window
+        .text_system()
+        .shape_line(text.clone(), px(14.0), &[run]);
+    f32::from(shaped.width)
+}
+
+impl RenderOnce for FluentInfoBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let (bg, icon_bg, glyph) = match self.severity {
+            InfoBarSeverity::Informational => (t.system_attention_bg, t.system_attention, INFO_GLYPH),
+            InfoBarSeverity::Success => (t.system_success_bg, t.system_success, CHECKMARK_GLYPH),
+            InfoBarSeverity::Warning => (t.system_caution_bg, t.system_caution, EXCLAMATION_GLYPH),
+            InfoBarSeverity::Error => (t.system_critical_bg, t.system_critical, ERROR_GLYPH),
+        };
+
+        let badge = div()
+            .w(px(16.0))
+            .h(px(16.0))
+            .rounded_full()
+            .bg(icon_bg)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(glyph_icon(glyph, 9.0).text_color(t.text_inverse));
+
+        let has_title = !self.title.is_empty();
+        let has_msg = !self.message.is_empty();
+        let has_action = self.action_label.is_some();
+
+        // Measure actual shaped widths (DirectWrite) and compare against available InfoBar width,
+        // matching WinUI InfoBar's single-row vs stacked transition rule.
+        let title_w = measure_text_px(&self.title, FontWeight::SEMIBOLD, window);
+        let msg_w = measure_text_px(&self.message, FontWeight::NORMAL, window);
+        let action_w = self
+            .action_label
+            .as_ref()
+            .map(|lbl| measure_text_px(lbl, FontWeight::NORMAL, window) + 24.0)
+            .unwrap_or(0.0);
+
+        let chrome_w = 2.0 // 1px left + 1px right border
+            + 16.0 // left padding
+            + 16.0 // severity badge
+            + 14.0 // icon-to-content gap
+            + if self.closable { 14.0 + 38.0 + 5.0 } else { 16.0 };
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let has_explicit_w = self.available_width_px.is_some();
+        let bar_w = self
+            .available_width_px
+            .unwrap_or_else(|| {
+                let nav_w = if viewport_w >= 1008.0 {
+                    261.0
+                } else if viewport_w >= 641.0 {
+                    49.0
+                } else {
+                    28.0
+                };
+                (viewport_w - nav_w - 48.0).max(240.0)
+            });
+        let content_avail_w = (bar_w - chrome_w).max(80.0);
+        let inline_needed_w = title_w
+            + if has_title && has_msg { 12.0 } else { 0.0 }
+            + msg_w
+            + if has_action { 16.0 + action_w } else { 0.0 };
+        let single_row = inline_needed_w <= content_avail_w;
+
+        let single_row_min_h = if has_action { 50.0 } else { 53.0 };
+
+        let action_btn = self.action_label.map(|label| {
+            let on_action = self.on_action;
+            let mut btn = FluentButton::new((self.id.clone(), "action")).label(label);
+            if let Some(cb) = on_action {
+                btn = btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+            }
+            btn
+        });
+
+        let content_el: AnyElement = if single_row {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_x(px(12.0))
+                .when(has_title, |d| {
+                    d.child(
+                        body_strong(self.title)
+                            .text_color(t.text_primary)
+                            .flex_shrink_0(),
+                    )
+                })
+                .when(has_msg, |d| {
+                    d.child(
+                        body(self.message)
+                            .text_color(t.text_primary)
+                            .flex_shrink_0(),
+                    )
+                })
+                .when_some(action_btn, |d, btn| {
+                    d.child(h_flex().ml(px(4.0)).flex_shrink_0().child(btn))
+                })
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(4.0))
+                .when(has_title, |d| {
+                    d.child(
+                        body_strong(self.title)
+                            .w_full()
+                            .when(has_explicit_w, |el| el.w(px(content_avail_w)))
+                            .min_w_0()
+                            .text_color(t.text_primary),
+                    )
+                })
+                .when(has_msg, |d| {
+                    d.child(
+                        body(self.message)
+                            .w_full()
+                            .when(has_explicit_w, |el| el.w(px(content_avail_w)))
+                            .min_w_0()
+                            .text_color(t.text_primary),
+                    )
+                })
+                .when_some(action_btn, |d, btn| {
+                    d.child(h_flex().mt(px(8.0)).child(btn))
+                })
+                .into_any_element()
+        };
+
+        h_flex()
+            .id(self.id.clone())
+            .w_full()
+            .min_w_0()
+            .min_h(px(single_row_min_h))
+            .pl(px(16.0))
+            .pr(if self.closable { px(5.0) } else { px(16.0) })
+            .gap(px(14.0))
+            .when(single_row, |d| d.items_center())
+            .when(!single_row, |d| d.items_start())
+            .bg(bg)
+            .border_1()
+            .border_color(t.card_stroke_default)
+            .rounded(px(4.0))
+            .child(if single_row { badge } else { badge.mt(px(16.0)) })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .when(single_row, |d| d.py(px(8.0)))
+                    .when(!single_row, |d| d.pt(px(14.0)).pb(px(18.0)))
+                    .child(content_el),
+            )
+            .when(self.closable, |d| {
+                let on_close = self.on_close;
+                let mut close_btn = FluentButton::new((self.id.clone(), "close"))
+                    .subtle()
+                    .size(px(38.0), px(38.0))
+                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                    .content(glyph_icon(DISMISS, 12.0).text_color(t.text_primary));
+                if let Some(cb) = on_close {
+                    close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+                }
+                d.child(
+                    div()
+                        .when(!single_row, |c| c.mt(px(5.0)))
+                        .flex_shrink_0()
+                        .child(close_btn),
+                )
+            })
+    }
+}
+
+// ---------------- ProgressRing ----------------
+
+/// WinUI 3 indeterminate `ProgressRing` (`32x32` default, `3px` stroke in `AccentFillColorDefault`).
+/// Honors `motion::is_reduced(cx)` by rendering a static partial ring when Limited Motion is active.
+#[derive(IntoElement)]
+pub struct FluentProgressRing {
+    id: ElementId,
+    size_px: f32,
+    stroke_px: f32,
+}
+
+impl FluentProgressRing {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            size_px: 32.0,
+            stroke_px: 3.0,
+        }
+    }
+
+    pub fn size(mut self, size_px: f32) -> Self {
+        self.size_px = size_px;
+        self
+    }
+}
+
+impl RenderOnce for FluentProgressRing {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let color = t.accent_fill_default;
+        let size_px = self.size_px;
+        let stroke_px = self.stroke_px;
+        let reduced = motion::is_reduced(cx);
+
+        let paint_arc = move |angle_deg: f32| {
+            canvas(
+                move |_bounds, _window, _cx| {},
+                move |bounds, _, window, _cx| {
+                    let cx_p = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                    let cy_p = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                    let radius = (f32::from(bounds.size.width).min(f32::from(bounds.size.height))
+                        - stroke_px)
+                        * 0.5;
+                    if radius <= 1.0 {
+                        return;
+                    }
+                    let start_rad = angle_deg.to_radians();
+                    let sweep_rad = 220.0_f32.to_radians();
+                    let steps = 28usize;
+                    let mut pb = PathBuilder::stroke(px(stroke_px));
+                    for i in 0..=steps {
+                        let a = start_rad + sweep_rad * (i as f32 / steps as f32);
+                        let p = point(px(cx_p + radius * a.cos()), px(cy_p + radius * a.sin()));
+                        if i == 0 {
+                            pb.move_to(p);
+                        } else {
+                            pb.line_to(p);
+                        }
+                    }
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, color);
+                    }
+                },
+            )
+            .w(px(size_px))
+            .h(px(size_px))
+        };
+
+        if reduced {
+            div().id(self.id).child(paint_arc(-90.0)).into_any_element()
+        } else {
+            div()
+                .id(self.id.clone())
+                .w(px(size_px))
+                .h(px(size_px))
+                .with_animation(
+                    gpui::ElementId::NamedChild(std::sync::Arc::new(self.id), "fluent-ring".into()),
+                    Animation::new(Duration::from_millis(1200)).repeat(),
+                    move |el, delta| el.child(paint_arc(-90.0 + delta * 360.0)),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+// ---------------- Flyout Shadow Helper ----------------
+
+pub fn flyout_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
+    let color = match t.variant {
+        ThemeVariant::Dark => hex_argb(0x42000000),
+        ThemeVariant::Light => hex_argb(0x24000000),
+        ThemeVariant::HighContrast => hex_argb(0x00000000),
+    };
+    vec![BoxShadow {
+        color: color.into(),
+        offset: point(px(0.0), px(8.0)),
+        blur_radius: px(16.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+// ---------------- ToggleButton ----------------
+
+/// WinUI 3 `ToggleButton` (`AskToggle` in LauncherWindow, `Whole day` in TimelinePage):
+/// Unchecked uses Standard button tokens; checked uses Accent button tokens.
+#[derive(IntoElement)]
+pub struct FluentToggleButton {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    width: Option<Pixels>,
+    height: Option<Pixels>,
+    padding: Option<(Pixels, Pixels, Pixels, Pixels)>,
+    label: Option<SharedString>,
+    child: Option<AnyElement>,
+    on_toggle: Option<ToggleHandler>,
+}
+
+impl FluentToggleButton {
+    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+        Self {
+            id: id.into(),
+            checked,
+            disabled: false,
+            width: None,
+            height: None,
+            padding: None,
+            label: None,
+            child: None,
+            on_toggle: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn size(mut self, w: Pixels, h: Pixels) -> Self {
+        self.width = Some(w);
+        self.height = Some(h);
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn content(mut self, child: impl IntoElement) -> Self {
+        self.child = Some(child.into_any_element());
+        self
+    }
+
+    pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentToggleButton {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let checked = self.checked;
+        let on_toggle = self.on_toggle;
+        let mut btn = FluentButton::new(self.id).disabled(self.disabled);
+        if let Some((pt, pr, pb, pl)) = self.padding {
+            btn = btn.padding(pt, pr, pb, pl);
+        } else if self.child.is_some() && self.label.is_none() {
+            btn = btn.padding(px(0.0), px(0.0), px(0.0), px(0.0));
+        }
+        if checked {
+            btn = btn.accent();
+        }
+        if let (Some(w), Some(h)) = (self.width, self.height) {
+            btn = btn.size(w, h);
+        }
+        if let Some(child) = self.child {
+            btn = btn.content(child);
+        } else if let Some(label) = self.label {
+            btn = btn.label(label);
+        }
+        if let Some(cb) = on_toggle {
+            btn = btn.on_click(move |_, window, cx| cb(!checked, window, cx));
+        }
+        btn
+    }
+}
+
+// ---------------- FluentDropdown (WinUI 3 ComboBox) ----------------
+
+/// WinUI 3 `ComboBox` trigger button: `32px` height, `CornerRadius=4`,
+/// `Padding=12,5,10,6`, `Segoe UI Variable Text 14/20`, right chevron `\u{E70D}`.
+#[derive(IntoElement)]
+pub struct FluentDropdownButton {
+    id: ElementId,
+    label: SharedString,
+    min_width: Option<Pixels>,
+    max_width: Option<Pixels>,
+    disabled: bool,
+    open: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl FluentDropdownButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            min_width: Some(px(150.0)),
+            max_width: None,
+            disabled: false,
+            open: false,
+            on_click: None,
+        }
+    }
+
+    pub fn min_w(mut self, w: Pixels) -> Self {
+        self.min_width = Some(w);
+        self
+    }
+
+    pub fn max_w(mut self, w: Pixels) -> Self {
+        self.max_width = Some(w);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentDropdownButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "fluent-combo-focus".into(),
+                ),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+
+        let shadows = focus_visual_shadows(&t);
+        let disabled = self.disabled;
+        let bg = if disabled {
+            t.control_fill_disabled
+        } else if self.open {
+            t.control_fill_tertiary
+        } else {
+            t.control_fill_default
+        };
+        let bg_hover = t.control_fill_secondary;
+        let bg_active = t.control_fill_tertiary;
+        let bd = if disabled {
+            t.control_stroke_default
+        } else {
+            t.control_elevation_bottom
+        };
+        let bd_hover = t.control_elevation_top;
+        let fg = if disabled {
+            t.text_disabled
+        } else {
+            t.text_primary
+        };
+        let chevron_fg = if disabled {
+            t.text_disabled
+        } else {
+            t.text_secondary
+        };
+
+        let on_click_mouse = self.on_click.clone();
+        let on_click_key = self.on_click;
+
+        let mut base = h_flex()
+            .id(self.id)
+            .h(px(32.0))
+            .when_some(self.min_width, |d, w| d.min_w(w))
+            .when_some(self.max_width, |d, w| d.max_w(w))
+            .pl(px(12.0))
+            .pr(px(10.0))
+            .gap(px(16.0))
+            .items_center()
+            .justify_between()
+            .rounded(px(4.0))
+            .border_1()
+            .bg(bg)
+            .border_color(bd)
+            .text_color(fg);
+
+        base = apply_type_style(base, TypeStyle::Body);
+
+        if !disabled {
+            base = base
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
+                .active(move |s| s.bg(bg_active))
+                .when_some(on_click_mouse, |d, cb| {
+                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                })
+                .when_some(on_click_key, |d, cb| {
+                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
+                            cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                });
+        }
+
+        base.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(self.label),
+        )
+        .child(glyph_icon(CHEVRON_DOWN, 10.0).text_color(chevron_fg))
+    }
+}
+
+/// WinUI 3 `ComboBox` popup list (`SolidBackgroundFillColorTertiary`, `CornerRadius=8`,
+/// `SurfaceStrokeColorFlyout` border, 3×16 accent indicator pill on selected item).
+pub fn render_dropdown_popup(
+    id: &'static str,
+    items: &[SharedString],
+    selected_idx: usize,
+    highlighted_idx: Option<usize>,
+    min_w_px: f32,
+    t: &FluentTheme,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_select = Rc::new(on_select);
+    div()
+        .min_w(px(min_w_px))
+        .max_w(px(300.0))
+        .bg(t.solid_bg_tertiary)
+        .border_1()
+        .border_color(t.surface_stroke_flyout)
+        .rounded(px(8.0))
+        .shadow(flyout_shadows(t))
+        .p(px(4.0))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            div()
+                .id(id)
+                .max_h(px(320.0))
+                .overflow_y_scroll()
+                .child(
+                    v_flex().gap(px(2.0)).children(items.iter().enumerate().map(|(i, label)| {
+                        let is_selected = i == selected_idx;
+                        let is_highlighted = highlighted_idx == Some(i);
+                        let cb = on_select.clone();
+                        let hover_bg = t.subtle_fill_secondary;
+                        let active_bg = t.subtle_fill_tertiary;
+                        h_flex()
+                            .id((id, i))
+                            .relative()
+                            .w_full()
+                            .h(px(32.0))
+                            .pl(px(11.0))
+                            .pr(px(11.0))
+                            .items_center()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .when(is_selected || is_highlighted, |d| {
+                                d.bg(t.subtle_fill_secondary)
+                            })
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(active_bg))
+                            .on_click(move |_, window, cx| {
+                                cb(i, window, cx);
+                                cx.stop_propagation();
+                            })
+                            .when(is_selected, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(8.0))
+                                        .w(px(3.0))
+                                        .h(px(16.0))
+                                        .rounded(px(1.5))
+                                        .bg(t.accent_fill_default),
+                                )
+                            })
+                            .child(
+                                body(label.clone())
+                                    .text_color(t.text_primary)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap(),
+                            )
+                    })),
+                ),
+        )
+}
+
+// ---------------- FluentMenuFlyout (WinUI 3 MenuFlyout) ----------------
+
+pub type MenuActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub enum MenuFlyoutEntry {
+    Item {
+        id: &'static str,
+        label: SharedString,
+        glyph: &'static str,
+        accelerator: Option<&'static str>,
+        on_click: MenuActionHandler,
+    },
+    Separator,
+}
+
+/// WinUI 3 `MenuFlyoutPresenter` matching `launcher_menu.png` / `launcher_menu.json`:
+/// `302px` width including border, `CornerRadius=8`, `SolidBackgroundFillColorQuarternary` (dark)
+/// / `SolidBackgroundFillColorTertiary` (light), `SurfaceStrokeColorFlyout` border, `p=4`,
+/// `32px` row height (`2px` keyboard focus rectangle with transparent fill — no grey fill),
+/// `16px` icon, `12px` icon-to-text gap, full-width `1px` separator, right-aligned `Caption` accelerator.
+pub fn render_menu_flyout(
+    entries: Vec<MenuFlyoutEntry>,
+    highlighted_item_idx: Option<usize>,
+    show_focus_ring: bool,
+    compact: bool,
+    t: &FluentTheme,
+) -> Div {
+    let mut item_counter = 0usize;
+    let hover_bg = t.subtle_fill_secondary;
+    let active_bg = t.subtle_fill_tertiary;
+    let text_primary = t.text_primary;
+    let text_secondary = t.text_secondary;
+    let focus_outline = t.focus_stroke_outer;
+    let transparent = t.subtle_fill_transparent;
+    let surface_bg = match t.variant {
+        ThemeVariant::Dark => t.solid_bg_quarternary,
+        ThemeVariant::Light => t.solid_bg_tertiary,
+        ThemeVariant::HighContrast => t.solid_bg_tertiary,
+    };
+    let divider_color = match t.variant {
+        ThemeVariant::Dark => hex_argb(0x1EFFFFFF),
+        ThemeVariant::Light => hex_argb(0x14000000),
+        ThemeVariant::HighContrast => t.divider_stroke_default,
+    };
+
+    let (pt_menu, pb_menu, px_menu, row_h, list_gap, sep_mt, sep_mb) = if compact {
+        (2.0, 2.0, 2.0, 32.0, 1.0, 0.0, 0.0)
+    } else {
+        // Mouse mode: top edge at y=158, 3px top + 1px border -> Item 0 top 162, 41px pitch,
+        // separator centered between Save as and Delete (y=243), bottom edge at y=369 (h=212).
+        (3.0, 4.0, 2.0, 37.0, 4.0, -1.0, -2.0)
+    };
+
+    v_flex()
+        .w(px(280.0))
+        .bg(surface_bg)
+        .border_1()
+        .border_color(t.surface_stroke_flyout)
+        .rounded(px(8.0))
+        .shadow(flyout_shadows(t))
+        .pt(px(pt_menu))
+        .pb(px(pb_menu))
+        .px(px(px_menu))
+        .gap(px(list_gap))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .children(entries.into_iter().map(move |entry| match entry {
+            MenuFlyoutEntry::Separator => div()
+                .mx(px(-px_menu))
+                .h(px(1.0))
+                .mt(px(sep_mt))
+                .mb(px(sep_mb))
+                .bg(divider_color)
+                .into_any_element(),
+            MenuFlyoutEntry::Item {
+                id,
+                label,
+                glyph,
+                accelerator,
+                on_click,
+            } => {
+                let my_idx = item_counter;
+                item_counter += 1;
+                let is_hi = highlighted_item_idx == Some(my_idx);
+                let is_focused = is_hi && show_focus_ring;
+
+                // Use border_2() instead of BoxShadow so focused item has a crisp 2px rounded
+                // outline with transparent interior (no grey shadow fill). Unfocused items reserve
+                // the same 2px transparent border so icon/text columns align identically.
+                h_flex()
+                    .id(id)
+                    .w_full()
+                    .h(px(row_h))
+                    .px(px(10.0))
+                    .gap(px(12.0))
+                    .items_center()
+                    .rounded(px(4.0))
+                    .border_2()
+                    .border_color(if is_focused {
+                        focus_outline
+                    } else {
+                        transparent
+                    })
+                    .cursor_pointer()
+                    .when(is_hi && !show_focus_ring, |d| d.bg(hover_bg))
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(active_bg))
+                    .on_click(move |_, window, cx| {
+                        on_click(window, cx);
+                        cx.stop_propagation();
+                    })
+                    .child(glyph_icon(glyph, 16.0).text_color(text_primary))
+                    .child(
+                        body(label)
+                            .text_color(text_primary)
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap(),
+                    )
+                    .when_some(accelerator, |d, accel| {
+                        d.child(
+                            caption(accel)
+                                .text_color(text_secondary)
+                                .ml(px(16.0))
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .into_any_element()
+            }
+        }))
+}
+
+// ---------------- FluentContentDialog (WinUI 3 ContentDialog) ----------------
+
+/// WinUI 3 `ContentDialog` modal overlay (`SmokeFillColorDefaultBrush` backdrop,
+/// `CornerRadius=8`, `24px` content padding, split footer bar with Primary + Close buttons).
+#[allow(clippy::too_many_arguments)]
+pub fn render_content_dialog(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    danger: bool,
+    primary_disabled: bool,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut primary_btn = FluentButton::new((id_prefix, 1usize))
+        .label(primary_label)
+        .disabled(primary_disabled)
+        .on_click(on_primary);
+    primary_btn = if danger {
+        primary_btn.danger()
+    } else {
+        primary_btn.accent()
+    };
+
+    let close_btn = FluentButton::new((id_prefix, 2usize))
+        .label(close_label)
+        .on_click(on_close);
+
+    div()
+        .id((id_prefix, 0usize))
+        .absolute()
+        .inset_0()
+        .bg(t.smoke_fill_default)
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            v_flex()
+                .min_w(px(340.0))
+                .max_w(px(548.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(t.surface_stroke_default)
+                .overflow_hidden()
+                .shadow(flyout_shadows(t))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .bg(t.solid_bg_tertiary)
+                        .p(px(24.0))
+                        .gap(px(12.0))
+                        .child(subtitle(title_text).text_color(t.text_primary))
+                        .child(body_el),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .bg(t.solid_bg_base)
+                        .border_t_1()
+                        .border_color(t.card_stroke_default)
+                        .p(px(24.0))
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(primary_btn))
+                        .child(div().flex_1().child(close_btn)),
+                ),
+        )
+        .into_any_element()
+}
+
+// ---------------- FluentSlider (WinUI 3 Slider) ----------------
+
+struct SliderInteractionState {
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    dragging: bool,
+    hovered: bool,
+    last_value: f32,
+}
+
+/// WinUI 3 horizontal `Slider` (`generic.xaml` Slider metrics):
+/// `4px` rounded track, accent active fill, `20px` circular outer thumb with `12px` inner accent
+/// dot (`14px` on hover, `10px` while pressed/dragging), optional bottom ticks (`TickPlacement=BottomRight`),
+/// mouse click/drag + keyboard Left/Right/Home/End support.
+#[derive(IntoElement)]
+pub struct FluentSlider {
+    id: ElementId,
+    min: f32,
+    max: f32,
+    step: f32,
+    value: f32,
+    ticks: Option<usize>,
+    disabled: bool,
+    height_px: f32,
+    on_change: Option<SliderValueHandler>,
+    on_release: Option<SliderValueHandler>,
+}
+
+impl FluentSlider {
+    pub fn new(id: impl Into<ElementId>, min: f32, max: f32, value: f32) -> Self {
+        Self {
+            id: id.into(),
+            min,
+            max,
+            step: 0.0,
+            value,
+            ticks: None,
+            disabled: false,
+            height_px: 32.0,
+            on_change: None,
+            on_release: None,
+        }
+    }
+
+    pub fn step(mut self, step: f32) -> Self {
+        self.step = step.max(0.0);
+        self
+    }
+
+    pub fn ticks(mut self, count: usize) -> Self {
+        self.ticks = (count >= 2).then_some(count);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn height(mut self, height_px: f32) -> Self {
+        self.height_px = height_px;
+        self
+    }
+
+    pub fn on_change(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_release(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_release = Some(Rc::new(f));
+        self
+    }
+}
+
+fn slider_value_from_x(x: Pixels, bounds: Bounds<Pixels>, min: f32, max: f32, step: f32) -> f32 {
+    let thumb_r = 10.0_f32;
+    let left = f32::from(bounds.origin.x) + thumb_r;
+    let span = (f32::from(bounds.size.width) - 2.0 * thumb_r).max(1.0);
+    let ratio = ((f32::from(x) - left) / span).clamp(0.0, 1.0);
+    let raw = min + (max - min) * ratio;
+    let snapped = if step > 0.0 {
+        min + ((raw - min) / step).round() * step
+    } else {
+        raw
+    };
+    snapped.clamp(min, max)
+}
+
+impl RenderOnce for FluentSlider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "fluent-slider-focus".into(),
+                ),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+
+        let state = window.use_keyed_state(
+            gpui::ElementId::NamedChild(
+                std::sync::Arc::new(self.id.clone()),
+                "fluent-slider-state".into(),
+            ),
+            cx,
+            |_, _| SliderInteractionState {
+                bounds: Rc::new(Cell::new(Bounds::default())),
+                dragging: false,
+                hovered: false,
+                last_value: self.value,
+            },
+        );
+        let (bounds_cell, dragging, hovered) = state.update(cx, |st, _| {
+            st.last_value = self.value;
+            (st.bounds.clone(), st.dragging, st.hovered)
+        });
+
+        let min = self.min;
+        let max = self.max.max(min + f32::EPSILON);
+        let step = self.step;
+        let value = self.value.clamp(min, max);
+        let ratio = ((value - min) / (max - min)).clamp(0.0, 1.0);
+        let has_ticks = self.ticks.is_some();
+        let tick_count = self.ticks.unwrap_or(0);
+        let disabled = self.disabled;
+
+        let track_inactive = if disabled {
+            t.control_strong_fill_disabled
+        } else {
+            t.control_strong_fill_default
+        };
+        let track_active = if disabled {
+            t.accent_fill_disabled
+        } else {
+            t.accent_fill_default
+        };
+        let thumb_outer_bg = match t.variant {
+            ThemeVariant::Dark => hex_argb(0xFF454545),
+            ThemeVariant::Light => hex_argb(0xFFFFFFFF),
+            ThemeVariant::HighContrast => t.solid_bg_base,
+        };
+        let thumb_outer_border = match t.variant {
+            ThemeVariant::Dark => hex_argb(0x28FFFFFF),
+            ThemeVariant::Light => hex_argb(0x26000000),
+            ThemeVariant::HighContrast => t.text_primary,
+        };
+        let thumb_inner_bg = if disabled {
+            t.accent_fill_disabled
+        } else if dragging {
+            t.accent_fill_tertiary
+        } else if hovered {
+            t.accent_fill_secondary
+        } else {
+            t.accent_fill_default
+        };
+        let inner_diameter: f32 = if disabled {
+            12.0
+        } else if dragging {
+            10.0
+        } else if hovered {
+            14.0
+        } else {
+            12.0
+        };
+        let tick_color = t.control_strong_fill_default;
+
+        let bounds_for_canvas = bounds_cell.clone();
+        let paint_layer = canvas(
+            move |bounds, _window, _cx| {
+                bounds_for_canvas.set(bounds);
+            },
+            move |bounds, _, window, _cx| {
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                if w < 20.0 || h < 8.0 {
+                    return;
+                }
+                let thumb_r = 10.0_f32;
+                let left_x = f32::from(bounds.origin.x) + thumb_r;
+                let span = (w - 2.0 * thumb_r).max(1.0);
+                let track_cy = f32::from(bounds.origin.y)
+                    + if has_ticks { (h - 6.0) * 0.5 } else { h * 0.5 };
+                let thumb_cx = left_x + span * ratio;
+
+                let fill_rect = |bounds: Bounds<Pixels>, radius: Pixels, bg: gpui::Hsla| {
+                    gpui::PaintQuad::new(bounds)
+                        .background(bg)
+                        .corner_radii(radius)
+                };
+
+                // Full inactive track (4px tall, 2px radius)
+                window.paint_quad(fill_rect(
+                    Bounds::new(
+                        point(px(left_x - 2.0), px(track_cy - 2.0)),
+                        gpui::size(px(span + 4.0), px(4.0)),
+                    ),
+                    px(2.0),
+                    track_inactive,
+                ));
+
+                // Active filled track from left edge to thumb center
+                let active_w = (thumb_cx - (left_x - 2.0)).max(0.0);
+                if active_w > 0.5 {
+                    window.paint_quad(fill_rect(
+                        Bounds::new(
+                            point(px(left_x - 2.0), px(track_cy - 2.0)),
+                            gpui::size(px(active_w), px(4.0)),
+                        ),
+                        px(2.0),
+                        track_active,
+                    ));
+                }
+
+                // Bottom ticks (WinUI TickPlacement=BottomRight, 1x4px ticks)
+                if tick_count >= 2 {
+                    let tick_y = f32::from(bounds.origin.y) + h - 4.0;
+                    for i in 0..tick_count {
+                        let frac = i as f32 / (tick_count - 1) as f32;
+                        let tx = (left_x + span * frac).round();
+                        window.paint_quad(fill_rect(
+                            Bounds::new(point(px(tx), px(tick_y)), gpui::size(px(1.0), px(4.0))),
+                            px(0.0),
+                            tick_color,
+                        ));
+                    }
+                }
+
+                // Outer thumb ring (20x20 circle with 1px stroke)
+                let outer_bounds = Bounds::new(
+                    point(px(thumb_cx - thumb_r), px(track_cy - thumb_r)),
+                    gpui::size(px(thumb_r * 2.0), px(thumb_r * 2.0)),
+                );
+                window.paint_quad(
+                    gpui::PaintQuad::new(outer_bounds)
+                        .background(thumb_outer_bg)
+                        .corner_radii(px(thumb_r))
+                        .border_widths(gpui::Edges::all(px(1.0)))
+                        .border_color(thumb_outer_border),
+                );
+
+                // Inner accent circle (12px rest / 14px hover / 10px pressed)
+                let inner_r = inner_diameter * 0.5;
+                window.paint_quad(fill_rect(
+                    Bounds::new(
+                        point(px(thumb_cx - inner_r), px(track_cy - inner_r)),
+                        gpui::size(px(inner_diameter), px(inner_diameter)),
+                    ),
+                    px(inner_r),
+                    thumb_inner_bg,
+                ));
+            },
+        )
+        .size_full();
+
+        let shadows = focus_visual_shadows(&t);
+        let mut root = div()
+            .id(self.id)
+            .w_full()
+            .h(px(self.height_px))
+            .rounded(px(4.0))
+            .child(paint_layer);
+
+        if !disabled {
+            let state_hover = state.clone();
+            let state_down = state.clone();
+            let state_move = state.clone();
+            let state_up = state.clone();
+            let state_up_out = state.clone();
+
+            let on_change_down = self.on_change.clone();
+            let on_change_move = self.on_change.clone();
+            let on_change_key = self.on_change;
+            let on_release_move = self.on_release.clone();
+            let on_release_up = self.on_release.clone();
+            let on_release_out = self.on_release.clone();
+            let on_release_key = self.on_release;
+
+            let bounds_down = bounds_cell.clone();
+            let bounds_move = bounds_cell;
+
+            let key_step = if step > 0.0 {
+                step
+            } else {
+                (max - min) / 20.0
+            };
+
+            root = root
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .on_hover(move |is_hover, _window, cx| {
+                    state_hover.update(cx, |st, cx| {
+                        if st.hovered != *is_hover {
+                            st.hovered = *is_hover;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                    let v = slider_value_from_x(ev.position.x, bounds_down.get(), min, max, step);
+                    state_down.update(cx, |st, cx| {
+                        st.dragging = true;
+                        st.last_value = v;
+                        cx.notify();
+                    });
+                    if let Some(ref cb) = on_change_down {
+                        cb(v, window, cx);
+                    }
+                    cx.stop_propagation();
+                })
+                .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
+                    let is_drag = state_move.read(cx).dragging;
+                    if !is_drag {
+                        return;
+                    }
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        let last = state_move.update(cx, |st, cx| {
+                            st.dragging = false;
+                            cx.notify();
+                            st.last_value
+                        });
+                        if let Some(ref cb) = on_release_move {
+                            cb(last, window, cx);
+                        }
+                        return;
+                    }
+                    let v = slider_value_from_x(ev.position.x, bounds_move.get(), min, max, step);
+                    state_move.update(cx, |st, _| st.last_value = v);
+                    if let Some(ref cb) = on_change_move {
+                        cb(v, window, cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, move |_ev: &MouseUpEvent, window, cx| {
+                    let was = state_up.update(cx, |st, cx| {
+                        let was = st.dragging;
+                        st.dragging = false;
+                        if was {
+                            cx.notify();
+                        }
+                        (was, st.last_value)
+                    });
+                    if was.0
+                        && let Some(ref cb) = on_release_up
+                    {
+                        cb(was.1, window, cx);
+                    }
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_ev: &MouseUpEvent, window, cx| {
+                    let was = state_up_out.update(cx, |st, cx| {
+                        let was = st.dragging;
+                        st.dragging = false;
+                        if was {
+                            cx.notify();
+                        }
+                        (was, st.last_value)
+                    });
+                    if was.0
+                        && let Some(ref cb) = on_release_out
+                    {
+                        cb(was.1, window, cx);
+                    }
+                })
+                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    let next = match ev.keystroke.key.as_str() {
+                        "left" | "down" => Some((value - key_step).clamp(min, max)),
+                        "right" | "up" => Some((value + key_step).clamp(min, max)),
+                        "home" => Some(min),
+                        "end" => Some(max),
+                        _ => None,
+                    };
+                    if let Some(v) = next {
+                        if let Some(ref cb) = on_change_key {
+                            cb(v, window, cx);
+                        }
+                        if let Some(ref cb) = on_release_key {
+                            cb(v, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                });
+        }
+
+        root
+    }
+}
+
+// ---------------- FluentCalendarDatePicker (WinUI 3 CalendarDatePicker) ----------------
+
+/// WinUI 3 `CalendarDatePicker` trigger button (`111×32` default):
+/// date text on left, `\u{E787}` calendar glyph on right, `ControlFillColorDefault`, `CornerRadius=4`.
+#[derive(IntoElement)]
+pub struct FluentCalendarDatePicker {
+    id: ElementId,
+    label: SharedString,
+    open: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl FluentCalendarDatePicker {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            open: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentCalendarDatePicker {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "fluent-cal-focus".into(),
+                ),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+
+        let shadows = focus_visual_shadows(&t);
+        let bg = if self.disabled {
+            t.control_fill_disabled
+        } else if self.open {
+            t.control_fill_tertiary
+        } else {
+            t.control_fill_default
+        };
+        let bg_hover = t.control_fill_secondary;
+        let bg_active = t.control_fill_tertiary;
+        let bd = t.control_elevation_bottom;
+        let bd_hover = t.control_elevation_top;
+        let on_click_mouse = self.on_click.clone();
+        let on_click_key = self.on_click;
+
+        let mut base = h_flex()
+            .id(self.id)
+            .h(px(32.0))
+            .min_w(px(111.0))
+            .pl(px(11.0))
+            .pr(px(10.0))
+            .gap(px(10.0))
+            .items_center()
+            .justify_between()
+            .rounded(px(4.0))
+            .border_1()
+            .bg(bg)
+            .border_color(bd)
+            .text_color(if self.disabled {
+                t.text_disabled
+            } else {
+                t.text_primary
+            });
+
+        base = apply_type_style(base, TypeStyle::Body);
+
+        if !self.disabled {
+            base = base
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
+                .active(move |s| s.bg(bg_active))
+                .when_some(on_click_mouse, |d, cb| {
+                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                })
+                .when_some(on_click_key, |d, cb| {
+                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
+                            cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                });
+        }
+
+        base.child(self.label)
+            .child(glyph_icon(CALENDAR, 14.0).text_color(t.text_secondary))
+    }
+}
+
+/// WinUI 3 `CalendarView` flyout for `CalendarDatePicker`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_calendar_popup(
+    id: &'static str,
+    view_year: i32,
+    view_month: u32,
+    selected: NaiveDate,
+    today: NaiveDate,
+    t: &FluentTheme,
+    on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
+) -> Div {
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ];
+    const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+    let month_label = format!(
+        "{} {}",
+        MONTHS[(view_month.saturating_sub(1) as usize).min(11)],
+        view_year
+    );
+    let first_of_month =
+        NaiveDate::from_ymd_opt(view_year, view_month, 1).unwrap_or(today);
+    let leading = first_of_month.weekday().num_days_from_sunday() as i64;
+    let grid_start = first_of_month - chrono::Duration::days(leading);
+    let can_next = view_year < today.year()
+        || (view_year == today.year() && view_month < today.month());
+
+    let on_select = Rc::new(on_select);
+    let hover_bg = t.subtle_fill_secondary;
+    let active_bg = t.subtle_fill_tertiary;
+    let accent_bg = t.accent_fill_default;
+    let accent_fg = t.text_on_accent_primary;
+
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(6);
+    for week in 0..6i64 {
+        let mut cells: Vec<AnyElement> = Vec::with_capacity(7);
+        for dow in 0..7i64 {
+            let day = grid_start + chrono::Duration::days(week * 7 + dow);
+            let in_month = day.month() == view_month && day.year() == view_year;
+            let is_today = day == today;
+            let is_selected = day == selected;
+            let is_future = day > today;
+            let cb = on_select.clone();
+
+            let text_col = if is_today {
+                accent_fg
+            } else if is_future {
+                t.text_disabled
+            } else if in_month {
+                t.text_primary
+            } else {
+                t.text_tertiary
+            };
+
+            let mut cell = div()
+                .id((id, (week * 7 + dow) as usize))
+                .w(px(36.0))
+                .h(px(36.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(if is_selected && !is_today {
+                    accent_bg
+                } else {
+                    t.subtle_fill_transparent
+                })
+                .when(is_today, |d| d.bg(accent_bg))
+                .child(body(day.day().to_string()).text_color(text_col));
+
+            if !is_future {
+                cell = cell
+                    .cursor_pointer()
+                    .when(!is_today, |d| {
+                        d.hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(active_bg))
+                    })
+                    .on_click(move |_, window, cx| {
+                        cb(day, window, cx);
+                        cx.stop_propagation();
+                    });
+            }
+            cells.push(cell.into_any_element());
+        }
+        rows.push(h_flex().gap(px(2.0)).children(cells).into_any_element());
+    }
+
+    v_flex()
+        .w(px(284.0))
+        .bg(t.solid_bg_tertiary)
+        .border_1()
+        .border_color(t.surface_stroke_flyout)
+        .rounded(px(8.0))
+        .shadow(flyout_shadows(t))
+        .p(px(10.0))
+        .gap(px(6.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .px(px(4.0))
+                .child(body_strong(month_label).text_color(t.text_primary))
+                .child(
+                    h_flex()
+                        .gap(px(2.0))
+                        .child(
+                            FluentButton::new((id, 100usize))
+                                .subtle()
+                                .size(px(32.0), px(32.0))
+                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                .content(glyph_icon(CHEVRON_LEFT, 12.0).text_color(t.text_primary))
+                                .on_click(on_prev_month),
+                        )
+                        .child(
+                            FluentButton::new((id, 101usize))
+                                .subtle()
+                                .size(px(32.0), px(32.0))
+                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                .disabled(!can_next)
+                                .content(glyph_icon(CHEVRON_RIGHT, 12.0).text_color(if can_next {
+                                    t.text_primary
+                                } else {
+                                    t.text_disabled
+                                }))
+                                .on_click(on_next_month),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(2.0))
+                .children(WEEKDAYS.iter().map(|wd| {
+                    div()
+                        .w(px(36.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(caption(*wd).text_color(t.text_secondary))
+                })),
+        )
+        .child(v_flex().gap(px(2.0)).children(rows))
+}
+
+// ---------------- FluentProgressBar (WinUI 3 ProgressBar) ----------------
+
+/// WinUI 3 horizontal `ProgressBar`: `3px` tall rounded track with accent fill (`0.0..=1.0`),
+/// or indeterminate sliding bar when `indeterminate == true` (static partial bar in Limited Motion).
+#[derive(IntoElement)]
+pub struct FluentProgressBar {
+    id: ElementId,
+    progress: f32,
+    indeterminate: bool,
+}
+
+impl FluentProgressBar {
+    pub fn new(id: impl Into<ElementId>, progress: f32) -> Self {
+        Self {
+            id: id.into(),
+            progress: progress.clamp(0.0, 1.0),
+            indeterminate: false,
+        }
+    }
+
+    pub fn indeterminate(mut self, indeterminate: bool) -> Self {
+        self.indeterminate = indeterminate;
+        self
+    }
+}
+
+impl RenderOnce for FluentProgressBar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let track_color = t.control_strong_fill_disabled;
+        let fill_color = t.accent_fill_default;
+        let progress = self.progress;
+        let reduced = motion::is_reduced(cx);
+
+        let paint_bar = move |start_frac: f32, end_frac: f32| {
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    if w <= 1.0 {
+                        return;
+                    }
+                    let cy = f32::from(bounds.origin.y) + h * 0.5;
+                    // Track (1px thin line as in WinUI 3)
+                    window.paint_quad(
+                        gpui::PaintQuad::new(Bounds::new(
+                            point(bounds.origin.x, px(cy - 0.5)),
+                            gpui::size(px(w), px(1.0)),
+                        ))
+                        .background(track_color),
+                    );
+                    let x0 = f32::from(bounds.origin.x) + w * start_frac.clamp(0.0, 1.0);
+                    let x1 = f32::from(bounds.origin.x) + w * end_frac.clamp(0.0, 1.0);
+                    if x1 > x0 + 0.5 {
+                        window.paint_quad(
+                            gpui::PaintQuad::new(Bounds::new(
+                                point(px(x0), px(cy - 1.5)),
+                                gpui::size(px(x1 - x0), px(3.0)),
+                            ))
+                            .background(fill_color)
+                            .corner_radii(px(1.5)),
+                        );
+                    }
+                },
+            )
+            .w_full()
+            .h(px(4.0))
+        };
+
+        if self.indeterminate && !reduced {
+            div()
+                .id(self.id.clone())
+                .w_full()
+                .h(px(4.0))
+                .with_animation(
+                    gpui::ElementId::NamedChild(std::sync::Arc::new(self.id), "fluent-pbar".into()),
+                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    move |el, delta| {
+                        let start = (delta * 1.35 - 0.35).clamp(0.0, 1.0);
+                        let end = (delta * 1.35).clamp(0.0, 1.0);
+                        el.child(paint_bar(start, end))
+                    },
+                )
+                .into_any_element()
+        } else if self.indeterminate {
+            div()
+                .id(self.id)
+                .w_full()
+                .h(px(4.0))
+                .child(paint_bar(0.15, 0.55))
+                .into_any_element()
+        } else {
+            div()
+                .id(self.id)
+                .w_full()
+                .h(px(4.0))
+                .child(paint_bar(0.0, progress))
+                .into_any_element()
+        }
+    }
+}
+
+// ---------------- FluentInputBox & FluentNumberBox ----------------
+
+/// Styled single-line WinUI 3 `TextBox` (`32px` height, `ControlFillColorDefault`,
+/// focused `ControlFillColorInputActive` + 2px accent bottom line, `Segoe UI Variable Text 14/20`
+/// so ascenders, descenders, and stacked Vietnamese diacritics never clip).
+pub fn render_fluent_text_box(
+    id: impl Into<ElementId>,
+    state: &Entity<InputState>,
+    disabled: bool,
+    masked: bool,
+    min_w_px: Option<f32>,
+    window: &Window,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let t = FluentTheme::of(cx);
+    let focused = !disabled && gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+    let mut input = Input::new(state)
+        .appearance(false)
+        .disabled(disabled)
+        .py(px(0.0))
+        .px(px(0.0))
+        .font_family(SharedString::new_static(FONT_TEXT))
+        .text_size(px(14.0))
+        .line_height(px(20.0))
+        .text_color(if disabled {
+            t.text_disabled
+        } else {
+            t.text_primary
+        });
+    if masked {
+        input = input.mask_toggle();
+    }
+    input = gpui::Styled::h(input, px(28.0));
+
+    div()
+        .id(id)
+        .relative()
+        .h(px(32.0))
+        .when_some(min_w_px, |d, w| d.min_w(px(w)))
+        .rounded(px(4.0))
+        .bg(if disabled {
+            t.control_fill_disabled
+        } else if focused {
+            t.control_fill_input_active
+        } else {
+            t.control_fill_default
+        })
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_color(t.text_control_border_default)
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(30.0))
+                .pl(px(10.0))
+                .pr(px(6.0))
+                .flex()
+                .items_center()
+                .child(input),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(if focused { px(2.0) } else { px(1.0) })
+                .bg(if disabled {
+                    t.control_stroke_default
+                } else if focused {
+                    t.text_control_border_bottom_focused
+                } else {
+                    t.text_control_border_bottom_rest
+                }),
+        )
+}
+
+/// WinUI 3 `NumberBox` (`SpinButtonPlacementMode=Compact`, `MinWidth=160`, `Height=32`):
+/// single-line input on the left + compact up/down spin chevron column on the right.
+#[allow(clippy::too_many_arguments)]
+pub fn render_fluent_number_box(
+    id_prefix: &'static str,
+    state: &Entity<InputState>,
+    disabled: bool,
+    min_w_px: f32,
+    window: &Window,
+    cx: &App,
+    on_increment: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_decrement: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    let t = FluentTheme::of(cx);
+    let focused = !disabled && gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+    let mut input = Input::new(state)
+        .appearance(false)
+        .disabled(disabled)
+        .py(px(0.0))
+        .px(px(0.0))
+        .font_family(SharedString::new_static(FONT_TEXT))
+        .text_size(px(14.0))
+        .line_height(px(20.0))
+        .text_color(if disabled {
+            t.text_disabled
+        } else {
+            t.text_primary
+        });
+    input = gpui::Styled::h(input, px(28.0));
+
+    let hover_bg = t.subtle_fill_secondary;
+    let active_bg = t.subtle_fill_tertiary;
+    let glyph_col = if disabled {
+        t.text_disabled
+    } else {
+        t.text_secondary
+    };
+
+    // WinUI NumberBox SpinButtonPlacementMode=Compact: single centered combined up/down glyph
+    // (`&#xEC8F;`, 12px, Margin="0,0,8,0") with upper/lower interactive hit halves.
+    let spin_col = div()
+        .relative()
+        .w(px(28.0))
+        .h(px(30.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .pr(px(4.0))
+        .child(glyph_icon(CHEVRON_UP_DOWN, 12.0).text_color(glyph_col))
+        .child(
+            v_flex()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id((id_prefix, 1usize))
+                        .w_full()
+                        .h(px(15.0))
+                        .when(!disabled, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .active(move |s| s.bg(active_bg))
+                                .on_click(on_increment)
+                        }),
+                )
+                .child(
+                    div()
+                        .id((id_prefix, 2usize))
+                        .w_full()
+                        .h(px(15.0))
+                        .when(!disabled, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .active(move |s| s.bg(active_bg))
+                                .on_click(on_decrement)
+                        }),
+                ),
+        );
+
+    div()
+        .id((id_prefix, 0usize))
+        .relative()
+        .h(px(32.0))
+        .min_w(px(min_w_px))
+        .w(px(min_w_px))
+        .rounded(px(4.0))
+        .bg(if disabled {
+            t.control_fill_disabled
+        } else if focused {
+            t.control_fill_input_active
+        } else {
+            t.control_fill_default
+        })
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_color(t.text_control_border_default)
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(30.0))
+                .pl(px(10.0))
+                .pr(px(2.0))
+                .flex()
+                .items_center()
+                .child(input),
+        )
+        .child(spin_col)
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(if focused { px(2.0) } else { px(1.0) })
+                .bg(if disabled {
+                    t.control_stroke_default
+                } else if focused {
+                    t.text_control_border_bottom_focused
+                } else {
+                    t.text_control_border_bottom_rest
+                }),
+        )
+}
+
+// ---------------- CheckBox ----------------
+
+/// WinUI 3 `CheckBox` (`20×20` rounded `4px` box, accent fill + checkmark when checked,
+/// optional `Body` label on the right).
+#[derive(IntoElement)]
+pub struct FluentCheckBox {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    label: Option<SharedString>,
+    on_toggle: Option<ToggleHandler>,
+}
+
+impl FluentCheckBox {
+    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+        Self {
+            id: id.into(),
+            checked,
+            disabled: false,
+            label: None,
+            on_toggle: None,
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentCheckBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "fluent-chk-focus".into(),
+                ),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+
+        let checked = self.checked;
+        let disabled = self.disabled;
+        let shadows = focus_visual_shadows(&t);
+        let on_click = self.on_toggle.clone();
+        let on_key = self.on_toggle;
+
+        let (box_bg, box_bd) = if checked {
+            if disabled {
+                (t.accent_fill_disabled, t.accent_fill_disabled)
+            } else {
+                (t.accent_fill_default, t.accent_fill_default)
+            }
+        } else if disabled {
+            (t.control_fill_disabled, t.control_stroke_default)
+        } else {
+            (t.control_alt_fill_secondary, t.control_strong_stroke_default)
+        };
+
+        let box_el = div()
+            .w(px(20.0))
+            .h(px(20.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(box_bd)
+            .bg(box_bg)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(checked, |d| {
+                d.child(glyph_icon(CHECKMARK_GLYPH, 12.0).text_color(if disabled {
+                    t.text_on_accent_disabled
+                } else {
+                    t.text_on_accent_primary
+                }))
+            });
+
+        h_flex()
+            .id(self.id)
+            .min_h(px(32.0))
+            .gap(px(8.0))
+            .items_center()
+            .rounded(px(4.0))
+            .when(!disabled, |d| {
+                d.cursor_pointer()
+                    .track_focus(&focus_handle)
+                    .focus_visible(move |s| s.shadow(shadows.clone()))
+                    .when_some(on_click, |d, cb| {
+                        d.on_click(move |_, window, cx| cb(!checked, window, cx))
+                    })
+                    .when_some(on_key, |d, cb| {
+                        d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                                cb(!checked, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+            })
+            .child(box_el)
+            .when_some(self.label, |d, lbl| {
+                d.child(body(lbl).text_color(if disabled {
+                    t.text_disabled
+                } else {
+                    t.text_primary
+                }))
+            })
+    }
+}

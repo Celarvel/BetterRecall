@@ -1,0 +1,2633 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! Deterministic in-process `MockAgent` ported from `MockAgent.cs` and `MockBench.cs`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use chrono::{DateTime, Duration, Local, Timelike, Utc};
+
+use super::types::*;
+use super::{AgentApi, AgentError};
+
+pub const WRONG_PASSPHRASE: &str = "wrong";
+
+#[derive(Debug, Clone)]
+pub struct MockOptions {
+    pub start_locked: bool,
+    pub passphrase: bool,
+    pub first_run: bool,
+    pub capturable: bool,
+    pub seed: i32,
+    pub password_unlock: bool,
+    pub storage_paused: bool,
+}
+
+impl Default for MockOptions {
+    fn default() -> Self {
+        Self {
+            start_locked: false,
+            passphrase: false,
+            first_run: false,
+            capturable: false,
+            seed: 42,
+            password_unlock: false,
+            storage_paused: false,
+        }
+    }
+}
+
+/// Exact port of .NET `System.Random(int seed)` (`Net5CompatSeedImpl`, Knuth subtractive
+/// generator) so `MockAgent::with_now` generates the exact same capture stream, replay sizes,
+/// and audit entries as `src/BetterRecall.UI/Logic/Mock/MockAgent.cs`.
+struct DotNetRandom {
+    inext: usize,
+    inextp: usize,
+    seed_array: [i32; 56],
+}
+
+impl DotNetRandom {
+    const MBIG: i32 = i32::MAX;
+    const MSEED: i32 = 161_803_398;
+
+    fn new(seed: i32) -> Self {
+        let mut seed_array = [0i32; 56];
+        let subtraction = if seed == i32::MIN {
+            Self::MBIG
+        } else {
+            seed.abs()
+        };
+        let mut mj = Self::MSEED - subtraction;
+        seed_array[55] = mj;
+        let mut mk = 1i32;
+        let mut ii = 0usize;
+        for _ in 1..55 {
+            ii += 21;
+            if ii >= 55 {
+                ii -= 55;
+            }
+            seed_array[ii] = mk;
+            mk = mj - mk;
+            if mk < 0 {
+                mk += Self::MBIG;
+            }
+            mj = seed_array[ii];
+        }
+        for _ in 1..5 {
+            for i in 1..56 {
+                let mut n = i + 30;
+                if n >= 55 {
+                    n -= 55;
+                }
+                seed_array[i] = seed_array[i].wrapping_sub(seed_array[1 + n]);
+                if seed_array[i] < 0 {
+                    seed_array[i] = seed_array[i].wrapping_add(Self::MBIG);
+                }
+            }
+        }
+        Self {
+            inext: 0,
+            inextp: 21,
+            seed_array,
+        }
+    }
+
+    fn internal_sample(&mut self) -> i32 {
+        let mut loc_inext = self.inext + 1;
+        if loc_inext >= 56 {
+            loc_inext = 1;
+        }
+        let mut loc_inextp = self.inextp + 1;
+        if loc_inextp >= 56 {
+            loc_inextp = 1;
+        }
+        let mut ret = self.seed_array[loc_inext] - self.seed_array[loc_inextp];
+        if ret == Self::MBIG {
+            ret -= 1;
+        }
+        if ret < 0 {
+            ret += Self::MBIG;
+        }
+        self.seed_array[loc_inext] = ret;
+        self.inext = loc_inext;
+        self.inextp = loc_inextp;
+        ret
+    }
+
+    fn sample(&mut self) -> f64 {
+        f64::from(self.internal_sample()) * (1.0 / f64::from(Self::MBIG))
+    }
+
+    fn next_range(&mut self, max_exclusive: usize) -> usize {
+        // Always consume one sample (matching .NET `Random.Next(1)` which still advances state).
+        (self.sample() * max_exclusive as f64) as usize
+    }
+
+    fn next_between(&mut self, min_inclusive: i64, max_exclusive: i64) -> i64 {
+        let span = (max_exclusive - min_inclusive).max(1);
+        (self.sample() * span as f64) as i64 + min_inclusive
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MockRow {
+    meta: CaptureMeta,
+    text: String,
+}
+
+struct MockState {
+    clock_base: DateTime<Utc>,
+    started_at: Instant,
+    settings: Settings,
+    rows: Vec<MockRow>,
+    replays: Vec<ReplayClip>,
+    audit: Vec<AuditEntry>,
+    history: Vec<HistoryEntry>,
+    chats: HashMap<String, ChatDetail>,
+    last_bench: Option<BenchReport>,
+    locked: bool,
+    unlocked_until: Option<DateTime<Utc>>,
+    paused: bool,
+    pause_reason: Option<String>,
+    paused_until: Option<DateTime<Utc>>,
+    pending: i32,
+    hello_available: bool,
+    password_set: bool,
+    password_failures: i32,
+    password_blocked_until: Option<DateTime<Utc>>,
+    ai_key_set: bool,
+    last_unlock: Option<DateTime<Utc>>,
+    purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
+    describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
+    models_downloaded: HashSet<String>,
+    update_last_check: Option<DateTime<Utc>>,
+    token_seq: u64,
+}
+
+pub struct MockAgent {
+    state: Mutex<MockState>,
+}
+
+const APPS: [(&str, &[&str]); 8] = [
+    (
+        "chrome.exe",
+        &[
+            "Acme invoice 4471 - Gmail",
+            "Quarterly planning - Google Docs",
+            "NavigationView class - Microsoft Learn",
+            "Flights Hanoi to Tokyo - Google Flights",
+            "Pull request #12: replay export - GitHub",
+        ],
+    ),
+    (
+        "Code.exe",
+        &[
+            "AgentClient.cs - BetterRecall - Visual Studio Code",
+            "settings.json - BetterRecall - Visual Studio Code",
+            "README.md - notes - Visual Studio Code",
+        ],
+    ),
+    (
+        "ms-teams.exe",
+        &[
+            "Daily standup | Microsoft Teams",
+            "Chat | Design review | Microsoft Teams",
+        ],
+    ),
+    (
+        "explorer.exe",
+        &["Downloads - File Explorer", "Pictures - File Explorer"],
+    ),
+    (
+        "WINWORD.EXE",
+        &[
+            "Thesis draft v3.docx - Word",
+            "Meeting notes 2026-11.docx - Word",
+        ],
+    ),
+    ("EXCEL.EXE", &["Budget 2026.xlsx - Excel"]),
+    (
+        "WindowsTerminal.exe",
+        &[
+            "dotnet build - Windows Terminal",
+            "git log - Windows Terminal",
+        ],
+    ),
+    ("Spotify.exe", &["Spotify Premium"]),
+];
+
+const TRANSCRIPTS: [&str; 6] = [
+    "Let's move the release to Friday and ship the replay buffer first.",
+    "The invoice from Acme is due at the end of the month, can you check the amount?",
+    "Can you share the slides from the quarterly planning meeting?",
+    "The build is green again, the flaky test was the timeline paging.",
+    "Remember to book the flight to Tokyo before the price goes up.",
+    "Next sprint we focus on the settings page and the unlock flow.",
+];
+
+fn site_of(title: &str) -> &'static str {
+    if title.ends_with("Gmail") {
+        "mail.google.com"
+    } else if title.ends_with("Google Docs") {
+        "docs.google.com"
+    } else if title.ends_with("Microsoft Learn") {
+        "learn.microsoft.com"
+    } else if title.ends_with("Google Flights") {
+        "google.com"
+    } else if title.ends_with("GitHub") {
+        "github.com"
+    } else {
+        ""
+    }
+}
+
+fn screen_text_for(title: &str) -> &str {
+    match title {
+        "Acme invoice 4471 - Gmail" => {
+            "Inbox\nAcme Billing\nInvoice 4471\nAmount due: 1,240.00 EUR\nDue date: 30 November 2026\nPay by card:\nReply Forward"
+        }
+        "Quarterly planning - Google Docs" => {
+            "Quarterly planning\nGoals: ship replay export, settings search and text recognition\nOwner: design team\nReview on Friday"
+        }
+        "Flights Hanoi to Tokyo - Google Flights" => {
+            "Hanoi (HAN) to Tokyo (NRT)\nDeparture 14 Dec\nVietnam Airlines 6 h 05 min 412 USD\nJapan Airlines 5 h 50 min 455 USD"
+        }
+        "Budget 2026.xlsx - Excel" => {
+            "Budget 2026\nCategory Q1 Q2 Q3 Q4\nHosting 1200 1200 1300 1300\nTravel 800 400 950 600\nTotal"
+        }
+        "Daily standup | Microsoft Teams" => {
+            "Daily standup\nYesterday: fixed the timeline paging test\nToday: text recognition settings page\nBlockers: none"
+        }
+        _ => title,
+    }
+}
+
+fn stable_hash(s: &str) -> u32 {
+    let mut h: u32 = 2_166_136_261;
+    for b in s.bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(16_777_619);
+    }
+    h & 0x7FFF_FFFF
+}
+
+/// Standard FIPS 180-4 SHA-256 returning lowercase hex (matches .NET `SHA256.HashData`).
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{word:08x}"));
+    }
+    out
+}
+
+impl MockState {
+    fn now(&self) -> DateTime<Utc> {
+        let elapsed = Duration::from_std(self.started_at.elapsed()).unwrap_or_default();
+        self.clock_base + elapsed
+    }
+}
+
+impl MockAgent {
+    /// Creates a `MockAgent` using real system time (`Utc::now()`), matching WinUI's
+    /// `MockAgent(TimeProvider.System)`. Use [`MockAgent::with_now`] (or `--mock-now <ISO 8601>`)
+    /// to pin the clock in tests.
+    pub fn new(options: MockOptions) -> Self {
+        Self::with_now(options, Utc::now())
+    }
+
+    pub fn with_now(options: MockOptions, now: DateTime<Utc>) -> Self {
+        let mut settings = Settings::default();
+        settings.capture.consented = !options.first_run;
+        settings.security.key_protection = if options.passphrase {
+            "passphrase".to_string()
+        } else {
+            "auto".to_string()
+        };
+        settings.security.exclude_own_windows = !options.capturable;
+        if options.password_unlock {
+            settings.security.unlock_method = "password".to_string();
+        }
+        // Matches MockAgent.cs line 83: demo shows cloud describe on
+        settings.ai.enabled = true;
+
+        let locked = options.start_locked;
+        let (paused, pause_reason) = if options.storage_paused {
+            (true, Some("storage".to_string()))
+        } else {
+            (false, None)
+        };
+        let unlocked_until = if !locked {
+            Some(now + Duration::minutes(15))
+        } else {
+            None
+        };
+
+        let mut rows = Vec::new();
+        let mut replays = Vec::new();
+        let mut audit = Vec::new();
+        let mut history = Vec::new();
+        let mut chats = HashMap::new();
+
+        let mut rng = DotNetRandom::new(options.seed);
+        let mut t = now - Duration::days(3);
+        let mut n: usize = 0;
+
+        while t < now {
+            let local = t.with_timezone(&Local);
+            let hour = local.hour();
+            if (8..24).contains(&hour) {
+                if rng.next_range(12) == 0 {
+                    let text = TRANSCRIPTS[rng.next_range(TRANSCRIPTS.len())];
+                    let src = if rng.next_range(2) == 0 {
+                        "ms-teams.exe"
+                    } else {
+                        "chrome.exe"
+                    };
+                    let dur = (rng.next_between(5, 30) * 1000) as i32;
+                    rows.push(MockRow {
+                        meta: CaptureMeta {
+                            id: format!("a_{n:06}"),
+                            ts: t,
+                            kind: CaptureKind::Audio,
+                            app: src.to_string(),
+                            title: String::new(),
+                            monitor: 0,
+                            duration_ms: dur,
+                            has_thumb: false,
+                            embedded: true,
+                            site: String::new(),
+                            replay_id: None,
+                            replay_offset_ms: None,
+                        },
+                        text: text.to_string(),
+                    });
+                    n += 1;
+                } else {
+                    let (app, titles) = APPS[rng.next_range(APPS.len())];
+                    let title = titles[rng.next_range(titles.len())];
+                    let monitor = rng.next_range(2) as i32;
+                    let has_thumb = rng.next_range(20) != 0;
+                    let embedded = rng.next_range(30) != 0;
+                    let site = if app == "chrome.exe" {
+                        site_of(title).to_string()
+                    } else {
+                        String::new()
+                    };
+                    rows.push(MockRow {
+                        meta: CaptureMeta {
+                            id: format!("f_{n:06}"),
+                            ts: t,
+                            kind: CaptureKind::Screen,
+                            app: app.to_string(),
+                            title: title.to_string(),
+                            monitor,
+                            duration_ms: 0,
+                            has_thumb,
+                            embedded,
+                            site,
+                            replay_id: None,
+                            replay_offset_ms: None,
+                        },
+                        text: screen_text_for(title).to_string(),
+                    });
+                    n += 1;
+                }
+            }
+            t += Duration::seconds(rng.next_between(60, 420));
+        }
+
+        for (q, hours_ago) in [
+            ("acme invoice", 2),
+            ("flight to tokyo", 5),
+            ("standup notes", 26),
+            ("budget 2026", 49),
+        ] {
+            history.push(HistoryEntry {
+                q: q.to_string(),
+                ts: now - Duration::hours(hours_ago),
+            });
+        }
+
+        for i in 0..4usize {
+            let ts = now
+                - Duration::hours((i as i64) * 7 + 1)
+                - Duration::minutes(rng.next_range(60) as i64);
+            let duration_ms = 120_000 - (i as i32) * 15_000;
+            let bytes = 60_000_000 + rng.next_range(30_000_000) as i64;
+            let encrypted = i != 2;
+            let ext = if encrypted { ".enc" } else { "" };
+            let clip = ReplayClip {
+                id: format!("r_{i:03}"),
+                ts,
+                duration_ms,
+                bytes,
+                encrypted,
+                path: format!(
+                    r"C:\Users\you\AppData\Local\BetterRecall\replays\{}.mp4{ext}",
+                    ts.format("%Y%m%d-%H%M%S")
+                ),
+            };
+            let (rapp, rtitles) = APPS[rng.next_range(APPS.len())];
+            let mut off = 0i32;
+            while off < clip.duration_ms {
+                let title = rtitles[((off / 5000) as usize) % rtitles.len()];
+                let site = if rapp == "chrome.exe" {
+                    site_of(title).to_string()
+                } else {
+                    String::new()
+                };
+                rows.push(MockRow {
+                    meta: CaptureMeta {
+                        id: format!("p_{n:06}"),
+                        ts: clip.ts + Duration::milliseconds(i64::from(off - clip.duration_ms)),
+                        kind: CaptureKind::Replay,
+                        app: rapp.to_string(),
+                        title: title.to_string(),
+                        monitor: 0,
+                        duration_ms: 0,
+                        has_thumb: true,
+                        embedded: true,
+                        site,
+                        replay_id: Some(clip.id.clone()),
+                        replay_offset_ms: Some(off),
+                    },
+                    text: title.to_string(),
+                });
+                n += 1;
+                off += 5000;
+            }
+            replays.push(clip);
+        }
+
+        rows.sort_by_key(|r| std::cmp::Reverse(r.meta.ts));
+
+        let audit_verbs = ["search", "get", "thumb", "status", "timeline", "connect"];
+        for i in 0..25usize {
+            let pipe = if i % 7 == 0 {
+                "mcp"
+            } else if i % 5 == 0 {
+                "ipc"
+            } else {
+                "ui"
+            };
+            let verb = audit_verbs[rng.next_range(audit_verbs.len())];
+            let image = match pipe {
+                "mcp" => r"C:\Program Files\BetterRecall\betterrecall-mcp.exe",
+                "ipc" => r"C:\Program Files\BetterRecall\betterrecall.exe",
+                _ => r"C:\Program Files\BetterRecall\ui\BetterRecall.UI.exe",
+            };
+            let client_pid = 4000 + rng.next_range(30_000) as i32;
+            let count = if verb == "search" {
+                rng.next_range(11) as i32
+            } else {
+                1
+            };
+            audit.push(AuditEntry {
+                ts: now - Duration::minutes((i as i64) * 37),
+                pipe: pipe.to_string(),
+                client_pid,
+                client_image: image.to_string(),
+                verb: verb.to_string(),
+                result_count: count,
+                query_sha256: if verb == "search" {
+                    sha256_hex(&(i as i32).to_le_bytes())
+                } else {
+                    String::new()
+                },
+            });
+        }
+
+        // Seed sample chat ("mc_sample_tokyo")
+        let sample_id = "mc_sample_tokyo".to_string();
+        let sample_sources: Vec<ChatSource> = rows
+            .iter()
+            .filter(|r| r.meta.kind == CaptureKind::Screen)
+            .take(2)
+            .map(|r| ChatSource {
+                id: r.meta.id.clone(),
+                ts: r.meta.ts,
+                kind: r.meta.kind,
+                app: r.meta.app.clone(),
+                title: r.meta.title.clone(),
+                site: r.meta.site.clone(),
+                replay_id: r.meta.replay_id.clone(),
+                replay_offset_ms: r.meta.replay_offset_ms,
+            })
+            .collect();
+        let sample_summary = ChatSummary {
+            id: sample_id.clone(),
+            title: "Flight to Tokyo".to_string(),
+            created: now - Duration::hours(2),
+            updated: now - Duration::hours(2) + Duration::minutes(1),
+            messages: 2,
+        };
+        let sample_msgs = vec![
+            ChatMessage {
+                seq: 1,
+                ts: now - Duration::hours(2),
+                role: "user".to_string(),
+                text: "When is my flight to Tokyo?".to_string(),
+                sources: Vec::new(),
+            },
+            ChatMessage {
+                seq: 2,
+                ts: now - Duration::hours(2) + Duration::minutes(1),
+                role: "assistant".to_string(),
+                text: "Your flight to Tokyo (JL005) departs at 11:20 AM based on your confirmation [S1]."
+                    .to_string(),
+                sources: sample_sources,
+            },
+        ];
+        chats.insert(
+            sample_id,
+            ChatDetail {
+                chat: sample_summary,
+                messages: sample_msgs,
+                approved: true,
+            },
+        );
+
+        let last_bench = if !options.first_run {
+            Some(build_mock_bench(&settings, now - Duration::days(2), rows.len() as i64))
+        } else {
+            None
+        };
+
+        Self {
+            state: Mutex::new(MockState {
+                clock_base: now,
+                started_at: Instant::now(),
+                settings,
+                rows,
+                replays,
+                audit,
+                history,
+                chats,
+                last_bench,
+                locked,
+                unlocked_until,
+                paused,
+                pause_reason,
+                paused_until: None,
+                pending: 3,
+                // `--mock-password` reproduces a PC where Windows Hello is unavailable and an
+                // unlock password is set (sweep finding S8-6).
+                hello_available: !options.password_unlock,
+                password_set: true,
+                password_failures: 0,
+                password_blocked_until: None,
+                ai_key_set: true,
+                last_unlock: None,
+                purge_tokens: HashMap::new(),
+                describe_tokens: HashMap::new(),
+                models_downloaded: ["embedder", "ocr"].into_iter().map(String::from).collect(),
+                update_last_check: Some(now - Duration::hours(3)),
+                token_seq: 1,
+            }),
+        }
+    }
+}
+
+fn expire_unlock(st: &mut MockState, now: DateTime<Utc>) {
+    if !st.locked
+        && let Some(u) = st.unlocked_until
+        && u <= now
+    {
+        st.locked = true;
+        st.unlocked_until = None;
+    }
+}
+
+fn check_data_unlocked(st: &mut MockState, now: DateTime<Utc>) -> Result<(), AgentError> {
+    expire_unlock(st, now);
+    if st.locked && st.settings.security.require_unlock {
+        Err(AgentError::locked())
+    } else {
+        Ok(())
+    }
+}
+
+fn matches_purge_scope(scope: &PurgeScope, m: &CaptureMeta, now: DateTime<Utc>) -> bool {
+    match scope {
+        PurgeScope::Id(id) => m.id == *id,
+        PurgeScope::App(app) => m.app.eq_ignore_ascii_case(app),
+        PurgeScope::Site(site) => !m.site.is_empty() && m.site.eq_ignore_ascii_case(site),
+        PurgeScope::Range { from, to } => m.ts >= *from && m.ts < *to,
+        PurgeScope::Last(secs) => m.ts >= now - Duration::seconds(i64::from(*secs)),
+        PurgeScope::All => true,
+    }
+}
+
+fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
+    let i = ((h * 6.0) as i32) % 6;
+    let f = h * 6.0 - (h * 6.0).floor();
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    let (r, g, b) = match i {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+/// Generate the exact fallback window thumbnail from `MockAgent.cs: RenderFallback`
+/// as BGRA8 pixels (`width * height * 4`) suitable for `gpui::RenderImage`.
+pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
+    let hash = stable_hash(app);
+    let hue = f64::from(hash & 0xFFFF) / 65535.0;
+    let (br, bg, bb) = hsv_to_rgb(hue, 0.35, 0.92);
+    let (tr, tg, tb) = hsv_to_rgb(hue, 0.55, 0.55);
+    let seed = stable_hash(id);
+    let bar = (h / 12).max(4) as i32;
+    let margin = (w / 24).max(3) as i32;
+    let line_h = (h / 28).max(2) as i32;
+    let w_i = w as i32;
+    let h_i = h as i32;
+
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h_i {
+        for x in 0..w_i {
+            let (r, g, b) = if y < bar {
+                (tr, tg, tb)
+            } else if x < margin || x > w_i - margin {
+                (br, bg, bb)
+            } else {
+                let rel_y = y - bar - margin;
+                let stride = line_h * 2;
+                // Match C# truncating `/` and `%` in MockAgent.cs: RenderFallback lines 889-891.
+                let row = rel_y / stride;
+                if row < 0 || (rel_y % stride) >= line_h {
+                    (250, 250, 250)
+                } else {
+                    let row_u = row as u64;
+                    let mix = ((u64::from(seed) >> (row_u % 24)) ^ row_u.wrapping_mul(2_654_435_761)) & 0xFF;
+                    let len = (f64::from(w_i) * (0.35 + 0.55 * (mix as f64) / 255.0)) as i32;
+                    if x - margin < len {
+                        (br / 2, bg / 2, bb / 2)
+                    } else {
+                        (250, 250, 250)
+                    }
+                }
+            };
+            let idx = ((y as u32 * w + x as u32) * 4) as usize;
+            // GPUI RenderImage expects BGRA8 on Windows
+            out[idx] = b;
+            out[idx + 1] = g;
+            out[idx + 2] = r;
+            out[idx + 3] = 255;
+        }
+    }
+    out
+}
+
+impl AgentApi for MockAgent {
+    fn now(&self) -> DateTime<Utc> {
+        self.state.lock().unwrap().now()
+    }
+
+    fn status(&self) -> AgentStatus {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        expire_unlock(&mut st, now);
+        let consented = st.settings.capture.consented;
+        let paused = st.paused || !consented;
+        let oldest = st.rows.last().map(|r| r.meta.ts);
+        let newest = st.rows.first().map(|r| r.meta.ts);
+        let rows_count = st.rows.len() as i64;
+        let embedded_count = st.rows.iter().filter(|r| r.meta.embedded).count() as i64;
+        let unlock_needs = if !st.locked {
+            "none"
+        } else if st
+            .settings
+            .security
+            .unlock_method
+            .eq_ignore_ascii_case("password")
+        {
+            if st.password_set { "password" } else { "hello" }
+        } else if st
+            .settings
+            .security
+            .key_protection
+            .eq_ignore_ascii_case("passphrase")
+        {
+            "passphrase"
+        } else {
+            "hello"
+        };
+
+        AgentStatus {
+            capturing: !paused && st.settings.capture.enabled,
+            paused,
+            paused_until: st.paused_until,
+            pause_reason: if !consented {
+                Some("consent".to_string())
+            } else {
+                st.pause_reason.clone()
+            },
+            locked: st.locked,
+            unlocked_until: if st.locked { None } else { st.unlocked_until },
+            audio: AudioState {
+                system: st.settings.audio.system,
+                mic: st.settings.audio.mic,
+            },
+            queue: QueueState {
+                pending: st.pending,
+            },
+            device: "NPU".to_string(),
+            store: StoreStats {
+                rows: rows_count,
+                bytes: rows_count * 41_000,
+                thumb_bytes: 0,
+                oldest,
+                newest,
+                pending_embeddings: st.pending,
+                vectors: embedded_count,
+            },
+            retention_days: st.settings.retention.days,
+            hotkeys_failed: Vec::new(),
+            warnings: Vec::new(),
+            user_paused: st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")),
+            unlock_needs: unlock_needs.to_string(),
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        self.state.lock().unwrap().settings.clone()
+    }
+
+    fn apply_settings(&self, mut next: Settings) -> Result<Settings, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        // Server-side validation matching MockAgent.cs / Core:
+        if next.security.unlock_method == "password" && !st.password_set {
+            return Err(AgentError::server(
+                "No unlock password is set. Set one in Settings > Security first.",
+            ));
+        }
+        if next.ipc.default_results > next.ipc.max_results {
+            return Err(AgentError::server("Invalid ipc.defaultResults."));
+        }
+        let pipe_lower = next.ipc.pipe_name.to_ascii_lowercase();
+        if pipe_lower.starts_with("betterrecall.ui")
+            || pipe_lower.starts_with("betterrecall.mcp")
+            || pipe_lower.starts_with("betterrecall.worker")
+        {
+            return Err(AgentError::server("Invalid ipc.pipeName."));
+        }
+        // Preserve read-only capture.consented
+        next.capture.consented = st.settings.capture.consented;
+        if !next.privacy.search_history {
+            st.history.clear();
+        }
+        st.settings = next.clone();
+        Ok(next)
+    }
+
+    fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let s = &mut st.settings;
+        match key {
+            "capture.enabled" => s.capture.enabled = value,
+            "capture.eventTriggers" => s.capture.event_triggers = value,
+            "capture.pauseOnFullscreen" => s.capture.pause_on_fullscreen = value,
+            "keyframes.enabled" => s.keyframes.enabled = value,
+            "replay.enabled" => s.replay.enabled = value,
+            "replay.audio" => s.replay.audio = value,
+            "replay.duringFullscreen" => s.replay.during_fullscreen = value,
+            "replay.encryptExports" => s.replay.encrypt_exports = value,
+            "replay.notify" => s.replay.notify = value,
+            "replay.searchable" => s.replay.searchable = value,
+            "storage.overwrite" => s.storage.overwrite = value,
+            "audio.system" => s.audio.system = value,
+            "audio.mic" => s.audio.mic = value,
+            "privacy.honorDisplayAffinity" => s.privacy.honor_display_affinity = value,
+            "privacy.pauseOnLock" => s.privacy.pause_on_lock = value,
+            "privacy.browserBadgeDetection" => s.privacy.browser_badge_detection = value,
+            "privacy.nsfwFilter" => s.privacy.nsfw_filter = value,
+            "privacy.nsfwDetector" => s.privacy.nsfw_detector = value,
+            "privacy.recordSite" => s.privacy.record_site = value,
+            "privacy.searchHistory" => {
+                s.privacy.search_history = value;
+                if !value {
+                    st.history.clear();
+                }
+            }
+            "privacy.redactPasswords" => s.privacy.redact_passwords = value,
+            "privacy.redactCards" => s.privacy.redact_cards = value,
+            "privacy.redactIds" => s.privacy.redact_ids = value,
+            "privacy.redactBirthDates" => s.privacy.redact_birth_dates = value,
+            "privacy.redactEmails" => s.privacy.redact_emails = value,
+            "privacy.redactPhones" => s.privacy.redact_phones = value,
+            "privacy.redactNames" => s.privacy.redact_names = value,
+            "privacy.redactAddresses" => s.privacy.redact_addresses = value,
+            "inference.fake" => s.inference.fake = value,
+            "governance.ecoQos" => s.governance.eco_qos = value,
+            "governance.pauseOnBattery" => s.governance.pause_on_battery = value,
+            "security.excludeOwnWindows" => s.security.exclude_own_windows = value,
+            "security.requireUnlock" => s.security.require_unlock = value,
+            "security.memoryIsolation" => s.security.memory_isolation = value,
+            "security.lockOnSessionLock" => s.security.lock_on_session_lock = value,
+            "ipc.enabled" => s.ipc.enabled = value,
+            "ipc.allowControl" => s.ipc.allow_control = value,
+            "ipc.allowPurge" => s.ipc.allow_purge = value,
+            "ipc.allowThumbnails" => s.ipc.allow_thumbnails = value,
+            "ipc.requireUnlocked" => s.ipc.require_unlocked = value,
+            "mcp.enabled" => s.mcp.enabled = value,
+            "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = value,
+            "ui.startMinimized" => s.ui.start_minimized = value,
+            "ocr.enabled" => s.ocr.enabled = value,
+            "ai.enabled" => s.ai.enabled = value,
+            "ai.chatHistory" => s.ai.chat_history = value,
+            "update.auto" => s.update.auto = value,
+            _ => return Err(AgentError::server(format!("Invalid {key}."))),
+        }
+        Ok(st.settings.clone())
+    }
+
+    fn set_string_setting(&self, key: &str, value: String) -> Result<Settings, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let password_set = st.password_set;
+        let s = &mut st.settings;
+        match key {
+            "ui.theme" => s.ui.theme = value,
+            "hotkeys.search" => s.hotkeys.search = value,
+            "hotkeys.pause" => s.hotkeys.pause = value,
+            "hotkeys.replay" => s.hotkeys.replay = value,
+            "hotkeys.panic" => s.hotkeys.panic = value,
+            "hotkeys.timeline" => s.hotkeys.timeline = value,
+            "hotkeys.home" => s.hotkeys.home = value,
+            "hotkeys.lock" => s.hotkeys.lock = value,
+            "ai.provider" => s.ai.provider = value,
+            "ai.model" => s.ai.model = value,
+            "ai.endpoint" => s.ai.endpoint = value,
+            "security.unlockMethod" => {
+                if value == "password" && !password_set {
+                    return Err(AgentError::server("No password is set."));
+                }
+                s.security.unlock_method = value;
+            }
+            "security.keyProtection" => s.security.key_protection = value,
+            _ => return Err(AgentError::server(format!("Invalid {key}."))),
+        }
+        Ok(st.settings.clone())
+    }
+
+    fn set_int_setting(&self, key: &str, value: i64) -> Result<Settings, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let s = &mut st.settings;
+        match key {
+            "retention.days" => s.retention.days = value as i32,
+            "security.unlockTimeoutMin" => s.security.unlock_timeout_min = value as i32,
+            "capture.intervalMs" => s.capture.interval_ms = value as i32,
+            "replay.seconds" => s.replay.seconds = value as i32,
+            "replay.fps" => s.replay.fps = value as i32,
+            "replay.bitrateKbps" => s.replay.bitrate_kbps = value as i32,
+            _ => return Err(AgentError::server(format!("Invalid {key}."))),
+        }
+        Ok(st.settings.clone())
+    }
+
+    fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        st.paused = true;
+        st.pause_reason = Some("user".to_string());
+        st.paused_until = seconds.map(|s| now + Duration::seconds(i64::from(s)));
+        Ok(())
+    }
+
+    fn resume(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.paused = false;
+        st.pause_reason = None;
+        st.paused_until = None;
+        Ok(())
+    }
+
+    fn lock(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.locked = true;
+        st.unlocked_until = None;
+        Ok(())
+    }
+
+    fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        let password_mode = st
+            .settings
+            .security
+            .unlock_method
+            .eq_ignore_ascii_case("password")
+            || (!st.hello_available && st.password_set);
+        let pass_mode = st
+            .settings
+            .security
+            .key_protection
+            .eq_ignore_ascii_case("passphrase");
+
+        if !password_mode && !pass_mode && !st.hello_available {
+            return Err(AgentError::server(
+                "Windows Hello is not available on this PC. Set an unlock password in Settings > Security.",
+            ));
+        }
+
+        if password_mode {
+            if !st.password_set {
+                return Err(AgentError::server("No password is set."));
+            }
+            if let Some(until) = st.password_blocked_until
+                && until > now
+            {
+                let wait = (until - now).num_seconds().max(1);
+                return Err(AgentError::server(format!(
+                    "Too many attempts. Try again in {wait} s."
+                )));
+            }
+            let pw = secret.unwrap_or("");
+            if pw.is_empty() || pw == WRONG_PASSPHRASE {
+                st.password_failures += 1;
+                if st.password_failures >= 5 {
+                    st.password_blocked_until = Some(now + Duration::seconds(30));
+                    return Err(AgentError::server("Too many attempts. Try again in 30 s."));
+                }
+                return Err(AgentError::server("Wrong password."));
+            }
+            st.password_failures = 0;
+        } else if pass_mode {
+            let pp = secret.unwrap_or("");
+            if pp.is_empty() || pp == WRONG_PASSPHRASE {
+                return Err(AgentError::server("Wrong passphrase."));
+            }
+        }
+
+        let mins = i64::from(st.settings.security.unlock_timeout_min.max(1));
+        let until = now + Duration::minutes(mins);
+        st.locked = false;
+        st.last_unlock = Some(now);
+        st.unlocked_until = Some(until);
+        Ok(until)
+    }
+
+    fn consent(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.settings.capture.consented = true;
+        Ok(())
+    }
+
+    fn panic_flush(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.pending = 0;
+        Ok(())
+    }
+
+    fn search(&self, query: &SearchQuery) -> Result<SearchResponse, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let q = query.q.trim();
+        if q.is_empty() || q.len() > 1024 {
+            return Err(AgentError::server("Invalid q."));
+        }
+        if q.eq_ignore_ascii_case("error") {
+            return Err(AgentError::server("Internal error."));
+        }
+
+        let q_lower = q.to_lowercase();
+        let tokens: Vec<&str> = q_lower.split_whitespace().collect();
+        let limit = query.limit.clamp(1, 200);
+        let mut hits = Vec::new();
+
+        for r in &st.rows {
+            let m = &r.meta;
+            if let Some(f) = query.from
+                && m.ts < f
+            {
+                continue;
+            }
+            if let Some(t) = query.to
+                && m.ts >= t
+            {
+                continue;
+            }
+            if let Some(ref app) = query.app
+                && !m.app.eq_ignore_ascii_case(app)
+            {
+                continue;
+            }
+            if let Some(ref site) = query.site
+                && !m.site.eq_ignore_ascii_case(site)
+            {
+                continue;
+            }
+            if let Some(ref kinds) = query.kinds
+                && !kinds.contains(&m.kind)
+            {
+                continue;
+            }
+            if !m.embedded {
+                continue;
+            }
+            let hay = format!("{} {} {}", m.title, m.app, r.text).to_lowercase();
+            let matched = tokens.iter().filter(|tok| hay.contains(*tok)).count();
+            let visual = matched == 0
+                && m.kind == CaptureKind::Screen
+                && m.has_thumb
+                && stable_hash(&format!("{}|{q_lower}", m.id)).is_multiple_of(23);
+            if matched == 0 && !visual {
+                continue;
+            }
+            let age_days = (now - m.ts).num_seconds() as f64 / 86_400.0;
+            let raw_score = if visual {
+                0.4 + (stable_hash(&m.id) % 20) as f32 / 100.0
+            } else {
+                ((0.45 + 0.5 * (matched as f64 / tokens.len() as f64) - age_days * 0.02) * 1000.0)
+                    .round() as f32
+                    / 1000.0
+            };
+            let score = raw_score.clamp(0.0, 1.0);
+            let title_lower = m.title.to_lowercase();
+            let text_lower = r.text.to_lowercase();
+            let shown = if m.kind == CaptureKind::Screen
+                && (r.text == m.title
+                    || tokens.iter().any(|tok| title_lower.contains(tok))
+                    || !tokens.iter().any(|tok| text_lower.contains(tok)))
+            {
+                &m.title
+            } else {
+                &r.text
+            };
+            let snippet: String = shown.chars().take(300).collect();
+            hits.push(SearchHit {
+                id: m.id.clone(),
+                ts: m.ts,
+                kind: m.kind,
+                app: m.app.clone(),
+                title: m.title.clone(),
+                score,
+                snippet,
+                has_thumb: m.has_thumb,
+                duration_s: (m.kind == CaptureKind::Audio).then_some(m.duration_ms / 1000),
+                cosine: Some(score),
+                text_match: matched > 0,
+                weak: matched == 0 && score < 0.5,
+                site: m.site.clone(),
+                replay_id: m.replay_id.clone(),
+                replay_offset_ms: m.replay_offset_ms,
+            });
+        }
+
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| b.ts.cmp(&a.ts))
+        });
+
+        let total = hits.len();
+        let truncated = total > limit;
+        let took_ms = 12 + (total as u64 % 30);
+        hits.truncate(limit);
+        let count = hits.len();
+
+        st.audit.insert(
+            0,
+            AuditEntry {
+                ts: now,
+                pipe: "ui".to_string(),
+                client_pid: std::process::id() as i32,
+                client_image: r"C:\Program Files\BetterRecall\ui\BetterRecall.UI.exe".to_string(),
+                verb: "search".to_string(),
+                result_count: count as i32,
+                query_sha256: sha256_hex(q.as_bytes()),
+            },
+        );
+
+        Ok(SearchResponse {
+            count,
+            truncated,
+            took_ms,
+            results: hits,
+            degraded: None,
+        })
+    }
+
+    fn get_capture(&self, id: &str) -> Result<CaptureDetail, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let r = st
+            .rows
+            .iter()
+            .find(|x| x.meta.id == id)
+            .ok_or_else(|| AgentError::server("Not found."))?;
+        let m = &r.meta;
+        Ok(CaptureDetail {
+            id: m.id.clone(),
+            ts: m.ts,
+            kind: m.kind,
+            app: m.app.clone(),
+            title: m.title.clone(),
+            text: r.text.clone(),
+            has_thumb: m.has_thumb,
+            duration_s: (m.kind == CaptureKind::Audio).then_some(m.duration_ms / 1000),
+            site: m.site.clone(),
+            replay_id: m.replay_id.clone(),
+            replay_offset_ms: m.replay_offset_ms,
+        })
+    }
+
+    fn timeline(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<CaptureMeta>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if from >= to {
+            return Err(AgentError::server("Invalid from."));
+        }
+        let items = st
+            .rows
+            .iter()
+            .filter(|r| r.meta.ts >= from && r.meta.ts < to && r.meta.kind != CaptureKind::Replay)
+            .take(limit.clamp(1, 5000))
+            .map(|r| r.meta.clone())
+            .collect();
+        Ok(items)
+    }
+
+    fn facets(
+        &self,
+        from: Option<DateTime<Utc>>,
+        to: Option<DateTime<Utc>>,
+    ) -> Result<FacetsReply, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let mut app_counts: HashMap<String, usize> = HashMap::new();
+        let mut site_counts: HashMap<String, usize> = HashMap::new();
+        for r in &st.rows {
+            let m = &r.meta;
+            if !m.embedded {
+                continue;
+            }
+            if let Some(f) = from
+                && m.ts < f
+            {
+                continue;
+            }
+            if let Some(t) = to
+                && m.ts >= t
+            {
+                continue;
+            }
+            if !m.app.is_empty() {
+                *app_counts.entry(m.app.clone()).or_default() += 1;
+            }
+            if !m.site.is_empty() {
+                *site_counts.entry(m.site.clone()).or_default() += 1;
+            }
+        }
+        let mut apps: Vec<FacetCount> = app_counts
+            .into_iter()
+            .map(|(name, count)| FacetCount { name, count })
+            .collect();
+        apps.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+        apps.truncate(30);
+
+        let mut sites: Vec<FacetCount> = site_counts
+            .into_iter()
+            .map(|(name, count)| FacetCount { name, count })
+            .collect();
+        sites.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+        sites.truncate(30);
+
+        Ok(FacetsReply { apps, sites })
+    }
+
+    fn history(&self) -> Result<Vec<HistoryEntry>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if !st.settings.privacy.search_history {
+            st.history.clear();
+        }
+        let mut items = st.history.clone();
+        items.sort_by_key(|i| std::cmp::Reverse(i.ts));
+        Ok(items)
+    }
+
+    fn history_add(&self, q: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let q = q.trim();
+        if q.is_empty() {
+            return Ok(());
+        }
+        if !st.settings.privacy.search_history {
+            st.history.clear();
+            return Ok(());
+        }
+        st.history.retain(|h| h.q != q);
+        st.history.push(HistoryEntry {
+            q: q.to_string(),
+            ts: now,
+        });
+        Ok(())
+    }
+
+    fn history_delete(&self, q: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.history.retain(|h| h.q != q);
+        Ok(())
+    }
+
+    fn history_clear(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.history.clear();
+        Ok(())
+    }
+
+    fn purge_preview(&self, scope: PurgeScope) -> Result<PurgeConfirmReply, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if matches!(scope, PurgeScope::All) {
+            let ok = st
+                .last_unlock
+                .is_some_and(|u| (now - u).num_seconds() <= 60);
+            if !ok {
+                return Err(AgentError::server(
+                    "Unlock again to confirm, then retry.",
+                ));
+            }
+        }
+        let rows = match &scope {
+            PurgeScope::All => None,
+            other => Some(
+                st.rows
+                    .iter()
+                    .filter(|r| matches_purge_scope(other, &r.meta, now))
+                    .count(),
+            ),
+        };
+        st.token_seq += 1;
+        let token = format!("pt_{:08x}", st.token_seq);
+        st.purge_tokens
+            .insert(token.clone(), (scope, now + Duration::seconds(30)));
+        Ok(PurgeConfirmReply {
+            confirm: token,
+            rows,
+        })
+    }
+
+    fn purge_confirm(&self, token: &str) -> Result<usize, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let Some((scope, expires)) = st.purge_tokens.remove(token) else {
+            return Err(AgentError::server("Invalid or expired token."));
+        };
+        if expires < now {
+            return Err(AgentError::server("Invalid or expired token."));
+        }
+        let purged = if matches!(scope, PurgeScope::All) {
+            let n = st.rows.len();
+            st.rows.clear();
+            st.replays.clear();
+            n
+        } else {
+            let before = st.rows.len();
+            st.rows.retain(|r| !matches_purge_scope(&scope, &r.meta, now));
+            before - st.rows.len()
+        };
+        Ok(purged)
+    }
+
+    fn export_captures(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        app: Option<&str>,
+        _jpeg: bool,
+        _dry_run: bool,
+    ) -> Result<ExportResult, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if from >= to {
+            return Err(AgentError::server("The start must be before the end."));
+        }
+        let app_filter = app.map(str::trim).filter(|s| !s.is_empty());
+        let mut count = 0usize;
+        let mut images = 0usize;
+        for r in &st.rows {
+            if r.meta.ts < from || r.meta.ts > to {
+                continue;
+            }
+            if let Some(a) = app_filter {
+                let name = app_name(&r.meta.app);
+                if !r.meta.app.eq_ignore_ascii_case(a) && !name.eq_ignore_ascii_case(a) {
+                    continue;
+                }
+            }
+            count += 1;
+            if r.meta.has_thumb && r.meta.kind != CaptureKind::Audio {
+                images += 1;
+            }
+        }
+        Ok(ExportResult { count, images })
+    }
+
+    fn purge_all(
+        &self,
+        secret: Option<&str>,
+        wipe_locked: bool,
+    ) -> Result<PurgeAllResult, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        if !wipe_locked {
+            let pass_mode = st
+                .settings
+                .security
+                .key_protection
+                .eq_ignore_ascii_case("passphrase");
+            let password_mode = st
+                .settings
+                .security
+                .unlock_method
+                .eq_ignore_ascii_case("password")
+                || (!st.hello_available && st.password_set);
+
+            if pass_mode {
+                let pp = secret.unwrap_or("");
+                if pp.is_empty() || pp == WRONG_PASSPHRASE {
+                    return Err(AgentError::server("That passphrase is not correct."));
+                }
+            } else if password_mode {
+                if !st.password_set {
+                    return Err(AgentError::server("No password is set."));
+                }
+                let pw = secret.unwrap_or("");
+                if pw.is_empty() || pw == WRONG_PASSPHRASE {
+                    return Err(AgentError::server("That password is not correct."));
+                }
+            } else if !st.hello_available {
+                return Err(AgentError::server(
+                    "Windows Hello is not available on this PC. Set an unlock password in Settings > Security first.",
+                ));
+            }
+        }
+        let purged = st.rows.len();
+        st.rows.clear();
+        st.replays.clear();
+        st.chats.clear();
+        st.history.clear();
+        st.locked = false;
+        st.unlocked_until = Some(now + Duration::minutes(i64::from(st.settings.security.unlock_timeout_min.max(1))));
+        Ok(PurgeAllResult {
+            purged,
+            undeleted: 0,
+        })
+    }
+
+    fn describe_preview(&self, id: &str) -> Result<DescribePreview, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if !st.settings.ai.enabled {
+            return Err(AgentError::server(
+                "Cloud describe is off. Turn it on in Settings > Cloud describe.",
+            ));
+        }
+        if !st.ai_key_set && st.settings.ai.provider != "openai-compatible" {
+            return Err(AgentError::server(
+                "No API key is set for this provider. Add one in Settings > Cloud describe.",
+            ));
+        }
+        let row = st
+            .rows
+            .iter()
+            .find(|r| r.meta.id == id)
+            .ok_or_else(|| AgentError::server("This capture has no image to describe."))?;
+        if !row.meta.has_thumb || row.meta.kind == CaptureKind::Audio {
+            return Err(AgentError::server(
+                "This capture has no image to describe.",
+            ));
+        }
+        let capture_id = row.meta.id.clone();
+        let capture_title = row.meta.title.clone();
+        let capture_app = row.meta.app.clone();
+        let provider = st.settings.ai.provider.clone();
+        let model = st.settings.ai.effective_model();
+        let endpoint = st.settings.ai.effective_endpoint();
+        st.token_seq += 1;
+        let token = format!("dt_{:08x}", st.token_seq);
+        st.describe_tokens
+            .insert(token.clone(), (capture_id.clone(), now + Duration::seconds(120)));
+        Ok(DescribePreview {
+            token,
+            provider,
+            model,
+            endpoint,
+            mime: "image/png".to_string(),
+            width: 960,
+            height: 540,
+            redacted: false,
+            capture_id,
+            capture_title,
+            capture_app,
+        })
+    }
+
+    fn describe_send(&self, token: &str) -> Result<DescribeResult, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let Some((id, expires)) = st.describe_tokens.remove(token) else {
+            return Err(AgentError::server("Invalid or expired token."));
+        };
+        if expires <= now {
+            return Err(AgentError::server("Invalid or expired token."));
+        }
+        let (app, title) = st
+            .rows
+            .iter()
+            .find(|r| r.meta.id == id)
+            .map(|r| (r.meta.app.clone(), r.meta.title.clone()))
+            .unwrap_or_else(|| ("an app".to_string(), String::new()));
+        let provider = st.settings.ai.provider.clone();
+        let model = st.settings.ai.effective_model();
+        let app_clean = app_name(&app);
+        let text = format!(
+            "(Mock description) The screen shows {app_clean} with the window \"{title}\". The user appears to be reading and editing its content."
+        );
+        Ok(DescribeResult {
+            text,
+            provider,
+            model,
+            took_ms: 1200,
+        })
+    }
+
+    fn replays(&self) -> Result<Vec<ReplayClip>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        Ok(st.replays.clone())
+    }
+
+    fn save_replay(&self) -> Result<ReplayClip, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if !st.settings.replay.enabled {
+            return Err(AgentError::server("Replay is off."));
+        }
+        let ts = st.now();
+        let clip = ReplayClip {
+            id: format!("r_{:03}", st.replays.len() + 100),
+            ts,
+            duration_ms: st.settings.replay.seconds * 1000,
+            bytes: 74_000_000,
+            encrypted: st.settings.replay.encrypt_exports,
+            path: format!(
+                r"C:\Users\you\AppData\Local\BetterRecall\replays\{}.mp4.enc",
+                ts.format("%Y%m%d-%H%M%S")
+            ),
+        };
+        st.replays.insert(0, clip.clone());
+        Ok(clip)
+    }
+
+    fn delete_replay(&self, id: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.replays.len();
+        st.replays.retain(|r| r.id != id);
+        if st.replays.len() == before {
+            return Err(AgentError::server("Not found."));
+        }
+        st.rows.retain(|r| r.meta.replay_id.as_deref() != Some(id));
+        Ok(())
+    }
+
+    fn replay_export(&self, id: &str, _path: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if !st.replays.iter().any(|r| r.id == id) {
+            return Err(AgentError::server("Not found."));
+        }
+        Ok(())
+    }
+
+    fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        Ok(st.audit.iter().take(limit.max(1)).cloned().collect())
+    }
+
+    fn bench_last(&self) -> Result<Option<BenchReport>, AgentError> {
+        Ok(self.state.lock().unwrap().last_bench.clone())
+    }
+
+    fn bench_run(&self) -> Result<BenchReport, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        let rep = build_mock_bench(&st.settings, now, st.rows.len() as i64);
+        st.last_bench = Some(rep.clone());
+        Ok(rep)
+    }
+
+    fn bench_inference(&self) -> Result<BenchResult, AgentError> {
+        Ok(mock_bench_inference())
+    }
+
+    fn chats(&self) -> Result<Vec<ChatSummary>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let mut list: Vec<ChatSummary> = st.chats.values().map(|c| c.chat.clone()).collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.updated));
+        Ok(list)
+    }
+
+    fn chat_detail(&self, id: &str) -> Result<ChatDetail, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.chats
+            .get(id)
+            .cloned()
+            .ok_or_else(|| AgentError::server("Not found."))
+    }
+
+    fn chat_send(&self, chat_id: Option<&str>, text: &str) -> Result<ChatDetail, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if !st.settings.ai.enabled {
+            return Err(AgentError::server(
+                "Cloud chat is off. Turning it on ends BetterRecall's no-network guarantee.",
+            ));
+        }
+        let q = text.trim();
+        if q.is_empty() {
+            return Err(AgentError::server("Question is empty."));
+        }
+        // Pick up to 2 matching screen captures as sources.
+        let q_lower = q.to_lowercase();
+        let tokens: Vec<&str> = q_lower.split_whitespace().collect();
+        let mut matched: Vec<ChatSource> = st
+            .rows
+            .iter()
+            .filter(|r| {
+                r.meta.kind == CaptureKind::Screen
+                    && tokens.iter().any(|tok| {
+                        tok.len() >= 3
+                            && (r.meta.title.to_lowercase().contains(tok)
+                                || r.text.to_lowercase().contains(tok))
+                    })
+            })
+            .take(2)
+            .map(|r| ChatSource {
+                id: r.meta.id.clone(),
+                ts: r.meta.ts,
+                kind: r.meta.kind,
+                app: r.meta.app.clone(),
+                title: r.meta.title.clone(),
+                site: r.meta.site.clone(),
+                replay_id: r.meta.replay_id.clone(),
+                replay_offset_ms: r.meta.replay_offset_ms,
+            })
+            .collect();
+        if matched.is_empty() {
+            matched = st
+                .rows
+                .iter()
+                .filter(|r| r.meta.kind == CaptureKind::Screen)
+                .take(2)
+                .map(|r| ChatSource {
+                    id: r.meta.id.clone(),
+                    ts: r.meta.ts,
+                    kind: r.meta.kind,
+                    app: r.meta.app.clone(),
+                    title: r.meta.title.clone(),
+                    site: r.meta.site.clone(),
+                    replay_id: r.meta.replay_id.clone(),
+                    replay_offset_ms: r.meta.replay_offset_ms,
+                })
+                .collect();
+        }
+        let reply_text = if let Some(first) = matched.first() {
+            format!(
+                "(Mock answer) Based on \"{}\" ({}), here is what matched \"{q}\" [S1].",
+                first.title,
+                app_name(&first.app)
+            )
+        } else {
+            format!("(Mock answer) I searched your history for \"{q}\" and found no matching captures.")
+        };
+
+        let id = if let Some(cid) = chat_id
+            && st.chats.contains_key(cid)
+        {
+            cid.to_string()
+        } else {
+            st.token_seq += 1;
+            let new_id = format!("mc_{:06}", st.token_seq);
+            let title: String = q.chars().take(48).collect();
+            st.chats.insert(
+                new_id.clone(),
+                ChatDetail {
+                    chat: ChatSummary {
+                        id: new_id.clone(),
+                        title,
+                        created: now,
+                        updated: now,
+                        messages: 0,
+                    },
+                    messages: Vec::new(),
+                    approved: true,
+                },
+            );
+            new_id
+        };
+
+        let detail = st.chats.get_mut(&id).unwrap();
+        let seq1 = detail.messages.len() + 1;
+        detail.messages.push(ChatMessage {
+            seq: seq1,
+            ts: now,
+            role: "user".to_string(),
+            text: q.to_string(),
+            sources: Vec::new(),
+        });
+        detail.messages.push(ChatMessage {
+            seq: seq1 + 1,
+            ts: now,
+            role: "assistant".to_string(),
+            text: reply_text,
+            sources: matched,
+        });
+        detail.chat.messages = detail.messages.len();
+        detail.chat.updated = now;
+        Ok(detail.clone())
+    }
+
+    fn chat_rename(&self, id: &str, title: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(AgentError::server("Title cannot be empty."));
+        }
+        let detail = st
+            .chats
+            .get_mut(id)
+            .ok_or_else(|| AgentError::server("Not found."))?;
+        detail.chat.title = trimmed.to_string();
+        detail.chat.updated = now;
+        Ok(())
+    }
+
+    fn chat_delete(&self, id: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.chats.remove(id);
+        Ok(())
+    }
+
+    fn chat_clear(&self) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.chats.clear();
+        Ok(())
+    }
+
+    fn password_status(&self) -> PasswordStatus {
+        let st = self.state.lock().unwrap();
+        let now = st.now();
+        let wait = st
+            .password_blocked_until
+            .map(|u| (u - now).num_seconds().max(0) as i32)
+            .unwrap_or(0);
+        PasswordStatus {
+            set: st.password_set,
+            hello_available: st.hello_available,
+            retry_after_s: wait,
+        }
+    }
+
+    fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if next.len() < 6 || next.len() > 256 {
+            return Err(AgentError::server("The password must be 6 to 256 characters."));
+        }
+        if st.password_set && current.unwrap_or("") == WRONG_PASSPHRASE {
+            return Err(AgentError::server("That password is not correct."));
+        }
+        st.password_set = true;
+        st.password_failures = 0;
+        st.password_blocked_until = None;
+        Ok(())
+    }
+
+    fn password_clear(&self, current: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if st.settings.security.unlock_method.eq_ignore_ascii_case("password") {
+            return Err(AgentError::server(
+                "The password is in use. Switch the unlock method to Windows Hello before removing it.",
+            ));
+        }
+        if current.is_empty() || current == WRONG_PASSPHRASE {
+            return Err(AgentError::server("That password is not correct."));
+        }
+        st.password_set = false;
+        Ok(())
+    }
+
+    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
+        if pass.is_empty() || pass == WRONG_PASSPHRASE {
+            return Err(AgentError::server("That passphrase is not correct."));
+        }
+        Ok(())
+    }
+
+    fn ai_status(&self) -> AiStatus {
+        let st = self.state.lock().unwrap();
+        build_ai_status(&st)
+    }
+
+    fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError> {
+        if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_whitespace) {
+            return Err(AgentError::server(
+                "That API key is not valid: no spaces, at most 4096 characters.",
+            ));
+        }
+        let mut st = self.state.lock().unwrap();
+        st.ai_key_set = true;
+        Ok(build_ai_status(&st))
+    }
+
+    fn ai_clear_key(&self) -> Result<AiStatus, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.ai_key_set = false;
+        Ok(build_ai_status(&st))
+    }
+
+    fn models_list(&self) -> ModelsList {
+        let st = self.state.lock().unwrap();
+        build_models_list(&st.models_downloaded)
+    }
+
+    fn models_download(&self, target: &str) -> Result<ModelsList, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        match target {
+            "minimal" => {
+                st.models_downloaded.insert("embedder".to_string());
+                st.models_downloaded.insert("ocr".to_string());
+            }
+            "full" => {
+                st.models_downloaded.insert("embedder".to_string());
+                st.models_downloaded.insert("ocr".to_string());
+                st.models_downloaded.insert("whisper".to_string());
+            }
+            id => {
+                st.models_downloaded.insert(id.to_string());
+            }
+        }
+        Ok(build_models_list(&st.models_downloaded))
+    }
+
+    fn update_status(&self) -> UpdateStatus {
+        let st = self.state.lock().unwrap();
+        build_update_status(&st)
+    }
+
+    fn update_check(&self) -> Result<UpdateStatus, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.update_last_check = Some(st.now());
+        Ok(build_update_status(&st))
+    }
+}
+
+fn build_ai_status(st: &MockState) -> AiStatus {
+    let today = st.now().format("%Y-%m-%d").to_string();
+    AiStatus {
+        enabled: st.settings.ai.enabled,
+        key_set: st.ai_key_set,
+        provider: st.settings.ai.provider.clone(),
+        model: st.settings.ai.effective_model(),
+        endpoint: st.settings.ai.effective_endpoint(),
+        usage: Some(AiUsage {
+            day: today,
+            requests: 12,
+            tokens: 48_211,
+            request_limit: st.settings.ai.daily_requests,
+            token_limit: st.settings.ai.daily_tokens,
+        }),
+        local: st
+            .settings
+            .ai
+            .effective_endpoint()
+            .starts_with("http://localhost")
+            || st
+                .settings
+                .ai
+                .effective_endpoint()
+                .starts_with("http://127.0.0.1"),
+    }
+}
+
+fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
+    let state_of = |id: &str| {
+        if downloaded.contains(id) {
+            "complete".to_string()
+        } else {
+            "missing".to_string()
+        }
+    };
+    ModelsList {
+        models_dir: r"C:\Users\you\AppData\Local\BetterRecall\models".to_string(),
+        repo: "lnminh1411/betterrecall-models".to_string(),
+        revision: "main".to_string(),
+        components: vec![
+            ModelComponent {
+                id: "embedder".to_string(),
+                title: "Visual & text search (EmbeddingGemma)".to_string(),
+                description: "Multimodal embeddings for hybrid screen and text search.".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 420_000_000,
+                state: state_of("embedder"),
+            },
+            ModelComponent {
+                id: "ocr".to_string(),
+                title: "Text recognition (PaddleOCR)".to_string(),
+                description: "On-device text reading and sensitive-field redaction.".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 95_000_000,
+                state: state_of("ocr"),
+            },
+            ModelComponent {
+                id: "whisper".to_string(),
+                title: "Speech transcription (Whisper)".to_string(),
+                description: "Optional local transcription of system audio and microphone."
+                    .to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 480_000_000,
+                state: state_of("whisper"),
+            },
+        ],
+        full_bytes: 995_000_000,
+        minimal_bytes: 515_000_000,
+        free_bytes: 128_000_000_000,
+        downloading: false,
+    }
+}
+
+fn build_update_status(st: &MockState) -> UpdateStatus {
+    UpdateStatus {
+        current_version: "0.1.0-mock".to_string(),
+        latest_version: Some("0.1.0-mock".to_string()),
+        available: false,
+        can_install: true,
+        reason: None,
+        notes_url: None,
+        published_at: None,
+        installer_bytes: None,
+        state: "idle".to_string(),
+        downloaded_version: None,
+        last_check: st.update_last_check,
+        auto: st.settings.update.auto,
+        error: None,
+    }
+}
+
+// ---------------- MockBench (ported from MockBench.cs) ----------------
+
+const ARC: &str = "Intel(R) Arc(TM) Graphics";
+const RX: &str = "AMD Radeon RX 6600";
+const RTX: &str = "NVIDIA GeForce RTX 3050";
+
+fn mock_hardware() -> HardwareInfo {
+    HardwareInfo {
+        cpu: "Intel(R) Core(TM) Ultra 7 265K".to_string(),
+        cores: 20,
+        threads: 20,
+        ram_mb: 32_768,
+        has_battery: false,
+        gpus: vec![
+            GpuInfo {
+                name: ARC.to_string(),
+                vendor: "Intel".to_string(),
+                integrated: true,
+                vram_mb: 128,
+                luid: "0x0000D3A1".to_string(),
+                driver: "32.0.101.8132".to_string(),
+                codecs: vec!["av1".to_string(), "hevc".to_string(), "h264".to_string()],
+            },
+            GpuInfo {
+                name: RX.to_string(),
+                vendor: "AMD".to_string(),
+                integrated: false,
+                vram_mb: 8_176,
+                luid: "0x00011F42".to_string(),
+                driver: "32.0.21025.1024".to_string(),
+                codecs: vec!["hevc".to_string(), "h264".to_string()],
+            },
+            GpuInfo {
+                name: RTX.to_string(),
+                vendor: "NVIDIA".to_string(),
+                integrated: false,
+                vram_mb: 8_192,
+                luid: "0x00012A07".to_string(),
+                driver: "581.57".to_string(),
+                codecs: vec!["hevc".to_string(), "h264".to_string()],
+            },
+        ],
+        npu: Some(NpuInfo {
+            name: "Intel(R) AI Boost".to_string(),
+            driver: "32.0.100.4297".to_string(),
+        }),
+        monitors: vec![
+            MonitorInfo {
+                index: 0,
+                width: 2560,
+                height: 1440,
+                refresh_hz: 165,
+                adapter: RX.to_string(),
+            },
+            MonitorInfo {
+                index: 1,
+                width: 1920,
+                height: 1080,
+                refresh_hz: 60,
+                adapter: RX.to_string(),
+            },
+            MonitorInfo {
+                index: 2,
+                width: 1920,
+                height: 1080,
+                refresh_hz: 75,
+                adapter: RTX.to_string(),
+            },
+        ],
+        os: "Windows 11 Pro 10.0.29704".to_string(),
+    }
+}
+
+fn mock_bench_inference() -> BenchResult {
+    BenchResult {
+        chosen: "NPU".to_string(),
+        devices: vec![
+            BenchDevice {
+                device: "NPU".to_string(),
+                ep: "OpenVINO".to_string(),
+                ok: true,
+                image_ms: 388.4,
+                text_ms: 14.1,
+                cosine: 0.9996,
+                error: None,
+                model: Some("embeddinggemma-2".to_string()),
+                compile_ms: Some(41_200.0),
+            },
+            BenchDevice {
+                device: "GPU".to_string(),
+                ep: "OpenVINO".to_string(),
+                ok: true,
+                image_ms: 94.7,
+                text_ms: 6.2,
+                cosine: 0.9999,
+                error: None,
+                model: Some("embeddinggemma-2".to_string()),
+                compile_ms: Some(18_900.0),
+            },
+            BenchDevice {
+                device: "CPU".to_string(),
+                ep: "OpenVINO".to_string(),
+                ok: true,
+                image_ms: 1_212.0,
+                text_ms: 37.5,
+                cosine: 1.0,
+                error: None,
+                model: Some("embeddinggemma-2".to_string()),
+                compile_ms: None,
+            },
+        ],
+        tokens: vec![
+            TokenBench { device: "NPU".to_string(), image_tokens: 70, image_ms: 206.3 },
+            TokenBench { device: "NPU".to_string(), image_tokens: 140, image_ms: 388.4 },
+            TokenBench { device: "NPU".to_string(), image_tokens: 280, image_ms: 771.9 },
+            TokenBench { device: "GPU".to_string(), image_tokens: 70, image_ms: 51.8 },
+            TokenBench { device: "GPU".to_string(), image_tokens: 140, image_ms: 94.7 },
+            TokenBench { device: "GPU".to_string(), image_tokens: 280, image_ms: 181.0 },
+            TokenBench { device: "CPU".to_string(), image_tokens: 70, image_ms: 640.2 },
+            TokenBench { device: "CPU".to_string(), image_tokens: 140, image_ms: 1_212.0 },
+            TokenBench { device: "CPU".to_string(), image_tokens: 280, image_ms: 2_377.5 },
+        ],
+    }
+}
+
+fn cost_per_mp(adapter: &str, codec: &str) -> Option<f64> {
+    match (adapter, codec) {
+        (ARC, "av1") => Some(0.75),
+        (ARC, "hevc") => Some(0.65),
+        (ARC, "h264") => Some(0.55),
+        (RX, "hevc") => Some(0.90),
+        (RX, "h264") => Some(0.70),
+        (RTX, "hevc") => Some(0.80),
+        (RTX, "h264") => Some(0.60),
+        _ => None,
+    }
+}
+
+fn mock_encoders() -> Vec<EncoderBench> {
+    let sizes = [
+        ("composited", 6400, 1440, 9.22),
+        ("composited", 4800, 1080, 5.18),
+        ("perMonitor", 2560, 1440, 8.83),
+        ("perMonitor", 1920, 1080, 4.97),
+    ];
+    let mut list = Vec::new();
+    for adapter in [ARC, RX, RTX] {
+        for codec in ["av1", "hevc", "h264"] {
+            for (layout, w, h, mp) in sizes {
+                for fps in [30, 60, 165] {
+                    let api = if adapter == ARC && codec == "av1" {
+                        "vpl"
+                    } else {
+                        "mf"
+                    };
+                    let Some(cost) = cost_per_mp(adapter, codec) else {
+                        list.push(EncoderBench {
+                            adapter: adapter.to_string(),
+                            codec: codec.to_string(),
+                            api: api.to_string(),
+                            layout: layout.to_string(),
+                            width: w,
+                            height: h,
+                            fps,
+                            ok: false,
+                            encode_ms_p95: 0.0,
+                            cpu_percent: 0.0,
+                            working_set_mb: 0,
+                            error: Some("No hardware AV1 encoder on this adapter.".to_string()),
+                        });
+                        continue;
+                    };
+                    let p95 = (mp
+                        * cost
+                        * if layout == "perMonitor" { 1.15 } else { 1.0 }
+                        * (1.0 + f64::from(fps) / 1000.0)
+                        * 10.0)
+                        .round()
+                        / 10.0;
+                    let cpu = ((if layout == "composited" {
+                        0.3 + f64::from(fps) * 0.006
+                    } else {
+                        0.5 + f64::from(fps) * 0.012
+                    }) * 100.0)
+                        .round()
+                        / 100.0;
+                    let mb = (if layout == "composited" {
+                        70.0 + f64::from(fps) * 0.5
+                    } else {
+                        110.0 + f64::from(fps) * 0.9
+                    }) as i64;
+                    let error = if adapter == RTX && layout == "perMonitor" && fps == 165 && w == 2560
+                    {
+                        Some("Encoder session limit reached (MF_E_HW_MFT_FAILED_START_STREAMING).".to_string())
+                    } else if adapter == RX
+                        && codec == "hevc"
+                        && layout == "composited"
+                        && w == 6400
+                        && fps == 165
+                    {
+                        Some("Encoder fell behind and was stopped.".to_string())
+                    } else {
+                        None
+                    };
+                    list.push(EncoderBench {
+                        adapter: adapter.to_string(),
+                        codec: codec.to_string(),
+                        api: api.to_string(),
+                        layout: layout.to_string(),
+                        width: w,
+                        height: h,
+                        fps,
+                        ok: error.is_none(),
+                        encode_ms_p95: if error.is_none() { p95 } else { 0.0 },
+                        cpu_percent: if error.is_none() { cpu } else { 0.0 },
+                        working_set_mb: if error.is_none() { mb } else { 0 },
+                        error,
+                    });
+                }
+            }
+        }
+    }
+    list
+}
+
+fn format_one_decimal(v: f64) -> String {
+    let s = format!("{v:.1}");
+    if let Some(stripped) = s.strip_suffix(".0") {
+        stripped.to_string()
+    } else {
+        s
+    }
+}
+
+fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchReport {
+    let inference = mock_bench_inference();
+    let encoders = mock_encoders();
+    let mut recs = Vec::new();
+
+    let av1 = encoders
+        .iter()
+        .find(|e| e.adapter == ARC && e.codec == "av1" && e.layout == "composited" && e.width == 6400 && e.fps == 60)
+        .unwrap();
+
+    // Matches MockBench.cs Build(): 5 recommendations
+    let interval = f64::from(settings.capture.interval_ms.max(200));
+    let kps = 3.0 * 0.3 / (interval / 1000.0);
+    for tok in [280i32, 140, 70] {
+        if let Some(tb) = inference
+            .tokens
+            .iter()
+            .find(|x| x.device == "NPU" && x.image_tokens == tok)
+            && (tb.image_ms / 1000.0) * kps <= 0.5
+        {
+            if settings.inference.image_tokens != tok {
+                let kps_r = (kps * 1000.0).round() / 1000.0;
+                let load_r = ((tb.image_ms / 1000.0) * kps * 100.0 * 10.0).round() / 10.0;
+                recs.push(Recommendation {
+                    key: "inference.imageTokens".to_string(),
+                    value: tok.to_string(),
+                    current: settings.inference.image_tokens.to_string(),
+                    reason: "R_tokens_budget".to_string(),
+                    args: vec![
+                        tok.to_string(),
+                        format_one_decimal(tb.image_ms),
+                        format_one_decimal(kps_r),
+                        format_one_decimal(load_r),
+                    ],
+                });
+            }
+            break;
+        }
+    }
+
+    let frame_ms = format_one_decimal((1000.0_f64 / 60.0 * 10.0).round() / 10.0);
+    if settings.replay.encoder != "av1" {
+        recs.push(Recommendation {
+            key: "replay.encoder".to_string(),
+            value: "\"av1\"".to_string(),
+            current: format!("\"{}\"", settings.replay.encoder),
+            reason: "R_encoder_realtime".to_string(),
+            args: vec![
+                "AV1".to_string(),
+                ARC.to_string(),
+                format_one_decimal(av1.encode_ms_p95),
+                frame_ms.clone(),
+            ],
+        });
+    }
+    if settings.replay.encoder_adapter != ARC {
+        recs.push(Recommendation {
+            key: "replay.encoderAdapter".to_string(),
+            value: format!("\"{ARC}\""),
+            current: format!("\"{}\"", settings.replay.encoder_adapter),
+            reason: "R_encoder_realtime".to_string(),
+            args: vec![
+                "AV1".to_string(),
+                ARC.to_string(),
+                format_one_decimal(av1.encode_ms_p95),
+                frame_ms.clone(),
+            ],
+        });
+    }
+    if settings.replay.fps != 60 {
+        recs.push(Recommendation {
+            key: "replay.fps".to_string(),
+            value: "60".to_string(),
+            current: settings.replay.fps.to_string(),
+            reason: "R_fps_headroom".to_string(),
+            args: vec![
+                "60".to_string(),
+                format_one_decimal(av1.encode_ms_p95),
+                frame_ms,
+                format_one_decimal(av1.cpu_percent),
+            ],
+        });
+    }
+    if settings.replay.bitrate_kbps != 19_500 {
+        recs.push(Recommendation {
+            key: "replay.bitrateKbps".to_string(),
+            value: "19500".to_string(),
+            current: settings.replay.bitrate_kbps.to_string(),
+            reason: "R_bitrate_quality".to_string(),
+            args: vec![
+                "19500".to_string(),
+                "6400".to_string(),
+                "1440".to_string(),
+                "60".to_string(),
+                "0.035".to_string(),
+            ],
+        });
+    }
+
+    BenchReport {
+        ts,
+        took_ms: 214_000,
+        hardware: mock_hardware(),
+        inference: Some(inference),
+        encoders,
+        capture: Some(CaptureBench {
+            tick_ms: 0.8,
+            keyframe_encode_ms: 6.4,
+            cross_adapter_ms: 3.1,
+            keyframe_encoder: Some("oneVPL AV1 VDENC on Intel(R) Graphics".to_string()),
+        }),
+        search: Some(SearchBench {
+            rows,
+            vector_ms: 38.5,
+            hybrid_ms: 61.2,
+        }),
+        recommendations: recs,
+    }
+}
+
+/// Resolve the active unlock mode (`UnlockPanel` and `DangerZone` Purge All, including sweep S8-6):
+/// - `Passphrase` when `security.keyProtection == "passphrase"` or `status.unlock_needs == "passphrase"`.
+/// - `Password` when `security.unlockMethod == "password"`, `status.unlock_needs == "password"`,
+///   OR Windows Hello is unavailable while an unlock password is set (S8-6).
+/// - `Hello` otherwise.
+pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
+    let st = agent.status();
+    let settings = agent.settings();
+    let pw = agent.password_status();
+
+    if st.unlock_needs.eq_ignore_ascii_case("passphrase")
+        || settings
+            .security
+            .key_protection
+            .eq_ignore_ascii_case("passphrase")
+    {
+        return EffectiveUnlockMode::Passphrase;
+    }
+
+    if st.unlock_needs.eq_ignore_ascii_case("password")
+        || settings
+            .security
+            .unlock_method
+            .eq_ignore_ascii_case("password")
+        || (!pw.hello_available && pw.set)
+    {
+        return EffectiveUnlockMode::Password;
+    }
+
+    EffectiveUnlockMode::Hello
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::AgentErrorKind;
+
+    #[test]
+    fn default_mock_agent_generates_captures_and_unlocked_status() {
+        let agent = MockAgent::new(MockOptions::default());
+        let st = agent.status();
+        assert!(st.capturing);
+        assert!(!st.paused);
+        assert!(!st.locked);
+        assert!(st.unlocked_until.is_some());
+        assert_eq!(st.device, "NPU");
+        assert_eq!(st.retention_days, 30);
+        assert_eq!(st.queue.pending, 3);
+        assert!(st.store.rows > 400);
+        assert_eq!(st.store.bytes, st.store.rows * 41_000);
+        assert!(st.store.oldest.is_some());
+        assert_eq!(st.unlock_needs, "none");
+
+        let settings = agent.settings();
+        assert!(settings.ai.enabled);
+        assert_eq!(settings.hotkeys.search, "Ctrl+Alt+Space");
+        assert_eq!(settings.hotkeys.pause, "Ctrl+Alt+P");
+        assert_eq!(settings.hotkeys.replay, "Ctrl+Alt+R");
+        assert_eq!(settings.hotkeys.panic, "Ctrl+Alt+Shift+X");
+    }
+
+    #[test]
+    fn pause_and_resume_toggle_status() {
+        let agent = MockAgent::new(MockOptions::default());
+        agent.pause(None).unwrap();
+        let st = agent.status();
+        assert!(st.paused);
+        assert!(!st.capturing);
+        assert!(is_user_paused(&st));
+        assert_eq!(pause_button_label(&st), "Resume");
+
+        agent.resume().unwrap();
+        let st2 = agent.status();
+        assert!(!st2.paused);
+        assert!(st2.capturing);
+        assert_eq!(pause_button_label(&st2), "Pause");
+    }
+
+    #[test]
+    fn locked_and_password_modes_block_data_verbs_until_unlocked() {
+        let agent = MockAgent::new(MockOptions {
+            start_locked: true,
+            password_unlock: true,
+            ..Default::default()
+        });
+        let st = agent.status();
+        assert!(st.locked);
+        assert_eq!(st.unlock_needs, "password");
+
+        let err = agent.search(&SearchQuery::simple("invoice")).unwrap_err();
+        assert_eq!(err.kind, AgentErrorKind::Locked);
+
+        assert!(agent.unlock(Some("wrong")).is_err());
+        assert!(agent.unlock(Some("good-pass")).is_ok());
+
+        let st2 = agent.status();
+        assert!(!st2.locked);
+        let res = agent.search(&SearchQuery::simple("invoice")).unwrap();
+        assert!(res.count > 0);
+    }
+
+    #[test]
+    fn storage_paused_mode_sets_storage_reason() {
+        let agent = MockAgent::new(MockOptions {
+            storage_paused: true,
+            ..Default::default()
+        });
+        let st = agent.status();
+        assert!(st.paused);
+        assert!(!st.capturing);
+        assert_eq!(st.pause_reason.as_deref(), Some("storage"));
+        assert!(!is_user_paused(&st));
+        let parts = status_state_parts(&st, agent.now());
+        assert_eq!(parts[0], "Paused: storage limit");
+    }
+
+    #[test]
+    fn feature_toggles_persist_and_update_status() {
+        let agent = MockAgent::new(MockOptions::default());
+        agent.set_bool_setting("capture.enabled", false).unwrap();
+        assert!(!agent.status().capturing);
+        agent.set_bool_setting("audio.system", true).unwrap();
+        assert!(agent.status().audio.system);
+        assert!(!agent.status().audio.mic);
+    }
+
+    #[test]
+    fn replays_audit_bench_and_chats_populated() {
+        let agent = MockAgent::new(MockOptions::default());
+        assert_eq!(agent.replays().unwrap().len(), 4);
+        assert_eq!(agent.audit(100).unwrap().len(), 25);
+        assert!(agent.bench_last().unwrap().is_some());
+        assert_eq!(agent.chats().unwrap().len(), 1);
+        assert!(!agent.models_list().components.is_empty());
+    }
+
+    #[test]
+    fn format_helpers_match_winui_output() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(33_743_000), "32.2 MB");
+        assert_eq!(format_int_commas(823), "823");
+        assert_eq!(format_int_commas(1234567), "1,234,567");
+        assert_eq!(app_name("chrome.exe"), "chrome");
+        assert_eq!(app_name("WINWORD.EXE"), "WINWORD");
+        assert_eq!(app_name("Code"), "Code");
+        assert_eq!(format_duration(0), "0:00");
+        assert_eq!(format_duration(83_000), "1:23");
+        assert_eq!(format_duration(3_665_000), "1:01:05");
+        let now = Utc::now();
+        assert_eq!(format_relative_time(now - Duration::seconds(20), now), "just now");
+        assert_eq!(format_relative_time(now - Duration::minutes(15), now), "15m ago");
+        assert_eq!(format_relative_time(now - Duration::hours(3), now), "3h ago");
+        assert_eq!(format_relative_time(now - Duration::days(6), now), "6d ago");
+        assert_eq!(
+            demo_image_filename_for_title("Acme invoice 4471 - Gmail"),
+            Some("mail-invoice.png")
+        );
+    }
+
+    #[test]
+    fn invoice_search_groups_history_purge_and_describe_match_winui() {
+        let agent = MockAgent::new(MockOptions::default());
+        let resp = agent.search(&SearchQuery::simple("invoice")).unwrap();
+        assert!(resp.count > 10);
+        assert!((12..42).contains(&resp.took_ms));
+
+        let now = agent.now();
+        let items: Vec<CaptureItem> = resp
+            .results
+            .iter()
+            .map(|h| CaptureItem::from_hit(h, "invoice", now))
+            .collect();
+        let mut groups = ResultGroup::build(items);
+        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Text));
+        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Visual));
+        assert!(groups.iter().any(|g| g.kind == ResultGroupKind::Audio));
+        // Preview shows at most 3 items per section before Show all
+        for g in &groups {
+            assert!(g.visible().len() <= ResultGroup::PREVIEW);
+        }
+        let first_total = groups[0].total();
+        groups[0].show_all();
+        assert_eq!(groups[0].visible().len(), first_total);
+        assert!(!groups[0].has_more());
+
+        // History add / delete / clear
+        assert_eq!(agent.history().unwrap().len(), 4);
+        agent.history_add("invoice").unwrap();
+        assert_eq!(agent.history().unwrap()[0].q, "invoice");
+        agent.history_delete("invoice").unwrap();
+        assert_eq!(agent.history().unwrap().len(), 4);
+        agent.history_clear().unwrap();
+        assert!(agent.history().unwrap().is_empty());
+
+        // Describe preview + send (one-shot token)
+        let first_screen = resp
+            .results
+            .iter()
+            .find(|h| h.kind == CaptureKind::Screen && h.has_thumb)
+            .unwrap();
+        let prev = agent.describe_preview(&first_screen.id).unwrap();
+        assert_eq!(prev.provider, "gemini");
+        let desc = agent.describe_send(&prev.token).unwrap();
+        assert!(desc.text.contains("(Mock description)"));
+        assert!(agent.describe_send(&prev.token).is_err());
+
+        // Purge preview + confirm single item
+        let purge = agent
+            .purge_preview(PurgeScope::Id(first_screen.id.clone()))
+            .unwrap();
+        assert_eq!(purge.rows, Some(1));
+        assert_eq!(agent.purge_confirm(&purge.confirm).unwrap(), 1);
+        assert!(agent.get_capture(&first_screen.id).is_err());
+    }
+
+    #[test]
+    fn password_mode_without_hello_requires_password_for_purge_all_s8_6() {
+        let agent = MockAgent::new(MockOptions {
+            password_unlock: true,
+            ..Default::default()
+        });
+        let pw = agent.password_status();
+        assert!(!pw.hello_available);
+        assert!(pw.set);
+        assert_eq!(effective_unlock_mode(&agent), EffectiveUnlockMode::Password);
+
+        // Even if unlock_method is flipped back to "hello", Hello is unavailable while a password
+        // is set, so S8-6 still resolves Password mode and never falls back to a broken Hello flow.
+        agent
+            .set_string_setting("security.unlockMethod", "hello".to_string())
+            .unwrap();
+        assert_eq!(effective_unlock_mode(&agent), EffectiveUnlockMode::Password);
+        assert!(agent.purge_all(None, false).is_err());
+        assert!(agent.purge_all(Some(WRONG_PASSPHRASE), false).is_err());
+        let res = agent.purge_all(Some("valid-pass"), false).unwrap();
+        assert!(res.purged > 0);
+        assert_eq!(agent.status().store.rows, 0);
+    }
+
+    #[test]
+    fn dotnet_random_sha256_and_reference_data_match_winui() {
+        use chrono::{NaiveDate, TimeZone as _};
+
+        // Matches MockAgent.cs SHA256.HashData(BitConverter.GetBytes(i))
+        assert!(sha256_hex(&4i32.to_le_bytes()).starts_with("fb5e512425fc9449"));
+        assert!(sha256_hex(&12i32.to_le_bytes()).starts_with("42f4aeb81c1ef81f"));
+
+        // With an explicit `--mock-now` clock (2026-11-28 20:20:25 local), matches WinUI ref data.
+        let ref_naive = NaiveDate::from_ymd_opt(2026, 11, 28)
+            .unwrap()
+            .and_hms_opt(20, 20, 25)
+            .unwrap();
+        let ref_now = Local
+            .from_local_datetime(&ref_naive)
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
+        let agent = MockAgent::with_now(MockOptions::default(), ref_now);
+        let st = agent.status();
+        assert_eq!(st.store.rows, 823);
+        assert_eq!(format_bytes(st.store.bytes), "32.2 MB");
+
+        let today = agent.now().with_timezone(&Local).date_naive();
+        let start = Local
+            .from_local_datetime(&today.and_hms_opt(0, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
+        let end = Local
+            .from_local_datetime(&(today + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
+        let tl = agent.timeline(start, end, 5000).unwrap();
+        assert_eq!(tl.len(), 191);
+        assert_eq!(tl[0].title, "Acme invoice 4471 - Gmail");
+        assert_eq!(tl[1].title, "Budget 2026.xlsx - Excel");
+        assert_eq!(tl[2].title, "AgentClient.cs - BetterRecall - Visual Studio Code");
+
+        let replays = agent.replays().unwrap();
+        assert_eq!(replays.len(), 4);
+        assert_eq!(format_bytes(replays[0].bytes), "76.7 MB");
+        assert_eq!(format_bytes(replays[1].bytes), "75.3 MB");
+        assert_eq!(format_bytes(replays[2].bytes), "64.5 MB");
+    }
+}

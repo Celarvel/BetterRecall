@@ -1,32 +1,62 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
+//! WinUI 3 `MediaPlayerElement` / `MediaTransportControls` replay player view.
+//! Preserves the existing GPUI Media Foundation + WASAPI player engine (`platform::video`),
+//! audio clock seek generations, `request_animation_frame()` vsync pull, `on_enter`/`on_leave`,
+//! and F2/`--stats` instrumentation while matching WinUI's Fluent transport bar layout.
+
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, ColorExt as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render, RenderImage, Styled as _,
-    StyledImage as _, Subscription, Window, div, img, px,
+    App, ColorExt as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ObjectFit, ParentElement as _, Render, RenderImage, Styled as _, StyledImage as _, Window,
+    div, img, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::slider::{Slider, SliderEvent, SliderState, SliderValue};
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::controls::{FluentButton, FluentSlider};
+use crate::fluent::icons::{
+    BACK_TO_WINDOW, FULL_SCREEN, MUTE, PAUSE, PLAY, SKIP_BACK, SKIP_FORWARD, VIDEO, VOLUME,
+    glyph_icon,
+};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, caption};
+use crate::mock::format_duration;
 use crate::platform;
 use crate::platform::video::{MediaPlayer, PlayerSnapshot};
+use crate::views::templates::CaptureImageSource;
 use crate::views::tip::render_tip;
+
+pub type FullWindowCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+pub type PlayerCloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+struct MockPlayback {
+    title: String,
+    duration_ms: i64,
+    position_ms: i64,
+    playing: bool,
+    last_tick: Instant,
+    preview: Option<CaptureImageSource>,
+}
 
 pub struct PlayerView {
     player: Option<MediaPlayer>,
     video_path: Option<PathBuf>,
     initial_offset_ms: u64,
+    clip_title: Option<String>,
+    mock_play: Option<MockPlayback>,
     current_frame: Option<Arc<RenderImage>>,
     snapshot: PlayerSnapshot,
-    seek_slider: Entity<SliderState>,
-    slider_focus: FocusHandle,
     dragging_slider: bool,
+    drag_slider_val: f32,
+    volume: f32,
+    muted: bool,
+    full_window: bool,
+    embedded: bool,
     show_stats: bool,
     stats_to_stderr: bool,
     tip_visible: bool,
@@ -34,8 +64,9 @@ pub struct PlayerView {
     shown_fps: f32,
     fps_window_start: Instant,
     last_stderr_log: Instant,
+    on_full_window: Option<FullWindowCallback>,
+    on_close_request: Option<PlayerCloseCallback>,
     focus_handle: FocusHandle,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl PlayerView {
@@ -47,36 +78,7 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let seek_slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.0)
-                .max(1000.0)
-                .step(1.0)
-                .default_value(0.0)
-        });
         let focus_handle = cx.focus_handle().tab_stop(true);
-        let slider_focus = cx.focus_handle().tab_stop(true);
-
-        let mut subscriptions = Vec::new();
-        subscriptions.push(cx.subscribe(
-            &seek_slider,
-            |this, _, ev: &SliderEvent, cx| match ev {
-                SliderEvent::Change(_) => {
-                    this.dragging_slider = true;
-                }
-                SliderEvent::Release(val) => {
-                    this.dragging_slider = false;
-                    let dur = this.snapshot.duration_ms;
-                    if dur > 0
-                        && let Some(ref p) = this.player
-                    {
-                        let target_ms = ((val.end() / 1000.0) * dur as f32) as i64;
-                        p.seek_ms(target_ms);
-                    }
-                    cx.notify();
-                }
-            },
-        ));
 
         // Poll decoded frames at ~60Hz on the UI thread, dropping old RenderImages from GPU memory.
         cx.spawn_in(window, async move |weak, cx| {
@@ -98,11 +100,16 @@ impl PlayerView {
             player: None,
             video_path,
             initial_offset_ms: offset_ms,
+            clip_title: None,
+            mock_play: None,
             current_frame: None,
             snapshot: PlayerSnapshot::default(),
-            seek_slider,
-            slider_focus,
             dragging_slider: false,
+            drag_slider_val: 0.0,
+            volume: 1.0,
+            muted: false,
+            full_window: false,
+            embedded: false,
             show_stats: stats_to_stderr,
             stats_to_stderr,
             tip_visible: show_tip,
@@ -110,18 +117,118 @@ impl PlayerView {
             shown_fps: 0.0,
             fps_window_start: Instant::now(),
             last_stderr_log: Instant::now(),
+            on_full_window: None,
+            on_close_request: None,
             focus_handle,
-            _subscriptions: subscriptions,
         }
+    }
+
+    pub fn set_embedded(&mut self, embedded: bool) {
+        self.embedded = embedded;
+    }
+
+    pub fn set_on_full_window(&mut self, cb: FullWindowCallback) {
+        self.on_full_window = Some(cb);
+    }
+
+    pub fn set_on_close_request(&mut self, cb: PlayerCloseCallback) {
+        self.on_close_request = Some(cb);
+    }
+
+    pub fn is_full_window(&self) -> bool {
+        self.full_window
+    }
+
+    pub fn exit_full_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.full_window {
+            self.full_window = false;
+            if let Some(ref cb) = self.on_full_window {
+                cb(false, window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Open a replay clip (real MP4 on disk via MF+WASAPI, or mock replay playback when the
+    /// mock path does not exist on disk).
+    pub fn open_replay(
+        &mut self,
+        path: Option<PathBuf>,
+        title: String,
+        offset_ms: u64,
+        duration_ms: i64,
+        preview: Option<CaptureImageSource>,
+        cx: &mut Context<Self>,
+    ) {
+        self.player = None;
+        self.mock_play = None;
+        self.current_frame = None;
+        self.clip_title = Some(title.clone());
+        self.initial_offset_ms = offset_ms;
+        self.dragging_slider = false;
+
+        if let Some(p) = path
+            && p.is_file()
+        {
+            self.video_path = Some(p.clone());
+            let player = MediaPlayer::open(p, offset_ms);
+            player.set_volume(self.volume);
+            player.set_muted(self.muted);
+            self.snapshot = player.snapshot();
+            self.player = Some(player);
+        } else {
+            self.video_path = None;
+            let dur = duration_ms.max(1_000);
+            let pos = (offset_ms as i64).clamp(0, dur);
+            self.snapshot = PlayerSnapshot {
+                position_ms: pos,
+                duration_ms: dur,
+                playing: true,
+                eof: false,
+                has_audio: true,
+                ..Default::default()
+            };
+            self.mock_play = Some(MockPlayback {
+                title,
+                duration_ms: dur,
+                position_ms: pos,
+                playing: true,
+                last_tick: Instant::now(),
+                preview,
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn stop_and_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ref p) = self.player {
+            p.pause();
+        }
+        self.player = None;
+        self.mock_play = None;
+        if let Some(old) = self.current_frame.take() {
+            let _ = window.drop_image(old);
+        }
+        self.snapshot = PlayerSnapshot::default();
+        if self.full_window {
+            self.full_window = false;
+            if let Some(ref cb) = self.on_full_window {
+                cb(false, window, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// Start playback lazily the first time the Player page is shown.
     /// Does not auto-resume if the player was previously paused on page leave.
     pub fn on_enter(&mut self, cx: &mut Context<Self>) {
         if self.player.is_none()
+            && self.mock_play.is_none()
             && let Some(path) = self.video_path.clone()
         {
             let player = MediaPlayer::open(path, self.initial_offset_ms);
+            player.set_volume(self.volume);
+            player.set_muted(self.muted);
             self.snapshot = player.snapshot();
             self.player = Some(player);
             cx.notify();
@@ -134,6 +241,10 @@ impl PlayerView {
             player.pause();
             self.snapshot.playing = false;
             cx.notify();
+        } else if let Some(ref mut mock) = self.mock_play {
+            mock.playing = false;
+            self.snapshot.playing = false;
+            cx.notify();
         }
     }
 
@@ -141,26 +252,80 @@ impl PlayerView {
         self.focus_handle.clone()
     }
 
-    fn seek_relative(&mut self, delta_ms: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ref player) = self.player else {
+    fn seek_to_ms(&mut self, target_ms: i64, cx: &mut Context<Self>) {
+        let clamped = crate::platform::video::clamp_offset_ms(target_ms, self.snapshot.duration_ms);
+        if let Some(ref player) = self.player {
+            player.seek_ms(clamped);
+            self.snapshot.position_ms = clamped;
+            cx.notify();
+        } else if let Some(ref mut mock) = self.mock_play {
+            mock.position_ms = clamped;
+            mock.last_tick = Instant::now();
+            self.snapshot.position_ms = clamped;
+            self.snapshot.eof = false;
+            cx.notify();
+        }
+    }
+
+    fn seek_relative(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        if self.player.is_none() && self.mock_play.is_none() {
             return;
-        };
-        let target = crate::platform::video::clamp_offset_ms(
-            self.snapshot.position_ms.saturating_add(delta_ms),
-            self.snapshot.duration_ms,
-        );
-        player.seek_ms(target);
-        self.snapshot.position_ms = target;
-        if self.snapshot.duration_ms > 0 {
-            let ratio = (target as f32 / self.snapshot.duration_ms as f32).clamp(0.0, 1.0);
-            self.seek_slider.update(cx, |s, cx| {
-                s.set_value(SliderValue::Single(ratio * 1000.0), window, cx);
-            });
+        }
+        let target = self.snapshot.position_ms.saturating_add(delta_ms);
+        self.seek_to_ms(target, cx);
+    }
+
+    fn set_volume(&mut self, vol: f32, cx: &mut Context<Self>) {
+        let v = vol.clamp(0.0, 1.0);
+        self.volume = v;
+        if v > 0.0 && self.muted {
+            self.muted = false;
+        }
+        if let Some(ref player) = self.player {
+            player.set_volume(self.volume);
+            player.set_muted(self.muted);
+        }
+        cx.notify();
+    }
+
+    fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        if let Some(ref player) = self.player {
+            player.set_muted(self.muted);
+        }
+        cx.notify();
+    }
+
+    fn toggle_full_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.full_window = !self.full_window;
+        if let Some(ref cb) = self.on_full_window {
+            cb(self.full_window, window, cx);
         }
         cx.notify();
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ref mut mock) = self.mock_play {
+            let now = Instant::now();
+            if mock.playing {
+                let dt = now.duration_since(mock.last_tick).as_millis() as i64;
+                if dt > 0 {
+                    mock.last_tick = now;
+                    mock.position_ms = (mock.position_ms + dt).min(mock.duration_ms);
+                    if mock.position_ms >= mock.duration_ms {
+                        mock.playing = false;
+                        self.snapshot.eof = true;
+                    }
+                    self.snapshot.position_ms = mock.position_ms;
+                    self.snapshot.playing = mock.playing;
+                    cx.notify();
+                }
+            } else {
+                mock.last_tick = now;
+            }
+            return;
+        }
+
         let Some(ref player) = self.player else {
             return;
         };
@@ -189,14 +354,6 @@ impl PlayerView {
             changed = true;
         }
 
-        if !self.dragging_slider && self.snapshot.duration_ms > 0 {
-            let ratio = (self.snapshot.position_ms as f32 / self.snapshot.duration_ms as f32)
-                .clamp(0.0, 1.0);
-            self.seek_slider.update(cx, |s, cx| {
-                s.set_value(SliderValue::Single(ratio * 1000.0), window, cx);
-            });
-        }
-
         if self.stats_to_stderr && self.last_stderr_log.elapsed() >= Duration::from_secs(1) {
             self.last_stderr_log = Instant::now();
             let ws_mb = platform::working_set_mb();
@@ -219,15 +376,22 @@ impl PlayerView {
                 player.play();
             }
             cx.notify();
+        } else if let Some(ref mut mock) = self.mock_play {
+            if mock.playing {
+                mock.playing = false;
+            } else {
+                if mock.position_ms >= mock.duration_ms {
+                    mock.position_ms = 0;
+                }
+                mock.playing = true;
+                mock.last_tick = Instant::now();
+            }
+            self.snapshot.playing = mock.playing;
+            self.snapshot.position_ms = mock.position_ms;
+            self.snapshot.eof = false;
+            cx.notify();
         }
     }
-}
-
-fn format_time(ms: i64) -> String {
-    let total_secs = (ms.max(0) / 1000) as u64;
-    let mins = total_secs / 60;
-    let secs = total_secs % 60;
-    format!("{mins:02}:{secs:02}")
 }
 
 impl Render for PlayerView {
@@ -238,37 +402,363 @@ impl Render for PlayerView {
             self.tick(window, cx);
             window.request_animation_frame();
         }
-        let theme = cx.theme();
+
+        let t = FluentTheme::of(cx);
         let ws_mb = if self.show_stats {
             platform::working_set_mb()
         } else {
             0.0
         };
 
+        let dur = self.snapshot.duration_ms.max(0);
+        let pos = self.snapshot.position_ms.clamp(0, dur.max(1));
+        let slider_val = if self.dragging_slider {
+            self.drag_slider_val
+        } else if dur > 0 {
+            ((pos as f32 / dur as f32) * 1000.0).clamp(0.0, 1000.0)
+        } else {
+            0.0
+        };
+        let shown_pos_ms = if self.dragging_slider && dur > 0 {
+            ((self.drag_slider_val / 1000.0) * dur as f32) as i64
+        } else {
+            pos
+        };
+        let can_control = self.player.is_some() || self.mock_play.is_some();
+
+        let viewport_content = if let Some(ref err) = self.snapshot.error {
+            div()
+                .px(px(16.0))
+                .py(px(10.0))
+                .rounded(px(4.0))
+                .bg(t.system_critical_bg)
+                .border_1()
+                .border_color(t.system_critical)
+                .child(body(err.clone()).text_color(t.text_primary))
+                .into_any_element()
+        } else if let Some(ref frame) = self.current_frame {
+            img(frame.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+        } else if let Some(ref mock) = self.mock_play {
+            let mut box_el = div()
+                .relative()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center();
+            if let Some(ref src) = mock.preview {
+                box_el = box_el.child(src.clone().into_img_element(ObjectFit::Contain).size_full());
+            } else {
+                box_el = box_el.child(
+                    v_flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(glyph_icon(VIDEO, 36.0).text_color(gpui::white().opacity(0.75)))
+                        .child(
+                            body(mock.title.clone()).text_color(gpui::white().opacity(0.85)),
+                        ),
+                );
+            }
+            box_el
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(10.0))
+                        .right(px(10.0))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(gpui::black().opacity(0.65))
+                        .child(
+                            caption(format!(
+                                "Mock preview · {}",
+                                format_duration(shown_pos_ms as i32)
+                            ))
+                            .text_color(gpui::white().opacity(0.9)),
+                        ),
+                )
+                .into_any_element()
+        } else if self.video_path.is_none() {
+            v_flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(glyph_icon(VIDEO, 32.0).text_color(gpui::white().opacity(0.55)))
+                .child(
+                    body("Pass --video <path> [--offset-ms <n>] [--stats] to play a replay.")
+                        .text_color(gpui::white().opacity(0.75)),
+                )
+                .into_any_element()
+        } else {
+            body("Opening video stream...")
+                .text_color(gpui::white().opacity(0.75))
+                .into_any_element()
+        };
+
+        // WinUI 3 MediaTransportControls bottom bar (generic.xaml):
+        // Row 1: elapsed time + FluentSlider seek bar + duration time
+        // Row 2: SkipBack (-10s), Play/Pause, SkipForward (+30s) | Volume/Mute + slider + FullWindow
+        let effective_vol = if self.muted { 0.0 } else { self.volume };
+        let vol_glyph = if self.muted || self.volume <= 0.001 {
+            MUTE
+        } else {
+            VOLUME
+        };
+        let full_glyph = if self.full_window {
+            BACK_TO_WINDOW
+        } else {
+            FULL_SCREEN
+        };
+
+        let transport_bar = v_flex()
+            .w_full()
+            .px(px(12.0))
+            .pt(px(8.0))
+            .pb(px(6.0))
+            .gap(px(4.0))
+            .bg(t.solid_bg_tertiary)
+            .border_t_1()
+            .border_color(t.card_stroke_default)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .items_center()
+                    .child(
+                        caption(format_duration(shown_pos_ms as i32))
+                            .text_color(t.text_primary)
+                            .min_w(px(38.0))
+                            .whitespace_nowrap(),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child({
+                            let weak_chg = cx.entity().downgrade();
+                            let weak_rel = cx.entity().downgrade();
+                            FluentSlider::new("player-seek-slider", 0.0, 1000.0, slider_val)
+                                .disabled(!can_control || dur <= 0)
+                                .height(24.0)
+                                .on_change(move |v, _, cx| {
+                                    let _ = weak_chg.update(cx, |this, cx| {
+                                        this.dragging_slider = true;
+                                        this.drag_slider_val = v;
+                                        cx.notify();
+                                    });
+                                })
+                                .on_release(move |v, _, cx| {
+                                    let _ = weak_rel.update(cx, |this, cx| {
+                                        this.dragging_slider = false;
+                                        let dur = this.snapshot.duration_ms;
+                                        if dur > 0 {
+                                            let target = ((v / 1000.0) * dur as f32) as i64;
+                                            this.seek_to_ms(target, cx);
+                                        }
+                                    });
+                                })
+                        }),
+                    )
+                    .child(
+                        caption(format_duration(dur as i32))
+                            .text_color(t.text_secondary)
+                            .min_w(px(38.0))
+                            .text_right()
+                            .whitespace_nowrap(),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        h_flex()
+                            .gap(px(4.0))
+                            .items_center()
+                            .child(
+                                FluentButton::new("player-skip-back")
+                                    .subtle()
+                                    .size(px(36.0), px(36.0))
+                                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                    .disabled(!can_control)
+                                    .content(glyph_icon(SKIP_BACK, 16.0).text_color(
+                                        if can_control {
+                                            t.text_primary
+                                        } else {
+                                            t.text_disabled
+                                        },
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.seek_relative(-10_000, cx);
+                                    })),
+                            )
+                            .child(
+                                FluentButton::new("player-play-pause")
+                                    .subtle()
+                                    .size(px(40.0), px(36.0))
+                                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                    .disabled(!can_control)
+                                    .content(
+                                        glyph_icon(
+                                            if self.snapshot.playing { PAUSE } else { PLAY },
+                                            16.0,
+                                        )
+                                        .text_color(if can_control {
+                                            t.text_primary
+                                        } else {
+                                            t.text_disabled
+                                        }),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_play(cx);
+                                    })),
+                            )
+                            .child(
+                                FluentButton::new("player-skip-forward")
+                                    .subtle()
+                                    .size(px(36.0), px(36.0))
+                                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                    .disabled(!can_control)
+                                    .content(glyph_icon(SKIP_FORWARD, 16.0).text_color(
+                                        if can_control {
+                                            t.text_primary
+                                        } else {
+                                            t.text_disabled
+                                        },
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.seek_relative(30_000, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when_some(self.snapshot.notice.clone(), |d, notice| {
+                                d.child(
+                                    caption(notice)
+                                        .text_color(t.text_secondary)
+                                        .whitespace_nowrap(),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4.0))
+                            .items_center()
+                            .child(
+                                FluentButton::new("player-mute-btn")
+                                    .subtle()
+                                    .size(px(36.0), px(36.0))
+                                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                    .content(glyph_icon(vol_glyph, 16.0).text_color(t.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_mute(cx);
+                                    })),
+                            )
+                            .child(div().w(px(84.0)).child({
+                                let weak_vol = cx.entity().downgrade();
+                                FluentSlider::new("player-vol-slider", 0.0, 1.0, effective_vol)
+                                    .height(24.0)
+                                    .on_change(move |v, _, cx| {
+                                        let _ = weak_vol.update(cx, |this, cx| {
+                                            this.set_volume(v, cx);
+                                        });
+                                    })
+                            }))
+                            .when(!self.embedded, |d| {
+                                d.child(
+                                    FluentButton::new("player-stats-toggle")
+                                        .subtle()
+                                        .label(if self.show_stats {
+                                            "Hide stats"
+                                        } else {
+                                            "Stats"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_stats = !this.show_stats;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                FluentButton::new("player-full-window")
+                                    .subtle()
+                                    .size(px(36.0), px(36.0))
+                                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                    .content(glyph_icon(full_glyph, 15.0).text_color(t.text_primary))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_full_window(window, cx);
+                                    })),
+                            ),
+                    ),
+            );
+
+        let frame_padding = if self.embedded || self.full_window {
+            px(0.0)
+        } else {
+            px(16.0)
+        };
+
         v_flex()
             .id("player-root")
             .size_full()
-            .p_4()
-            .gap_3()
+            .p(frame_padding)
+            .gap(if self.embedded || self.full_window {
+                px(0.0)
+            } else {
+                px(12.0)
+            })
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
-                    "escape" if this.tip_visible => {
-                        this.tip_visible = false;
-                        window.focus(&this.focus_handle, cx);
-                        cx.notify();
+                    "escape" => {
+                        if this.full_window {
+                            this.exit_full_window(window, cx);
+                            cx.stop_propagation();
+                        } else if this.tip_visible {
+                            this.tip_visible = false;
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        } else if this.embedded
+                            && let Some(ref cb) = this.on_close_request
+                        {
+                            cb(window, cx);
+                            cx.stop_propagation();
+                        }
                     }
-                    "space" => this.toggle_play(cx),
-                    "left" => this.seek_relative(-5_000, window, cx),
-                    "right" => this.seek_relative(5_000, window, cx),
+                    "space" => {
+                        this.toggle_play(cx);
+                        cx.stop_propagation();
+                    }
+                    "left" => {
+                        this.seek_relative(-5_000, cx);
+                        cx.stop_propagation();
+                    }
+                    "right" => {
+                        this.seek_relative(5_000, cx);
+                        cx.stop_propagation();
+                    }
+                    "m" | "M" => {
+                        this.toggle_mute(cx);
+                        cx.stop_propagation();
+                    }
+                    "f" | "F" => {
+                        this.toggle_full_window(window, cx);
+                        cx.stop_propagation();
+                    }
                     "f2" => {
                         this.show_stats = !this.show_stats;
                         cx.notify();
+                        cx.stop_propagation();
                     }
                     _ => {}
                 }
             }))
-            .children(self.tip_visible.then(|| {
+            .children((self.tip_visible && !self.embedded && !self.full_window).then(|| {
                 render_tip(
                     "player-tip-dismiss",
                     "Replay player",
@@ -282,116 +772,73 @@ impl Render for PlayerView {
                 )
             }))
             .child(
-                div()
-                    .relative()
+                v_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .rounded(theme.radius_lg)
+                    .rounded(if self.full_window { px(0.0) } else { px(8.0) })
                     .border_1()
-                    .border_color(theme.border)
-                    .bg(gpui::black())
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(if let Some(ref err) = self.snapshot.error {
-                        div()
-                            .p_4()
-                            .text_sm()
-                            .text_color(theme.danger_foreground)
-                            .bg(theme.danger)
-                            .rounded(theme.radius)
-                            .child(err.clone())
-                            .into_any_element()
-                    } else if let Some(ref frame) = self.current_frame {
-                        img(frame.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element()
-                    } else if self.video_path.is_none() {
-                        div()
-                            .text_sm()
-                            .text_color(gpui::white().opacity(0.75))
-                            .child("Pass --video <path> [--offset-ms <n>] [--stats] to play a replay.")
-                            .into_any_element()
+                    .border_color(if self.full_window {
+                        t.subtle_fill_transparent
                     } else {
-                        div()
-                            .text_sm()
-                            .text_color(gpui::white().opacity(0.75))
-                            .child("Opening video stream...")
-                            .into_any_element()
+                        t.card_stroke_default
                     })
-                    .children(self.show_stats.then(|| {
-                        v_flex()
-                            .absolute()
-                            .top_3()
-                            .left_3()
-                            .p_2()
-                            .gap_0p5()
-                            .rounded(theme.radius)
-                            .bg(gpui::black().opacity(0.72))
-                            .text_color(gpui::white())
-                            .text_xs()
-                            .child(format!("decoded fps: {:.1}", self.snapshot.decoded_fps))
-                            .child(format!("shown fps:   {:.1}", self.shown_fps))
-                            .child(format!("dropped:     {}", self.snapshot.dropped_frames))
-                            .child(format!("queue len:   {}", self.snapshot.queue_len))
-                            .child(format!("working set: {:.1} MB", ws_mb))
-                    })),
-            )
-            .children(self.snapshot.notice.clone().map(|notice| {
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(notice)
-            }))
-            .child(
-                h_flex()
-                    .p_3()
-                    .gap_3()
-                    .items_center()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.group_box)
-                    .child(
-                        Button::new("player-play-pause")
-                            .primary()
-                            .label(if self.snapshot.playing { "Pause" } else { "Play" })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
-                    )
+                    .overflow_hidden()
                     .child(
                         div()
-                            .text_xs()
-                            .w(px(90.0))
-                            .child(format!(
-                                "{} / {}",
-                                format_time(self.snapshot.position_ms),
-                                format_time(self.snapshot.duration_ms)
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("player-seek-slider-wrapper")
+                            .relative()
                             .flex_1()
-                            .p_1()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.transparent)
-                            .track_focus(&self.slider_focus)
-                            .focus_visible(|s| s.border_color(theme.ring))
-                            .child(Slider::new(&self.seek_slider)),
-                    )
-                    .child(
-                        Button::new("player-stats-toggle")
-                            .ghost()
-                            .label(if self.show_stats { "Hide Stats (F2)" } else { "Stats (F2)" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_stats = !this.show_stats;
-                                cx.notify();
+                            .min_h_0()
+                            .w_full()
+                            .bg(gpui::black())
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                if this.player.is_some() || this.mock_play.is_some() {
+                                    this.toggle_play(cx);
+                                }
+                            }))
+                            .child(viewport_content)
+                            .children(self.show_stats.then(|| {
+                                v_flex()
+                                    .absolute()
+                                    .top(px(12.0))
+                                    .left(px(12.0))
+                                    .p(px(8.0))
+                                    .gap(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(gpui::black().opacity(0.72))
+                                    .child(
+                                        caption(format!(
+                                            "decoded fps: {:.1}",
+                                            self.snapshot.decoded_fps
+                                        ))
+                                        .text_color(gpui::white()),
+                                    )
+                                    .child(
+                                        caption(format!("shown fps:   {:.1}", self.shown_fps))
+                                            .text_color(gpui::white()),
+                                    )
+                                    .child(
+                                        caption(format!(
+                                            "dropped:     {}",
+                                            self.snapshot.dropped_frames
+                                        ))
+                                        .text_color(gpui::white()),
+                                    )
+                                    .child(
+                                        caption(format!("queue len:   {}", self.snapshot.queue_len))
+                                            .text_color(gpui::white()),
+                                    )
+                                    .child(
+                                        caption(format!("working set: {:.1} MB", ws_mb))
+                                            .text_color(gpui::white()),
+                                    )
                             })),
-                    ),
+                    )
+                    .child(transport_bar),
             )
     }
 }

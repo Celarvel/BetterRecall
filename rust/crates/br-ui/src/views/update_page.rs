@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 `UpdatePage` port (`src/BetterRecall.UI/Views/UpdatePage.xaml(.cs)`):
+//! Installed version, Check for updates, Last checked, status headline, Download & install
+//! with confirmation dialog, Release notes link, and "Install updates automatically" toggle.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::{h_flex, v_flex};
+
+use crate::fluent::controls::{
+    FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing, FluentToggleSwitch,
+    InfoBarSeverity, fluent_card, render_content_dialog,
+};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::mock::{AgentApi, UpdateStatus, format_date_time_g};
+use crate::views::settings_schema::format_decimal_size;
+
+pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub struct UpdateView {
+    agent: Arc<dyn AgentApi>,
+    status: UpdateStatus,
+    checking: bool,
+    result_banner: Option<(InfoBarSeverity, String)>,
+    confirm_install: bool,
+    on_settings_changed: SettingsChangedCallback,
+    focus_handle: FocusHandle,
+}
+
+impl UpdateView {
+    pub fn new(
+        agent: Arc<dyn AgentApi>,
+        on_settings_changed: SettingsChangedCallback,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let status = agent.update_status();
+        Self {
+            agent,
+            status,
+            checking: false,
+            result_banner: None,
+            confirm_install: false,
+            on_settings_changed,
+            focus_handle: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.status = self.agent.update_status();
+        cx.notify();
+    }
+
+    fn check_now(&mut self, cx: &mut Context<Self>) {
+        self.result_banner = None;
+        match self.agent.update_check() {
+            Ok(st) => {
+                self.status = st;
+            }
+            Err(err) => {
+                self.result_banner = Some((InfoBarSeverity::Error, err.message));
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.agent.set_bool_setting("update.auto", next) {
+            Ok(_) => {
+                self.status.auto = next;
+                (self.on_settings_changed)(window, cx);
+            }
+            Err(err) => {
+                self.result_banner = Some((InfoBarSeverity::Error, err.message));
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_install_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.confirm_install {
+            return None;
+        }
+        let version = self.status.latest_version.as_deref().unwrap_or("");
+        let size_text = self
+            .status
+            .installer_bytes
+            .filter(|&b| b > 0)
+            .map(format_decimal_size)
+            .unwrap_or_else(|| "Unknown".to_string());
+
+        let body_el = v_flex()
+            .gap(px(6.0))
+            .child(body("Source: github.com/lnminh1411/BetterRecall").text_color(t.text_primary))
+            .child(body(format!("Download size: {size_text}")).text_color(t.text_primary))
+            .child(
+                body("The update's signature and checksum are checked before it runs.")
+                    .text_color(t.text_primary),
+            )
+            .child(
+                body("BetterRecall will close while the update installs and then start again.")
+                    .text_color(t.text_primary),
+            )
+            .into_any_element();
+
+        Some(render_content_dialog(
+            "update-install-confirm",
+            format!("Install BetterRecall {version}?"),
+            body_el,
+            "Download and install",
+            "Cancel",
+            false,
+            false,
+            t,
+            cx.listener(|this, _, _, cx| {
+                this.confirm_install = false;
+                this.result_banner = Some((
+                    InfoBarSeverity::Informational,
+                    "Installing\u{2026} BetterRecall will close and start again.".to_string(),
+                ));
+                cx.notify();
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.confirm_install = false;
+                cx.notify();
+            }),
+        ))
+    }
+}
+
+impl Render for UpdateView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let st = &self.status;
+        let busy = self.checking
+            || matches!(
+                st.state.as_str(),
+                "checking" | "downloading" | "applying"
+            );
+
+        let last_check_text = match st.last_check {
+            Some(ts) => format!("Last checked: {}", format_date_time_g(ts)),
+            None => "Not checked yet".to_string(),
+        };
+
+        let (headline, detail) = if st.state == "applying" {
+            (
+                "Installing\u{2026} BetterRecall will close and start again.".to_string(),
+                None,
+            )
+        } else if st.available {
+            let ver = st.latest_version.as_deref().unwrap_or("");
+            let det = st
+                .installer_bytes
+                .filter(|&b| b > 0)
+                .map(|b| format!("Download size: {}", format_decimal_size(b)));
+            (format!("Version {ver} is available"), det)
+        } else if st.last_check.is_some() {
+            ("BetterRecall is up to date.".to_string(), None)
+        } else {
+            (String::new(), None)
+        };
+
+        let show_download = st.available && st.state != "applying";
+        let can_download = !busy && st.available && st.can_install;
+        let has_notes = st.available
+            && st.notes_url.as_deref().is_some_and(|u| {
+                u.starts_with("https://github.com/lnminh1411/BetterRecall/releases/")
+            });
+
+        let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
+            v_flex()
+                .w_full()
+                .gap(px(10.0))
+                .child(
+                    body_strong(format!("Installed version: {}", st.current_version))
+                        .text_color(t.text_primary),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(10.0))
+                        .items_center()
+                        .child(
+                            FluentButton::new("update-check-btn")
+                                .label("Check for updates")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.check_now(cx);
+                                })),
+                        )
+                        .when(self.checking, |d| {
+                            d.child(FluentProgressRing::new("update-check-ring").size(20.0))
+                        })
+                        .child(caption(last_check_text).text_color(t.text_secondary)),
+                )
+                .when(!headline.is_empty(), |d| {
+                    d.child(body_strong(headline).text_color(t.text_primary))
+                })
+                .when_some(detail, |d, det| {
+                    d.child(caption(det).text_color(t.text_secondary))
+                })
+                .when(!st.can_install, |d| {
+                    d.when_some(st.reason.clone(), |d2, reason| {
+                        d2.child(caption(reason).text_color(t.text_secondary))
+                    })
+                })
+                .when(show_download || has_notes, |d| {
+                    d.child(
+                        h_flex()
+                            .gap(px(12.0))
+                            .items_center()
+                            .when(show_download, |row| {
+                                row.child(
+                                    FluentButton::new("update-download-btn")
+                                        .accent()
+                                        .label("Download and install")
+                                        .disabled(!can_download)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_install = true;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(has_notes, |row| {
+                                row.child(
+                                    FluentHyperlinkButton::new("update-notes-link", "Release notes")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(ref url) = this.status.notes_url {
+                                                this.result_banner = Some((
+                                                    InfoBarSeverity::Informational,
+                                                    format!("Release notes: {url}"),
+                                                ));
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                            }),
+                    )
+                }),
+        );
+
+        let weak_auto = cx.entity().downgrade();
+        let auto_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
+            v_flex()
+                .w_full()
+                .gap(px(6.0))
+                .child(
+                    FluentToggleSwitch::new("update-auto-toggle", st.auto)
+                        .header("Install updates automatically")
+                        .on_off_content("On", "Off")
+                        .disabled(!st.can_install)
+                        .on_toggle(move |next, window, cx| {
+                            let _ = weak_auto.update(cx, |this, cx| {
+                                this.toggle_auto(next, window, cx);
+                            });
+                        }),
+                )
+                .child(
+                    caption(
+                        "When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates.",
+                    )
+                    .text_color(t.text_secondary),
+                ),
+        );
+
+        let dialog_overlay = self.render_install_dialog(&t, cx);
+
+        div()
+            .id("update-page")
+            .relative()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key.as_str() == "escape" && this.confirm_install {
+                    this.confirm_install = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                v_flex()
+                    .id("update-scroll")
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
+                    .child(
+                        v_flex()
+                            .w(px((f32::from(window.viewport_size().width) - 290.0).clamp(320.0, 920.0)))
+                            .min_w_0()
+                            .pt(px(8.0))
+                            .px(px(24.0))
+                            .pb(px(24.0))
+                            .gap(px(12.0))
+                            .child(
+                                title("Update")
+                                    .text_color(t.text_primary)
+                                    .min_h(px(38.0))
+                                    .mb(px(12.0)),
+                            )
+                            .child(
+                                body("BetterRecall can update itself from GitHub Releases.")
+                                    .text_color(t.text_secondary)
+                                    .mt(px(-8.0)),
+                            )
+                            .when_some(self.result_banner.clone(), |d, (sev, msg)| {
+                                d.child(
+                                    FluentInfoBar::new("update-result-bar", sev, "", msg)
+                                        .closable(true)
+                                        .on_close(cx.listener(|this, _, _, cx| {
+                                            this.result_banner = None;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(status_card)
+                            .child(auto_card),
+                    ),
+            )
+            .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}

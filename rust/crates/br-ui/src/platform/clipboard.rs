@@ -111,3 +111,81 @@ pub fn copy_text_excluded(text: &str) -> Result<(), String> {
     }
     res
 }
+
+/// Copy PNG bytes to the Windows clipboard (`"PNG"` format) and mark them excluded from
+/// clipboard history, cloud sync, and monitor processing.
+pub fn copy_png_excluded(png_bytes: &[u8]) -> Result<(), String> {
+    let mut last_err = None;
+    let mut opened = false;
+    for attempt in 0..5 {
+        match unsafe { OpenClipboard(None) } {
+            Ok(()) => {
+                opened = true;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                if attempt + 1 < 5 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+    if !opened {
+        let msg = last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "unknown error".to_string());
+        return Err(format!("OpenClipboard: {msg}"));
+    }
+
+    if let Err(e) = unsafe { EmptyClipboard() } {
+        unsafe {
+            let _ = CloseClipboard();
+        }
+        return Err(format!("EmptyClipboard: {e}"));
+    }
+
+    let res = (|| -> Result<(), String> {
+        let zero_dword = 0u32.to_le_bytes();
+
+        let fmt_exclude =
+            unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+        if fmt_exclude == 0 {
+            return Err(
+                "RegisterClipboardFormatW(ExcludeClipboardContentFromMonitorProcessing) failed"
+                    .into(),
+            );
+        }
+        set_clipboard_bytes(fmt_exclude, &zero_dword)?;
+
+        let fmt_history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
+        if fmt_history == 0 {
+            return Err("RegisterClipboardFormatW(CanIncludeInClipboardHistory) failed".into());
+        }
+        set_clipboard_bytes(fmt_history, &zero_dword)?;
+
+        let fmt_cloud = unsafe { RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")) };
+        if fmt_cloud == 0 {
+            return Err("RegisterClipboardFormatW(CanUploadToCloudClipboard) failed".into());
+        }
+        set_clipboard_bytes(fmt_cloud, &zero_dword)?;
+
+        let fmt_png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+        if fmt_png == 0 {
+            return Err("RegisterClipboardFormatW(PNG) failed".into());
+        }
+        set_clipboard_bytes(fmt_png, png_bytes)?;
+
+        Ok(())
+    })();
+
+    if res.is_err() {
+        unsafe {
+            let _ = EmptyClipboard();
+        }
+    }
+    unsafe {
+        let _ = CloseClipboard();
+    }
+    res
+}

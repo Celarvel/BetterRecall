@@ -1,0 +1,876 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 `ReplaysPage` port (`src/BetterRecall.UI/Views/ReplaysPage.xaml(.cs)`):
+//! Instant replays toolbar ("Save replay now", "Refresh"), permanent unencrypted-export
+//! warning InfoBar, closable result/replay-match InfoBar, 57px replay rows with icon,
+//! formatted date/duration/size/encryption details, Play & Delete buttons, right-click
+//! context menu, Export & Delete `ContentDialog`s, and the in-app WinUI `MediaPlayerElement`
+//! replay dialog (`PlayInAppAsync`).
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Point, Render,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{h_flex, v_flex};
+
+use crate::fluent::controls::{
+    FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, MenuFlyoutEntry,
+    flyout_shadows, render_content_dialog, render_menu_flyout,
+};
+use crate::fluent::icons::{DELETE, PLAY, VIDEO, glyph_icon};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::mock::{
+    AgentApi, AgentErrorKind, ReplayClip, format_bytes, format_duration, format_full_date_time_f,
+    parse_replay_link,
+};
+use crate::views::player::PlayerView;
+use crate::views::templates::{CaptureImageSource, demo_image_path_for_index};
+
+#[derive(Debug, Clone)]
+struct ReplayBanner {
+    severity: InfoBarSeverity,
+    title: String,
+    message: String,
+    action: Option<ReplayBannerAction>,
+}
+
+#[derive(Debug, Clone)]
+enum ReplayBannerAction {
+    PlayAt {
+        clip: ReplayClip,
+        offset_ms: i32,
+        label: String,
+    },
+    OpenExported {
+        clip: ReplayClip,
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct ReplayMenuState {
+    clip: ReplayClip,
+    anchor: Point<gpui::Pixels>,
+}
+
+#[derive(Debug, Clone)]
+enum ReplayDialog {
+    ExportWarn {
+        clip: ReplayClip,
+        offset_ms: i32,
+    },
+    DeleteConfirm {
+        clip: ReplayClip,
+    },
+    InAppPlayer {
+        title: String,
+        exported_path: String,
+    },
+}
+
+pub struct ReplaysView {
+    agent: Arc<dyn AgentApi>,
+    assets_dir: Option<PathBuf>,
+    fallback_video: Option<PathBuf>,
+    replays: Vec<ReplayClip>,
+    locked: bool,
+    busy: bool,
+    banner: Option<ReplayBanner>,
+    pending_link: Option<(String, i32)>,
+    row_menu: Option<ReplayMenuState>,
+    dialog: Option<ReplayDialog>,
+    in_app_player: Entity<PlayerView>,
+    focus_handle: FocusHandle,
+}
+
+impl ReplaysView {
+    pub fn new(
+        agent: Arc<dyn AgentApi>,
+        assets_dir: Option<PathBuf>,
+        fallback_video: Option<PathBuf>,
+        initial_link: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let weak_self = cx.entity().downgrade();
+        let in_app_player = cx.new(|cx| {
+            let mut p = PlayerView::new(None, 0, false, false, window, cx);
+            p.set_embedded(true);
+            let weak_for_close = weak_self.clone();
+            p.set_on_close_request(Rc::new(move |window, cx| {
+                let _ = weak_for_close.update(cx, |this, cx| {
+                    this.close_in_app_player(window, cx);
+                });
+            }));
+            p
+        });
+
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let mut view = Self {
+            agent,
+            assets_dir,
+            fallback_video,
+            replays: Vec::new(),
+            locked: false,
+            busy: false,
+            banner: None,
+            pending_link: initial_link.as_deref().and_then(parse_replay_link),
+            row_menu: None,
+            dialog: None,
+            in_app_player,
+            focus_handle,
+        };
+        view.load();
+        view
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn set_link(&mut self, link: Option<String>, cx: &mut Context<Self>) {
+        self.pending_link = link.as_deref().and_then(parse_replay_link);
+        self.load();
+        cx.notify();
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.load();
+        cx.notify();
+    }
+
+    pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+        self.in_app_player.update(cx, |p, cx| p.on_leave(cx));
+    }
+
+    fn load(&mut self) {
+        self.busy = false;
+        self.row_menu = None;
+        let st = self.agent.status();
+        if st.locked {
+            self.locked = true;
+            self.replays.clear();
+            return;
+        }
+        self.locked = false;
+
+        match self.agent.replays() {
+            Ok(list) => {
+                self.replays = list;
+                self.apply_pending_link();
+            }
+            Err(err) => {
+                if err.kind == AgentErrorKind::Locked {
+                    self.locked = true;
+                } else {
+                    self.banner = Some(ReplayBanner {
+                        severity: InfoBarSeverity::Error,
+                        title: String::new(),
+                        message: err.message,
+                        action: None,
+                    });
+                }
+                self.replays.clear();
+            }
+        }
+    }
+
+    fn apply_pending_link(&mut self) {
+        let Some((id, offset_ms)) = self.pending_link.take() else {
+            return;
+        };
+        let Some(clip) = self.replays.iter().find(|r| r.id == id).cloned() else {
+            return;
+        };
+        let when = format_full_date_time_f(clip.ts);
+        let at = format_duration(offset_ms);
+        self.banner = Some(ReplayBanner {
+            severity: InfoBarSeverity::Informational,
+            title: "Replay match".to_string(),
+            message: format!("Replay of {when}, at {at}."),
+            action: Some(ReplayBannerAction::PlayAt {
+                clip,
+                offset_ms,
+                label: format!("Play from {at}"),
+            }),
+        });
+    }
+
+    fn save_now(&mut self, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        match self.agent.save_replay() {
+            Ok(clip) => {
+                self.banner = Some(ReplayBanner {
+                    severity: InfoBarSeverity::Success,
+                    title: String::new(),
+                    message: format!("Saved the last {}.", format_duration(clip.duration_ms)),
+                    action: None,
+                });
+                self.load();
+            }
+            Err(err) => {
+                self.banner = Some(ReplayBanner {
+                    severity: InfoBarSeverity::Error,
+                    title: String::new(),
+                    message: err.message,
+                    action: None,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_play_flow(&mut self, clip: ReplayClip, offset_ms: i32, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        self.dialog = Some(ReplayDialog::ExportWarn { clip, offset_ms });
+        cx.notify();
+    }
+
+    fn confirm_export_and_play(
+        &mut self,
+        clip: ReplayClip,
+        offset_ms: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let suggested_name = format!(
+            "BetterRecall-{}.mp4",
+            clip.ts.with_timezone(&chrono::Local).format("%Y%m%d-%H%M%S")
+        );
+        let export_path = std::env::var_os("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Videos").join(&suggested_name))
+            .unwrap_or_else(|| std::env::temp_dir().join(&suggested_name));
+        let export_str = export_path.display().to_string();
+
+        if let Err(err) = self.agent.replay_export(&clip.id, &export_str) {
+            self.dialog = None;
+            self.banner = Some(ReplayBanner {
+                severity: InfoBarSeverity::Error,
+                title: String::new(),
+                message: err.message,
+                action: None,
+            });
+            cx.notify();
+            return;
+        }
+
+        self.banner = Some(ReplayBanner {
+            severity: InfoBarSeverity::Success,
+            title: "Exported".to_string(),
+            message: format!("Saved to {export_str}. This copy is not encrypted."),
+            action: Some(ReplayBannerAction::OpenExported {
+                clip: clip.clone(),
+                path: export_str.clone(),
+            }),
+        });
+
+        self.open_in_app_player(clip, offset_ms, export_str, window, cx);
+    }
+
+    fn open_in_app_player(
+        &mut self,
+        clip: ReplayClip,
+        offset_ms: i32,
+        exported_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let when = format_full_date_time_f(clip.ts);
+        let title_str = if offset_ms > 0 {
+            format!("Replay of {when} from {}", format_duration(offset_ms))
+        } else {
+            format!("Replay of {when}")
+        };
+
+        // Prefer real MP4 path if exported file or --video exists; otherwise show mock demo preview.
+        let candidate_path = {
+            let p = PathBuf::from(&exported_path);
+            if p.is_file() {
+                Some(p)
+            } else {
+                self.fallback_video.clone().filter(|v| v.is_file())
+            }
+        };
+        let preview = self.assets_dir.as_deref().and_then(|dir| {
+            let idx = self
+                .replays
+                .iter()
+                .position(|r| r.id == clip.id)
+                .unwrap_or(0);
+            demo_image_path_for_index(dir, idx).map(CaptureImageSource::File)
+        });
+
+        let dur_ms = i64::from(clip.duration_ms);
+        let start_ms = offset_ms.max(0) as u64;
+        self.in_app_player.update(cx, |p, cx| {
+            p.open_replay(candidate_path, title_str.clone(), start_ms, dur_ms, preview, cx);
+        });
+        let player_focus = self.in_app_player.read(cx).focus_handle();
+        window.focus(&player_focus, cx);
+
+        self.dialog = Some(ReplayDialog::InAppPlayer {
+            title: title_str,
+            exported_path,
+        });
+        cx.notify();
+    }
+
+    fn close_in_app_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_app_player
+            .update(cx, |p, cx| p.stop_and_clear(window, cx));
+        self.dialog = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn start_delete_flow(&mut self, clip: ReplayClip, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        self.dialog = Some(ReplayDialog::DeleteConfirm { clip });
+        cx.notify();
+    }
+
+    fn confirm_delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.dialog = None;
+        if let Err(err) = self.agent.delete_replay(id) {
+            self.banner = Some(ReplayBanner {
+                severity: InfoBarSeverity::Error,
+                title: String::new(),
+                message: err.message,
+                action: None,
+            });
+        }
+        self.load();
+        cx.notify();
+    }
+
+    fn render_row_menu(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.row_menu.as_ref()?;
+        let clip_play = menu.clip.clone();
+        let clip_del = menu.clip.clone();
+        let entries = vec![
+            MenuFlyoutEntry::Item {
+                id: "replay-menu-play",
+                label: "Play".into(),
+                glyph: PLAY,
+                accelerator: None,
+                on_click: Rc::new({
+                    let weak = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.start_play_flow(clip_play.clone(), 0, cx);
+                        });
+                    }
+                }),
+            },
+            MenuFlyoutEntry::Separator,
+            MenuFlyoutEntry::Item {
+                id: "replay-menu-delete",
+                label: "Delete".into(),
+                glyph: DELETE,
+                accelerator: Some("Del"),
+                on_click: Rc::new({
+                    let weak = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.start_delete_flow(clip_del.clone(), cx);
+                        });
+                    }
+                }),
+            },
+        ];
+
+        let flyout = render_menu_flyout(entries, None, false, false, t);
+        let left_x = f32::from(menu.anchor.x).max(8.0);
+        let top_y = f32::from(menu.anchor.y).max(8.0);
+        Some(
+            div()
+                .id("replay-menu-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.row_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(div().absolute().left(px(left_x)).top(px(top_y)).child(flyout))
+                .into_any_element(),
+        )
+    }
+
+    fn render_dialog(
+        &self,
+        window: &Window,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match self.dialog.as_ref()? {
+            ReplayDialog::ExportWarn { clip, offset_ms } => {
+                let clip = clip.clone();
+                let offset = *offset_ms;
+                Some(render_content_dialog(
+                    "replay-export-warn",
+                    "Export an unencrypted copy?",
+                    body(
+                        "To play this replay, BetterRecall writes a decrypted MP4 to the place you choose next. That copy is not encrypted and stays until you delete it.",
+                    )
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                    "Choose where to save",
+                    "Cancel",
+                    false,
+                    false,
+                    t,
+                    cx.listener(move |this, _, window, cx| {
+                        this.confirm_export_and_play(clip.clone(), offset, window, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            ReplayDialog::DeleteConfirm { clip } => {
+                let id = clip.id.clone();
+                let when = format_full_date_time_f(clip.ts);
+                Some(render_content_dialog(
+                    "replay-delete-dlg",
+                    "Delete replay?",
+                    body(format!(
+                        "The replay from {when} will be deleted. This cannot be undone."
+                    ))
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                    "Delete",
+                    "Cancel",
+                    true,
+                    false,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.confirm_delete(&id, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            ReplayDialog::InAppPlayer {
+                title: dlg_title,
+                exported_path,
+            } => {
+                let full_win = self.in_app_player.read(cx).is_full_window();
+                if full_win {
+                    return Some(
+                        div()
+                            .id("replay-inapp-full")
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::black())
+                            .child(self.in_app_player.clone())
+                            .into_any_element(),
+                    );
+                }
+
+                let vp = window.viewport_size();
+                let player_w = (f32::from(vp.width) - 160.0).clamp(480.0, 960.0);
+                let player_h = (player_w * 9.0 / 16.0).clamp(270.0, 520.0);
+                let path_for_open = exported_path.clone();
+
+                Some(
+                    div()
+                        .id("replay-inapp-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(t.smoke_fill_default)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            v_flex()
+                                .w(px(player_w + 48.0))
+                                .max_w(px(1200.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(t.surface_stroke_default)
+                                .overflow_hidden()
+                                .shadow(flyout_shadows(t))
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .bg(t.solid_bg_tertiary)
+                                        .p(px(24.0))
+                                        .gap(px(12.0))
+                                        .child(
+                                            subtitle(dlg_title.clone()).text_color(t.text_primary),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(player_w))
+                                                .h(px(player_h + 76.0))
+                                                .child(self.in_app_player.clone()),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .bg(t.solid_bg_base)
+                                        .border_t_1()
+                                        .border_color(t.card_stroke_default)
+                                        .px(px(24.0))
+                                        .py(px(16.0))
+                                        .gap(px(8.0))
+                                        .justify_end()
+                                        .child(
+                                            FluentButton::new("replay-player-open-ext")
+                                                .accent()
+                                                .label("Open in default player")
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.banner = Some(ReplayBanner {
+                                                            severity: InfoBarSeverity::Informational,
+                                                            title: "Open in default player"
+                                                                .to_string(),
+                                                            message: format!(
+                                                                "Mock mode: would open {path_for_open}."
+                                                            ),
+                                                            action: None,
+                                                        });
+                                                        this.close_in_app_player(window, cx);
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            FluentButton::new("replay-player-close")
+                                                .label("Close")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.close_in_app_player(window, cx);
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+}
+
+impl Render for ReplaysView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+
+        if self.locked {
+            return v_flex()
+                .id("replays-locked")
+                .size_full()
+                .pt(px(8.0))
+                .px(px(24.0))
+                .pb(px(24.0))
+                .track_focus(&self.focus_handle)
+                .child(
+                    title("Instant replays")
+                        .text_color(t.text_primary)
+                        .min_h(px(38.0))
+                        .mb(px(12.0)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.0))
+                        .child(body_strong("BetterRecall is locked").text_color(t.text_primary))
+                        .child(
+                            body("Unlock BetterRecall to view saved replays.")
+                                .text_color(t.text_secondary),
+                        )
+                        .child(
+                            FluentButton::new("replays-unlock-btn")
+                                .accent()
+                                .label("Unlock")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.agent.unlock(Some("mock")).is_ok() {
+                                        this.load();
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .into_any_element();
+        }
+
+        // Row 1: Toolbar ("Save replay now" Accent + "Refresh" + Busy ring)
+        let toolbar = h_flex()
+            .w_full()
+            .gap(px(8.0))
+            .items_center()
+            .child(
+                FluentButton::new("replays-save-now")
+                    .accent()
+                    .label("Save replay now")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.save_now(cx);
+                    })),
+            )
+            .child(
+                FluentButton::new("replays-refresh")
+                    .label("Refresh")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reload(cx);
+                    })),
+            )
+            .when(self.busy, |d| {
+                d.child(FluentProgressRing::new("replays-busy-ring").size(20.0))
+            });
+
+        // Row 2: Permanent export warning InfoBar + optional closable ResultBar
+        let warning_bar = FluentInfoBar::new(
+            "replays-export-warning",
+            InfoBarSeverity::Warning,
+            "Exported copies are not encrypted",
+            "Play writes a decrypted MP4 to a place you pick. Anyone who can open that folder can watch it. Delete the copy when you are done.",
+        )
+        .closable(false);
+
+        let result_bar = self.banner.clone().map(|b| {
+            let mut bar = FluentInfoBar::new("replays-result-bar", b.severity, b.title, b.message)
+                .closable(true)
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.banner = None;
+                    cx.notify();
+                }));
+            if let Some(action) = b.action {
+                match action {
+                    ReplayBannerAction::PlayAt {
+                        clip,
+                        offset_ms,
+                        label,
+                    } => {
+                        bar = bar.action(
+                            label,
+                            cx.listener(move |this, _, _, cx| {
+                                this.start_play_flow(clip.clone(), offset_ms, cx);
+                            }),
+                        );
+                    }
+                    ReplayBannerAction::OpenExported { clip, path } => {
+                        bar = bar.action(
+                            "Open",
+                            cx.listener(move |this, _, window, cx| {
+                                this.open_in_app_player(
+                                    clip.clone(),
+                                    0,
+                                    path.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        );
+                    }
+                }
+            }
+            bar
+        });
+
+        let banners = v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .child(warning_bar)
+            .when_some(result_bar, |d, bar| d.child(bar));
+
+        // Row 3: ListView of saved replays or empty state
+        let hover_bg = t.subtle_fill_secondary;
+        let list_body: AnyElement = if self.replays.is_empty() {
+            div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    body("No saved replays. Press the replay hotkey or Save replay now.")
+                        .text_color(t.text_secondary),
+                )
+                .into_any_element()
+        } else {
+            let rows: Vec<AnyElement> = self
+                .replays
+                .iter()
+                .enumerate()
+                .map(|(i, clip)| {
+                    let when = format_full_date_time_f(clip.ts);
+                    let enc = if clip.encrypted {
+                        "encrypted"
+                    } else {
+                        "not encrypted"
+                    };
+                    let details = format!(
+                        "{} · {} · {enc}",
+                        format_duration(clip.duration_ms),
+                        format_bytes(clip.bytes)
+                    );
+                    let clip_play = clip.clone();
+                    let clip_del = clip.clone();
+                    let clip_ctx = clip.clone();
+
+                    h_flex()
+                        .id(("replay-row", i))
+                        .w_full()
+                        .min_h(px(57.0))
+                        .pl(px(20.0))
+                        .pr(px(16.0))
+                        .py(px(10.0))
+                        .gap(px(16.0))
+                        .items_center()
+                        .rounded(px(4.0))
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                this.row_menu = Some(ReplayMenuState {
+                                    clip: clip_ctx.clone(),
+                                    anchor: ev.position,
+                                });
+                                cx.notify();
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(glyph_icon(VIDEO, 22.0).text_color(t.text_primary))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    body_strong(when)
+                                        .text_color(t.text_primary)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap(),
+                                )
+                                .child(
+                                    caption(details)
+                                        .text_color(t.text_secondary)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap(),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(
+                                    FluentButton::new(("replay-play-btn", i))
+                                        .label("Play")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_play_flow(clip_play.clone(), 0, cx);
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new(("replay-delete-btn", i))
+                                        .label("Delete")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_delete_flow(clip_del.clone(), cx);
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+
+            div()
+                .id("replays-list-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .child(v_flex().w_full().pt(px(8.0)).children(rows))
+                .into_any_element()
+        };
+
+        let menu_overlay = self.render_row_menu(&t, cx);
+        let dialog_overlay = self.render_dialog(window, &t, cx);
+
+        div()
+            .id("replays-page")
+            .relative()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    if this.row_menu.is_some() {
+                        this.row_menu = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if matches!(this.dialog, Some(ReplayDialog::InAppPlayer { .. })) {
+                        this.close_in_app_player(window, cx);
+                        cx.stop_propagation();
+                    } else if this.dialog.is_some() {
+                        this.dialog = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }
+            }))
+            .child(
+                v_flex()
+                    .size_full()
+                    .pt(px(8.0))
+                    .px(px(24.0))
+                    .pb(px(24.0))
+                    .gap(px(12.0))
+                    .child(
+                        title("Instant replays")
+                            .text_color(t.text_primary)
+                            .min_h(px(38.0))
+                            .mb(px(12.0)),
+                    )
+                    .child(toolbar)
+                    .child(banners)
+                    .child(list_body),
+            )
+            .when_some(menu_overlay, |d, el| d.child(el))
+            .when_some(dialog_overlay, |d, el| d.child(el))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn mock_replays_save_export_delete_lifecycle() {
+        let agent = MockAgent::new(MockOptions::default());
+        let initial = agent.replays().unwrap();
+        assert!(!initial.is_empty());
+
+        let saved = agent.save_replay().unwrap();
+        let after_save = agent.replays().unwrap();
+        assert_eq!(after_save.len(), initial.len() + 1);
+        assert_eq!(after_save[0].id, saved.id);
+
+        agent
+            .replay_export(&saved.id, r"C:\Temp\out.mp4")
+            .expect("export succeeds for existing replay");
+        assert!(agent.replay_export("r_missing", r"C:\Temp\out.mp4").is_err());
+
+        agent.delete_replay(&saved.id).unwrap();
+        assert_eq!(agent.replays().unwrap().len(), initial.len());
+    }
+}

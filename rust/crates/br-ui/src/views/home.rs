@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 `HomePage` pixel-level port (`src/BetterRecall.UI/Views/HomePage.xaml(.cs)`).
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{h_flex, v_flex};
+
+use crate::args::Page;
+use crate::fluent::controls::{
+    FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity,
+    fluent_card, fluent_keycap,
+};
+use crate::fluent::icons::{
+    CHEVRON_RIGHT, CODE_PROMPT, DIAGNOSTIC, HISTORY, MICROPHONE, MONITOR, PHOTO, ROBOT, SEARCH,
+    SETTINGS, SHIELD, SPEED_HIGH, VIDEO, VOLUME, WARNING, glyph_icon,
+};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::mock::{
+    AgentApi, device_display_text, format_bytes, format_int_commas, format_short_date,
+    is_user_paused, pause_button_label, status_state_parts,
+};
+
+const TILES: [(&str, &str, Option<Page>); 7] = [
+    (SEARCH, "Search", None),
+    (HISTORY, "Timeline", Some(Page::Timeline)),
+    (VIDEO, "Replays", Some(Page::Replays)),
+    (SPEED_HIGH, "Benchmark", Some(Page::Bench)),
+    (DIAGNOSTIC, "Audit log", Some(Page::Audit)),
+    (WARNING, "Danger zone", Some(Page::Danger)),
+    (SETTINGS, "Settings", Some(Page::Settings)),
+];
+
+const FEATURES: [(&str, &str, &str, &str); 8] = [
+    ("capture.enabled", MONITOR, "Capture keyframes", "capture"),
+    ("keyframes.enabled", PHOTO, "Keep keyframe images", "keyframes"),
+    ("replay.enabled", VIDEO, "Instant replay", "replay"),
+    ("audio.system", VOLUME, "Transcribe system audio", "audio"),
+    ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
+    ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "privacy"),
+    ("ipc.enabled", CODE_PROMPT, "Allow scripts (IPC)", "ipc"),
+    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", "ipc"),
+];
+
+const SHORTCUT_ACTIONS: [(&str, &str, bool); 7] = [
+    ("search", "Search", true),
+    ("timeline", "Open timeline", false),
+    ("home", "Open home", false),
+    ("pause", "Pause and resume", true),
+    ("replay", "Save instant replay", true),
+    ("lock", "Lock history", false),
+    ("panic", "Panic flush", true),
+];
+
+pub type NavigateFn = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
+pub type WindowFn = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type RefreshFn = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
+
+pub struct HomeCallbacks {
+    pub on_navigate: NavigateFn,
+    pub on_show_launcher: WindowFn,
+    pub on_show_unlock: WindowFn,
+    pub on_refresh: RefreshFn,
+    pub on_dismiss_error: WindowFn,
+}
+
+/// Render `HomePage` matching `HomePage.xaml` measurements, typography, colors,
+/// narrow breakpoint (`content_width < 820.0`), and interactive mock behavior.
+pub fn render_home_page(
+    agent: &Arc<dyn AgentApi>,
+    content_width: f32,
+    error_message: Option<&str>,
+    callbacks: HomeCallbacks,
+    _window: &mut Window,
+    cx: &App,
+) -> impl IntoElement {
+    let t = FluentTheme::of(cx);
+    let st = agent.status();
+    let settings = agent.settings();
+    let now = agent.now();
+    let narrow = content_width < 820.0;
+
+    // Status line text & dot color (HomePage.xaml.cs UpdateStatus)
+    let mut state_line = status_state_parts(&st, now).join("  ·  ");
+    if settings.ai.enabled {
+        state_line.push_str("  ·  No-network guarantee off: cloud describe is on.");
+    }
+    let dot_color = if st.paused {
+        t.system_caution
+    } else if st.capturing {
+        t.system_success
+    } else {
+        t.system_neutral
+    };
+
+    // Pause button action
+    let agent_pause = agent.clone();
+    let refresh_pause = callbacks.on_refresh.clone();
+    let user_paused = is_user_paused(&st);
+
+    // Lock / Unlock button action
+    let agent_lock = agent.clone();
+    let refresh_lock = callbacks.on_refresh.clone();
+    let show_unlock = callbacks.on_show_unlock.clone();
+    let is_locked = st.locked;
+
+    // Stats (6 when unlocked, 2 when locked — matching HomePage.xaml.cs lines 220-228)
+    let mut stats: Vec<(&'static str, String)> = Vec::with_capacity(6);
+    if !st.locked {
+        stats.push(("Captures", format_int_commas(st.store.rows)));
+        stats.push(("Storage", format_bytes(st.store.bytes)));
+        stats.push((
+            "Oldest capture",
+            st.store
+                .oldest
+                .map(format_short_date)
+                .unwrap_or_else(|| "-".to_string()),
+        ));
+        stats.push(("Waiting to index", format_int_commas(i64::from(st.queue.pending))));
+    }
+    stats.push(("Search runs on", device_display_text(&st.device).to_string()));
+    stats.push((
+        "Kept for",
+        if st.retention_days == 1 {
+            "1 day".to_string()
+        } else {
+            format!("{} days", st.retention_days)
+        },
+    ));
+
+    // ---- Status Card (Padding="20,16", RowSpacing=16, ColumnSpacing=16) ----
+    let status_card = fluent_card(&t)
+        .px(px(20.0))
+        .py(px(16.0))
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(16.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(16.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(52.0))
+                                .h(px(52.0))
+                                .flex_shrink_0()
+                                .rounded(px(10.0))
+                                .bg(t.accent_fill_default)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(glyph_icon(HISTORY, 26.0).text_color(t.text_on_accent_primary)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.0))
+                                .child(subtitle("BetterRecall").text_color(t.text_primary))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .w(px(10.0))
+                                                .h(px(10.0))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(dot_color),
+                                        )
+                                        .child(
+                                            body(state_line)
+                                                .text_color(t.text_primary)
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap(),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(
+                                    FluentButton::new("home-pause-btn")
+                                        .accent()
+                                        .min_w(px(96.0))
+                                        .label(pause_button_label(&st))
+                                        .on_click(move |_, window, cx| {
+                                            let res = if user_paused {
+                                                agent_pause.resume()
+                                            } else {
+                                                agent_pause.pause(None)
+                                            };
+                                            let err = res.err().map(|e| e.message);
+                                            refresh_pause(err, window, cx);
+                                        }),
+                                )
+                                .child(
+                                    FluentButton::new("home-lock-btn")
+                                        .min_w(px(96.0))
+                                        .label(if is_locked { "Unlock" } else { "Lock" })
+                                        .on_click(move |_, window, cx| {
+                                            if is_locked {
+                                                show_unlock(window, cx);
+                                                return;
+                                            }
+                                            let err = agent_lock.lock().err().map(|e| e.message);
+                                            refresh_lock(err, window, cx);
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .children(stats.into_iter().map(|(label, value)| {
+                            v_flex()
+                                .w(px(150.0))
+                                .min_h(px(48.0))
+                                .gap(px(2.0))
+                                .child(caption(label).text_color(t.text_secondary))
+                                .child(
+                                    body_strong(value)
+                                        .text_color(t.text_primary)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap(),
+                                )
+                        })),
+                ),
+        );
+
+    // ---- Quick Access Card (Padding="16,12,16,16", Spacing=8, Tile 124x92 with 8px right/bottom margin -> 116x84 button) ----
+    let quick_access_card = fluent_card(&t)
+        .pt(px(12.0))
+        .pr(px(16.0))
+        .pb(px(16.0))
+        .pl(px(16.0))
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(body_strong("Quick access").text_color(t.text_primary))
+                .child(
+                    // 4 tiles per row in wide (4*116 + 3*8 = 488px <= 495.5px) and 5 in narrow
+                    // (5*116 + 4*8 = 612px <= 669px), plus 8px bottom pad to match WinUI
+                    // VariableSizedWrapGrid's 8px bottom tile margin (Shortcuts card at y=563).
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .pb(px(9.0))
+                        .children(TILES.iter().enumerate().map(|(idx, (glyph, label, target))| {
+                            let nav = callbacks.on_navigate.clone();
+                            let launch = callbacks.on_show_launcher.clone();
+                            let target = *target;
+                            FluentButton::new(("home-tile", idx))
+                                .subtle()
+                                .size(px(116.0), px(84.0))
+                                .padding(px(4.0), px(4.0), px(4.0), px(4.0))
+                                .content(
+                                    v_flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            glyph_icon(glyph, 24.0)
+                                                .text_color(t.accent_text_primary),
+                                        )
+                                        .child(
+                                            body(*label)
+                                                .text_color(t.text_primary)
+                                                .max_w(px(108.0))
+                                                .overflow_hidden()
+                                                .whitespace_nowrap(),
+                                        ),
+                                )
+                                .on_click(move |_, window, cx| match target {
+                                    Some(page) => nav(page, None, window, cx),
+                                    None => launch(window, cx),
+                                })
+                        })),
+                ),
+        );
+
+    // ---- Shortcuts Card (Padding="16,12,16,16", Spacing=4, rows MinHeight=36, Spacing=2) ----
+    let nav_shortcuts = callbacks.on_navigate.clone();
+    let shortcut_rows: Vec<(&'static str, String)> = SHORTCUT_ACTIONS
+        .iter()
+        .filter_map(|(action, label, always)| {
+            let keys = settings.hotkeys.get(action);
+            if keys.is_empty() && !always {
+                None
+            } else {
+                Some((*label, keys.to_string()))
+            }
+        })
+        .collect();
+
+    let shortcuts_card = fluent_card(&t)
+        .pt(px(12.0))
+        .pr(px(16.0))
+        .pb(px(16.0))
+        .pl(px(16.0))
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(4.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(body_strong("Shortcuts").text_color(t.text_primary))
+                        .child(
+                            FluentHyperlinkButton::new("home-edit-shortcuts", "Change")
+                                .padding(px(2.0), px(8.0), px(2.0), px(8.0))
+                                .on_click(move |_, window, cx| {
+                                    nav_shortcuts(Page::Shortcuts, None, window, cx);
+                                }),
+                        ),
+                )
+                .child(v_flex().w_full().mt(px(1.0)).gap(px(2.0)).children(
+                    shortcut_rows.into_iter().map(|(label, keys)| {
+                        let chips = if keys.is_empty() {
+                            h_flex()
+                                .items_center()
+                                .child(body("Not set").text_color(t.text_secondary))
+                        } else {
+                            h_flex().items_center().gap(px(4.0)).children(
+                                keys.split('+').map(|part| fluent_keycap(part.to_string(), &t)),
+                            )
+                        };
+                        h_flex()
+                            .w_full()
+                            .min_h(px(36.0))
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                body(label)
+                                    .text_color(t.text_primary)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap(),
+                            )
+                            .child(chips)
+                    }),
+                )),
+        );
+
+    // ---- Features Card (Padding="16,12,8,12", row MinHeight=44, ColumnSpacing=12) ----
+    let features_card = fluent_card(&t)
+        .pt(px(12.0))
+        .pr(px(8.0))
+        .pb(px(12.0))
+        .pl(px(16.0))
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(4.0))
+                .child(
+                    body_strong("Features")
+                        .text_color(t.text_primary)
+                        .mb(px(4.0)),
+                )
+                .child(v_flex().w_full().children(FEATURES.iter().enumerate().map(
+                    |(idx, (key, glyph, label, group))| {
+                        let checked = settings.get_bool(key).unwrap_or(false);
+                        let agent_toggle = agent.clone();
+                        let refresh_toggle = callbacks.on_refresh.clone();
+                        let key_owned = *key;
+                        let nav_group = callbacks.on_navigate.clone();
+                        let group_owned = (*group).to_string();
+
+                        h_flex()
+                            .w_full()
+                            .min_h(px(44.0))
+                            .gap(px(12.0))
+                            .items_center()
+                            .child(glyph_icon(glyph, 16.0).text_color(t.text_primary))
+                            .child(
+                                body(*label)
+                                    .text_color(t.text_primary)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap(),
+                            )
+                            .child(
+                                FluentToggleSwitch::new(("home-feat-sw", idx), checked).on_toggle(
+                                    move |next, window, cx| {
+                                        let err = agent_toggle
+                                            .set_bool_setting(key_owned, next)
+                                            .err()
+                                            .map(|e| e.message);
+                                        refresh_toggle(err, window, cx);
+                                    },
+                                ),
+                            )
+                            .child(
+                                FluentButton::new(("home-feat-open", idx))
+                                    .subtle()
+                                    .size(px(34.0), px(30.0))
+                                    .padding(px(8.0), px(10.0), px(8.0), px(10.0))
+                                    .content(
+                                        glyph_icon(CHEVRON_RIGHT, 12.0).text_color(t.text_primary),
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        nav_group(
+                                            Page::Settings,
+                                            Some(group_owned.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            )
+                    },
+                ))),
+        );
+
+    let left_col = v_flex()
+        .gap(px(16.0))
+        .child(quick_access_card)
+        .child(shortcuts_card);
+
+    let lower_section = if narrow {
+        v_flex()
+            .w_full()
+            .gap(px(16.0))
+            .child(left_col)
+            .child(features_card)
+            .into_any_element()
+    } else {
+        h_flex()
+            .w_full()
+            .gap(px(16.0))
+            .items_start()
+            .child(div().flex_1().min_w_0().child(left_col))
+            .child(div().flex_1().min_w_0().child(features_card))
+            .into_any_element()
+    };
+
+    let dismiss_err = callbacks.on_dismiss_error;
+
+    div()
+        .id("home-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .child(
+            v_flex()
+                .w_full()
+                .pt(px(8.0))
+                .pr(px(24.0))
+                .pb(px(24.0))
+                .pl(px(24.0))
+                .gap(px(16.0))
+                .child(
+                    title("Home")
+                        .text_color(t.text_primary)
+                        .min_h(px(38.0))
+                        .mb(px(12.0)),
+                )
+                .when_some(error_message, |d, msg| {
+                    d.child(
+                        FluentInfoBar::new(
+                            "home-error-bar",
+                            InfoBarSeverity::Warning,
+                            "",
+                            msg.to_string(),
+                        )
+                        .closable(true)
+                        .on_close(move |_, window, cx| dismiss_err(window, cx)),
+                    )
+                })
+                .child(status_card)
+                .child(lower_section),
+        )
+}

@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 `ChatPage.xaml(.cs)` port:
+//! 3-column Ask page with saved chats sidebar (260px, 200px below 900px),
+//! `"Ask"` title + shared `ChatView`, and collapsible right-hand `DetailPane` (380px).
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::input::InputState;
+use gpui_component::{h_flex, v_flex};
+
+use crate::args::Page;
+use crate::fluent::controls::{
+    FluentButton, MenuFlyoutEntry, render_content_dialog, render_fluent_text_box,
+    render_menu_flyout,
+};
+use crate::fluent::icons::{ADD, DELETE, DISMISS, glyph_icon};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::mock::{
+    AgentApi, CaptureItem, ChatSource, ChatSummary, format_date_time_g,
+};
+use crate::views::chat_view::ChatView;
+use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
+use crate::views::settings::SettingsNavigateCb;
+use crate::views::templates::ThumbnailCache;
+
+#[derive(Debug, Clone)]
+enum ChatDialog {
+    Rename { id: String },
+    DeleteOne { id: String },
+    DeleteAll,
+}
+
+#[derive(Debug, Clone)]
+struct ChatContextMenu {
+    summary: ChatSummary,
+    x: f32,
+    y: f32,
+}
+
+pub struct ChatPageView {
+    agent: Arc<dyn AgentApi>,
+    assets_dir: Option<PathBuf>,
+    on_navigate: SettingsNavigateCb,
+    chat_view: Entity<ChatView>,
+    saved: Vec<ChatSummary>,
+    selected_id: Option<String>,
+    detail: DetailState,
+    detail_open: bool,
+    thumbs: ThumbnailCache,
+    context_menu: Option<ChatContextMenu>,
+    dialog: Option<ChatDialog>,
+    rename_input: Entity<InputState>,
+    focus_handle: FocusHandle,
+}
+
+impl ChatPageView {
+    pub fn new(
+        agent: Arc<dyn AgentApi>,
+        assets_dir: Option<PathBuf>,
+        on_navigate: SettingsNavigateCb,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let nav_for_settings = on_navigate.clone();
+        let weak_for_source = cx.entity().downgrade();
+        let weak_for_turn = cx.entity().downgrade();
+        let chat_view = cx.new(|cx| {
+            ChatView::new(
+                agent.clone(),
+                Rc::new(move |window, cx| {
+                    nav_for_settings(Page::Settings, Some("ai".to_string()), window, cx);
+                }),
+                Some(Rc::new(move |source: ChatSource, _window, cx| {
+                    let _ = weak_for_source.update(cx, |this, cx| {
+                        this.open_source_detail(source, cx);
+                    });
+                })),
+                Some(Rc::new(move |_window, cx| {
+                    let _ = weak_for_turn.update(cx, |this, cx| {
+                        this.reload_list(cx);
+                    });
+                })),
+                window,
+                cx,
+            )
+        });
+
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let mut view = Self {
+            agent,
+            assets_dir,
+            on_navigate,
+            chat_view,
+            saved: Vec::new(),
+            selected_id: None,
+            detail: DetailState::default(),
+            detail_open: false,
+            thumbs: ThumbnailCache::default(),
+            context_menu: None,
+            dialog: None,
+            rename_input,
+            focus_handle,
+        };
+        view.reload_list(cx);
+        view
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.chat_view.update(cx, |v, cx| v.refresh_ai_status(cx));
+        self.reload_list(cx);
+    }
+
+    pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_view.update(cx, |v, cx| v.reset(window, cx));
+        self.detail.clear();
+        self.detail_open = false;
+        self.selected_id = None;
+        self.context_menu = None;
+        self.dialog = None;
+    }
+
+    fn reload_list(&mut self, cx: &mut Context<Self>) {
+        if let Ok(list) = self.agent.chats() {
+            self.saved = list;
+            let active = self.chat_view.read(cx).chat_id().map(str::to_string);
+            self.selected_id = active.filter(|id| self.saved.iter().any(|c| &c.id == id));
+        } else {
+            self.saved.clear();
+            self.selected_id = None;
+        }
+        cx.notify();
+    }
+
+    fn select_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.agent.settings().ai.enabled {
+            return;
+        }
+        if let Ok(detail) = self.agent.chat_detail(id) {
+            self.selected_id = Some(id.to_string());
+            self.chat_view.update(cx, |v, cx| v.load_detail(detail, cx));
+            cx.notify();
+        }
+    }
+
+    fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_id = None;
+        self.chat_view.update(cx, |v, cx| {
+            v.reset(window, cx);
+            v.focus_input(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn open_source_detail(&mut self, src: ChatSource, cx: &mut Context<Self>) {
+        let now = self.agent.now();
+        let meta = crate::mock::CaptureMeta {
+            id: src.id.clone(),
+            ts: src.ts,
+            kind: src.kind,
+            app: src.app,
+            title: src.title,
+            monitor: 0,
+            duration_ms: 0,
+            has_thumb: true,
+            embedded: true,
+            site: src.site,
+            replay_id: src.replay_id,
+            replay_offset_ms: src.replay_offset_ms,
+        };
+        let item = CaptureItem::from_meta(&meta, now);
+        let (text, err) = match self.agent.get_capture(&item.id) {
+            Ok(d) => (d.text, None),
+            Err(e) => (String::new(), Some(e.message)),
+        };
+        self.detail.set_item(Some(item), text, err);
+        self.detail_open = true;
+        cx.notify();
+    }
+
+    fn start_rename(&mut self, summary: &ChatSummary, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.rename_input.update(cx, |inp, cx| {
+            inp.set_value(summary.title.clone(), window, cx);
+            inp.focus(window, cx);
+        });
+        self.dialog = Some(ChatDialog::Rename {
+            id: summary.id.clone(),
+        });
+        cx.notify();
+    }
+
+    fn render_dialog(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match self.dialog.as_ref()? {
+            ChatDialog::Rename { id } => {
+                let id = id.clone();
+                let body_el = div()
+                    .min_w(px(280.0))
+                    .child(render_fluent_text_box(
+                        "chat-rename-input",
+                        &self.rename_input,
+                        false,
+                        false,
+                        Some(280.0),
+                        window,
+                        cx,
+                    ))
+                    .into_any_element();
+                Some(render_content_dialog(
+                    "chat-rename-dlg",
+                    "Rename chat",
+                    body_el,
+                    "Rename",
+                    "Cancel",
+                    false,
+                    false,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        let next = this.rename_input.read(cx).value().trim().to_string();
+                        if !next.is_empty() && this.agent.chat_rename(&id, &next).is_ok() {
+                            if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
+                                this.chat_view.update(cx, |v, cx| v.set_title(next, cx));
+                            }
+                            this.reload_list(cx);
+                        }
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            ChatDialog::DeleteOne { id } => {
+                let id = id.clone();
+                Some(render_content_dialog(
+                    "chat-del-one-dlg",
+                    "Delete",
+                    body("Delete this chat? This cannot be undone.")
+                        .text_color(t.text_primary)
+                        .into_any_element(),
+                    "Delete",
+                    "Cancel",
+                    true,
+                    false,
+                    t,
+                    cx.listener(move |this, _, window, cx| {
+                        let _ = this.agent.chat_delete(&id);
+                        if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
+                            this.chat_view.update(cx, |v, cx| v.reset(window, cx));
+                        }
+                        this.dialog = None;
+                        this.reload_list(cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            ChatDialog::DeleteAll => Some(render_content_dialog(
+                "chat-del-all-dlg",
+                "Delete all chats",
+                body("Delete all chats? This cannot be undone.")
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                "Delete all chats",
+                "Cancel",
+                true,
+                false,
+                t,
+                cx.listener(|this, _, window, cx| {
+                    let _ = this.agent.chat_clear();
+                    this.chat_view.update(cx, |v, cx| v.reset(window, cx));
+                    this.dialog = None;
+                    this.reload_list(cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.dialog = None;
+                    cx.notify();
+                }),
+            )),
+        }
+    }
+}
+
+impl Render for ChatPageView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let narrow = viewport_w < 1160.0;
+        let sidebar_w = if narrow { 200.0 } else { 260.0 };
+        let ai_on = self.agent.settings().ai.enabled;
+        let hover_bg = t.subtle_fill_secondary;
+        let sel_bg = t.subtle_fill_secondary;
+
+        let saved_items: Vec<AnyElement> = self
+            .saved
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let is_sel = self.selected_id.as_deref() == Some(c.id.as_str());
+                let id_click = c.id.clone();
+                let summary_ctx = c.clone();
+                v_flex()
+                    .id(("chat-saved-item", i))
+                    .relative()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .gap(px(2.0))
+                    .rounded(px(4.0))
+                    .when(is_sel, |r| r.bg(sel_bg))
+                    .when(ai_on, |r| {
+                        r.cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_chat(&id_click, cx);
+                            }))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.context_menu = Some(ChatContextMenu {
+                                summary: summary_ctx.clone(),
+                                x: f32::from(ev.position.x),
+                                y: f32::from(ev.position.y),
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .when(is_sel, |r| {
+                        r.child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(12.0))
+                                .w(px(3.0))
+                                .h(px(18.0))
+                                .rounded(px(1.5))
+                                .bg(t.accent_fill_default),
+                        )
+                    })
+                    .child(
+                        body_strong(c.title.clone())
+                            .w_full()
+                            .min_w_0()
+                            .text_color(if ai_on {
+                                t.text_primary
+                            } else {
+                                t.text_disabled
+                            })
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    )
+                    .child(
+                        caption(format_date_time_g(c.updated))
+                            .text_color(if ai_on {
+                                t.text_secondary
+                            } else {
+                                t.text_disabled
+                            })
+                            .overflow_hidden()
+                            .whitespace_nowrap(),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        // Left sidebar (ChatPage.xaml: Width=260, Padding=12, RowSpacing=10)
+        let sidebar = v_flex()
+            .w(px(sidebar_w))
+            .h_full()
+            .flex_shrink_0()
+            .pt(px(14.0))
+            .px(px(12.0))
+            .pb(px(12.0))
+            .gap(px(10.0))
+            .bg(t.layer_fill_default)
+            .border_r_1()
+            .border_color(t.card_stroke_default)
+            .child(
+                FluentButton::new("chat-new-btn")
+                    .disabled(!ai_on)
+                    .size(px(sidebar_w - 24.0), px(32.0))
+                    .content(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(glyph_icon(ADD, 14.0).text_color(if ai_on {
+                                t.text_primary
+                            } else {
+                                t.text_disabled
+                            }))
+                            .child(body("New chat").text_color(if ai_on {
+                                t.text_primary
+                            } else {
+                                t.text_disabled
+                            })),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.new_chat(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("chat-saved-list")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(v_flex().w_full().gap(px(2.0)).children(saved_items)),
+            )
+            .child(
+                FluentButton::new("chat-delete-all-btn")
+                    .size(px(sidebar_w - 24.0), px(32.0))
+                    .content(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(glyph_icon(DELETE, 14.0).text_color(t.text_primary))
+                            .child(body("Delete all chats").text_color(t.text_primary)),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dialog = Some(ChatDialog::DeleteAll);
+                        cx.notify();
+                    })),
+            );
+
+        // Middle column: Ask title + ChatView
+        let middle = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                title("Ask")
+                    .text_color(t.text_primary)
+                    .mt(px(8.0))
+                    .mx(px(24.0))
+                    .min_h(px(38.0)),
+            )
+            .child(div().flex_1().min_w_0().min_h_0().child(self.chat_view.clone()));
+
+        // Optional right DetailPane (380px)
+        let detail_pane = self.detail_open.then(|| {
+            let detail_img = self.detail.item.as_ref().and_then(|item| {
+                (!item.is_audio()).then(|| {
+                    self.thumbs.resolve(
+                        self.assets_dir.as_deref(),
+                        &item.id,
+                        &item.app,
+                        &item.title,
+                    )
+                })
+            });
+            let on_nav = self.on_navigate.clone();
+            let weak_desc = cx.entity().downgrade();
+            let weak_close = cx.entity().downgrade();
+            let show_describe = self.agent.settings().ai.enabled;
+            let callbacks = DetailCallbacks {
+                on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
+                    on_nav(
+                        Page::Replays,
+                        Some(format!("{replay_id}@{offset_ms}")),
+                        window,
+                        cx,
+                    );
+                }),
+                on_describe: Rc::new(move |capture_id, _window, cx| {
+                    let _ = weak_desc.update(cx, |this, cx| {
+                        if let Ok(prev) = this.agent.describe_preview(&capture_id)
+                            && let Ok(res) = this.agent.describe_send(&prev.token)
+                        {
+                            this.detail.describe_banner = Some(DescribeBanner {
+                                capture_id,
+                                severity: crate::fluent::controls::InfoBarSeverity::Informational,
+                                title: format!("Description ({})", res.model),
+                                message: res.text,
+                            });
+                            cx.notify();
+                        }
+                    });
+                }),
+                on_close_describe: Rc::new(move |_, _window, cx| {
+                    let _ = weak_close.update(cx, |this, cx| {
+                        this.detail.describe_banner = None;
+                        cx.notify();
+                    });
+                }),
+            };
+            let detail_el = render_detail_pane(
+                &self.detail,
+                detail_img,
+                show_describe,
+                380.0,
+                &t,
+                callbacks,
+            );
+
+            v_flex()
+                .w(px(380.0))
+                .h_full()
+                .flex_shrink_0()
+                .bg(t.layer_fill_default)
+                .border_l_1()
+                .border_color(t.card_stroke_default)
+                .child(
+                    h_flex().w_full().justify_end().pt(px(8.0)).px(px(8.0)).child(
+                        FluentButton::new("chat-close-detail")
+                            .subtle()
+                            .padding(px(4.0), px(8.0), px(4.0), px(8.0))
+                            .content(glyph_icon(DISMISS, 14.0).text_color(t.text_primary))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.detail.clear();
+                                this.detail_open = false;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(div().flex_1().min_h_0().w_full().child(detail_el))
+        });
+
+        let ctx_overlay = self.context_menu.clone().map(|cm| {
+            let weak_ren = cx.entity().downgrade();
+            let weak_del = cx.entity().downgrade();
+            let sum_ren = cm.summary.clone();
+            let id_del = cm.summary.id;
+            let entries = vec![
+                MenuFlyoutEntry::Item {
+                    id: "chat-ctx-rename",
+                    label: "Rename".into(),
+                    glyph: "",
+                    accelerator: Some("F2"),
+                    on_click: Rc::new(move |window, cx| {
+                        let _ = weak_ren.update(cx, |this, cx| {
+                            this.start_rename(&sum_ren, window, cx);
+                        });
+                    }),
+                },
+                MenuFlyoutEntry::Item {
+                    id: "chat-ctx-delete",
+                    label: "Delete".into(),
+                    glyph: DELETE,
+                    accelerator: Some("Del"),
+                    on_click: Rc::new(move |_window, cx| {
+                        let _ = weak_del.update(cx, |this, cx| {
+                            this.context_menu = None;
+                            this.dialog = Some(ChatDialog::DeleteOne { id: id_del.clone() });
+                            cx.notify();
+                        });
+                    }),
+                },
+            ];
+            div()
+                .id("chat-ctx-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px((cm.x - 260.0).max(8.0)))
+                        .top(px((cm.y - 48.0).max(8.0)))
+                        .child(render_menu_flyout(entries, None, false, false, &t)),
+                )
+        });
+
+        let dialog_overlay = self.render_dialog(&t, window, cx);
+
+        div()
+            .id("chat-page-root")
+            .relative()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        if this.dialog.is_some() {
+                            this.dialog = None;
+                            cx.notify();
+                            cx.stop_propagation();
+                        } else if this.context_menu.is_some() {
+                            this.context_menu = None;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }
+                    "f2" => {
+                        if let Some(sel_id) = this.selected_id.clone()
+                            && let Some(sum) =
+                                this.saved.iter().find(|c| c.id == sel_id).cloned()
+                        {
+                            this.start_rename(&sum, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                    "delete" => {
+                        if let Some(sel_id) = this.selected_id.clone() {
+                            this.dialog = Some(ChatDialog::DeleteOne { id: sel_id });
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
+            .child(
+                h_flex()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(sidebar)
+                    .child(middle)
+                    .when_some(detail_pane, |row, pane| row.child(pane)),
+            )
+            .when_some(ctx_overlay, |d, el| d.child(el))
+            .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}

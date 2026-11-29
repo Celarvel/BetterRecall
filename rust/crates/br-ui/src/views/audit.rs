@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! WinUI 3 `AuditPage.xaml(.cs)` port:
+//! Full-width audit log table (`Time`, `Pipe`, `Request`, `Results`, `PID`, `Client` + query hash),
+//! dropping `Results` and `PID` columns below the narrow width threshold.
+
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::{h_flex, v_flex};
+
+use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, caption, title};
+use crate::mock::{AgentApi, AuditEntry, format_date_time_upper_g};
+
+pub struct AuditView {
+    agent: Arc<dyn AgentApi>,
+    entries: Vec<AuditEntry>,
+    selected_idx: Option<usize>,
+    error: Option<String>,
+    focus_handle: FocusHandle,
+}
+
+impl AuditView {
+    pub fn new(agent: Arc<dyn AgentApi>, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let mut view = Self {
+            agent,
+            entries: Vec::new(),
+            selected_idx: None,
+            error: None,
+            focus_handle,
+        };
+        view.reload(cx);
+        view
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        match self.agent.audit(500) {
+            Ok(list) => {
+                self.entries = list;
+                self.error = None;
+            }
+            Err(e) => {
+                self.entries.clear();
+                self.error = Some(e.message);
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for AuditView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let narrow = viewport_w < 840.0;
+        let hover_bg = t.subtle_fill_secondary;
+        let sel_bg = t.subtle_fill_secondary;
+
+        let rows: Vec<AnyElement> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let is_sel = self.selected_idx == Some(i);
+                let hash_line = (!e.query_sha256.is_empty()).then(|| {
+                    let prefix: String = e.query_sha256.chars().take(16).collect();
+                    format!("Query hash {prefix}\u{2026}")
+                });
+
+                h_flex()
+                    .id(("audit-row", i))
+                    .relative()
+                    .w_full()
+                    .h(px(43.0))
+                    .px(px(16.0))
+                    .py(px(4.0))
+                    .gap(px(12.0))
+                    .items_start()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(is_sel, |r| r.bg(sel_bg))
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_idx = Some(i);
+                        cx.notify();
+                    }))
+                    .when(is_sel, |r| {
+                        r.child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(10.0))
+                                .w(px(3.0))
+                                .h(px(18.0))
+                                .rounded(px(1.5))
+                                .bg(t.accent_fill_default),
+                        )
+                    })
+                    .child(
+                        body(format_date_time_upper_g(e.ts))
+                            .w(px(150.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text_primary),
+                    )
+                    .child(
+                        body(e.pipe.clone())
+                            .w(px(44.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text_primary),
+                    )
+                    .child(
+                        body(e.verb.clone())
+                            .w(px(120.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text_primary),
+                    )
+                    .when(!narrow, |r| {
+                        r.child(
+                            body(e.result_count.to_string())
+                                .w(px(52.0))
+                                .flex_shrink_0()
+                                .text_color(t.text_primary),
+                        )
+                        .child(
+                            body(e.client_pid.to_string())
+                                .w(px(60.0))
+                                .flex_shrink_0()
+                                .text_color(t.text_primary),
+                        )
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(120.0))
+                            .child(
+                                body(e.client_image.clone())
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(t.text_primary),
+                            )
+                            .child(
+                                caption(hash_line.unwrap_or_default())
+                                    .w_full()
+                                    .min_w_0()
+                                    .h(px(16.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(t.text_secondary),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        v_flex()
+            .id("audit-page-root")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .pt(px(9.0))
+            .px(px(24.0))
+            .pb(px(24.0))
+            .gap(px(8.0))
+            .child(
+                title("Audit log")
+                    .text_color(t.text_primary)
+                    .min_h(px(38.0))
+                    .mb(px(13.0)),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        body("Every connection and data request from this app, scripts and AI assistants. Search text is kept only as a hash.")
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(t.text_secondary),
+                    )
+                    .child(
+                        FluentButton::new("audit-refresh-btn")
+                            .label("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reload(cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .gap(px(12.0))
+                    .rounded(px(4.0))
+                    .bg(t.subtle_fill_secondary)
+                    .child(caption("Time").w(px(150.0)).flex_shrink_0().text_color(t.text_primary))
+                    .child(caption("Pipe").w(px(44.0)).flex_shrink_0().text_color(t.text_primary))
+                    .child(caption("Request").w(px(120.0)).flex_shrink_0().text_color(t.text_primary))
+                    .when(!narrow, |r| {
+                        r.child(caption("Results").w(px(52.0)).flex_shrink_0().text_color(t.text_primary))
+                            .child(caption("PID").w(px(60.0)).flex_shrink_0().text_color(t.text_primary))
+                    })
+                    .child(caption("Client").flex_1().min_w(px(120.0)).text_color(t.text_primary)),
+            )
+            .when_some(self.error.clone(), |col, err| {
+                col.child(
+                    FluentInfoBar::new("audit-err-bar", InfoBarSeverity::Error, "", err)
+                        .closable(false),
+                )
+            })
+            .child(if self.entries.is_empty() && self.error.is_none() {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(body("No requests logged yet.").text_color(t.text_secondary))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("audit-list-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(v_flex().w_full().children(rows))
+                    .into_any_element()
+            })
+    }
+}
