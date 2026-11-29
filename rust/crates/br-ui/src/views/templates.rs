@@ -156,10 +156,10 @@ impl ThumbnailCache {
     pub fn finish_live_fetch(
         &mut self,
         key: String,
-        gen: u64,
+        generation: u64,
         decoded: Option<(Arc<RenderImage>, usize)>,
     ) {
-        if gen != self.live_generation {
+        if generation != self.live_generation {
             return;
         }
         self.live_pending.remove(&key);
@@ -198,8 +198,8 @@ impl ThumbnailCache {
 pub fn decode_wire_image(bytes: &[u8]) -> Option<(Arc<RenderImage>, usize)> {
     let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
-    let raw = rgba.as_mut();
-    for px in raw.chunks_exact_mut(4) {
+    let raw: &mut [u8] = &mut rgba;
+    for px in raw.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let byte_len = raw.len();
@@ -212,7 +212,8 @@ pub fn decode_wire_image(bytes: &[u8]) -> Option<(Arc<RenderImage>, usize)> {
 pub fn wire_image_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
-    for px in rgba.as_mut().chunks_exact_mut(4) {
+    let raw: &mut [u8] = &mut rgba;
+    for px in raw.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     Some(encode_bgra_as_png(rgba.as_raw(), w, h))

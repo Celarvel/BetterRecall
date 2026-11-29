@@ -194,7 +194,7 @@ fn run_loop(
         on_event(SubscriptionEvent::Disconnected(reason));
 
         let (lock, cv) = sleep_gate;
-        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let st = lock.lock().unwrap_or_else(|e| e.into_inner());
         if st.stopped || ct.is_cancelled() {
             return;
         }

@@ -28,8 +28,10 @@ pub enum AgentErrorKind {
 }
 
 /// Known wire error strings from `src/BetterRecall.UI/Logic/AgentResult.cs`.
+#[allow(dead_code)]
 pub struct AgentErrors;
 
+#[allow(dead_code)]
 impl AgentErrors {
     pub const STORE_LOCKED: &'static str = "Store is locked.";
     pub const STORE_NOT_OPEN: &'static str = "Store is not open.";
@@ -189,6 +191,7 @@ pub struct AgentError {
     pub message: String,
 }
 
+#[allow(dead_code)]
 impl AgentError {
     pub fn locked() -> Self {
         Self {

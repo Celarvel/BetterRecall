@@ -152,9 +152,7 @@ pub fn passphrase_verify_line(passphrase: &str) -> String {
 
 /// Builds a partial nested JSON object for a single dotted setting key (`capture.enabled` -> `{"capture":{"enabled":true}}`).
 pub fn single_setting_json(dotted_key: &str, val: Value) -> Option<Value> {
-    let mut parts = dotted_key.splitn(2, '.');
-    let sec = parts.next()?;
-    let field = parts.next()?;
+    let (sec, field) = dotted_key.split_once('.')?;
     if sec.is_empty() || field.is_empty() {
         return None;
     }

@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 use std::thread::{self, JoinHandle};
 
-use br_contracts::{DataPaths, PipeNames};
+use br_contracts::{DataPaths, LineProtocol, PipeNames};
 use br_core::{CancelToken, PipeClient, PipeConnectResult, PipeKind, PipeLineReader, PipeServer, ProcessInfo};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
@@ -332,21 +332,26 @@ fn start_activation_pipe(
     tx: async_channel::Sender<AppSignal>,
 ) -> Option<PipeServer> {
     let self_exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
-    PipeServer::new(
+    // Only another copy of this same exe may forward its arguments here.
+    let server = PipeServer::new(
         pipe_name,
         PipeKind::Ui,
-        move |peer_exe| peer_exe.is_some_and(|p| ProcessInfo::same_path(p, &self_exe)),
+        move |peer_exe| ProcessInfo::same_path(peer_exe, Some(&self_exe)),
         move |conn, ct| {
-            let mut reader = PipeLineReader::new(conn.stream);
-            if let Ok(line) = reader.read_line(&ct)
-                && let Ok(args) = serde_json::from_str::<Vec<String>>(&line)
+            let mut reader = PipeLineReader::new(conn.stream, 4096);
+            if let Ok(Some(line)) = reader.read_line(
+                LineProtocol::MAX_UI_REQUEST_BYTES,
+                Some(std::time::Duration::from_secs(5)),
+                &ct,
+            ) && let Ok(args) = serde_json::from_str::<Vec<String>>(&line)
             {
                 let _ = tx.try_send(AppSignal::Activate(args));
             }
         },
         None,
-    )
-    .ok()
+    );
+    server.start().ok()?;
+    Some(server)
 }
 
 impl Drop for EventListener {

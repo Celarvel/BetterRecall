@@ -21,7 +21,7 @@ use crate::agent::AgentStart;
 use crate::args::{LaunchArgs, Page};
 use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card};
 use crate::fluent::icons::{
-    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING, glyph_icon,
+    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING,
 };
 use crate::fluent::nav_view::{
     COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
@@ -29,7 +29,7 @@ use crate::fluent::nav_view::{
 };
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, subtitle};
+use crate::fluent::typography::{body, caption, subtitle};
 use crate::mock::{
     AgentApi, AgentErrorKind, friendly_error_text, is_user_paused, pause_button_label,
     status_detail_parts, status_state_parts,
@@ -81,6 +81,9 @@ pub struct MainShell {
     pane_open: bool,
     last_display_mode: Option<NavDisplayMode>,
     storage_bar_closed: bool,
+    /// Warning codes whose closable banner the user closed; reset when the agent's list changes (WinUI rebuilds then).
+    closed_warnings: Vec<String>,
+    last_warning_codes: Vec<String>,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
     start_busy: bool,
@@ -327,6 +330,8 @@ impl MainShell {
             pane_open: initial_pane_open,
             last_display_mode: None,
             storage_bar_closed: false,
+            closed_warnings: Vec::new(),
+            last_warning_codes: Vec::new(),
             action_bar: None,
             home_error: None,
             start_busy: false,
@@ -466,7 +471,6 @@ impl MainShell {
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         self.timeline_view.update(cx, |v, cx| v.on_removed(ev, cx));
-        self.replays_view.update(cx, |v, cx| v.on_removed(ev, cx));
         cx.notify();
     }
 
@@ -786,12 +790,20 @@ impl Render for MainShell {
         }
         let show_banners = !self.show_intro_wizard && self.active_page != Page::Consent;
         let show_storage_bar = storage_paused && !self.storage_bar_closed && show_banners;
-        let store_issue = st.store_issue.clone().filter(|m| !m.is_empty() && show_banners);
-        let warnings: Vec<(usize, String, String)> = if show_banners {
-            st.warnings
-                .iter()
-                .enumerate()
-                .map(|(i, w)| (i, w.kind.clone(), w.message.clone()))
+        // Offline: the last status is stale, so its banners go until the agent is back (D10).
+        let store_reason = st
+            .pause_reason
+            .as_deref()
+            .filter(|r| matches!(*r, "keylost" | "storeerror") && show_banners && !is_offline)
+            .map(str::to_string);
+        if st.warnings != self.last_warning_codes {
+            self.last_warning_codes = st.warnings.clone();
+            self.closed_warnings.clear();
+        }
+        let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
+            warning_banners(&st.warnings)
+                .into_iter()
+                .filter(|w| !self.closed_warnings.contains(&w.code))
                 .collect()
         } else {
             Vec::new()
@@ -922,31 +934,50 @@ impl Render for MainShell {
                 }
                 d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
             })
-            .when_some(store_issue, |d, msg| {
-                d.child(
-                    div().pt(px(9.0)).px(px(24.0)).child(
-                        FluentInfoBar::new(
-                            "main-store-bar",
-                            InfoBarSeverity::Error,
-                            "Database error",
-                            msg,
-                        )
-                        .closable(false)
-                        .available_width(bar_avail_w),
-                    ),
+            .when_some(store_reason, |d, reason| {
+                let lost = reason == "keylost";
+                let mut bar = FluentInfoBar::new(
+                    "main-store-bar",
+                    if lost { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
+                    if lost {
+                        "Your history cannot be opened: the data key is missing or damaged"
+                    } else {
+                        "Storage could not be opened"
+                    },
+                    if lost {
+                        "Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone."
+                    } else {
+                        "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder."
+                    },
                 )
+                .closable(false)
+                .available_width(bar_avail_w);
+                if lost {
+                    bar = bar.action(
+                        "Open Danger zone",
+                        cx.listener(|this, _, window, cx| {
+                            this.navigate(Page::Danger, None, window, cx);
+                        }),
+                    );
+                }
+                d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
             })
             .when(!warnings.is_empty(), |d| {
-                d.children(warnings.into_iter().map(|(idx, kind, msg)| {
+                d.children(warnings.into_iter().enumerate().map(|(idx, w)| {
+                    let code = w.code.clone();
                     let mut bar = FluentInfoBar::new(
                         ("main-warning-bar", idx),
-                        InfoBarSeverity::Warning,
-                        "",
-                        msg,
+                        if w.error { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
+                        w.title,
+                        w.message,
                     )
-                    .closable(false)
-                    .available_width(bar_avail_w);
-                    if kind == "settings" {
+                    .closable(!w.error)
+                    .available_width(bar_avail_w)
+                    .on_close(cx.listener(move |this, _, _window, cx| {
+                        this.closed_warnings.push(code.clone());
+                        cx.notify();
+                    }));
+                    if w.can_reset {
                         bar = bar.action(
                             "Reset settings",
                             cx.listener(|this, _, _window, cx| {
@@ -1117,5 +1148,91 @@ impl Render for MainShell {
                         ),
                 )
             })
+    }
+}
+
+/// One banner per status warning code (WinUI `WarningBanners.For`): settings.json unreadable (with Reset),
+/// names and addresses not redacted, OCR failing, VC++ runtime missing, replay text unchecked. Unknown codes get a
+/// generic banner that names the code, so a warning added later is never silent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarningBanner {
+    pub code: String,
+    pub title: String,
+    pub message: String,
+    pub error: bool,
+    pub can_reset: bool,
+}
+
+pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for c in codes.iter().map(String::as_str) {
+        if c.is_empty() || seen.contains(&c) {
+            continue;
+        }
+        seen.push(c);
+        let (title, message, error, can_reset) = match c {
+            "settings-unreadable" => (
+                "Settings could not be read".to_string(),
+                format!(
+                    "settings.json has an error, so BetterRecall runs on default settings and the choices in the file are not in effect. Nothing can be saved until you reset the settings, or fix the file and restart BetterRecall. File: {}",
+                    br_contracts::DataPaths::settings_file(&br_contracts::DataPaths::home()).display()
+                ),
+                true,
+                true,
+            ),
+            "ner-unavailable" => (
+                "Names and addresses are not redacted".to_string(),
+                "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy.".to_string(),
+                true,
+                false,
+            ),
+            "ocr-failing" => (
+                "Text recognition is failing".to_string(),
+                "Screens are stored without their text, or not at all, so text search and on-screen redaction miss them. The log has details.".to_string(),
+                false,
+                false,
+            ),
+            "vc-runtime-missing" => (
+                "Visual C++ runtime missing".to_string(),
+                "Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.".to_string(),
+                false,
+                false,
+            ),
+            "replay-text-unchecked" => (
+                "Replay cannot check screen text right now".to_string(),
+                "Text recognition is not working yet, so the replay cannot find what to hide. The foreground window is masked in the replay until text recognition works again.".to_string(),
+                true,
+                false,
+            ),
+            other => (
+                "BetterRecall reported a problem".to_string(),
+                format!("Warning code: {other}. The log has details."),
+                false,
+                false,
+            ),
+        };
+        out.push(WarningBanner { code: c.to_string(), title, message, error, can_reset });
+    }
+    out
+}
+
+#[cfg(test)]
+mod warning_banner_tests {
+    use super::*;
+
+    #[test]
+    fn codes_map_to_winui_banners_in_order_without_duplicates() {
+        let codes: Vec<String> = ["ocr-failing", "", "settings-unreadable", "ocr-failing", "new-thing"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let b = warning_banners(&codes);
+        assert_eq!(b.len(), 3);
+        assert_eq!(b[0].title, "Text recognition is failing");
+        assert!(!b[0].error);
+        assert!(b[1].error && b[1].can_reset);
+        assert!(b[1].message.contains("settings.json"));
+        assert_eq!(b[2].message, "Warning code: new-thing. The log has details.");
     }
 }

@@ -26,7 +26,7 @@ use crate::fluent::icons::{CALENDAR, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, title};
 use crate::mock::{
-    AgentApi, EffectiveUnlockMode, PurgeScope, effective_unlock_mode, format_date_time_g,
+    AgentApi, AgentError, EffectiveUnlockMode, PurgeScope, effective_unlock_mode, format_date_time_g,
     format_int_commas,
 };
 
@@ -492,6 +492,29 @@ impl DangerZoneView {
     }
 }
 
+impl DangerZoneView {
+    fn finish_purge_confirm(
+        &mut self,
+        res: Result<usize, AgentError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match res {
+            Ok(n) => {
+                self.result_bar = Some((
+                    InfoBarSeverity::Success,
+                    format!("Deleted {} captures.", format_int_commas(n as i64)),
+                ));
+                (self.on_status_changed)(window, cx);
+            }
+            Err(e) => {
+                self.result_bar = Some((InfoBarSeverity::Error, e.message));
+            }
+        }
+        cx.notify();
+    }
+}
+
 impl Render for DangerZoneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
@@ -600,18 +623,23 @@ impl Render for DangerZoneView {
                     &t,
                     cx.listener(move |this, _, window, cx| {
                         this.dialog = None;
-                        match this.agent.purge_confirm(&token) {
-                            Ok(n) => {
-                                this.result_bar = Some((
-                                    InfoBarSeverity::Success,
-                                    format!("Deleted {} captures.", format_int_commas(n as i64)),
-                                ));
-                                (this.on_status_changed)(window, cx);
-                            }
-                            Err(e) => {
-                                this.result_bar = Some((InfoBarSeverity::Error, e.message));
-                            }
+                        if !this.agent.is_live() {
+                            let res = this.agent.purge_confirm(&token);
+                            this.finish_purge_confirm(res, window, cx);
+                            return;
                         }
+                        // A purge can take a while on a large store: keep the UI thread free.
+                        let agent = this.agent.clone();
+                        let token = token.clone();
+                        cx.spawn_in(window, async move |weak, cx| {
+                            let res = cx
+                                .background_spawn(async move { agent.purge_confirm(&token) })
+                                .await;
+                            let _ = weak.update_in(cx, |this, window, cx| {
+                                this.finish_purge_confirm(res, window, cx);
+                            });
+                        })
+                        .detach();
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {

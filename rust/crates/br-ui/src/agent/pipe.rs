@@ -11,16 +11,16 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 
 use br_contracts as c;
-use br_contracts::{DataPaths, InstallLayout, PipeNames};
+use br_contracts::{DataPaths, PipeNames};
 use br_core::{CancelSource, CancelToken};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_PARAMETER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows::Win32::System::Threading::{
-    CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SetEvent,
+    CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    SetEvent,
     WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
@@ -174,7 +174,7 @@ impl AgentExitWatch {
 
         let proc_h = match unsafe {
             OpenProcess(
-                SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
                 false,
                 pid as u32,
             )
@@ -1013,9 +1013,8 @@ impl AgentApi for PipeAgent {
         limit: usize,
     ) -> Result<Vec<ui::CaptureMeta>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).timeline(from, to, Some(limit), &ct).map_err(|e| {
+        WireAgentApi::new(&*self.main_client).timeline(from, to, Some(limit), &ct).inspect_err(|e| {
             self.on_classified(e.kind, self.main_client.server_pid());
-            e
         })
     }
 
@@ -1025,17 +1024,15 @@ impl AgentApi for PipeAgent {
         to: Option<DateTime<Utc>>,
     ) -> Result<ui::FacetsReply, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).facets(from, to, &ct).map_err(|e| {
+        WireAgentApi::new(&*self.main_client).facets(from, to, &ct).inspect_err(|e| {
             self.on_classified(e.kind, self.main_client.server_pid());
-            e
         })
     }
 
     fn history(&self) -> Result<Vec<ui::HistoryEntry>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).history(&ct).map_err(|e| {
+        WireAgentApi::new(&*self.main_client).history(&ct).inspect_err(|e| {
             self.on_classified(e.kind, self.main_client.server_pid());
-            e
         })
     }
 
@@ -1199,9 +1196,8 @@ impl AgentApi for PipeAgent {
 
     fn replays(&self) -> Result<Vec<ui::ReplayClip>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).replay_list(&ct).map_err(|e| {
+        WireAgentApi::new(&*self.main_client).replay_list(&ct).inspect_err(|e| {
             self.on_classified(e.kind, self.main_client.server_pid());
-            e
         })
     }
 
@@ -1225,9 +1221,8 @@ impl AgentApi for PipeAgent {
 
     fn audit(&self, limit: usize) -> Result<Vec<ui::AuditEntry>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).audit(Some(limit), &ct).map_err(|e| {
+        WireAgentApi::new(&*self.main_client).audit(Some(limit), &ct).inspect_err(|e| {
             self.on_classified(e.kind, self.main_client.server_pid());
-            e
         })
     }
 

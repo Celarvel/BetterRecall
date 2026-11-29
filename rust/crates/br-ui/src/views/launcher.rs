@@ -49,6 +49,7 @@ use crate::views::templates::{
 use crate::views::unlock::UnlockPanelView;
 
 pub type ShowMainCallback = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
+pub type VisibilityChangedCb = Rc<dyn Fn(bool, &mut App)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveDropdown {
@@ -99,7 +100,7 @@ pub struct LauncherView {
     agent: Arc<dyn AgentApi>,
     assets_dir: Option<PathBuf>,
     show_main_cb: ShowMainCallback,
-    on_visibility_changed: Option<Rc<dyn Fn(bool, &mut App)>>,
+    on_visibility_changed: Option<VisibilityChangedCb>,
     capturable: bool,
     pending_open_menu: bool,
     search_seq: u64,
@@ -355,7 +356,7 @@ impl LauncherView {
         self.active_dropdown.is_some() || self.card_menu.is_some() || self.modal_dialog.is_some()
     }
 
-    pub fn set_on_visibility_changed(&mut self, cb: Rc<dyn Fn(bool, &mut App)>) {
+    pub fn set_on_visibility_changed(&mut self, cb: VisibilityChangedCb) {
         self.on_visibility_changed = Some(cb);
     }
 
@@ -411,33 +412,21 @@ impl LauncherView {
     }
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
-        if let Some(ref ids) = ev.ids {
-            for id in ids {
-                self.thumbs.invalidate_capture(id);
-            }
-            for g in &mut self.groups {
-                g.remove_where(|it| ids.iter().any(|id| id == &it.id));
-            }
-        } else if let Some(ref app) = ev.app {
-            for g in &mut self.groups {
-                g.remove_where(|it| it.app.eq_ignore_ascii_case(app));
-            }
-        } else if let Some(ref site) = ev.site {
-            for g in &mut self.groups {
-                g.remove_where(|it| it.site.eq_ignore_ascii_case(site));
-            }
-        } else if ev.from.is_some() || ev.to.is_some() {
-            for g in &mut self.groups {
-                g.remove_where(|it| {
-                    ev.from.is_none_or(|f| it.ts >= f) && ev.to.is_none_or(|t| it.ts < t)
-                });
-            }
-        } else {
-            self.clear_results();
+        // WinUI LauncherWindow.OnRemoved: too many to list runs the search again.
+        if ev.truncated {
             self.detail.clear();
-            self.thumbs.clear_live();
+            if !self.query_text.trim().is_empty() {
+                self.run_search(cx);
+            }
             cx.notify();
             return;
+        }
+        let matches = crate::agent::removed_match(ev);
+        for id in &ev.ids {
+            self.thumbs.invalidate_capture(id);
+        }
+        for g in &mut self.groups {
+            g.remove_where(|it| matches(&it.id, it.ts));
         }
         self.groups.retain(|g| g.total() > 0);
         self.rebuild_flat();
@@ -457,7 +446,7 @@ impl LauncherView {
         if !self.agent.is_live() || !self.thumbs.claim_thumb_fetch(&id) {
             return;
         }
-        let gen = self.thumbs.live_generation();
+        let generation = self.thumbs.live_generation();
         let agent = self.agent.clone();
         let key = format!("t:{id}");
         cx.spawn(async move |weak, cx| {
@@ -468,7 +457,7 @@ impl LauncherView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.thumbs.finish_live_fetch(key, gen, decoded);
+                this.thumbs.finish_live_fetch(key, generation, decoded);
                 cx.notify();
             });
         })
@@ -479,7 +468,7 @@ impl LauncherView {
         if !self.agent.is_live() || !self.thumbs.claim_keyframe_fetch(&id) {
             return;
         }
-        let gen = self.thumbs.live_generation();
+        let generation = self.thumbs.live_generation();
         let agent = self.agent.clone();
         let key = format!("k:{id}");
         cx.spawn(async move |weak, cx| {
@@ -490,7 +479,7 @@ impl LauncherView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.thumbs.finish_live_fetch(key, gen, decoded);
+                this.thumbs.finish_live_fetch(key, generation, decoded);
                 cx.notify();
             });
         })

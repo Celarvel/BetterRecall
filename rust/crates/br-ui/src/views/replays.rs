@@ -150,19 +150,6 @@ impl ReplaysView {
         self.in_app_player.update(cx, |p, cx| p.on_leave(cx));
     }
 
-    pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
-        if let Some(ref replay_id) = ev.replay_id {
-            self.replays.retain(|r| &r.id != replay_id);
-        } else if ev.ids.is_none()
-            && ev.app.is_none()
-            && ev.site.is_none()
-            && ev.from.is_none()
-            && ev.to.is_none()
-        {
-            self.replays.clear();
-        }
-        cx.notify();
-    }
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.row_menu = None;

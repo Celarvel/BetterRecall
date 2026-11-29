@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _, Utc};
+use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
@@ -41,7 +42,6 @@ use crate::platform::clipboard;
 use crate::views::detail_pane::{
     DescribeBanner, DetailCallbacks, DetailState, render_detail_pane,
 };
-use crate::views::templates::{ThumbnailCache, capture_png_bytes, render_capture_tile};
 
 pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 
@@ -194,24 +194,19 @@ impl TimelineView {
     }
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
-        if let Some(ref ids) = ev.ids {
-            for id in ids {
-                self.thumbs.invalidate_capture(id);
-            }
-            self.all_items.retain(|it| !ids.iter().any(|id| id == &it.id));
-        } else if let Some(ref app) = ev.app {
-            self.all_items.retain(|it| !it.app.eq_ignore_ascii_case(app));
-        } else if let Some(ref site) = ev.site {
-            self.all_items
-                .retain(|it| !it.site.eq_ignore_ascii_case(site));
-        } else if ev.from.is_some() || ev.to.is_some() {
-            self.all_items.retain(|it| {
-                !(ev.from.is_none_or(|f| it.ts >= f) && ev.to.is_none_or(|t| it.ts < t))
-            });
-        } else {
-            self.all_items.clear();
-            self.thumbs.clear_live();
+        // WinUI TimelinePage.OnRemoved: too many to list reloads the day.
+        if ev.truncated {
+            self.reload(cx);
+            return;
         }
+        let matches = crate::agent::removed_match(ev);
+        for id in &ev.ids {
+            self.thumbs.invalidate_capture(id);
+        }
+        if self.detail.item.as_ref().is_some_and(|d| matches(&d.id, d.ts)) {
+            self.detail.clear();
+        }
+        self.all_items.retain(|it| !matches(&it.id, it.ts));
         self.hour_counts = compute_hour_counts(&self.all_items);
         self.apply_hour_filter(cx);
         cx.notify();
@@ -221,7 +216,7 @@ impl TimelineView {
         if !self.agent.is_live() || !self.thumbs.claim_thumb_fetch(&id) {
             return;
         }
-        let gen = self.thumbs.live_generation();
+        let generation = self.thumbs.live_generation();
         let agent = self.agent.clone();
         let key = format!("t:{id}");
         cx.spawn(async move |weak, cx| {
@@ -232,7 +227,7 @@ impl TimelineView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.thumbs.finish_live_fetch(key, gen, decoded);
+                this.thumbs.finish_live_fetch(key, generation, decoded);
                 cx.notify();
             });
         })
@@ -243,7 +238,7 @@ impl TimelineView {
         if !self.agent.is_live() || !self.thumbs.claim_keyframe_fetch(&id) {
             return;
         }
-        let gen = self.thumbs.live_generation();
+        let generation = self.thumbs.live_generation();
         let agent = self.agent.clone();
         let key = format!("k:{id}");
         cx.spawn(async move |weak, cx| {
@@ -254,7 +249,7 @@ impl TimelineView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.thumbs.finish_live_fetch(key, gen, decoded);
+                this.thumbs.finish_live_fetch(key, generation, decoded);
                 cx.notify();
             });
         })
@@ -656,12 +651,15 @@ impl TimelineView {
                         this.detail.describe_banner = Some(DescribeBanner {
                             capture_id,
                             severity: InfoBarSeverity::Error,
-                    title: "Describe failed".to_string(),
-                    message: err.message,
-                });
-            }
-        }
-        cx.notify();
+                            title: "Describe failed".to_string(),
+                            message: err.message,
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_card_menu(
