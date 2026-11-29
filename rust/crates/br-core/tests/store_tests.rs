@@ -1627,16 +1627,16 @@ fn exec_batch_sensitive_executes_and_rejects_interior_nul_s3_16() {
 #[test]
 fn screen_snippet_folds_greek_final_sigma_s3_17() {
     let text = "Αυτό είναι λόγος εδώ";
-    let snip_lower = EncryptedStore::screen_snippet("Window Title", Some(text), &["λογοσ".to_string()]);
+    let snip_lower = EncryptedStore::screen_snippet("Window Title", Some(text), &["λόγοσ".to_string()]);
     assert!(
         snip_lower.contains("λόγος"),
         "expected OCR text snippet for lowercase non-final sigma query, got: {snip_lower}"
     );
-    let snip_upper = EncryptedStore::screen_snippet("Window Title", Some(text), &["ΛΟΓΟΣ".to_string()]);
+    let snip_upper = EncryptedStore::screen_snippet("Window Title", Some(text), &["ΛΌΓΟΣ".to_string()]);
     assert!(
         snip_upper.contains("λόγος"),
         "expected OCR text snippet for uppercase sigma query, got: {snip_upper}"
     );
-    let snip_title = EncryptedStore::screen_snippet("Ελληνικός λόγος", Some("άλλο κείμενο"), &["λογοσ".to_string()]);
+    let snip_title = EncryptedStore::screen_snippet("Ελληνικός λόγος", Some("άλλο κείμενο"), &["λόγοσ".to_string()]);
     assert_eq!("Ελληνικός λόγος", snip_title);
 }

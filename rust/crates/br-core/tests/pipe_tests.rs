@@ -713,7 +713,11 @@ fn pipe_stream_overlapped_read_cancellation_completes_cleanly_s3_12() {
     use br_core::CancelSource;
 
     let f = PipeFixture::new();
-    let mut c = f.connect(PipeKind::Ui);
+    // An allowed client on the public pipe: the server sends nothing until a request arrives,
+    // so only the cancel can end the read.
+    let self_exe = ProcessInfo::current_image().unwrap();
+    f.set(serde_json::json!({"ipc": {"allowClients": [self_exe]}}));
+    let mut c = f.connect(PipeKind::Public);
     let cts = CancelSource::new();
     let tok = cts.token();
     let killer = thread::spawn(move || {

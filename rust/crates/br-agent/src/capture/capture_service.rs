@@ -619,7 +619,8 @@ impl CaptureService {
 
         let interval = s.capture.interval_ms.clamp(500, 60_000) as i64;
         let (due, trigger) = {
-            let mut ts = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
+            let ts = &mut *guard;
             let due = now - ts.last_keyframe_tick >= interval;
             let mut trigger = false;
             if s.capture.event_triggers {
