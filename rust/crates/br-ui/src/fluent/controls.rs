@@ -15,7 +15,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PathBuilder, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div, ease_out_quint,
-    point, prelude::FluentBuilder as _, px,
+    point, prelude::FluentBuilder as _, px, Role, Toggled,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -118,6 +118,8 @@ pub struct FluentButton {
     padding: Option<(Pixels, Pixels, Pixels, Pixels)>, // top, right, bottom, left
     focus_handle: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
+    /// Screen-reader name when the button shows only an icon (WinUI AutomationProperties.Name).
+    accessible_name: Option<SharedString>,
 }
 
 impl FluentButton {
@@ -135,7 +137,14 @@ impl FluentButton {
             padding: None,
             focus_handle: None,
             on_click: None,
+            accessible_name: None,
         }
+    }
+
+    /// Screen-reader name for an icon-only button (WinUI `AutomationProperties.Name`).
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessible_name = Some(name.into());
+        self
     }
 
     pub fn accent(mut self) -> Self {
@@ -301,8 +310,12 @@ impl RenderOnce for FluentButton {
         let shadows = focus_visual_shadows(&t);
         let reduced = motion::is_reduced(cx);
 
+        let a11y_name = self.accessible_name.clone().or_else(|| self.label.clone());
         let mut base = div()
             .id(self.id)
+            .role(Role::Button)
+            .when_some(a11y_name, |d, n| d.aria_label(n))
+            .aria_disabled(self.disabled)
             .flex()
             .items_center()
             .justify_center()
@@ -406,6 +419,8 @@ impl RenderOnce for FluentHyperlinkButton {
 
         let mut base = div()
             .id(self.id)
+            .role(Role::Link)
+            .aria_label(self.label.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -666,6 +681,8 @@ impl RenderOnce for FluentToggleSwitch {
         // (HomePage UIA 52x40), 72px min width with "On"/"Off" text (Settings UIA 72x40).
         let switch_row = h_flex()
             .id(self.id)
+            .role(Role::Switch)
+            .aria_toggled(if checked { Toggled::True } else { Toggled::False })
             .h(px(40.0))
             .when(state_label.is_none(), |d| d.min_w(px(52.0)))
             .when(state_label.is_some(), |d| d.min_w(px(72.0)))
@@ -878,6 +895,12 @@ impl RenderOnce for FluentInfoBar {
 
         let single_row_min_h = if has_action { 50.0 } else { 53.0 };
 
+        let a11y_text: SharedString = match (self.title.is_empty(), self.message.is_empty()) {
+            (false, false) => format!("{}. {}", self.title, self.message).into(),
+            (false, true) => self.title.clone(),
+            _ => self.message.clone(),
+        };
+
         let action_btn = self.action_label.map(|label| {
             let on_action = self.on_action;
             let mut btn = FluentButton::new((self.id.clone(), "action")).label(label);
@@ -942,6 +965,8 @@ impl RenderOnce for FluentInfoBar {
 
         h_flex()
             .id(self.id.clone())
+            .role(Role::Status)
+            .aria_label(a11y_text)
             .w_full()
             .min_w_0()
             .min_h(px(single_row_min_h))
@@ -966,6 +991,7 @@ impl RenderOnce for FluentInfoBar {
             .when(self.closable, |d| {
                 let on_close = self.on_close;
                 let mut close_btn = FluentButton::new((self.id.clone(), "close"))
+                .accessible_name("Close")
                     .subtle()
                     .size(px(38.0), px(38.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -1274,6 +1300,8 @@ impl RenderOnce for FluentDropdownButton {
 
         let mut base = h_flex()
             .id(self.id)
+            .role(Role::ComboBox)
+            .aria_label(self.label.clone())
             .h(px(32.0))
             .when_some(self.min_width, |d, w| d.min_w(w))
             .when_some(self.max_width, |d, w| d.max_w(w))
@@ -1869,6 +1897,10 @@ impl RenderOnce for FluentSlider {
         let shadows = focus_visual_shadows(&t);
         let mut root = div()
             .id(self.id)
+            .role(Role::Slider)
+            .aria_numeric_value(f64::from(value))
+            .aria_min_numeric_value(f64::from(min))
+            .aria_max_numeric_value(f64::from(max))
             .w_full()
             .h(px(self.height_px))
             .rounded(px(4.0))
@@ -2065,6 +2097,8 @@ impl RenderOnce for FluentCalendarDatePicker {
 
         let mut base = h_flex()
             .id(self.id)
+            .role(Role::DateInput)
+            .aria_label(self.label.clone())
             .h(px(32.0))
             .min_w(px(111.0))
             .pl(px(11.0))
@@ -2335,6 +2369,7 @@ impl RenderOnce for FluentProgressBar {
         if self.indeterminate && !reduced {
             div()
                 .id(self.id.clone())
+                .role(Role::ProgressIndicator)
                 .w_full()
                 .h(px(4.0))
                 .with_animation(
@@ -2350,6 +2385,7 @@ impl RenderOnce for FluentProgressBar {
         } else if self.indeterminate {
             div()
                 .id(self.id)
+                .role(Role::ProgressIndicator)
                 .w_full()
                 .h(px(4.0))
                 .child(paint_bar(0.15, 0.55))
@@ -2357,6 +2393,10 @@ impl RenderOnce for FluentProgressBar {
         } else {
             div()
                 .id(self.id)
+                .role(Role::ProgressIndicator)
+                .aria_numeric_value(f64::from(progress) * 100.0)
+                .aria_min_numeric_value(0.0)
+                .aria_max_numeric_value(100.0)
                 .w_full()
                 .h(px(4.0))
                 .child(paint_bar(0.0, progress))
@@ -2666,6 +2706,10 @@ impl RenderOnce for FluentCheckBox {
 
         h_flex()
             .id(self.id)
+            .role(Role::CheckBox)
+            .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+            .when_some(self.label.clone(), |d, l| d.aria_label(l))
+            .aria_disabled(disabled)
             .min_h(px(32.0))
             .gap(px(8.0))
             .items_center()

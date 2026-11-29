@@ -1217,6 +1217,7 @@ impl Render for TimelineView {
             .items_center()
             .child(
                 FluentButton::new("timeline-prev-day")
+                .accessible_name("Previous day")
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                     .content(glyph_icon(CHEVRON_LEFT, 14.0).text_color(t.text_primary))
@@ -1238,6 +1239,7 @@ impl Render for TimelineView {
             .child(
                 // Match WinUI TimelinePage: NextDay stays enabled on today (clicking is a safe no-op).
                 FluentButton::new("timeline-next-day")
+                .accessible_name("Next day")
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                     .content(glyph_icon(CHEVRON_RIGHT, 14.0).text_color(t.text_primary))
@@ -1660,6 +1662,7 @@ impl Render for TimelineView {
                                 .pr(px(8.0))
                                 .child(
                                     FluentButton::new("timeline-close-detail")
+                .accessible_name("Close detail")
                                         .subtle()
                                         .size(px(32.0), px(28.0))
                                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))

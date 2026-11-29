@@ -596,6 +596,7 @@ impl Render for ChatPageView {
             .border_color(t.card_stroke_default)
             .child(
                 FluentButton::new("chat-new-btn")
+                .accessible_name("New chat")
                     .disabled(!ai_on)
                     .size(px(sidebar_w - 24.0), px(32.0))
                     .content(
@@ -628,6 +629,7 @@ impl Render for ChatPageView {
             )
             .child(
                 FluentButton::new("chat-delete-all-btn")
+                .accessible_name("Delete all chats")
                     .size(px(sidebar_w - 24.0), px(32.0))
                     .content(
                         h_flex()
@@ -710,6 +712,7 @@ impl Render for ChatPageView {
                 .child(
                     h_flex().w_full().justify_end().pt(px(8.0)).px(px(8.0)).child(
                         FluentButton::new("chat-close-detail")
+                .accessible_name("Close detail")
                             .subtle()
                             .padding(px(4.0), px(8.0), px(4.0), px(8.0))
                             .content(glyph_icon(DISMISS, 14.0).text_color(t.text_primary))

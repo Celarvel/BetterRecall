@@ -22,7 +22,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
     MFAudioFormat_Float, MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType,
     MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup,
-    MFSTARTUP_NOSOCKET, MFVideoArea, MFVideoFormat_RGB32,
+    MFSTARTUP_NOSOCKET, MFVideoArea, MFVideoFormat_NV12, MFVideoFormat_RGB32,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0, PropVariantClear,
@@ -226,15 +226,19 @@ fn run_decode_thread(
     }
 }
 
-fn create_source_reader(path: &Path) -> Result<IMFSourceReader, String> {
+/// `video_processing`: let Media Foundation convert to RGB32 (its video processor keeps a pool of full-size 32-bit
+/// frames, 15-33 MB each at replay resolutions). Off for the NV12 path, which takes the decoder's own output.
+fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSourceReader, String> {
     let mut attrs = None;
     unsafe { MFCreateAttributes(&mut attrs, 2) }
         .map_err(|e| format!("MFCreateAttributes: {e}"))?;
     let attrs = attrs.ok_or_else(|| "MFCreateAttributes returned None".to_string())?;
     unsafe {
-        attrs
-            .SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
-            .map_err(|e| format!("SetUINT32(ADVANCED_VIDEO_PROCESSING): {e}"))?;
+        if video_processing {
+            attrs
+                .SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
+                .map_err(|e| format!("SetUINT32(ADVANCED_VIDEO_PROCESSING): {e}"))?;
+        }
         attrs
             .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
             .map_err(|e| format!("SetUINT32(HARDWARE_TRANSFORMS): {e}"))?;
@@ -255,13 +259,15 @@ struct VideoFormat {
     width: u32,
     height: u32,
     stride: i32,
+    /// NV12 (decoder output: Y plane then interleaved UV at half resolution) or RGB32 (video processor output).
+    nv12: bool,
     crop_x: u32,
     crop_y: u32,
     crop_w: u32,
     crop_h: u32,
 }
 
-fn read_video_format(reader: &IMFSourceReader) -> Result<VideoFormat, String> {
+fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat, String> {
     let current = unsafe {
         reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
     }
@@ -277,7 +283,7 @@ fn read_video_format(reader: &IMFSourceReader) -> Result<VideoFormat, String> {
 
     let stride = unsafe { current.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
         .map(|v| v as i32)
-        .unwrap_or((width * 4) as i32);
+        .unwrap_or(if nv12 { width as i32 } else { (width * 4) as i32 });
 
     let (mut crop_x, mut crop_y, mut crop_w, mut crop_h) = (0u32, 0u32, width, height);
     let mut area_bytes = [0u8; std::mem::size_of::<MFVideoArea>()];
@@ -310,6 +316,7 @@ fn read_video_format(reader: &IMFSourceReader) -> Result<VideoFormat, String> {
         width,
         height,
         stride,
+        nv12,
         crop_x,
         crop_y,
         crop_w,
@@ -317,16 +324,17 @@ fn read_video_format(reader: &IMFSourceReader) -> Result<VideoFormat, String> {
     })
 }
 
-fn configure_video_stream(reader: &IMFSourceReader) -> Result<VideoFormat, String> {
+fn configure_video_stream(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat, String> {
     let out_type: IMFMediaType =
         unsafe { MFCreateMediaType() }.map_err(|e| format!("MFCreateMediaType(video): {e}"))?;
+    let subtype = if nv12 { &MFVideoFormat_NV12 } else { &MFVideoFormat_RGB32 };
     unsafe {
         out_type
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
             .map_err(|e| format!("SetGUID(Video): {e}"))?;
         out_type
-            .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
-            .map_err(|e| format!("SetGUID(RGB32): {e}"))?;
+            .SetGUID(&MF_MT_SUBTYPE, subtype)
+            .map_err(|e| format!("SetGUID(subtype): {e}"))?;
         reader
             .SetCurrentMediaType(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
@@ -335,12 +343,28 @@ fn configure_video_stream(reader: &IMFSourceReader) -> Result<VideoFormat, Strin
             )
             .map_err(|e| {
                 format!(
-                    "SetCurrentMediaType(RGB32) failed (missing codec/decoder?): {e}"
+                    "SetCurrentMediaType({}) failed (missing codec/decoder?): {e}",
+                    if nv12 { "NV12" } else { "RGB32" }
                 )
             })?;
     }
 
-    read_video_format(reader)
+    read_video_format(reader, nv12)
+}
+
+/// Opens the file for NV12 output straight from the decoder; when the decoder cannot give NV12, reopens it with the
+/// video processor for RGB32 (the previous path).
+fn open_video(path: &Path) -> Result<(IMFSourceReader, VideoFormat), String> {
+    let reader = create_source_reader(path, false)?;
+    match configure_video_stream(&reader, true) {
+        Ok(fmt) => Ok((reader, fmt)),
+        Err(_) => {
+            drop(reader);
+            let reader = create_source_reader(path, true)?;
+            let fmt = configure_video_stream(&reader, false)?;
+            Ok((reader, fmt))
+        }
+    }
 }
 
 fn deselect_audio_stream(reader: &IMFSourceReader) {
@@ -440,6 +464,51 @@ fn seek_reader(reader: &IMFSourceReader, target_ms: i64) -> Result<(), String> {
         .map_err(|e| format!("SetCurrentPosition({target_ms}ms): {e}"))
 }
 
+/// NV12 to BGRA for the shown crop, BT.709 limited range (what the agent's H.264/HEVC/AV1 replays use).
+fn nv12_to_render_image(src: &[u8], fmt: VideoFormat) -> Option<Arc<RenderImage>> {
+    let dst = nv12_to_bgra(src, fmt)?;
+    let img_buf: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(fmt.crop_w, fmt.crop_h, dst)?;
+    Some(Arc::new(RenderImage::new(smallvec![Frame::new(img_buf)])))
+}
+
+fn nv12_to_bgra(src: &[u8], fmt: VideoFormat) -> Option<Vec<u8>> {
+    let full_w = fmt.width as usize;
+    let full_h = fmt.height as usize;
+    let stride = fmt.stride.unsigned_abs() as usize;
+    let uv_rows = full_h.div_ceil(2);
+    if stride < full_w.next_multiple_of(2) || src.len() < stride * (full_h + uv_rows) {
+        return None;
+    }
+    let (cx, cy, cw, ch) = (fmt.crop_x as usize, fmt.crop_y as usize, fmt.crop_w as usize, fmt.crop_h as usize);
+    if cw == 0 || ch == 0 || cx + cw > full_w || cy + ch > full_h {
+        return None;
+    }
+    let (y_plane, uv_plane) = src.split_at(stride * full_h);
+    let mut dst = vec![0u8; cw * ch * 4];
+    for row in 0..ch {
+        let fy = cy + row;
+        let yrow = &y_plane[fy * stride..fy * stride + full_w];
+        let uvrow = &uv_plane[(fy / 2) * stride..(fy / 2 + 1) * stride];
+        let out = &mut dst[row * cw * 4..(row + 1) * cw * 4];
+        for col in 0..cw {
+            let fx = cx + col;
+            // BT.709 limited range, 8-bit fixed point (x256).
+            let c = i32::from(yrow[fx]) - 16;
+            let d = i32::from(uvrow[fx & !1]) - 128;
+            let e = i32::from(uvrow[(fx & !1) + 1]) - 128;
+            let r = (298 * c + 459 * e + 128) >> 8;
+            let g = (298 * c - 55 * d - 136 * e + 128) >> 8;
+            let b = (298 * c + 541 * d + 128) >> 8;
+            let o = &mut out[col * 4..col * 4 + 4];
+            o[0] = b.clamp(0, 255) as u8;
+            o[1] = g.clamp(0, 255) as u8;
+            o[2] = r.clamp(0, 255) as u8;
+            o[3] = 0xFF;
+        }
+    }
+    Some(dst)
+}
+
 fn rgb32_to_render_image(src: &[u8], fmt: VideoFormat) -> Option<Arc<RenderImage>> {
     let full_w = fmt.width as usize;
     let full_h = fmt.height as usize;
@@ -485,8 +554,7 @@ fn decode_loop(
     shared: &Arc<SharedState>,
     cmd_rx: &mpsc::Receiver<DecodeCmd>,
 ) -> Result<(), String> {
-    let reader = create_source_reader(path)?;
-    let mut video_fmt = configure_video_stream(&reader)?;
+    let (reader, mut video_fmt) = open_video(path)?;
     let duration_ms = read_duration_ms(&reader);
     let mut audio = configure_audio_stream(&reader);
     if audio.is_none() {
@@ -659,7 +727,7 @@ fn decode_loop(
         }
 
         if is_video && (flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32)) != 0 {
-            video_fmt = read_video_format(&reader)?;
+            video_fmt = read_video_format(&reader, video_fmt.nv12)?;
         }
 
         if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
@@ -733,7 +801,11 @@ fn decode_loop(
                 continue;
             }
 
-            let rendered = rgb32_to_render_image(bytes, video_fmt);
+            let rendered = if video_fmt.nv12 {
+                nv12_to_render_image(bytes, video_fmt)
+            } else {
+                rgb32_to_render_image(bytes, video_fmt)
+            };
             unsafe {
                 let _ = buffer.Unlock();
             }
@@ -807,5 +879,44 @@ mod tests {
         assert_eq!(clamp_offset_ms(-100, 0), 0);
         assert_eq!(clamp_offset_ms(7_500, 0), 7_500);
         assert_eq!(clamp_offset_ms(7_500, -1), 7_500);
+    }
+}
+
+#[cfg(test)]
+mod nv12_tests {
+    use super::*;
+
+    fn fmt(w: u32, h: u32, stride: i32) -> VideoFormat {
+        VideoFormat { width: w, height: h, stride, nv12: true, crop_x: 0, crop_y: 0, crop_w: w, crop_h: h }
+    }
+
+    #[test]
+    fn nv12_converts_black_white_and_grey_with_bt709_limited_range() {
+        // 4x2 frame, stride 4: Y = 16 (black), 235 (white), 126 (mid grey); neutral chroma.
+        let mut src = vec![16u8, 235, 126, 126, 16, 235, 126, 126];
+        src.extend_from_slice(&[128, 128, 128, 128]);
+        let out = nv12_to_bgra(&src, fmt(4, 2, 4)).unwrap();
+        assert_eq!(&out[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&out[4..8], &[255, 255, 255, 255]);
+        let grey = out[8];
+        assert!((127..=129).contains(&grey), "{grey}");
+        assert_eq!(out[8], out[9]);
+        assert_eq!(out[9], out[10]);
+    }
+
+    #[test]
+    fn nv12_red_has_red_dominant() {
+        // BT.709 limited red: Y 63, Cb 102, Cr 240.
+        let src = vec![63u8, 63, 63, 63, 102, 240];
+        let out = nv12_to_bgra(&src, fmt(2, 2, 2)).unwrap();
+        assert!(out[2] > 240 && out[1] < 20 && out[0] < 20, "{:?}", &out[0..4]);
+    }
+
+    #[test]
+    fn nv12_rejects_a_short_buffer_and_a_bad_crop() {
+        assert!(nv12_to_bgra(&[0u8; 5], fmt(2, 2, 2)).is_none());
+        let mut f = fmt(2, 2, 2);
+        f.crop_w = 4;
+        assert!(nv12_to_bgra(&[0u8; 6], f).is_none());
     }
 }

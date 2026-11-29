@@ -648,6 +648,7 @@ impl Render for ChatView {
             )
             .child(
                 FluentButton::new("chat-send-btn")
+                .accessible_name("Send")
                     .accent()
                     .disabled(!can_send)
                     .size(px(38.0), px(36.0))
@@ -664,6 +665,7 @@ impl Render for ChatView {
             .when(busy, |row| {
                 row.child(
                     FluentButton::new("chat-stop-btn")
+                .accessible_name("Stop")
                         .size(px(38.0), px(36.0))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                         .content(glyph_icon(STOP, 14.0).text_color(t.text_primary))

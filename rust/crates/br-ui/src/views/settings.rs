@@ -1804,6 +1804,7 @@ impl Render for SettingsShellView {
                                 .when(!overflow_indices.is_empty(), |row| {
                                     row.child(
                                         FluentButton::new("settings-top-overflow")
+                .accessible_name("More options")
                                             .subtle()
                                             .size(px(40.0), px(40.0))
                                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))

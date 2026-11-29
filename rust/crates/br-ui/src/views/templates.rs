@@ -419,6 +419,7 @@ pub fn render_result_card(
         )
         .child(
             FluentButton::new(("card-more", flat_idx))
+                .accessible_name("More options")
                 .subtle()
                 .size(px(32.0), px(30.0))
                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))

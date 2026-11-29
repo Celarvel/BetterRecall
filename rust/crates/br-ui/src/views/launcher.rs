@@ -1775,6 +1775,7 @@ impl LauncherView {
                 d.child(
                     div().absolute().right(px(6.0)).child(
                         FluentButton::new("launcher-clear-query")
+                .accessible_name("Clear")
                             .subtle()
                             .size(px(30.0), px(30.0))
                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -1842,6 +1843,7 @@ impl LauncherView {
             });
 
         let close_btn = FluentButton::new("launcher-close-btn")
+                .accessible_name("Close (Esc)")
             .subtle()
             .size(px(44.0), px(45.0))
             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -2122,6 +2124,7 @@ impl LauncherView {
                         )
                         .child(
                             FluentButton::new(("history-del", idx))
+                .accessible_name("Remove from history")
                                 .subtle()
                                 .size(px(32.0), px(28.0))
                                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))

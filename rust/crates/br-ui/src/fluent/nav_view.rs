@@ -169,6 +169,8 @@ fn render_toggle_button(
 
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label("Open Navigation")
         .w(px(40.0))
         .h(px(36.0))
         .rounded(px(4.0))
@@ -248,6 +250,9 @@ fn render_nav_item(
 
     h_flex()
         .id(ElementId::Name(SharedString::new_static(id)))
+        .role(gpui::Role::Tab)
+        .aria_label(item.label)
+        .aria_selected(selected)
         .relative()
         .w_full()
         .h(px(36.0))

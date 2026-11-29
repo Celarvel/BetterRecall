@@ -320,6 +320,7 @@ impl Render for ShortcutsView {
                     )
                     .child(
                         FluentButton::new(("shortcut-remove", i))
+                .accessible_name("Remove shortcut")
                             .size(px(38.0), px(27.0))
                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                             .disabled(!has_keys)
