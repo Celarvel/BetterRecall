@@ -2719,7 +2719,8 @@ impl Render for LauncherView {
                 d.child(div().px(px(16.0)).pb(px(6.0)).child(bar))
             })
             .child(
-                div()
+                // A flex column, so body_section's own flex_1 still fills the height (as before the offline dim).
+                v_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
