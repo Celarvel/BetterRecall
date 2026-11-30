@@ -508,9 +508,10 @@ impl AgentHost {
         AgentLog::set_level(&s.log.level);
         // Setup's edition choice becomes `inference.edition` (Setup never edits settings.json).
         if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
-            && let Some(edition) = StartupRegistration::take_setup_edition()
+            && let Some(edition) = StartupRegistration::read_setup_edition()
+            && self.apply_setup_edition(&edition)
         {
-            self.apply_setup_edition(&edition);
+            StartupRegistration::clear_setup_edition();
         }
         // Before the worker first starts: finish an edition switch's model cleanup.
         self.prune_stale_models();
@@ -2501,21 +2502,24 @@ impl AgentHost {
     }
 
     /// Writes the edition Setup chose into the settings and the running snapshot.
-    pub fn apply_setup_edition(&self, edition: &str) {
+    /// `true` when Setup's choice is settled (applied, or unknown and dropped); `false` keeps
+    /// it for the next start (settings.json unreadable now).
+    pub fn apply_setup_edition(&self, edition: &str) -> bool {
         if !br_contracts::edition::EDITIONS.contains(&edition) {
             AgentLog::warn(&format!("setup edition '{edition}' ignored"));
-            return;
+            return true;
         }
         let patch = serde_json::json!({ "inference": { "edition": edition } });
         if let Some(err) = self.core.settings().try_update(&patch) {
             AgentLog::warn_err("setup edition", &err);
-            return;
+            return false;
         }
         *self
             .settings_snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
         AgentLog::info(&format!("edition {edition} (from Setup)"));
+        true
     }
 
     /// Text-recognition model components that are not fully installed: `ocr`, and `ner` while

@@ -200,7 +200,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     // Plan 0.4.2 item 9: edition choice. A build below every floor is shown on the System check
     // page (Next disabled); `/edition=full` on a Lite-only build is refused before the wizard.
     let windows_build = effective_build(args.dev_windows_build);
-    let fresh_install = read_install_marker(&ctx.install_dir).is_none();
+    let fresh_install = read_install_marker(&ctx.install_dir).is_none()
+        && crate::edition::kept_data_edition(&ctx).is_none();
     let choice = install_choice(windows_build);
     if args.action == Action::Install
         && choice != InstallChoice::Refuse

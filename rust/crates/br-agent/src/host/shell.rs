@@ -88,11 +88,18 @@ impl StartupRegistration {
         reg_get_string(HKEY_CURRENT_USER, Self::RUN_KEY, Self::VALUE_NAME).is_some()
     }
 
-    /// The edition Setup chose (plan 0.4.2 item 9), read once: the value is deleted so a later
-    /// change in Settings is not undone at the next start. `None` when Setup left none.
-    pub fn take_setup_edition() -> Option<String> {
+    /// The edition Setup chose (plan 0.4.2 item 9). `None` when Setup left none. Sweep 10 L
+    /// (A8): read and clear are separate, so the value is deleted only once it was applied.
+    pub fn read_setup_edition() -> Option<String> {
         let name = br_contracts::edition::SETUP_EDITION_VALUE;
         let value = reg_get_string(HKEY_CURRENT_USER, Self::APP_KEY, name)?;
+        Some(value.trim().to_ascii_lowercase())
+    }
+
+    /// Deletes Setup's edition choice once applied, so a later Settings change is not undone at
+    /// the next start.
+    pub fn clear_setup_edition() {
+        let name = br_contracts::edition::SETUP_EDITION_VALUE;
         let key_w = to_wide_z(Self::APP_KEY);
         let val_w = to_wide_z(name);
         let mut hkey = HKEY::default();
@@ -112,7 +119,6 @@ impl StartupRegistration {
                 let _ = RegCloseKey(hkey);
             }
         }
-        Some(value.trim().to_ascii_lowercase())
     }
 }
 
