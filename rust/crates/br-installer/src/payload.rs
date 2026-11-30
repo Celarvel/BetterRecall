@@ -450,6 +450,28 @@ pub fn read_license_text(path: &Path) -> Result<Option<String>, InstallError> {
     Ok(Some(normalize_crlf(&text)))
 }
 
+/// One entry of the appended payload zip (tour slides); `Ok(None)` when it is not there.
+pub fn read_payload_entry(path: &Path, name: &str) -> Result<Option<Vec<u8>>, InstallError> {
+    let trailer = read_trailer(path)?;
+    let reader = open_payload_reader(path, &trailer)?;
+    let mut archive = ZipArchive::new(reader)
+        .map_err(|e| InstallError::Payload(format!("invalid payload zip: {e}")))?;
+    let mut entry = match archive.by_name(name) {
+        Ok(e) => e,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(InstallError::Payload(format!("reading {name}: {e}"))),
+    };
+    // Tour assets are small; refuse anything that is not.
+    if entry.size() > 8 * 1024 * 1024 {
+        return Err(InstallError::Payload(format!("{name} is too large")));
+    }
+    let mut buf = Vec::with_capacity(entry.size() as usize);
+    entry
+        .read_to_end(&mut buf)
+        .map_err(|e| InstallError::Payload(format!("reading {name}: {e}")))?;
+    Ok(Some(buf))
+}
+
 fn normalize_crlf(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 16);
     let mut chars = text.chars().peekable();

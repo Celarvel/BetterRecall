@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "slideMs": 7000,
+  "slides": [
+    {
+      "id": "search",
+      "title": "Search what you saw",
+      "text": "Find anything that was on your screen by the words in it or by what it looked like.",
+      "image": "01-search.gif",
+      "alt": "The search box opens with its hotkey, a few words are typed and results with thumbnails appear."
+    },
+    {
+      "id": "ocr",
+      "title": "Text on screen",
+      "text": "Text in images, videos and apps becomes searchable, recognised on this PC.",
+      "image": "02-ocr.gif",
+      "alt": "A capture with its recognised text highlighted, and a search that matches it."
+    },
+    {
+      "id": "audio",
+      "title": "Search what you heard",
+      "text": "Speech from your mic and your PC's sound is transcribed on this PC, so you can search what was said. Off until you turn it on.",
+      "image": "03-audio.gif",
+      "alt": "Transcript lines of a meeting and a search hit on a spoken word."
+    },
+    {
+      "id": "ask",
+      "title": "Ask your history",
+      "text": "Ask questions about your history; answers link to the moments they came from. Needs a cloud AI key you add in Settings.",
+      "image": "04-ask.gif",
+      "alt": "The Ask page answering a question with cited captures."
+    },
+    {
+      "id": "timeline",
+      "title": "Timeline",
+      "text": "Go back to any moment of your day, hour by hour.",
+      "image": "05-timeline.gif",
+      "alt": "Scrolling through a day, picking an hour and opening a capture."
+    },
+    {
+      "id": "replay",
+      "title": "Instant replay",
+      "text": "Missed something? Save the last minutes of your screen and sound with one key.",
+      "image": "06-replay.gif",
+      "alt": "The replay hotkey is pressed and a saved clip appears in Replays."
+    },
+    {
+      "id": "playback",
+      "title": "Playback",
+      "text": "Play replays inside BetterRecall and jump straight to the moment a search found.",
+      "image": "07-playback.gif",
+      "alt": "The built-in player plays a clip and jumps to a search hit."
+    },
+    {
+      "id": "privacy",
+      "title": "Privacy controls",
+      "text": "Pause anytime. Private windows, excluded apps, passwords and card numbers are never kept.",
+      "image": "08-privacy.gif",
+      "alt": "Pause from the tray, the excluded apps list and a card number hidden in a capture."
+    },
+    {
+      "id": "security",
+      "title": "Security",
+      "text": "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.",
+      "image": "09-security.gif",
+      "alt": "Locking and unlocking with Windows Hello."
+    },
+    {
+      "id": "local-ai",
+      "title": "On your PC, your choice",
+      "text": "AI runs on this PC's NPU or GPU. Cloud AI is off unless you turn it on.",
+      "image": "10-local-ai.gif",
+      "alt": "The device badge showing the NPU, and the cloud AI switch turned off."
+    },
+    {
+      "id": "mcp",
+      "title": "Works with your AI tools",
+      "text": "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.",
+      "image": "11-mcp.gif",
+      "alt": "The MCP page adding Claude Desktop."
+    },
+    {
+      "id": "delete",
+      "title": "Delete anytime",
+      "text": "Delete an hour, a day or everything, whenever you want.",
+      "image": "12-delete.gif",
+      "alt": "The Danger zone deleting the last hour."
+    }
+  ]
+}

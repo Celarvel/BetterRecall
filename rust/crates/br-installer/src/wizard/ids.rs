@@ -49,6 +49,13 @@ pub const IDC_UNINSTALL_UNDERSTAND: u16 = 1304;
 pub const IDC_PROGRESS_STATUS: u16 = 1401;
 pub const IDC_PROGRESS_BAR: u16 = 1402;
 pub const IDC_PROGRESS_DETAIL: u16 = 1403;
+// Feature tour on the Progress page (plan 0.4.2 item 3).
+pub const IDC_TOUR_IMAGE: u16 = 1404;
+pub const IDC_TOUR_TITLE: u16 = 1405;
+pub const IDC_TOUR_TEXT: u16 = 1406;
+pub const IDC_TOUR_BACK: u16 = 1407;
+pub const IDC_TOUR_NEXT: u16 = 1408;
+pub const IDC_TOUR_COUNTER: u16 = 1409;
 
 // System check page controls.
 pub const IDC_SYSCHECK_INTRO: u16 = 1601;

@@ -28,8 +28,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BN_CLICKED, DWLP_MSGRESULT, GWL_STYLE, GetDlgItem, GetParent,
     GetWindowLongPtrW, GetWindowLongW, PostMessageW, SW_HIDE, SW_SHOW, SendMessageW,
     SetDlgItemTextW, SetWindowLongPtrW, SetWindowLongW, ShowWindow, WINDOW_LONG_PTR_INDEX, WM_APP,
-    WM_COMMAND, WM_INITDIALOG, WM_NOTIFY,
+    WM_COMMAND, WM_DRAWITEM, WM_INITDIALOG, WM_NOTIFY, WM_TIMER, SetTimer, KillTimer,
 };
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::core::PCWSTR;
 
 use crate::cli::{Action, CliArgs, load_dev_catalog};
@@ -55,7 +56,7 @@ use crate::wizard::ids::{
     IDC_READY_INSTALL_PATH, IDC_READY_MODELS_LABEL, IDC_READY_MODELS_PATH, IDC_READY_START_CHECK,
     IDC_SYSCHECK_INTRO, IDC_SYSCHECK_LIST, IDC_SYSCHECK_NOTE,
     IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
-    IDD_FINISH, IDI_APP_ICON,
+    IDC_TOUR_BACK, IDC_TOUR_IMAGE, IDC_TOUR_NEXT, IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
     FinishMessage, PageId, WizardButtons, WizardInit, WizardModel, format_finish_error,
@@ -93,7 +94,11 @@ struct WizardState {
     page_count: usize,
     /// Hardware check stage 2 verdict, set by the worker thread.
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
+    /// Feature tour while models download; `None` when the payload has no valid deck.
+    tour: Option<crate::wizard::tour_player::TourPlayer>,
 }
+
+const TOUR_TIMER: usize = 0x7001;
 
 struct WizardProgress {
     hwnd: isize,
@@ -214,6 +219,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         hw_lines,
         page_count: page_ids.len(),
         speed: Arc::new(std::sync::Mutex::new(None)),
+        tour: None,
     });
 
     let hinstance = match unsafe { GetModuleHandleW(None) } {
@@ -641,11 +647,58 @@ unsafe extern "system" fn progress_proc(
             }
             0
         }
+        WM_TIMER if wparam.0 == TOUR_TIMER => {
+            if let Some(state) = unsafe { page_state(hwnd) }
+                && let Some(tour) = state.tour.as_mut()
+            {
+                tour.on_timer(hwnd);
+            }
+            1
+        }
+        WM_DRAWITEM if wparam.0 == usize::from(IDC_TOUR_IMAGE) => {
+            if let Some(state) = unsafe { page_state(hwnd) }
+                && let Some(tour) = state.tour.as_ref()
+            {
+                tour.draw(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) });
+            }
+            1
+        }
+        WM_COMMAND
+            if hiword(wparam.0) == BN_CLICKED as u16
+                && matches!(loword(wparam.0), IDC_TOUR_BACK | IDC_TOUR_NEXT) =>
+        {
+            if let Some(state) = unsafe { page_state(hwnd) }
+                && let Some(tour) = state.tour.as_mut()
+            {
+                tour.go(hwnd, if loword(wparam.0) == IDC_TOUR_NEXT { 1 } else { -1 });
+            }
+            1
+        }
         WM_APP_STEP => {
             if let Some(step) = Step::from_u32(wparam.0 as u32)
                 && let Some(state) = (unsafe { page_state(hwnd) })
             {
                 state.model.on_step(step);
+                // Plan 0.4.2 item 3: the tour plays only while models download.
+                if step == Step::DownloadingModels {
+                    if state.tour.is_none() {
+                        state.tour = crate::wizard::tour_player::TourPlayer::load(&state.exe);
+                    }
+                    if let Some(tour) = state.tour.as_mut() {
+                        tour.show(hwnd, true);
+                        unsafe {
+                            SetTimer(
+                                Some(hwnd),
+                                TOUR_TIMER,
+                                crate::wizard::tour::FRAME_MS,
+                                None,
+                            );
+                        }
+                    }
+                } else if let Some(tour) = state.tour.as_mut() {
+                    let _ = unsafe { KillTimer(Some(hwnd), TOUR_TIMER) };
+                    tour.show(hwnd, false);
+                }
                 set_item_text(hwnd, IDC_PROGRESS_STATUS, strings::step_label(step));
                 if step == Step::DownloadingModels {
                     state.download_start = Some(Instant::now());

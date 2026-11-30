@@ -5,6 +5,8 @@
 
 pub mod ids;
 pub mod model;
+pub mod tour;
+pub mod tour_player;
 pub mod ui;
 
 pub use ui::run_wizard;

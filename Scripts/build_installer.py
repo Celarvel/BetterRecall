@@ -493,6 +493,17 @@ def main() -> None:
     layout_mcp = layout_dir / "betterrecall-mcp.exe"
     shutil.copy2(static_mcp_exe, layout_mcp)
 
+    # Plan 0.4.2 item 3: the installer's feature tour (tour.json + GIFs) ships in the payload.
+    tour_src = ROOT / "assets" / "tour"
+    if tour_src.is_dir():
+        tour_dst = layout_dir / "tour"
+        if tour_dst.exists():
+            shutil.rmtree(tour_dst)
+        shutil.copytree(tour_src, tour_dst, ignore=shutil.ignore_patterns("README.md"))
+        tour_bytes = sum(p.stat().st_size for p in tour_dst.rglob("*") if p.is_file())
+        if tour_bytes > 6 * 1024 * 1024:
+            raise SystemExit(f"build_installer: tour assets are {tour_bytes} bytes (limit 6 MB)")
+
     if signed and trust_dir is not None:
         assert_exes_embed_trust(
             [layout_dir / rel for rel in KEYED_LAYOUT_EXES] + [installer_stub], trust_dir
