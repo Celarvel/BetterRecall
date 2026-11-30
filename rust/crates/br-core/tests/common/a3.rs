@@ -21,8 +21,9 @@ use br_contracts::{
 };
 use br_core::{
     AgentControl, AgentError, BlobCipher, CancelToken, ClientSession, CommandDeps,
-    CommandProcessor, EmbedError, EncryptedStore, HttpRequest, HttpResponse, HttpTransport,
-    KeyVault, ListenerGuard, PipeKind, QueryEmbedder, SettingsStore, Thumbnailer, TransportError,
+    CommandProcessor, EmbedError, EncryptedStore, HelloVerifyResult, HttpRequest, HttpResponse,
+    HttpTransport, KeyVault, ListenerGuard, PipeKind, QueryEmbedder, SettingsStore, Thumbnailer,
+    TransportError,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
@@ -291,6 +292,9 @@ impl HttpTransport for MockTransport {
 pub struct FakeAgent {
     pub unlocked: AtomicBool,
     pub unlock_result: AtomicBool,
+    pub unlock_detailed_result: Mutex<Option<HelloVerifyResult>>,
+    pub key_recovered_calls: AtomicI32,
+    pub warnings_changed_calls: AtomicI32,
     pub calls: Mutex<Vec<String>>,
     pub status: Mutex<AgentStatus>,
     pub replays: Mutex<Vec<ReplayClip>>,
@@ -323,6 +327,9 @@ impl FakeAgent {
         Self {
             unlocked: AtomicBool::new(true),
             unlock_result: AtomicBool::new(true),
+            unlock_detailed_result: Mutex::new(None),
+            key_recovered_calls: AtomicI32::new(0),
+            warnings_changed_calls: AtomicI32::new(0),
             calls: Mutex::new(Vec::new()),
             status: Mutex::new(AgentStatus {
                 capturing: true,
@@ -343,6 +350,8 @@ impl FakeAgent {
                 warnings: None,
                 user_paused: false,
                 unlock_needs: None,
+                pause_detail: None,
+                wrong_account: false,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),
@@ -427,6 +436,34 @@ impl AgentControl for FakeAgent {
             self.unlocked.store(true, Ordering::Release);
         }
         ok
+    }
+
+    fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
+        if let Some(res) = *self.unlock_detailed_result.lock().unwrap() {
+            self.calls.lock().unwrap().push("unlock".to_string());
+            if res.is_verified() {
+                self.unlocked.store(true, Ordering::Release);
+            }
+            return res;
+        }
+        if self.unlock(ct) {
+            HelloVerifyResult::Verified
+        } else {
+            HelloVerifyResult::Canceled
+        }
+    }
+
+    fn on_key_recovered(&self) {
+        self.key_recovered_calls.fetch_add(1, Ordering::AcqRel);
+        self.calls.lock().unwrap().push("key_recovered".to_string());
+    }
+
+    fn on_warnings_changed(&self) {
+        self.warnings_changed_calls.fetch_add(1, Ordering::AcqRel);
+        self.calls
+            .lock()
+            .unwrap()
+            .push("warnings_changed".to_string());
     }
 
     fn lock(&self) {

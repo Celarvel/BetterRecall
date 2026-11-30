@@ -16,8 +16,8 @@ use br_contracts::{
     QueueState, ReplayClip, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_core::{
-    AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore, KeyVault,
-    ListenerGuard, SettingsStore, StoreError, Thumbnailer,
+    AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
+    HelloVerifyResult, KeyVault, ListenerGuard, SettingsStore, StoreError, Thumbnailer,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -224,6 +224,8 @@ pub struct AgentHost {
     late_isolation_done: AtomicBool,
     retention_skip_logged: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
+    key_lost_detail: Mutex<Option<String>>,
+    last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     last_status_key: Mutex<String>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     settings_snapshot: Mutex<Settings>,
@@ -343,6 +345,8 @@ impl AgentHost {
             late_isolation_done: AtomicBool::new(false),
             retention_skip_logged: AtomicBool::new(false),
             hotkeys_failed: Mutex::new(None),
+            key_lost_detail: Mutex::new(None),
+            last_tpm_health_check: Mutex::new(None),
             last_status_key: Mutex::new(String::new()),
             stats_cache: Mutex::new(None),
             settings_snapshot: Mutex::new(initial_settings),
@@ -978,6 +982,17 @@ impl AgentHost {
                     ));
                     self.pause.clear("keylocked");
                     self.pause.clear("storeerror");
+                    self.pause.clear("keylost");
+                    *self
+                        .key_lost_detail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
+                    // Fix 2: verify the TPM can still unwrap the key at store open.
+                    let _ = self.core.keys().check_tpm_health();
+                    *self
+                        .last_tpm_health_check
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(Utc::now());
                     // D5: prewarm worker so first search does not pay 10-15 s cold start.
                     let worker = self.worker.clone();
                     let _ = thread::Builder::new()
@@ -995,6 +1010,10 @@ impl AgentHost {
                 Err(StoreError::Cancelled) => return,
                 Err(StoreError::KeyLost(msg)) => {
                     AgentLog::error_err("store open failed", &msg);
+                    *self
+                        .key_lost_detail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(msg);
                     self.pause.set("keylost", None);
                     self.pause.clear("keylocked");
                     self.raise_status(true);

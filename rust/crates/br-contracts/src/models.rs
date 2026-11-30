@@ -371,6 +371,10 @@ pub struct AgentStatus {
     pub user_paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_needs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wrong_account: bool,
 }
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.
@@ -491,6 +495,19 @@ pub struct PasswordStatus {
     pub set: bool,
     pub hello_available: bool,
     pub retry_after_s: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryStatus {
+    pub set: bool,
+    pub retry_after_s: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryCodeReply {
+    pub code: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

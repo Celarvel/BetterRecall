@@ -273,10 +273,106 @@ pub fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, u32> {
 pub const NTE_BAD_KEYSET: i32 = 0x8009_0016_u32 as i32;
 pub const NTE_DEVICE_NOT_READY: i32 = 0x8009_0030_u32 as i32;
 
-/// TPM busy or not ready (TBS and TPM facilities, `NTE_DEVICE_NOT_READY`): may pass, so not a lost key.
+// Transient TBS / TPM / PCP codes (Windows SDK winerror.h)
+pub const TPM_20_E_INITIALIZE: i32 = 0x8028_0100_u32 as i32;
+pub const TPM_E_RETRY: i32 = 0x8028_0800_u32 as i32;
+pub const TPM_E_DOING_SELFTEST: i32 = 0x8028_0802_u32 as i32;
+pub const TPM_E_DEFEND_LOCK_RUNNING: i32 = 0x8028_0803_u32 as i32;
+pub const TPM_20_E_CONTEXT_GAP: i32 = 0x8028_0901_u32 as i32;
+pub const TPM_20_E_OBJECT_MEMORY: i32 = 0x8028_0902_u32 as i32;
+pub const TPM_20_E_SESSION_MEMORY: i32 = 0x8028_0903_u32 as i32;
+pub const TPM_20_E_MEMORY: i32 = 0x8028_0904_u32 as i32;
+pub const TPM_20_E_YIELDED: i32 = 0x8028_0908_u32 as i32;
+pub const TPM_20_E_TESTING: i32 = 0x8028_090A_u32 as i32;
+pub const TPM_20_E_NV_RATE: i32 = 0x8028_0920_u32 as i32;
+pub const TPM_20_E_LOCKOUT: i32 = 0x8028_0921_u32 as i32;
+pub const TPM_20_E_RETRY: i32 = 0x8028_0922_u32 as i32;
+pub const TBS_E_SERVICE_NOT_RUNNING: i32 = 0x8028_4008_u32 as i32;
+pub const TBS_E_TOO_MANY_TBS_CONTEXTS: i32 = 0x8028_4009_u32 as i32;
+pub const TBS_E_TOO_MANY_RESOURCES: i32 = 0x8028_400A_u32 as i32;
+pub const TBS_E_SERVICE_START_PENDING: i32 = 0x8028_400B_u32 as i32;
+pub const TBS_E_COMMAND_CANCELED: i32 = 0x8028_400D_u32 as i32;
+pub const TBS_E_TPM_IN_EXCLUSIVE_MODE: i32 = 0x8028_4017_u32 as i32;
+pub const TBSIMP_E_SCHEDULER_NOT_RUNNING: i32 = 0x8029_020A_u32 as i32;
+pub const TBSIMP_E_COMMAND_CANCELED: i32 = 0x8029_020B_u32 as i32;
+pub const TBSIMP_E_NOT_ENOUGH_TPM_CONTEXTS: i32 = 0x8029_0210_u32 as i32;
+pub const TBSIMP_E_TOO_MANY_TBS_CONTEXTS: i32 = 0x8029_0217_u32 as i32;
+pub const TBSIMP_E_TOO_MANY_RESOURCES: i32 = 0x8029_0218_u32 as i32;
+pub const TPM_E_PCP_DEVICE_NOT_READY: i32 = 0x8029_0401_u32 as i32;
+pub const TPM_E_LOCKED_OUT: i32 = 0x8029_041B_u32 as i32;
+
+// Notable permanent TPM/PCP/TBS error codes (not transient; e.g. cleared TPM or wrong parent)
+pub const TPM_20_E_INTEGRITY: i32 = 0x8028_009F_u32 as i32;
+pub const TPM_E_COMMAND_BLOCKED: i32 = 0x8028_0400_u32 as i32;
+pub const TBS_E_TPM_NOT_FOUND: i32 = 0x8028_400F_u32 as i32;
+pub const TBS_E_SERVICE_DISABLED: i32 = 0x8028_4010_u32 as i32;
+pub const TPM_E_PCP_AUTHENTICATION_FAILED: i32 = 0x8029_0408_u32 as i32;
+pub const TPM_E_PCP_VALIDATION_FAILED: i32 = 0x8029_040C_u32 as i32;
+pub const TPM_E_PCP_WRONG_PARENT: i32 = 0x8029_040E_u32 as i32;
+
+/// Returns `true` only for genuinely transient busy / not-ready / retry / service-starting
+/// TPM, TBS, and PCP HRESULT codes. Permanent errors (such as a cleared TPM, wrong parent,
+/// integrity failure, or disabled/missing TPM) return `false` so they are reported as `keylost`.
+///
+/// Transient codes treated as retryable:
+/// - `NTE_DEVICE_NOT_READY` (`0x80090030`)
+/// - `TPM_20_E_INITIALIZE` (`0x80280100`)
+/// - `TPM_E_RETRY` (`0x80280800`)
+/// - `TPM_E_DOING_SELFTEST` (`0x80280802`)
+/// - `TPM_E_DEFEND_LOCK_RUNNING` (`0x80280803`)
+/// - `TPM_20_E_CONTEXT_GAP` (`0x80280901`)
+/// - `TPM_20_E_OBJECT_MEMORY` (`0x80280902`)
+/// - `TPM_20_E_SESSION_MEMORY` (`0x80280903`)
+/// - `TPM_20_E_MEMORY` (`0x80280904`)
+/// - `TPM_20_E_YIELDED` (`0x80280908`)
+/// - `TPM_20_E_TESTING` (`0x8028090A`)
+/// - `TPM_20_E_NV_RATE` (`0x80280920`)
+/// - `TPM_20_E_LOCKOUT` (`0x80280921`)
+/// - `TPM_20_E_RETRY` (`0x80280922`)
+/// - `TBS_E_SERVICE_NOT_RUNNING` (`0x80284008`)
+/// - `TBS_E_TOO_MANY_TBS_CONTEXTS` (`0x80284009`)
+/// - `TBS_E_TOO_MANY_RESOURCES` (`0x8028400A`)
+/// - `TBS_E_SERVICE_START_PENDING` (`0x8028400B`)
+/// - `TBS_E_COMMAND_CANCELED` (`0x8028400D`)
+/// - `TBS_E_TPM_IN_EXCLUSIVE_MODE` (`0x80284017`)
+/// - `TBSIMP_E_SCHEDULER_NOT_RUNNING` (`0x8029020A`)
+/// - `TBSIMP_E_COMMAND_CANCELED` (`0x8029020B`)
+/// - `TBSIMP_E_NOT_ENOUGH_TPM_CONTEXTS` (`0x80290210`)
+/// - `TBSIMP_E_TOO_MANY_TBS_CONTEXTS` (`0x80290217`)
+/// - `TBSIMP_E_TOO_MANY_RESOURCES` (`0x80290218`)
+/// - `TPM_E_PCP_DEVICE_NOT_READY` (`0x80290401`)
+/// - `TPM_E_LOCKED_OUT` (`0x8029041B`)
 pub fn tpm_transient(hr: i32) -> bool {
-    let facility = (hr >> 16) & 0x1FFF;
-    facility == 0x28 || facility == 0x29 || hr == NTE_DEVICE_NOT_READY
+    matches!(
+        hr,
+        NTE_DEVICE_NOT_READY
+            | TPM_20_E_INITIALIZE
+            | TPM_E_RETRY
+            | TPM_E_DOING_SELFTEST
+            | TPM_E_DEFEND_LOCK_RUNNING
+            | TPM_20_E_CONTEXT_GAP
+            | TPM_20_E_OBJECT_MEMORY
+            | TPM_20_E_SESSION_MEMORY
+            | TPM_20_E_MEMORY
+            | TPM_20_E_YIELDED
+            | TPM_20_E_TESTING
+            | TPM_20_E_NV_RATE
+            | TPM_20_E_LOCKOUT
+            | TPM_20_E_RETRY
+            | TBS_E_SERVICE_NOT_RUNNING
+            | TBS_E_TOO_MANY_TBS_CONTEXTS
+            | TBS_E_TOO_MANY_RESOURCES
+            | TBS_E_SERVICE_START_PENDING
+            | TBS_E_COMMAND_CANCELED
+            | TBS_E_TPM_IN_EXCLUSIVE_MODE
+            | TBSIMP_E_SCHEDULER_NOT_RUNNING
+            | TBSIMP_E_COMMAND_CANCELED
+            | TBSIMP_E_NOT_ENOUGH_TPM_CONTEXTS
+            | TBSIMP_E_TOO_MANY_TBS_CONTEXTS
+            | TBSIMP_E_TOO_MANY_RESOURCES
+            | TPM_E_PCP_DEVICE_NOT_READY
+            | TPM_E_LOCKED_OUT
+    )
 }
 
 struct OwnedProv(NCRYPT_PROV_HANDLE);

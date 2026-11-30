@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Security::Credentials::UI::{
     UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
@@ -27,9 +27,56 @@ const IID_INTEROP: GUID = GUID::from_u128(0x39E050C3_4E74_441A_8DC0_B81104DF949C
 const IASYNC_OP_PIID: &str = "{9fc2b0bb-e446-44e2-aa61-9cab8f636af2}";
 const WINRT_PARAM_NS: u128 = 0x11f47ad5_7b73_42c0_abae_878b1e16adee;
 
+/// Mapped result of a Windows Hello availability check or verification prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelloVerifyResult {
+    Verified,
+    DeviceNotPresent,
+    NotConfiguredForUser,
+    DisabledByPolicy,
+    DeviceBusy,
+    RetriesExhausted,
+    Canceled,
+    TimedOut,
+    Error,
+}
+
+impl HelloVerifyResult {
+    pub fn is_verified(self) -> bool {
+        self == Self::Verified
+    }
+
+    /// True when Windows Hello cannot be used on this PC / session and password fallback applies.
+    pub fn is_unavailable(self) -> bool {
+        matches!(
+            self,
+            Self::DeviceNotPresent | Self::NotConfiguredForUser | Self::DisabledByPolicy
+        )
+    }
+
+    /// User-facing status/error text for each Windows Hello verification outcome.
+    pub fn error_text(self) -> Option<&'static str> {
+        match self {
+            Self::Verified => None,
+            Self::DeviceNotPresent | Self::NotConfiguredForUser => {
+                Some("Windows Hello is not set up.")
+            }
+            Self::DisabledByPolicy => Some("Windows Hello is disabled by policy."),
+            Self::DeviceBusy => Some("Windows Hello is busy. Try again."),
+            Self::RetriesExhausted => Some("Too many Windows Hello attempts. Try again later."),
+            Self::Canceled => Some("Unlock cancelled."),
+            Self::TimedOut => Some("Windows Hello timed out. Try again."),
+            Self::Error => Some("Unlock cancelled."),
+        }
+    }
+}
+
 pub struct HelloInterop;
 
 impl HelloInterop {
+    /// Maximum time to wait for a Windows Hello prompt before cancelling it (2 minutes).
+    pub const VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
+
     /// IID of `IAsyncOperation<UserConsentVerificationResult>` (parameterized WinRT interface IID).
     pub fn iid_async_op_result() -> GUID {
         Self::parameterized_iid(&format!(
@@ -50,28 +97,64 @@ impl HelloInterop {
         GUID::from_u128(u128::from_be_bytes(guid_bytes))
     }
 
-    /// True when `UserConsentVerifier` reports `Available`. False on any failure. Never opens a prompt.
-    pub fn check_available() -> bool {
-        run_mta(|| {
+    /// Probes `UserConsentVerifier` availability without opening a prompt.
+    pub fn check_availability_detailed() -> HelloVerifyResult {
+        run_mta_value(HelloVerifyResult::Error, || {
             let Ok(op) = UserConsentVerifier::CheckAvailabilityAsync() else {
-                return false;
+                return HelloVerifyResult::Error;
             };
-            op.join()
-                .map(|avail| avail == UserConsentVerifierAvailability::Available)
-                .unwrap_or(false)
+            match op.join() {
+                Ok(UserConsentVerifierAvailability::Available) => HelloVerifyResult::Verified,
+                Ok(UserConsentVerifierAvailability::DeviceNotPresent) => {
+                    HelloVerifyResult::DeviceNotPresent
+                }
+                Ok(UserConsentVerifierAvailability::NotConfiguredForUser) => {
+                    HelloVerifyResult::NotConfiguredForUser
+                }
+                Ok(UserConsentVerifierAvailability::DisabledByPolicy) => {
+                    HelloVerifyResult::DisabledByPolicy
+                }
+                Ok(UserConsentVerifierAvailability::DeviceBusy) => HelloVerifyResult::DeviceBusy,
+                _ => HelloVerifyResult::Error,
+            }
         })
     }
 
+    /// True when `UserConsentVerifier` reports `Available`. False on any failure. Never opens a prompt.
+    pub fn check_available() -> bool {
+        Self::check_availability_detailed() == HelloVerifyResult::Verified
+    }
+
     /// Shows the Windows Hello prompt owned by `hwnd` (or unowned when `hwnd == 0`).
-    /// Returns `true` only for `Verified`. False when unavailable, cancelled, or on error.
+    /// Returns `true` only for `Verified`. False when unavailable, cancelled, timed out, or on error.
     pub fn verify(hwnd: isize, message: &str, cancel: Option<&AtomicBool>) -> bool {
+        Self::verify_detailed(hwnd, message, cancel).is_verified()
+    }
+
+    /// Shows the Windows Hello prompt owned by `hwnd` (or unowned when `hwnd == 0`) with a 2-minute timeout,
+    /// returning the mapped `UserConsentVerificationResult`.
+    pub fn verify_detailed(
+        hwnd: isize,
+        message: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> HelloVerifyResult {
+        Self::verify_detailed_with_timeout(hwnd, message, cancel, Self::VERIFY_TIMEOUT)
+    }
+
+    /// Same as [`Self::verify_detailed`] with an explicit timeout.
+    pub fn verify_detailed_with_timeout(
+        hwnd: isize,
+        message: &str,
+        cancel: Option<&AtomicBool>,
+        timeout: Duration,
+    ) -> HelloVerifyResult {
         let msg = message.to_string();
         let cancelled_ptr = cancel.map(|c| c as *const AtomicBool as usize);
-        run_mta(move || {
+        run_mta_value(HelloVerifyResult::Error, move || {
             let hmsg = HSTRING::from(msg.as_str());
             let op: IAsyncOperation<UserConsentVerificationResult> = if hwnd != 0 {
                 let Some(op) = request_for_window(hwnd, &hmsg) else {
-                    return false;
+                    return HelloVerifyResult::Error;
                 };
                 op
             } else {
@@ -82,11 +165,11 @@ impl HelloInterop {
                             "Hello RequestVerificationAsync failed 0x{:08X}",
                             e.code().0 as u32
                         ));
-                        return false;
+                        return HelloVerifyResult::Error;
                     }
                 }
             };
-            wait_result(&op, cancelled_ptr)
+            wait_result(&op, cancelled_ptr, timeout)
         })
     }
 }
@@ -120,24 +203,39 @@ impl Drop for RoGuard {
     }
 }
 
+fn run_mta_value<T, F>(fallback: T, body: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let err_val = std::sync::Mutex::new(Some(fallback));
+    let spawned = thread::Builder::new()
+        .name("BetterRecall.Hello".to_string())
+        .spawn(move || {
+            let Some(_ro) = RoGuard::init_mta() else {
+                return None;
+            };
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    Log::warn("Hello call failed");
+                    None
+                }
+            }
+        });
+    spawned
+        .ok()
+        .and_then(|h| h.join().ok())
+        .flatten()
+        .unwrap_or_else(|| err_val.into_inner().unwrap().unwrap())
+}
+
+#[cfg(test)]
 fn run_mta<F>(body: F) -> bool
 where
     F: FnOnce() -> bool + Send + 'static,
 {
-    thread::Builder::new()
-        .name("BetterRecall.Hello".to_string())
-        .spawn(move || {
-            let Some(_ro) = RoGuard::init_mta() else {
-                return false;
-            };
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_or_else(|_| {
-                Log::warn("Hello call failed");
-                false
-            })
-        })
-        .ok()
-        .and_then(|h| h.join().ok())
-        .unwrap_or(false)
+    run_mta_value(false, body)
 }
 
 fn request_for_window(
@@ -184,36 +282,61 @@ fn request_for_window(
     Some(unsafe { IAsyncOperation::from_raw(op_raw) })
 }
 
+pub(crate) fn map_winrt_result(r: UserConsentVerificationResult) -> HelloVerifyResult {
+    match r {
+        UserConsentVerificationResult::Verified => HelloVerifyResult::Verified,
+        UserConsentVerificationResult::DeviceNotPresent => HelloVerifyResult::DeviceNotPresent,
+        UserConsentVerificationResult::NotConfiguredForUser => {
+            HelloVerifyResult::NotConfiguredForUser
+        }
+        UserConsentVerificationResult::DisabledByPolicy => HelloVerifyResult::DisabledByPolicy,
+        UserConsentVerificationResult::DeviceBusy => HelloVerifyResult::DeviceBusy,
+        UserConsentVerificationResult::RetriesExhausted => HelloVerifyResult::RetriesExhausted,
+        UserConsentVerificationResult::Canceled => HelloVerifyResult::Canceled,
+        _ => HelloVerifyResult::Error,
+    }
+}
+
 fn wait_result(
     op: &IAsyncOperation<UserConsentVerificationResult>,
     cancelled_ptr: Option<usize>,
-) -> bool {
+    timeout: Duration,
+) -> HelloVerifyResult {
     let Ok(info) = op.cast::<IAsyncInfo>() else {
-        return false;
+        return HelloVerifyResult::Error;
     };
+    let deadline = Instant::now() + timeout;
     loop {
         let Ok(status) = info.Status() else {
-            return false;
+            return HelloVerifyResult::Error;
         };
         if status == AsyncStatus::Completed {
             break;
         }
-        if status == AsyncStatus::Canceled || status == AsyncStatus::Error {
-            return false;
+        if status == AsyncStatus::Canceled {
+            return HelloVerifyResult::Canceled;
+        }
+        if status == AsyncStatus::Error {
+            return HelloVerifyResult::Error;
         }
         if let Some(ptr) = cancelled_ptr {
-            // SAFETY: caller awaits `run_mta` thread join before `cancel` reference expires.
+            // SAFETY: caller awaits `run_mta_value` thread join before `cancel` reference expires.
             let flag = unsafe { &*(ptr as *const AtomicBool) };
             if flag.load(Ordering::Relaxed) {
                 let _ = info.Cancel();
-                return false;
+                return HelloVerifyResult::Canceled;
             }
+        }
+        if Instant::now() >= deadline {
+            let _ = info.Cancel();
+            Log::warn("Hello prompt timed out");
+            return HelloVerifyResult::TimedOut;
         }
         thread::sleep(Duration::from_millis(50));
     }
     op.GetResults()
-        .map(|r| r == UserConsentVerificationResult::Verified)
-        .unwrap_or(false)
+        .map(map_winrt_result)
+        .unwrap_or(HelloVerifyResult::Error)
 }
 
 #[cfg(test)]
