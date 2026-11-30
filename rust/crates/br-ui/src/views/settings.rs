@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, ColorExt as _, Context, ElementId, Entity, FocusHandle,
+    AnyElement, App, AppContext as _, ColorExt as _, Context, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
@@ -1816,8 +1816,9 @@ impl SettingsShellView {
                     .child(
                         FluentButton::new("settings-recovery-copy")
                             .label("Copy")
-                            .on_click(move |_, _, cx: &mut App| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            .on_click(move |_, _, _cx: &mut App| {
+                                // Sweep 10 M6: never into clipboard history or the cloud clipboard.
+                                let _ = crate::platform::clipboard::copy_text_excluded(&copy);
                             }),
                     )
                     .into_any_element();

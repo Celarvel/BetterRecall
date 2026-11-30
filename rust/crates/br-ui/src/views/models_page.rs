@@ -492,6 +492,7 @@ impl Render for ModelsView {
                 }),
         );
 
+        let lite = self.edition() == Edition::Lite;
         let component_cards: Vec<AnyElement> = self
             .list
             .components
@@ -519,7 +520,16 @@ impl Render for ModelsView {
                 } else {
                     format!("{size_str}  ·  {state_label}  ·  {}", sets.join(", "))
                 };
-                let show_dl = c.state != "complete";
+                // Sweep 10 M13: in Lite only the Lite set can be downloaded; anything else would
+                // be deleted again at the next agent start.
+                let out_of_edition =
+                    lite && !c.sets.iter().any(|s| s.eq_ignore_ascii_case("lite"));
+                let meta = if out_of_edition && c.state != "complete" {
+                    format!("{meta}  ·  Not in BetterRecall Lite")
+                } else {
+                    meta
+                };
+                let show_dl = c.state != "complete" && !out_of_edition;
                 let cid = c.id.clone();
                 let ctitle = c.title.clone();
 

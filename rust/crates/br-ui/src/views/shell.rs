@@ -715,6 +715,9 @@ impl MainShell {
         } else if self.active_page == Page::Shortcuts {
             self.shortcuts_view.update(cx, |v, cx| v.on_settings_loaded(cx));
         }
+        // Sweep 10 M11: Chat and MCP read Bypass from the cache at render; repaint them.
+        self.chat_view.update(cx, |_, cx| cx.notify());
+        self.mcp_view.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 

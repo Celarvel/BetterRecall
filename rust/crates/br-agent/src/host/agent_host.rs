@@ -2524,13 +2524,16 @@ impl AgentHost {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return Vec::new();
         };
-        let live = self.core.settings().current();
+        // Sweep 10 M13: the settings the agent runs with (Lite turns name redaction off), and
+        // the Windows OCR engine needs no OCR model.
+        let live = self.core.settings().effective();
         let models_dir = DataPaths::models_dir(&self.opt.home, &live);
         let entities = crate::privacy::RedactionOptions::from_privacy(&live.privacy).entities();
+        let needs_ocr_model = !live.ocr.engine.eq_ignore_ascii_case("windows");
         br_fetch::installed_state(&models_dir, &catalog)
             .into_iter()
             .filter(|(id, state)| {
-                (id == "ocr" || (id == "ner" && entities))
+                ((id == "ocr" && needs_ocr_model) || (id == "ner" && entities))
                     && *state != br_fetch::ComponentState::Complete
             })
             .map(|(id, _)| id)
@@ -3112,6 +3115,18 @@ impl AgentControl for AgentHost {
         }
         let (catalog, is_test) = self.effective_catalog()?;
         let live_settings = self.core.settings().current();
+        // Sweep 10 M13: in Lite a single component outside the Lite set would be deleted again
+        // at the next start; refuse it (whole sets stay allowed: the Full switch downloads
+        // "full" after it saved the edition).
+        if br_contracts::Edition::parse(&live_settings.inference.edition)
+            == br_contracts::Edition::Lite
+            && let Some(c) = catalog.component(target)
+            && !c.sets.iter().any(|s| s == br_fetch::ModelSet::Lite.as_str())
+        {
+            return Err(AgentError::InvalidOperation(
+                "Not in BetterRecall Lite.".to_string(),
+            ));
+        }
         let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
         let ctx = crate::host::models::DownloadContext {
             models_dir: &models_dir,

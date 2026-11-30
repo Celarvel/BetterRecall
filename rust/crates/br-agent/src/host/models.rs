@@ -21,8 +21,9 @@ use br_fetch::{
 use crate::util::AgentLog;
 
 /// Display titles and one-line descriptions for every model component in the pinned catalog.
-const COMPONENT_META: [(&str, &str, &str); 8] = [
+const COMPONENT_META: [(&str, &str, &str); 9] = [
     ("embeddinggemma-2", "EmbeddingGemma 2", "Search"),
+    ("embeddinggemma-2-lite", "EmbeddingGemma 2 Lite", "Text search (BetterRecall Lite)"),
     ("nsfw-classifier", "NSFW classifier", "Privacy filter"),
     ("nsfw-detector", "NSFW detector", "Privacy filter"),
     ("ocr", "OCR", "On-screen text"),

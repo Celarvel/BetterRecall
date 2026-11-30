@@ -561,6 +561,17 @@ fn main() {
                                 }
                             }
                             PipeUiEvent::LockedChanged(locked) => {
+                                // Sweep 10 M11: a panic or lock can change settings on the agent
+                                // side (Bypass off) and an unlock follows MCP/CLI changes; fetch
+                                // them off the UI thread (SettingsLoaded then refreshes the pages).
+                                {
+                                    let a = agent_ev.clone();
+                                    let _ = std::thread::Builder::new()
+                                        .name("settings-refresh".into())
+                                        .spawn(move || {
+                                            let _ = a.refresh_settings();
+                                        });
+                                }
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();
                                     let _ = cx.update_window(handle.into(), |_, window, cx| {

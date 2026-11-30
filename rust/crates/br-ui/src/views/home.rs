@@ -415,7 +415,10 @@ pub fn render_home_page(
                 )
                 .child(v_flex().w_full().children(FEATURES.iter().enumerate().map(
                     |(idx, (key, glyph, label, group))| {
-                        let checked = settings.get_bool(key).unwrap_or(false);
+                        // Sweep 10 M12: a feature the edition or Windows turns off shows off,
+                        // greyed, with the reason (as in Settings).
+                        let gated = crate::views::edition::key_reason(key, &settings);
+                        let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
                         let agent_toggle = agent.clone();
                         let call_toggle = callbacks.on_agent_call.clone();
                         let key_owned = *key;
@@ -429,15 +432,25 @@ pub fn render_home_page(
                             .items_center()
                             .child(glyph_icon(glyph, 16.0).text_color(t.text_primary))
                             .child(
-                                body(*label)
-                                    .text_color(t.text_primary)
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap(),
+                                    .child(
+                                        body(*label)
+                                            .text_color(t.text_primary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap(),
+                                    )
+                                    .children(gated.clone().map(|r| {
+                                        caption(r)
+                                            .text_color(t.text_secondary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                    })),
                             )
                             .child(
                                 FluentToggleSwitch::new(("home-feat-sw", idx), checked)
+                                    .disabled(gated.is_some())
                                     .accessible_name(*label)
                                     .on_toggle(
                                     move |next, window, cx| {
