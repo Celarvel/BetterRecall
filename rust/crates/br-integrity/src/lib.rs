@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! Install-folder integrity checking and update manifest signing/verification (R8/R9, stage I7).
+//! Install-folder integrity checking and update manifest signing/verification (R8/R9/R10, stages I7/K2).
 //!
-//! When built with `BR_RELEASE_PUBKEY` pointing at a P-256 SubjectPublicKeyInfo PEM file, the key
-//! is embedded at compile time and `cfg(br_release)` is set. Without it (dev and test builds),
-//! [`check_install`] returns [`CheckOutcome::Skipped`].
+//! When built with `BR_TRUST_ROOT` pointing at a folder containing `trust-1.json` and
+//! `trust-1.sig.json`, both files are embedded at compile time and `cfg(br_release)` is set.
+//! Without it (dev and test builds), [`check_install`] returns [`CheckOutcome::Skipped`].
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -14,12 +14,15 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::time::SystemTime;
 
 use br_contracts::DataPaths;
-use p256::ecdsa::signature::{Signer, Verifier};
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-use p256::pkcs8::{DecodePrivateKey, DecodePublicKey};
+pub use br_trust::{
+    KeyStatus, Purpose, SigFile, SignedBy, TrustError, TrustFile, VerifiedTrust,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::HWND;
@@ -29,18 +32,16 @@ use windows::core::PCWSTR;
 
 /// Signed manifest filename at the install root.
 pub const INTEGRITY_JSON: &str = "integrity.json";
-/// Raw 64-byte IEEE P1363 ECDSA P-256 signature over `integrity.json`.
-pub const INTEGRITY_SIG: &str = "integrity.sig";
+/// JSON signature envelope (`SigFile`) over `integrity.json`.
+pub const INTEGRITY_SIG_JSON: &str = "integrity.sig.json";
 /// Installer marker file allowed at the install root without being listed.
 pub const INSTALL_MARKER: &str = ".install";
 /// Signed update manifest filename (R8).
 pub const UPDATE_JSON: &str = "update.json";
-/// Raw 64-byte IEEE P1363 ECDSA P-256 signature over `update.json`.
-pub const UPDATE_SIG: &str = "update.sig";
+/// JSON signature envelope (`SigFile`) over `update.json`.
+pub const UPDATE_SIG_JSON: &str = "update.sig.json";
 /// Current manifest format version.
 pub const MANIFEST_FORMAT: u32 = 1;
-/// Raw ECDSA P-256 IEEE P1363 signature length (`r || s`).
-pub const SIGNATURE_LEN: usize = 64;
 /// Process exit code used by [`enforce_or_exit`] when an integrity check fails.
 pub const INTEGRITY_EXIT_CODE: i32 = 86;
 /// Process exit code used by [`enforce_or_exit`] when the check could not read a file (sharing
@@ -62,15 +63,111 @@ const HASH_BUF_LEN: usize = 1024 * 1024;
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 #[cfg(br_release)]
-const EMBEDDED_PUBKEY_BYTES: Option<&[u8]> =
-    Some(include_bytes!(concat!(env!("OUT_DIR"), "/release_pubkey.pem")));
+const EMBEDDED_TRUST_ROOT: Option<(&[u8], &[u8])> = Some((
+    include_bytes!(concat!(env!("OUT_DIR"), "/trust-1.json")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/trust-1.sig.json")),
+));
 
 #[cfg(not(br_release))]
-const EMBEDDED_PUBKEY_BYTES: Option<&[u8]> = None;
+const EMBEDDED_TRUST_ROOT: Option<(&[u8], &[u8])> = None;
 
-/// Returns the compile-time embedded release public key PEM, or `None` in dev/test builds.
-pub fn embedded_public_key_pem() -> Option<&'static str> {
-    EMBEDDED_PUBKEY_BYTES.and_then(|b| std::str::from_utf8(b).ok())
+static STARTUP_REVOKED_KEY: AtomicBool = AtomicBool::new(false);
+static STARTUP_SIGNED_BY: Mutex<Option<String>> = Mutex::new(None);
+
+/// Embedded version-1 trust root bytes (`trust-1.json` and `trust-1.sig.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustRoot {
+    pub trust_bytes: Vec<u8>,
+    pub sig_bytes: Vec<u8>,
+}
+
+impl TrustRoot {
+    /// Creates a [`TrustRoot`] from raw `trust-1.json` and `trust-1.sig.json` bytes.
+    pub fn new(trust_bytes: Vec<u8>, sig_bytes: Vec<u8>) -> Self {
+        Self {
+            trust_bytes,
+            sig_bytes,
+        }
+    }
+
+    /// Reads `trust-1.json` and `trust-1.sig.json` from `dir`.
+    pub fn from_dir(dir: &Path) -> Result<Self, IntegrityError> {
+        let trust_bytes = read_required_file(&dir.join("trust-1.json"), "trust-1.json")?;
+        let sig_bytes = read_required_file(&dir.join("trust-1.sig.json"), "trust-1.sig.json")?;
+        Ok(Self {
+            trust_bytes,
+            sig_bytes,
+        })
+    }
+
+    /// Verifies the embedded version-1 trust document alone at `now`.
+    pub fn verify_v1(&self, now: SystemTime) -> Result<VerifiedTrust, IntegrityError> {
+        let v1_sig = SigFile::from_bytes(&self.sig_bytes).map_err(|e| {
+            IntegrityError::BadSignature(format!("trust-1.sig.json invalid: {e}"))
+        })?;
+        br_trust::verify_chain(&self.trust_bytes, &v1_sig, &[], now)
+            .map_err(|e| IntegrityError::BadSignature(format!("trust-1.json invalid: {e}")))
+    }
+}
+
+/// Returns the compile-time embedded `(trust-1.json, trust-1.sig.json)` bytes, or `None` in
+/// dev/test builds.
+pub fn embedded_trust_root_bytes() -> Option<(&'static [u8], &'static [u8])> {
+    EMBEDDED_TRUST_ROOT
+}
+
+/// Returns the compile-time embedded version-1 [`TrustRoot`], or `None` in dev/test builds.
+pub fn embedded_trust_root() -> Option<TrustRoot> {
+    EMBEDDED_TRUST_ROOT.map(|(t, s)| TrustRoot::new(t.to_vec(), s.to_vec()))
+}
+
+/// True when [`enforce_or_exit`] verified the install with a release key that has been revoked.
+pub fn startup_key_revoked() -> bool {
+    STARTUP_REVOKED_KEY.load(AtomicOrdering::Acquire)
+}
+
+/// Owner of the release key that signed the installed `integrity.sig.json`, set by
+/// [`enforce_or_exit`].
+pub fn startup_signed_by() -> Option<String> {
+    STARTUP_SIGNED_BY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
+/// Parses a trust document filename (`trust-<N>.json`, `N >= 1`, canonical decimal).
+pub fn parse_trust_filename(name: &str) -> Option<u64> {
+    let lower = name.to_ascii_lowercase();
+    let rest = lower.strip_prefix("trust-")?.strip_suffix(".json")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let v: u64 = rest.parse().ok()?;
+    if v >= 1 && v.to_string() == rest {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+/// Parses a trust signature filename (`trust-<N>.sig.json`, `N >= 1`, canonical decimal).
+pub fn parse_trust_sig_filename(name: &str) -> Option<u64> {
+    let lower = name.to_ascii_lowercase();
+    let rest = lower.strip_prefix("trust-")?.strip_suffix(".sig.json")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let v: u64 = rest.parse().ok()?;
+    if v >= 1 && v.to_string() == rest {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+/// True when `name` is a root-level trust chain file (`trust-N.json` or `trust-N.sig.json`).
+pub fn is_trust_file_name(name: &str) -> bool {
+    parse_trust_filename(name).is_some() || parse_trust_sig_filename(name).is_some()
 }
 
 /// One file entry inside [`IntegrityManifest`].
@@ -133,20 +230,20 @@ impl IntegrityError {
     pub fn offending_path(&self) -> &str {
         match self {
             Self::Missing(p) | Self::Changed(p) | Self::Unlisted(p) => p,
-            Self::BadSignature(_) => INTEGRITY_SIG,
+            Self::BadSignature(_) => INTEGRITY_SIG_JSON,
             Self::BadManifest(_) => INTEGRITY_JSON,
             Self::Io { path, .. } => path,
         }
     }
 }
 
-/// Outcome of [`check_install`].
+/// Outcome of [`check_install`] / [`check_install_in`].
 #[derive(Debug)]
 pub enum CheckOutcome {
-    /// Compiled without `BR_RELEASE_PUBKEY` (dev and test builds).
+    /// Compiled without `BR_TRUST_ROOT` (dev and test builds).
     Skipped,
-    /// Release check passed.
-    Ok,
+    /// Release check passed; `signed_by.revoked_warning` is true when signed by a revoked key.
+    Ok(SignedBy),
     /// Release check failed.
     Failed(IntegrityError),
 }
@@ -216,7 +313,8 @@ impl IntegrityManifest {
 impl UpdateManifest {
     /// Parses and strictly validates `update.json` bytes (UTF-8, no BOM).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, IntegrityError> {
-        let manifest: Self = parse_manifest_json(bytes, "update manifest must not have a UTF-8 BOM")?;
+        let manifest: Self =
+            parse_manifest_json(bytes, "update manifest must not have a UTF-8 BOM")?;
         manifest.validate()?;
         Ok(manifest)
     }
@@ -274,62 +372,253 @@ impl UpdateManifest {
     }
 }
 
-/// Verifies a raw 64-byte IEEE P1363 ECDSA P-256 / SHA-256 signature over `manifest_bytes`.
-pub fn verify_signature(
-    manifest_bytes: &[u8],
-    sig_bytes: &[u8],
-    public_key_pem: &str,
-) -> Result<(), IntegrityError> {
-    if sig_bytes.len() != SIGNATURE_LEN {
-        return Err(IntegrityError::BadSignature(format!(
-            "expected {SIGNATURE_LEN}-byte signature, got {}",
-            sig_bytes.len()
-        )));
-    }
-    let verifying_key = VerifyingKey::from_public_key_pem(public_key_pem.trim())
-        .map_err(|e| IntegrityError::BadSignature(format!("invalid public key PEM: {e}")))?;
-    let signature = Signature::from_slice(sig_bytes)
-        .map_err(|e| IntegrityError::BadSignature(format!("invalid signature bytes: {e}")))?;
-    verifying_key
-        .verify(manifest_bytes, &signature)
-        .map_err(|_| IntegrityError::BadSignature("signature verification failed".to_string()))
+/// Loads and verifies the trust chain anchored at `v1` plus any stored `trust-2..N.json` and
+/// `.sig.json` files in `extra_dir`.
+///
+/// If the stored chain in `extra_dir` fails verification (missing signature, tampered file, bad
+/// signature, or version gap), `on_stored_error` is called with the failing version and reason
+/// (never key bytes), the stored chain is ignored, and the verified `v1` trust is returned.
+pub fn load_trust_from_dir(
+    v1: &TrustRoot,
+    extra_dir: Option<&Path>,
+    now: SystemTime,
+    on_stored_error: &mut dyn FnMut(u64, &str),
+) -> Result<VerifiedTrust, IntegrityError> {
+    let v1_sig = SigFile::from_bytes(&v1.sig_bytes).map_err(|e| {
+        IntegrityError::BadSignature(format!("embedded trust-1.sig.json invalid: {e}"))
+    })?;
+    let embedded = br_trust::verify_chain(&v1.trust_bytes, &v1_sig, &[], now)
+        .map_err(|e| IntegrityError::BadSignature(format!("embedded trust-1.json invalid: {e}")))?;
+
+    let stored = match extra_dir {
+        Some(dir) if dir.is_dir() => {
+            load_extra_chain(v1, &v1_sig, &embedded.trust, dir, now, on_stored_error)
+        }
+        _ => None,
+    };
+
+    Ok(br_trust::newer_of(stored, embedded))
 }
 
-/// Signs `manifest_bytes` with a PKCS#8 P-256 private key PEM, returning the raw 64-byte IEEE P1363 signature.
-pub fn sign_manifest(
-    manifest_bytes: &[u8],
-    private_key_pem: &str,
-) -> Result<[u8; SIGNATURE_LEN], IntegrityError> {
-    let signing_key = SigningKey::from_pkcs8_pem(private_key_pem.trim())
-        .map_err(|e| IntegrityError::BadSignature(format!("invalid private key PEM: {e}")))?;
-    let sig: Signature = signing_key.sign(manifest_bytes);
-    let raw = sig.to_bytes();
-    let mut out = [0u8; SIGNATURE_LEN];
-    out.copy_from_slice(raw.as_slice());
+/// Strictly loads and verifies all `trust-1..N.json` + `.sig.json` files in `dir`.
+/// Any missing file, invalid signature, or version gap returns an error.
+pub fn load_trust_dir(dir: &Path, now: SystemTime) -> Result<VerifiedTrust, IntegrityError> {
+    let v1 = TrustRoot::from_dir(dir)?;
+    let v1_sig = SigFile::from_bytes(&v1.sig_bytes)
+        .map_err(|e| IntegrityError::BadSignature(format!("trust-1.sig.json invalid: {e}")))?;
+    let mut versions = collect_trust_versions(dir, 2)?;
+    versions.sort_by_key(|(v, _)| *v);
+
+    let mut loaded: Vec<(u64, Vec<u8>, SigFile)> = Vec::with_capacity(versions.len());
+    for (ver, path) in &versions {
+        let trust_bytes = read_required_file(path, &format!("trust-{ver}.json"))?;
+        let sig_name = format!("trust-{ver}.sig.json");
+        let sig_bytes = read_required_file(&dir.join(&sig_name), &sig_name)?;
+        let sig = SigFile::from_bytes(&sig_bytes)
+            .map_err(|e| IntegrityError::BadSignature(format!("{sig_name} invalid: {e}")))?;
+        loaded.push((*ver, trust_bytes, sig));
+    }
+
+    let steps: Vec<(&[u8], &SigFile)> = loaded
+        .iter()
+        .map(|(_, bytes, sig)| (bytes.as_slice(), sig))
+        .collect();
+    br_trust::verify_chain(&v1.trust_bytes, &v1_sig, &steps, now)
+        .map_err(|e| IntegrityError::BadSignature(format!("trust chain invalid: {e}")))
+}
+
+/// Loads the effective startup trust from `v1` and `<home>\cache\updates\trust\`, logging any
+/// ignored stored trust error to `<home>\logs\integrity.log`.
+pub fn load_startup_trust(
+    v1: &TrustRoot,
+    home: &Path,
+    now: SystemTime,
+) -> Result<VerifiedTrust, IntegrityError> {
+    let trust_dir = DataPaths::trust_dir(home);
+    load_trust_from_dir(v1, Some(&trust_dir), now, &mut |ver, reason| {
+        append_trust_log(home, ver, reason);
+    })
+}
+
+/// Loads the effective startup trust from `v1`, `<home>\cache\updates\trust\`, and any trust
+/// chain shipped in `install_dir`, choosing the newest verified version.
+pub fn load_startup_trust_with_root(
+    v1: &TrustRoot,
+    home: &Path,
+    install_dir: &Path,
+    now: SystemTime,
+) -> Result<VerifiedTrust, IntegrityError> {
+    let from_home = load_startup_trust(v1, home, now)?;
+    let from_install = load_trust_from_dir(v1, Some(install_dir), now, &mut |ver, reason| {
+        append_trust_log(home, ver, reason);
+    })?;
+    Ok(br_trust::newer_of(Some(from_home), from_install))
+}
+
+/// Loads startup trust using the compile-time embedded v1 root, returning `Ok(None)` in dev builds.
+pub fn load_embedded_startup_trust(home: &Path) -> Result<Option<VerifiedTrust>, IntegrityError> {
+    let Some(v1) = embedded_trust_root() else {
+        return Ok(None);
+    };
+    load_startup_trust(&v1, home, SystemTime::now()).map(Some)
+}
+
+fn load_extra_chain(
+    v1: &TrustRoot,
+    v1_sig: &SigFile,
+    v1_trust: &TrustFile,
+    dir: &Path,
+    now: SystemTime,
+    on_stored_error: &mut dyn FnMut(u64, &str),
+) -> Option<VerifiedTrust> {
+    let mut versions = match collect_trust_versions(dir, 2) {
+        Ok(v) => v,
+        Err(e) => {
+            on_stored_error(0, &e.to_string());
+            return None;
+        }
+    };
+    if versions.is_empty() {
+        return None;
+    }
+    versions.sort_by_key(|(v, _)| *v);
+
+    let mut loaded: Vec<(u64, Vec<u8>, SigFile)> = Vec::with_capacity(versions.len());
+    for (ver, path) in &versions {
+        let trust_bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                on_stored_error(*ver, &format!("could not read trust-{ver}.json: {e}"));
+                return None;
+            }
+        };
+        let sig_name = format!("trust-{ver}.sig.json");
+        let sig_bytes = match fs::read(dir.join(&sig_name)) {
+            Ok(b) => b,
+            Err(e) => {
+                on_stored_error(*ver, &format!("could not read {sig_name}: {e}"));
+                return None;
+            }
+        };
+        let sig = match SigFile::from_bytes(&sig_bytes) {
+            Ok(s) => s,
+            Err(e) => {
+                on_stored_error(*ver, &e.to_string());
+                return None;
+            }
+        };
+        loaded.push((*ver, trust_bytes, sig));
+    }
+
+    let steps: Vec<(&[u8], &SigFile)> = loaded
+        .iter()
+        .map(|(_, bytes, sig)| (bytes.as_slice(), sig))
+        .collect();
+    match br_trust::verify_chain(&v1.trust_bytes, v1_sig, &steps, now) {
+        Ok(vt) => Some(vt),
+        Err(chain_err) => {
+            // Identify the exact failing version so the log reports version + reason (never key bytes).
+            let mut prev = v1_trust.clone();
+            let mut reported = false;
+            for (ver, bytes, sig) in &loaded {
+                match br_trust::verify_next(&prev, bytes, sig) {
+                    Ok(next) => prev = next,
+                    Err(step_err) => {
+                        on_stored_error(*ver, &step_err.to_string());
+                        reported = true;
+                        break;
+                    }
+                }
+            }
+            if !reported {
+                on_stored_error(loaded[0].0, &chain_err.to_string());
+            }
+            None
+        }
+    }
+}
+
+fn collect_trust_versions(dir: &Path, min_ver: u64) -> Result<Vec<(u64, PathBuf)>, IntegrityError> {
+    let entries = fs::read_dir(dir).map_err(|e| IntegrityError::Io {
+        path: dir.display().to_string(),
+        source: e,
+    })?;
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| IntegrityError::Io {
+            path: dir.display().to_string(),
+            source: e,
+        })?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(ver) = parse_trust_filename(&name)
+            && ver >= min_ver
+        {
+            out.push((ver, entry.path()));
+        }
+    }
     Ok(out)
 }
 
-/// Signs an [`UpdateManifest`], returning `(update.json bytes, update.sig bytes)`.
+/// Signs `manifest_bytes` with a PKCS#8 P-256 private key PEM, returning canonical `SigFile` JSON
+/// bytes (`integrity.sig.json` / `update.sig.json`).
+pub fn sign_manifest(
+    manifest_bytes: &[u8],
+    private_key_pem: &str,
+) -> Result<Vec<u8>, IntegrityError> {
+    let entry = br_trust::sign_bytes(manifest_bytes, private_key_pem)
+        .map_err(|e| IntegrityError::BadSignature(e.to_string()))?;
+    let mut sig = SigFile::default();
+    br_trust::add_signature(&mut sig, entry);
+    sig.to_canonical_bytes()
+        .map_err(|e| IntegrityError::BadSignature(e.to_string()))
+}
+
+/// Verifies a JSON [`SigFile`] over `manifest_bytes` against `trust` for `purpose`.
+pub fn verify_manifest_signature(
+    manifest_bytes: &[u8],
+    sig_bytes: &[u8],
+    trust: &VerifiedTrust,
+    purpose: Purpose,
+) -> Result<SignedBy, IntegrityError> {
+    let sig = SigFile::from_bytes(sig_bytes)
+        .map_err(|e| IntegrityError::BadSignature(format!("invalid signature file: {e}")))?;
+    trust
+        .check_release_signature(manifest_bytes, &sig, purpose)
+        .map_err(|e| IntegrityError::BadSignature(e.to_string()))
+}
+
+/// Signs an [`UpdateManifest`], returning `(update.json bytes, update.sig.json bytes)`.
 pub fn sign_update_manifest(
     manifest: &UpdateManifest,
     private_key_pem: &str,
-) -> Result<(Vec<u8>, [u8; SIGNATURE_LEN]), IntegrityError> {
+) -> Result<(Vec<u8>, Vec<u8>), IntegrityError> {
     let bytes = manifest.to_bytes()?;
     let sig = sign_manifest(&bytes, private_key_pem)?;
     Ok((bytes, sig))
 }
 
-/// Verifies `update.sig` over `update.json` and parses + validates the [`UpdateManifest`].
+/// Verifies `update.sig.json` over `update.json` for `channel` (`"dev"` or `"stable"`) under
+/// `trust`, then parses and validates the [`UpdateManifest`].
 pub fn verify_update_manifest(
     manifest_bytes: &[u8],
     sig_bytes: &[u8],
-    public_key_pem: &str,
-) -> Result<UpdateManifest, IntegrityError> {
-    verify_signature(manifest_bytes, sig_bytes, public_key_pem)?;
-    UpdateManifest::from_bytes(manifest_bytes)
+    trust: &VerifiedTrust,
+    channel: &str,
+) -> Result<(UpdateManifest, SignedBy), IntegrityError> {
+    let signed_by = verify_manifest_signature(
+        manifest_bytes,
+        sig_bytes,
+        trust,
+        Purpose::Update {
+            channel: channel.to_string(),
+        },
+    )?;
+    let manifest = UpdateManifest::from_bytes(manifest_bytes)?;
+    Ok((manifest, signed_by))
 }
 
-/// Walks `root`, hashing every file except `integrity.json`, `integrity.sig`, and `.install`.
+/// Walks `root`, hashing every file except `integrity.json`, `integrity.sig.json`, `.install`,
+/// and root-level `trust-N.json` / `trust-N.sig.json`.
 pub fn build_manifest(root: &Path, version: &str) -> Result<IntegrityManifest, IntegrityError> {
     let mut rel_paths = Vec::new();
     collect_files(root, "", &mut rel_paths)?;
@@ -360,19 +649,25 @@ pub fn build_manifest(root: &Path, version: &str) -> Result<IntegrityManifest, I
     Ok(manifest)
 }
 
-/// Verifies `integrity.sig`, `integrity.json`, every listed file's size and SHA-256, and that no unlisted files exist.
-pub fn check_dir(root: &Path, public_key_pem: &str) -> Result<(), IntegrityError> {
-    check_dir_with_exempt(root, public_key_pem, &[])
+/// Verifies `integrity.sig.json`, `integrity.json`, every listed file's size and SHA-256, and
+/// that no unlisted files exist.
+pub fn check_dir(
+    root: &Path,
+    trust: &VerifiedTrust,
+    purpose: Purpose,
+) -> Result<SignedBy, IntegrityError> {
+    check_dir_with_exempt(root, trust, purpose, &[])
 }
 
 /// Same as [`check_dir`], except relative paths in `allow_missing` are permitted to be absent.
 /// If an exempt path is present on disk, its size and SHA-256 are still verified.
 pub fn check_dir_with_exempt(
     root: &Path,
-    public_key_pem: &str,
+    trust: &VerifiedTrust,
+    purpose: Purpose,
     allow_missing: &[&str],
-) -> Result<(), IntegrityError> {
-    let manifest = read_and_verify_manifest(root, public_key_pem)?;
+) -> Result<SignedBy, IntegrityError> {
+    let (manifest, signed_by) = read_and_verify_manifest(root, trust, purpose)?;
 
     let is_exempt = |path: &str| {
         allow_missing
@@ -424,18 +719,21 @@ pub fn check_dir_with_exempt(
         .collect();
     check_unlisted(root, "", &listed)?;
 
-    Ok(())
+    Ok(signed_by)
 }
 
-/// Verifies `integrity.sig` / `integrity.json` in `root` and checks the size and SHA-256 of one listed file.
+/// Verifies `integrity.sig.json` / `integrity.json` in `root` and checks the size and SHA-256 of
+/// one listed file.
 pub fn check_single_file(
     root: &Path,
-    public_key_pem: &str,
+    trust: &VerifiedTrust,
+    purpose: Purpose,
     rel_path: &str,
-) -> Result<(), IntegrityError> {
-    let manifest = read_and_verify_manifest(root, public_key_pem)?;
+) -> Result<SignedBy, IntegrityError> {
+    let (manifest, signed_by) = read_and_verify_manifest(root, trust, purpose)?;
     let entry = find_entry(&manifest, rel_path)?;
-    check_file_matches(&root.join(&entry.path), &entry.path, entry)
+    check_file_matches(&root.join(&entry.path), &entry.path, entry)?;
+    Ok(signed_by)
 }
 
 /// Sweep 9 F4: verifies the signed manifest in `root` and that `copy` (a file outside `root`,
@@ -443,24 +741,54 @@ pub fn check_single_file(
 /// the manifest lists for `rel_path`.
 pub fn check_copy_of(
     root: &Path,
-    public_key_pem: &str,
+    trust: &VerifiedTrust,
+    purpose: Purpose,
     rel_path: &str,
     copy: &Path,
-) -> Result<(), IntegrityError> {
-    let manifest = read_and_verify_manifest(root, public_key_pem)?;
+) -> Result<SignedBy, IntegrityError> {
+    let (manifest, signed_by) = read_and_verify_manifest(root, trust, purpose)?;
     let entry = find_entry(&manifest, rel_path)?;
-    check_file_matches(copy, &copy.display().to_string(), entry)
+    check_file_matches(copy, &copy.display().to_string(), entry)?;
+    Ok(signed_by)
 }
 
-/// Checks `root` using the compile-time embedded release key, or returns [`CheckOutcome::Skipped`] in dev/test builds.
-pub fn check_install(root: &Path) -> CheckOutcome {
-    let Some(pem) = embedded_public_key_pem() else {
+/// Verifies `integrity.sig.json` over `integrity.json` in `root` for [`Purpose::Startup`]
+/// without re-hashing the directory, returning signer metadata (owner and revoked flag).
+pub fn read_install_signer(
+    root: &Path,
+    trust: &VerifiedTrust,
+) -> Result<SignedBy, IntegrityError> {
+    let (_manifest, signed_by) = read_and_verify_manifest(root, trust, Purpose::Startup)?;
+    Ok(signed_by)
+}
+
+/// Testable core of [`check_install`]: checks `root` using `v1` merged with stored trust under
+/// `home\cache\updates\trust` (and any trust chain in `root`), or returns [`CheckOutcome::Skipped`]
+/// when `v1` is `None`.
+pub fn check_install_in(
+    root: &Path,
+    home: &Path,
+    v1: Option<&TrustRoot>,
+    now: SystemTime,
+) -> CheckOutcome {
+    let Some(root_trust) = v1 else {
         return CheckOutcome::Skipped;
     };
-    match check_dir(root, pem) {
-        Ok(()) => CheckOutcome::Ok,
+    let trust = match load_startup_trust_with_root(root_trust, home, root, now) {
+        Ok(t) => t,
+        Err(e) => return CheckOutcome::Failed(e),
+    };
+    match check_dir(root, &trust, Purpose::Startup) {
+        Ok(signed_by) => CheckOutcome::Ok(signed_by),
         Err(e) => CheckOutcome::Failed(e),
     }
+}
+
+/// Checks `root` using the compile-time embedded trust root + stored trust, or returns
+/// [`CheckOutcome::Skipped`] in dev/test builds.
+pub fn check_install(root: &Path) -> CheckOutcome {
+    let v1 = embedded_trust_root();
+    check_install_in(root, &DataPaths::home(), v1.as_ref(), SystemTime::now())
 }
 
 /// Appends one failure line to `<home>\logs\integrity.log` (ignoring log I/O errors).
@@ -476,22 +804,36 @@ pub fn log_failure_in(home: &Path, root: &Path, kind: ProgramKind, err: &Integri
 
 /// Enforces install integrity at program start.
 ///
-/// In dev/test builds (no `BR_RELEASE_PUBKEY`), returns immediately. On failure in a release build:
-/// appends one line to `<home>\logs\integrity.log` (ignoring log errors), shows one `MessageBoxW`
-/// for [`ProgramKind::Gui`] or writes to stderr for [`ProgramKind::Headless`], and exits with code 86.
+/// In dev/test builds (no `BR_TRUST_ROOT`), returns immediately. If signed by a revoked release
+/// key, records [`startup_key_revoked`] = true, logs a warning, and allows startup. On any other
+/// failure in a release build: appends one line to `<home>\logs\integrity.log` (ignoring log
+/// errors), shows one `MessageBoxW` for [`ProgramKind::Gui`] or writes to stderr for
+/// [`ProgramKind::Headless`], and exits with code 86 (or 87 on I/O error).
 pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
-    let CheckOutcome::Failed(err) = check_install(root) else {
-        return;
-    };
+    match check_install(root) {
+        CheckOutcome::Skipped => {}
+        CheckOutcome::Ok(signed_by) => {
+            STARTUP_REVOKED_KEY.store(signed_by.revoked_warning, AtomicOrdering::Release);
+            if !signed_by.owner.is_empty() {
+                *STARTUP_SIGNED_BY
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(signed_by.owner.clone());
+            }
+            if signed_by.revoked_warning {
+                append_revoked_startup_log(&DataPaths::home(), root, kind, &signed_by.keyid);
+            }
+        }
+        CheckOutcome::Failed(err) => {
+            let msg = failure_message(&err);
+            log_failure(root, kind, &err);
 
-    let msg = failure_message(&err);
-    log_failure(root, kind, &err);
-
-    match kind {
-        ProgramKind::Gui => show_error_dialog(&msg),
-        ProgramKind::Headless => eprintln!("{msg}"),
+            match kind {
+                ProgramKind::Gui => show_error_dialog(&msg),
+                ProgramKind::Headless => eprintln!("{msg}"),
+            }
+            std::process::exit(exit_code_for(&err));
+        }
     }
-    std::process::exit(exit_code_for(&err));
 }
 
 /// The user-facing text every program shows when the install check fails.
@@ -523,7 +865,8 @@ fn parse_manifest_json<T: serde::de::DeserializeOwned>(
     }
     let text = std::str::from_utf8(bytes)
         .map_err(|e| IntegrityError::BadManifest(format!("invalid UTF-8: {e}")))?;
-    serde_json::from_str(text).map_err(|e| IntegrityError::BadManifest(format!("invalid JSON: {e}")))
+    serde_json::from_str(text)
+        .map_err(|e| IntegrityError::BadManifest(format!("invalid JSON: {e}")))
 }
 
 /// Compact UTF-8 JSON with a trailing LF.
@@ -587,12 +930,14 @@ fn check_file_matches(path: &Path, label: &str, entry: &ManifestFile) -> Result<
 
 fn read_and_verify_manifest(
     root: &Path,
-    public_key_pem: &str,
-) -> Result<IntegrityManifest, IntegrityError> {
+    trust: &VerifiedTrust,
+    purpose: Purpose,
+) -> Result<(IntegrityManifest, SignedBy), IntegrityError> {
     let manifest_bytes = read_required_file(&root.join(INTEGRITY_JSON), INTEGRITY_JSON)?;
-    let sig_bytes = read_required_file(&root.join(INTEGRITY_SIG), INTEGRITY_SIG)?;
-    verify_signature(&manifest_bytes, &sig_bytes, public_key_pem)?;
-    IntegrityManifest::from_bytes(&manifest_bytes)
+    let sig_bytes = read_required_file(&root.join(INTEGRITY_SIG_JSON), INTEGRITY_SIG_JSON)?;
+    let signed_by = verify_manifest_signature(&manifest_bytes, &sig_bytes, trust, purpose)?;
+    let manifest = IntegrityManifest::from_bytes(&manifest_bytes)?;
+    Ok((manifest, signed_by))
 }
 
 fn read_required_file(path: &Path, label: &str) -> Result<Vec<u8>, IntegrityError> {
@@ -739,8 +1084,9 @@ fn check_unlisted(
 
 fn is_allowed_root_file(rel: &str) -> bool {
     rel.eq_ignore_ascii_case(INTEGRITY_JSON)
-        || rel.eq_ignore_ascii_case(INTEGRITY_SIG)
+        || rel.eq_ignore_ascii_case(INTEGRITY_SIG_JSON)
         || rel.eq_ignore_ascii_case(INSTALL_MARKER)
+        || is_trust_file_name(rel)
 }
 
 fn validate_relative_path(path: &str) -> Result<(), IntegrityError> {
@@ -839,6 +1185,37 @@ fn append_integrity_log(home: &Path, root: &Path, kind: ProgramKind, err: &Integ
             "{} [{kind_str}] root={} error={err}",
             utc_now(),
             root.display()
+        );
+    }
+}
+
+fn append_revoked_startup_log(home: &Path, root: &Path, kind: ProgramKind, keyid: &str) {
+    let logs_dir = DataPaths::logs_dir(home);
+    let _ = fs::create_dir_all(&logs_dir);
+    let log_path = logs_dir.join("integrity.log");
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let kind_str = match kind {
+            ProgramKind::Gui => "gui",
+            ProgramKind::Headless => "headless",
+        };
+        let _ = writeln!(
+            f,
+            "{} [{kind_str}] root={} warning=release-key-revoked keyid={keyid}",
+            utc_now(),
+            root.display()
+        );
+    }
+}
+
+fn append_trust_log(home: &Path, version: u64, reason: &str) {
+    let logs_dir = DataPaths::logs_dir(home);
+    let _ = fs::create_dir_all(&logs_dir);
+    let log_path = logs_dir.join("integrity.log");
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = writeln!(
+            f,
+            "{} [trust] ignored stored trust v{version}: {reason}",
+            utc_now()
         );
     }
 }

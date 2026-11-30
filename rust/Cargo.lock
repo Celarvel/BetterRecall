@@ -813,6 +813,7 @@ dependencies = [
  "br-core",
  "br-fetch",
  "br-integrity",
+ "br-trust",
  "chrono",
  "fancy-regex",
  "libloading 0.9.1",
@@ -859,6 +860,7 @@ dependencies = [
  "argon2",
  "br-contracts",
  "br-integrity",
+ "br-trust",
  "chrono",
  "fancy-regex",
  "libloading 0.9.1",
@@ -895,6 +897,7 @@ dependencies = [
  "br-fetch",
  "br-integrity",
  "br-mcp-clients",
+ "br-trust",
  "p256",
  "rand_core 0.6.4",
  "serde",
@@ -910,6 +913,7 @@ name = "br-integrity"
 version = "0.4.1-dev"
 dependencies = [
  "br-contracts",
+ "br-trust",
  "p256",
  "rand_core 0.6.4",
  "serde",

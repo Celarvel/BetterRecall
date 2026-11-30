@@ -324,6 +324,10 @@ impl DataPaths {
         home.join("cache").join("updates")
     }
 
+    pub fn trust_dir(home: &Path) -> PathBuf {
+        Self::updates_dir(home).join("trust")
+    }
+
     pub fn logs_dir(home: &Path) -> PathBuf {
         home.join("logs")
     }

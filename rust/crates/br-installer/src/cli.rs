@@ -224,18 +224,28 @@ pub fn run_main() -> i32 {
     };
 
     if args.action == Action::Modify
-        && let Some(key_pem) = br_integrity::embedded_public_key_pem()
-        && let Err(e) = br_integrity::check_dir(&ctx.install_dir, key_pem)
+        && let Some(v1) = br_integrity::embedded_trust_root()
     {
-        let err = InstallError::Integrity(e.to_string());
-        log_line(
+        let check = br_integrity::load_startup_trust_with_root(
+            &v1,
             &ctx.home,
-            &format!("modify refused before UI: install integrity check failed: {e}"),
-        );
-        if !args.silent {
-            show_message(&err.to_string(), MB_OK | MB_ICONERROR);
+            &ctx.install_dir,
+            std::time::SystemTime::now(),
+        )
+        .and_then(|trust| {
+            br_integrity::check_dir(&ctx.install_dir, &trust, br_integrity::Purpose::Startup)
+        });
+        if let Err(e) = check {
+            let err = InstallError::Integrity(e.to_string());
+            log_line(
+                &ctx.home,
+                &format!("modify refused before UI: install integrity check failed: {e}"),
+            );
+            if !args.silent {
+                show_message(&err.to_string(), MB_OK | MB_ICONERROR);
+            }
+            return err.exit_code();
         }
-        return err.exit_code();
     }
 
     if args.action == Action::Uninstall && should_relaunch_uninstall(&ctx, &args) {
@@ -359,7 +369,7 @@ pub fn dispatch_silent_for_exe(
                     model_mode,
                     skip_model_download,
                     catalog: dev_catalog,
-                    integrity_key: None,
+                    trust_root: None,
                 },
             )?
         }
@@ -367,7 +377,7 @@ pub fn dispatch_silent_for_exe(
             ctx,
             &UninstallOpts {
                 delete_data: args.delete_data,
-                integrity_key: None,
+                trust_root: None,
             },
         )?,
         Action::Modify => {
@@ -380,7 +390,7 @@ pub fn dispatch_silent_for_exe(
                 &ModifyOpts {
                     model_mode,
                     catalog: dev_catalog,
-                    integrity_key: None,
+                    trust_root: None,
                 },
                 &NoProgress,
             )?

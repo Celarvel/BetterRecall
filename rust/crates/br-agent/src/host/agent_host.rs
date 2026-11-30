@@ -300,11 +300,14 @@ impl AgentHost {
 
         let models_downloading = Arc::new(AtomicBool::new(false));
         let update_downloading = Arc::new(AtomicBool::new(false));
-        let updater = Arc::new(UpdateManager::new(
-            opt.home.clone(),
-            update_downloading.clone(),
-            models_downloading.clone(),
-        ));
+        let updater = Arc::new(
+            UpdateManager::new(
+                opt.home.clone(),
+                update_downloading.clone(),
+                models_downloading.clone(),
+            )
+            .with_install_dir(opt.install_dir.clone()),
+        );
 
         Arc::new(Self {
             core,
@@ -1930,6 +1933,9 @@ impl AgentHost {
             if !self.capture_started.load(Ordering::Acquire) {
                 return "Starting".to_string();
             }
+            if self.release_key_revoked() {
+                return "BetterRecall's installed files are signed with a key that has been withdrawn. Update BetterRecall.".to_string();
+            }
             if !VcRuntime::present() {
                 return "Capturing (search off: install the Microsoft Visual C++ 2015-2022 Redistributable, x64)".to_string();
             }
@@ -2060,6 +2066,10 @@ impl AgentHost {
         ok
     }
 
+    fn release_key_revoked(&self) -> bool {
+        br_integrity::startup_key_revoked() || self.updater.installed_key_revoked()
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.core.settings().load_error().is_some() {
@@ -2071,6 +2081,9 @@ impl AgentHost {
         // Sweep 9 F2: a worker refused to start on its install integrity check (exit 86).
         if self.supervisor.integrity_failed() {
             list.push("files-damaged".to_string());
+        }
+        if self.release_key_revoked() {
+            list.push("release-key-revoked".to_string());
         }
         if self.capture().is_some_and(|c| c.replay_text_unchecked()) {
             list.push("replay-text-unchecked".to_string());
@@ -2314,9 +2327,13 @@ impl AgentHost {
                     }
                     let idle_ms = crate::native::idle_milliseconds();
                     let busy = h.is_busy_for_auto_update();
+                    let was_revoked = h.release_key_revoked();
                     let _ = h
                         .updater
                         .auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
+                    if h.release_key_revoked() != was_revoked {
+                        h.update_status();
+                    }
                     wait = AUTO_WAKE_INTERVAL;
                 }
             })
@@ -2739,8 +2756,14 @@ impl AgentControl for AgentHost {
     }
 
     fn update_check(&self, ct: &CancelToken) -> Result<UpdateStatus, AgentError> {
-        self.updater
-            .check(self.core.settings().current().update.auto, ct)
+        let was_revoked = self.release_key_revoked();
+        let res = self
+            .updater
+            .check(self.core.settings().current().update.auto, ct);
+        if self.release_key_revoked() != was_revoked {
+            self.update_status();
+        }
+        res
     }
 
     fn update_download(
