@@ -1511,6 +1511,84 @@ impl EncryptedStore {
         Ok(list)
     }
 
+    /// Audio transcript lines in `[from, to)`, oldest first (0.4.2 MCP `get_transcript`).
+    pub fn transcript(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: i32,
+    ) -> Result<Vec<br_contracts::mcp_tools::TranscriptLine>, StoreError> {
+        let limit = limit.clamp(1, 100_000);
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare(
+            "SELECT id, ts, source, duration_ms, text, language FROM captures
+             WHERE state = 1 AND kind = $k AND ts >= $from AND ts < $to ORDER BY ts ASC LIMIT $n",
+        )?;
+        stmt.bind_all(&[
+            ("$k", Value::Int(KIND_AUDIO)),
+            ("$from", Value::Int64(from.timestamp_millis())),
+            ("$to", Value::Int64(to.timestamp_millis())),
+            ("$n", Value::Int(limit)),
+        ])?;
+        let mut list = Vec::new();
+        while stmt.step()? {
+            list.push(br_contracts::mcp_tools::TranscriptLine {
+                id: stmt.get_string(0)?,
+                ts: ms_to_utc(stmt.get_i64(1)?),
+                source: stmt.get_opt_string(2)?.unwrap_or_default(),
+                duration_ms: stmt.get_i32(3)?,
+                text: stmt.get_opt_string(4)?.unwrap_or_default(),
+                language: stmt.get_opt_string(5)?.unwrap_or_default(),
+            });
+        }
+        Ok(list)
+    }
+
+    /// Up to `n` captures just before and just after capture `id` (replay frames excluded);
+    /// `None` when `id` is unknown. Before is newest first, after is oldest first.
+    #[allow(clippy::type_complexity)]
+    pub fn neighbors(
+        &self,
+        id: &str,
+        n: i32,
+    ) -> Result<Option<(Vec<CaptureMeta>, Vec<CaptureMeta>)>, StoreError> {
+        let n = n.clamp(1, 100);
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare("SELECT ts FROM captures WHERE id=$id AND state=1")?;
+        stmt.bind_named("$id", Value::Text(id))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        let ts = stmt.get_i64(0)?;
+        drop(stmt);
+        let side = |sql: &str| -> Result<Vec<CaptureMeta>, StoreError> {
+            let mut stmt = r.prepare(sql)?;
+            stmt.bind_all(&[
+                ("$ts", Value::Int64(ts)),
+                ("$id", Value::Text(id)),
+                ("$n", Value::Int(n)),
+            ])?;
+            let mut list = Vec::new();
+            while stmt.step()? {
+                list.push(read_meta(&stmt)?);
+            }
+            Ok(list)
+        };
+        let before = side(
+            "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
+             FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             WHERE c.state = 1 AND c.kind <> 2 AND c.id <> $id AND c.ts <= $ts ORDER BY c.ts DESC LIMIT $n",
+        )?;
+        let after = side(
+            "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
+             FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             WHERE c.state = 1 AND c.kind <> 2 AND c.id <> $id AND c.ts > $ts ORDER BY c.ts ASC LIMIT $n",
+        )?;
+        Ok(Some((before, after)))
+    }
+
     pub fn get(&self, id: &str) -> Result<Option<CaptureDetail>, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;

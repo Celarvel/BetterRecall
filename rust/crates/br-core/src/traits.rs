@@ -134,6 +134,19 @@ pub trait AgentControl: Send + Sync {
         Err(AgentError::NotSupported)
     }
 
+    /// Verified program behind the MCP server process `server_pid` (0.4.2 item 7.3).
+    fn mcp_client(&self, _server_pid: i32) -> crate::ipc::mcp_gate::McpClientInfo {
+        crate::ipc::mcp_gate::McpClientInfo::unknown()
+    }
+
+    /// Shows one MCP approval prompt and waits (at most 60 s) for the answer; no UI means Deny.
+    fn mcp_approve(
+        &self,
+        _req: &crate::ipc::mcp_gate::McpApprovalRequest,
+    ) -> crate::ipc::mcp_gate::McpApprovalAnswer {
+        crate::ipc::mcp_gate::McpApprovalAnswer::Deny
+    }
+
     /// Called after `recovery unlock` loads the data key into RAM so the agent can reopen the store.
     fn on_key_recovered(&self) {}
 

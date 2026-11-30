@@ -4,6 +4,11 @@
 //! MCP tool catalog (plan 0.4.2 item 7.3): every tool with its group, default switch and approval
 //! rule. Shared by the agent (gate), the MCP server (`tools/list`) and the UI (Tools expander).
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::json::utc_timestamp;
+
 /// When a tool call needs the user's approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpApproval {
@@ -78,4 +83,71 @@ pub const MCP_TOOLS: &[McpToolDef] = &[
 
 pub fn mcp_tool(name: &str) -> Option<&'static McpToolDef> {
     MCP_TOOLS.iter().find(|d| d.name == name)
+}
+
+// ---- Tool results (agent `tool` verb, MCP server, in-app chat tools) ----
+
+/// `tools` verb: which tools the MCP server lists, and the two MCP switches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpToolsState {
+    pub enabled: Vec<String>,
+    pub full_images: bool,
+    pub bypass_permissions: bool,
+}
+
+/// One stretch of time with the same app and window in front (`app_timeline`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSpan {
+    pub app: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub site: String,
+    #[serde(with = "utc_timestamp")]
+    pub from: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub to: DateTime<Utc>,
+    /// Captures merged into this span; the first one's id can be passed to `get_capture`.
+    pub captures: u32,
+    pub first_id: String,
+}
+
+/// One app's time in front over a period (`list_apps`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUse {
+    pub app: String,
+    pub seconds: i64,
+    #[serde(with = "utc_timestamp")]
+    pub first: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub last: DateTime<Utc>,
+}
+
+/// One audio transcript line (`get_transcript`); `source` is `mic` or `system` (PC sound).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptLine {
+    pub id: String,
+    #[serde(with = "utc_timestamp")]
+    pub ts: DateTime<Utc>,
+    pub source: String,
+    pub duration_ms: i32,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+}
+
+/// One saved replay without its file path (`list_replays`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpReplay {
+    pub id: String,
+    #[serde(with = "utc_timestamp")]
+    pub ts: DateTime<Utc>,
+    pub duration_ms: i32,
+    /// The app in front for most of the clip, when known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
 }

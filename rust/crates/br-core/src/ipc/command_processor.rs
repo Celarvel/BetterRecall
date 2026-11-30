@@ -36,6 +36,7 @@ use crate::core_json::{
 };
 use crate::crypto::{BlobCipher, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
 use crate::ipc::audit_throttle::AuditThrottle;
+use crate::ipc::mcp_gate::{McpClientInfo, McpGate};
 use crate::ipc::pipe_server::{PipeConnection, PipeKind};
 use crate::ipc::pipe_stream::{PipeLineReader, PipeStream};
 use crate::log::Log;
@@ -54,6 +55,10 @@ pub struct ClientSession {
     pub pid: i32,
     pub image: String,
     purge_tokens: HashMap<String, PurgeTicket>,
+    /// MCP handshake name (`client` verb): a claim only.
+    pub(crate) mcp_claim: Option<String>,
+    /// Verified MCP client, resolved on the first call that needs approval.
+    pub(crate) mcp_client: Option<McpClientInfo>,
     /// Key of this connection's describe tickets in [`CommandProcessor`] (sweep 9 A4: the tickets
     /// live in the processor so Lock, Panic and expiry can drop them while the connection idles).
     id: u64,
@@ -68,6 +73,8 @@ impl ClientSession {
             pid,
             image: image.into(),
             purge_tokens: HashMap::new(),
+            mcp_claim: None,
+            mcp_client: None,
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -313,6 +320,7 @@ type RemovedHandler = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
 /// Verbs, usage strings and errors of research 7.6 and v1-design section 5.
 pub struct CommandProcessor {
     d: CommandDeps,
+    mcp_gate: McpGate,
     connect_audit: AuditThrottle,
     last_unlock: Mutex<DateTime<Utc>>,
     last_no_hello_purge: Mutex<DateTime<Utc>>,
@@ -441,7 +449,9 @@ impl CommandProcessor {
         "ping", "version", "help", "status", "search", "get", "thumb", "subscribe", "pause",
         "resume", "purge",
     ];
-    const MCP_VERBS: [&'static str; 5] = ["ping", "version", "status", "search", "get"];
+    const MCP_VERBS: [&'static str; 8] = [
+        "ping", "version", "status", "search", "get", "tools", "client", "tool",
+    ];
     const UI_ONLY_VERBS: [&'static str; 23] = [
         "unlock", "lock", "consent", "settings", "timeline", "keyframe", "replay", "panic",
         "audit", "bench", "facets", "history", "password", "passphrase", "recovery", "notice",
@@ -544,8 +554,10 @@ impl CommandProcessor {
             }));
         }
 
+        let mcp_gate = McpGate::new(deps.home.as_deref());
         Self {
             d: deps,
+            mcp_gate,
             // B4: monotonic clock so backward wall-clock steps do not suppress connect audits.
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
             last_unlock: Mutex::new(DateTime::<Utc>::MIN_UTC),
@@ -1161,11 +1173,30 @@ impl CommandProcessor {
                 })
                 .unwrap(),
             ),
-            "status" => Reply::ok(
-                CoreJson::to_string(&self.status_for(s.kind, self.d.agent.get_status())).unwrap(),
-            ),
-            "search" => self.search(s, rest, ct),
-            "get" => self.get_capture(s, &args),
+            "status" => {
+                if let Some(off) = self.mcp_switch_error(s, "recall_status") {
+                    return off;
+                }
+                Reply::ok(
+                    CoreJson::to_string(&self.status_for(s.kind, self.d.agent.get_status()))
+                        .unwrap(),
+                )
+            }
+            "search" => {
+                if let Some(off) = self.mcp_switch_error(s, "search_history") {
+                    return off;
+                }
+                self.search(s, rest, ct)
+            }
+            "get" => {
+                if let Some(off) = self.mcp_switch_error(s, "get_capture") {
+                    return off;
+                }
+                self.get_capture(s, &args)
+            }
+            "tools" => self.mcp_tools_verb(rest),
+            "client" => self.mcp_client_verb(s, rest),
+            "tool" => self.mcp_tool_verb(s, rest, ct),
             "thumb" => self.thumb(s, &args, ct),
             "subscribe" => self.subscribe(s, &args),
             "pause" => self.pause(s, &args),
@@ -1184,10 +1215,7 @@ impl CommandProcessor {
             "purge" => self.purge(s, &args, raw_rest(line), ct),
             "unlock" => self.unlock(s, raw_rest(line), ct),
             "lock" => {
-                self.d.agent.lock();
-                self.unlocked_with_passphrase.store(false, Ordering::Release);
-                cancel_lock_cts(&self.lock_cts);
-                clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
+                self.lock_now();
                 Reply::ok("null".to_string())
             }
             "consent" => {
@@ -1199,6 +1227,7 @@ impl CommandProcessor {
             }
             "panic" => {
                 self.d.agent.panic();
+                self.mcp_gate.clear_temporary();
                 Reply::ok("null".to_string())
             }
             "bench" => self.bench(s, &args, ct),
@@ -1322,6 +1351,15 @@ impl CommandProcessor {
         } else {
             guard.token()
         }
+    }
+
+    /// Locks the history and drops what a lock must drop (also the MCP `lock` tool).
+    fn lock_now(&self) {
+        self.d.agent.lock();
+        self.unlocked_with_passphrase.store(false, Ordering::Release);
+        cancel_lock_cts(&self.lock_cts);
+        clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
+        self.mcp_gate.clear_temporary();
     }
 
     fn audit(&self, s: &ClientSession, verb: &str, count: i32, sha: &str) {
@@ -3987,6 +4025,8 @@ fn only_unlock_method(root: &Value) -> bool {
     };
     sec.len() == 1 && sec.get("unlockMethod").is_some_and(Value::is_string)
 }
+
+mod mcp;
 
 fn split_verb(line: &str) -> (&str, &str) {
     let t = line.trim();

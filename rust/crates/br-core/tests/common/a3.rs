@@ -310,6 +310,11 @@ pub struct FakeAgent {
     pub on_update_check: Mutex<Option<Arc<dyn Fn(&CancelToken) -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
     pub on_update_download: Mutex<Option<Arc<dyn Fn(&mut dyn FnMut(UpdateProgress), &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub on_update_apply: Mutex<Option<Arc<dyn Fn() -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
+    /// MCP approval answer (`None` = Deny) and the prompts shown, as `tool|client display`.
+    pub mcp_answer: Mutex<Option<br_core::ipc::mcp_gate::McpApprovalAnswer>>,
+    pub mcp_prompts: Mutex<Vec<String>>,
+    /// Verified MCP client key (`None` = unknown program).
+    pub mcp_client_key: Mutex<Option<String>>,
     next_id: AtomicU64,
     status_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&AgentStatus) + Send + Sync>)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&CaptureMeta) + Send + Sync>)>>>,
@@ -358,6 +363,9 @@ impl FakeAgent {
             block_full_bench: AtomicBool::new(false),
             full_bench_started: Arc::new((Mutex::new(false), Condvar::new())),
             full_bench_cancelled: Arc::new((Mutex::new(false), Condvar::new())),
+            mcp_answer: Mutex::new(None),
+            mcp_prompts: Mutex::new(Vec::new()),
+            mcp_client_key: Mutex::new(None),
             on_save_replay: Mutex::new(None),
             on_export_replay: Mutex::new(None),
             models_list_reply: Mutex::new(None),
@@ -464,6 +472,31 @@ impl AgentControl for FakeAgent {
             .lock()
             .unwrap()
             .push("warnings_changed".to_string());
+    }
+
+    fn mcp_client(&self, _server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
+        let key = self.mcp_client_key.lock().unwrap().clone();
+        br_core::ipc::mcp_gate::McpClientInfo {
+            display: if key.is_some() { "Claude (Claude.exe, signed by Anthropic, PBC)".to_string() } else { "An unknown program".to_string() },
+            key,
+            claim: None,
+        }
+    }
+
+    fn mcp_approve(
+        &self,
+        req: &br_core::ipc::mcp_gate::McpApprovalRequest,
+    ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
+        self.mcp_prompts.lock().unwrap().push(format!(
+            "{}|{}|{}",
+            req.tool,
+            req.client.display,
+            req.client.claim.clone().unwrap_or_default()
+        ));
+        self.mcp_answer
+            .lock()
+            .unwrap()
+            .unwrap_or(br_core::ipc::mcp_gate::McpApprovalAnswer::Deny)
     }
 
     fn lock(&self) {
