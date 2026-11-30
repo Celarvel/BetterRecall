@@ -299,7 +299,8 @@ impl MainShell {
         let mcp_view =
             cx.new(|cx| McpView::new(mcp_agent, mcp_home.as_deref(), show_tips, window, cx));
         let no_shell = args.mock_no_shell;
-        let about_view = cx.new(|_| AboutView::new(no_shell));
+        let about_agent = agent.clone();
+        let about_view = cx.new(|_| AboutView::new(no_shell, about_agent));
         let help_view = cx.new(|_| HelpView::new(no_shell));
         let _ = assets_dir;
         let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
@@ -692,6 +693,16 @@ impl MainShell {
         if self.show_intro_wizard {
             return;
         }
+        // A replay link or hotkey in BetterRecall Lite lands on Home (no Replays page).
+        let page = if page == Page::Replays
+            && !crate::views::edition::is_on(
+                br_contracts::Feature::InstantReplay,
+                &self.agent.settings(),
+            ) {
+            Page::Home
+        } else {
+            page
+        };
         let prev = self.active_page;
         if prev == Page::Player && page != Page::Player {
             self.player_view.update(cx, |p, cx| {
@@ -952,8 +963,14 @@ impl Render for MainShell {
         };
         let content_width = (viewport_w - inline_pane_w - 1.0).max(0.0);
 
+        // BetterRecall Lite has no Instant replay, so no Replays page (plan 0.4.2 item 9).
+        let replays_on = crate::views::edition::is_on(
+            br_contracts::Feature::InstantReplay,
+            &self.agent.settings(),
+        );
         let nav_items: Vec<NavItemSpec> = NAV_MENU
             .iter()
+            .filter(|(page, ..)| *page != Page::Replays || replays_on)
             .map(|(page, id, label, glyph)| NavItemSpec {
                 id,
                 label,
@@ -1616,8 +1633,8 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 false,
             ),
             "key-protection-dpapi" => (
-                "Your data key is protected by your Windows account".to_string(),
-                "The TPM could not be used, so Windows (DPAPI) protects the key. It cannot be opened on another PC or after Windows is reinstalled; a passphrase or a recovery code (Settings > Security) can.".to_string(),
+                "No TPM: no security guarantee".to_string(),
+                "The TPM could not be used, so Windows (DPAPI) protects the key: anyone signed in to your Windows account could open the history. A passphrase (Settings > Security) closes that gap. The key cannot be opened on another PC or after Windows is reinstalled; a passphrase or a recovery code can.".to_string(),
                 false,
                 false,
             ),

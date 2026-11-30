@@ -695,6 +695,9 @@ impl SettingsShellView {
         let wide = d.is_wide();
         let has_desc = d.description.is_some();
         let err_text = self.editor.errors.get(d.key).cloned();
+        // Only shown when the group has no banner saying the same.
+        let gate_reason = crate::views::edition::key_reason(d.key, &self.editor.working)
+            .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none());
 
         let text_col = v_flex()
             .flex_1()
@@ -712,6 +715,9 @@ impl SettingsShellView {
                 } else {
                     t.text_disabled
                 }))
+            })
+            .when_some(gate_reason, |col, why| {
+                col.child(caption(why).text_color(t.text_secondary))
             })
             .when_some(err_text, |col, err| {
                 col.child(caption(err).text_color(t.system_critical))
@@ -1974,6 +1980,27 @@ impl SettingsShellView {
             .min((viewport_w - 290.0).max(320.0))
             - 48.0;
 
+        // Plan 0.4.2 item 9: a group BetterRecall Lite drops (or Windows is too old for).
+        if let Some((red, head, msg)) =
+            crate::views::edition::group_banner(group, &self.editor.working)
+        {
+            cards.push(
+                FluentInfoBar::new(
+                    "settings-edition-banner",
+                    if red {
+                        InfoBarSeverity::Error
+                    } else {
+                        InfoBarSeverity::Informational
+                    },
+                    head,
+                    msg,
+                )
+                .closable(false)
+                .available_width(settings_bar_w)
+                .into_any_element(),
+            );
+        }
+
         if group == "ai" {
             if self.editor.original.ai.enabled {
                 cards.push(
@@ -2160,7 +2187,7 @@ impl SettingsShellView {
     }
 }
 
-const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code can: keep it somewhere safe outside this PC.";
+const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code can: keep it somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
 

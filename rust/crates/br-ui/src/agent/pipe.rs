@@ -414,6 +414,7 @@ impl Default for CachedState {
                 components: Vec::new(),
                 full_bytes: 0,
                 minimal_bytes: 0,
+                lite_bytes: 0,
                 free_bytes: 0,
                 downloading: false,
             },

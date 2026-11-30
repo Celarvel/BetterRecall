@@ -262,7 +262,7 @@ impl AgentHost {
     pub const RING_SLACK_SECS: i64 = 60;
 
     pub fn new(core: Arc<CoreHost>, opt: AgentOptions) -> Arc<Self> {
-        let initial_settings = core.settings().current();
+        let initial_settings = core.settings().effective();
         let worker_exe = InstallLayout::full(&opt.install_dir, InstallLayout::WORKER_EXE);
         VcRuntime::set_worker_dir(worker_exe.parent().map(PathBuf::from));
 
@@ -273,7 +273,7 @@ impl AgentHost {
             worker_exe,
             move || settings_for_eco.current().governance.eco_qos,
             Some(Arc::new(move || {
-                WorkerSettingsDiff::json(&settings_for_json.current())
+                WorkerSettingsDiff::json(&settings_for_json.effective())
             })),
         ));
         let settings_for_idle = settings_store.clone();
@@ -289,14 +289,14 @@ impl AgentHost {
                     .store()
                     .map(|st| st as Arc<dyn KeyframeBlobStore>)
             }),
-            Arc::new(move || settings_for_thumbs.current()),
+            Arc::new(move || settings_for_thumbs.effective()),
         ));
 
         let gate = Arc::new(ReadGate::new());
         let settings_for_replays = settings_store.clone();
         let replays = Arc::new(ReplayLibrary::new(
             opt.home.clone(),
-            Arc::new(move || settings_for_replays.current()),
+            Arc::new(move || settings_for_replays.effective()),
             Some(core.blobs().clone() as Arc<dyn crate::replay::ReplayBlobCipher>),
         ));
         let core_for_purging = core.clone();
@@ -506,6 +506,14 @@ impl AgentHost {
     pub fn run(self: &Arc<Self>) -> Result<(), String> {
         let s = self.settings();
         AgentLog::set_level(&s.log.level);
+        // Setup's edition choice becomes `inference.edition` (Setup never edits settings.json).
+        if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
+            && let Some(edition) = StartupRegistration::take_setup_edition()
+        {
+            self.apply_setup_edition(&edition);
+        }
+        // Before the worker first starts: finish an edition switch's model cleanup.
+        self.prune_stale_models();
         if s.security.memory_isolation {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
@@ -1478,6 +1486,8 @@ impl AgentHost {
     // ---------------- events ----------------
 
     fn on_settings_changed(self: &Arc<Self>, s: Settings) {
+        // Modules run with the edition and OS floors applied; the stored values stay as they are.
+        let s = br_contracts::edition::effective_settings(&s, br_core::win32::windows_build());
         let old = {
             let mut snap = self
                 .settings_snapshot
@@ -2487,6 +2497,54 @@ impl AgentHost {
         self.stop_auto_updater();
     }
 
+    /// Writes the edition Setup chose into the settings and the running snapshot.
+    pub fn apply_setup_edition(&self, edition: &str) {
+        if !br_contracts::edition::EDITIONS.contains(&edition) {
+            AgentLog::warn(&format!("setup edition '{edition}' ignored"));
+            return;
+        }
+        let patch = serde_json::json!({ "inference": { "edition": edition } });
+        if let Some(err) = self.core.settings().try_update(&patch) {
+            AgentLog::warn_err("setup edition", &err);
+            return;
+        }
+        *self
+            .settings_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        AgentLog::info(&format!("edition {edition} (from Setup)"));
+    }
+
+    /// Deletes models the edition no longer uses (plan 0.4.2 item 9). The worker is stopped
+    /// first so no file is open; it starts again on the next request. A failure is retried at
+    /// the next agent start.
+    pub fn prune_stale_models(&self) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let stored = self.core.settings().current();
+        let edition = br_contracts::Edition::parse(&stored.inference.edition);
+        let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
+        let stale = crate::host::models::stale_components(&models_dir, &catalog, edition);
+        if stale.is_empty() || self.models_downloading.load(Ordering::Acquire) {
+            return;
+        }
+        self.supervisor.shutdown();
+        let ids: Vec<&str> = stale.iter().map(String::as_str).collect();
+        match br_fetch::remove_components_from_catalog(&models_dir, &catalog, &ids) {
+            Ok(()) => AgentLog::info(&format!(
+                "edition {}: removed models {}",
+                edition.as_str(),
+                stale.join(", ")
+            )),
+            Err(e) => AgentLog::warn(&format!(
+                "edition {}: removing {} failed, retried at next start: {e}",
+                edition.as_str(),
+                stale.join(", ")
+            )),
+        }
+    }
+
     fn effective_catalog(&self) -> Result<(br_fetch::Catalog, bool), AgentError> {
         if let Some(cat) = self
             .catalog_for_test
@@ -2825,7 +2883,7 @@ impl AgentControl for AgentHost {
         *self
             .settings_snapshot
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().current();
+            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
         self.pause.clear("consent");
         self.raise_status(true);
     }
@@ -2950,7 +3008,7 @@ impl AgentControl for AgentHost {
                 Err(WorkerError::Cancelled) => Err(BenchError::Cancelled),
                 Err(e) => Err(BenchError::Failed(e.message().to_string())),
             }),
-            Arc::new(move || settings_store.current()),
+            Arc::new(move || settings_store.effective()),
             devices,
         )
         .map_err(|e| match e {
@@ -3022,7 +3080,12 @@ impl AgentControl for AgentHost {
                 hook("models");
             }
             self.supervisor.request_restart("models");
-        })
+        })?;
+        // An edition switch deletes the other edition's models once its own set is in.
+        if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
+            self.prune_stale_models();
+        }
+        Ok(())
     }
 
     fn update_status(&self) -> Result<UpdateStatus, AgentError> {

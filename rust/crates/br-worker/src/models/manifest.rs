@@ -19,6 +19,10 @@ pub struct ModelManifest {
     pub name: String,
     pub id: String,
     pub revision: String,
+    /// Build of the same checkpoint, e.g. `text-int8` for the Lite text tower. Not part of the embedding
+    /// space key: that stays (`id`, `revision`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
     pub licence: String,
     pub source: String,
     pub dim: i32,
@@ -51,6 +55,11 @@ pub struct ModelManifest {
 }
 
 impl ModelManifest {
+    /// Text tower only (BetterRecall Lite): no vision graphs, so no image embeddings.
+    pub fn is_text_only(&self) -> bool {
+        self.vision.is_empty()
+    }
+
     pub fn path_of(&self, file: &str) -> PathBuf {
         self.dir.join(file)
     }

@@ -9,6 +9,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use br_contracts::Edition;
 use br_fetch::Catalog;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -17,7 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::ctx::Ctx;
+use crate::edition::{effective_build, resolve_edition};
 use crate::error::{InstallError, exit_code};
+use crate::extract::read_install_marker;
 use crate::install::{
     InstallOpts, ModelMode, ModelsResult, ModifyOpts, Outcome, UninstallOpts,
     detect_existing_model_mode, effective_model_mode, install, modify_with_progress, uninstall,
@@ -44,6 +47,9 @@ pub struct CliArgs {
     pub no_run: bool,
     pub allow_downgrade: bool,
     pub model_mode: Option<ModelMode>,
+    /// `/edition=lite|full` (plan 0.4.2 item 9); `None` = preselect on a fresh install, keep on
+    /// an upgrade.
+    pub edition: Option<Edition>,
     pub delete_data: bool,
     pub dev_root: Option<PathBuf>,
     pub dev_reg_prefix: Option<String>,
@@ -51,6 +57,9 @@ pub struct CliArgs {
     pub dev_models_catalog: Option<PathBuf>,
     /// Test/dev seam: local loopback base URL override (only allowed with `--dev-root`).
     pub dev_models_url: Option<String>,
+    /// Test/dev seam: `/dev-windows-build=<n>` judges the edition floors against build `n`
+    /// instead of this PC's (0 = unknown, which allows both editions).
+    pub dev_windows_build: Option<u32>,
     /// Internal: this process is the temp copy started by an uninstall from inside the install folder.
     pub relaunched: bool,
 }
@@ -69,6 +78,8 @@ where
     let mut no_run = false;
     let mut allow_downgrade = false;
     let mut model_mode: Option<ModelMode> = None;
+    let mut edition: Option<Edition> = None;
+    let mut dev_windows_build: Option<u32> = None;
     let mut delete_data = false;
     let mut dev_root: Option<PathBuf> = None;
     let mut dev_reg_prefix: Option<String> = None;
@@ -91,6 +102,29 @@ where
                 ))
             })?;
             model_mode = Some(parsed);
+            continue;
+        }
+        if let Some((name, val)) = flag.split_once('=')
+            && name.eq_ignore_ascii_case("edition")
+        {
+            let v = val.trim();
+            if !v.eq_ignore_ascii_case("lite") && !v.eq_ignore_ascii_case("full") {
+                return Err(InstallError::Usage(format!(
+                    "invalid /edition value '{val}' (expected lite or full)"
+                )));
+            }
+            edition = Some(Edition::parse(v));
+            continue;
+        }
+        if let Some((name, val)) = flag.split_once('=')
+            && name.eq_ignore_ascii_case("dev-windows-build")
+        {
+            let build = val.trim().parse::<u32>().map_err(|_| {
+                InstallError::Usage(format!(
+                    "invalid /dev-windows-build value '{val}' (expected a build number)"
+                ))
+            })?;
+            dev_windows_build = Some(build);
             continue;
         }
 
@@ -176,6 +210,13 @@ where
             "/models cannot be used with /uninstall".to_string(),
         ));
     }
+    // Modify keeps the edition (the switch lives in Settings > Models), so /edition= only
+    // goes with an install or upgrade.
+    if edition.is_some() && resolved_action != Action::Install {
+        return Err(InstallError::Usage(
+            "/edition cannot be used with /uninstall or /modify".to_string(),
+        ));
+    }
 
     Ok(CliArgs {
         silent,
@@ -183,11 +224,13 @@ where
         no_run,
         allow_downgrade,
         model_mode,
+        edition,
         delete_data,
         dev_root,
         dev_reg_prefix,
         dev_models_catalog,
         dev_models_url,
+        dev_windows_build,
         relaunched,
     })
 }
@@ -351,9 +394,31 @@ pub fn dispatch_silent_for_exe(
     let dev_catalog = load_dev_catalog(args)?;
     let outcome = match args.action {
         Action::Install => {
-            // Stage 1 hardware check (0.4.1): a silent install only logs it.
+            // Stage 1 hardware check (0.4.1): a silent install only logs it, and (plan 0.4.2
+            // item 9) a fresh install preselects Lite when it warns.
             let hw = crate::hwcheck::probe();
-            log_line(&ctx.home, &crate::hwcheck::evaluate(&hw).log_line(&hw));
+            let verdict = crate::hwcheck::evaluate(&hw);
+            log_line(&ctx.home, &verdict.log_line(&hw));
+            let build = effective_build(args.dev_windows_build);
+            let fresh = read_install_marker(&ctx.install_dir).is_none();
+            let edition = match resolve_edition(build, args.edition, fresh, verdict.is_weak()) {
+                Ok(e) => e,
+                Err(e) => {
+                    log_line(
+                        &ctx.home,
+                        &format!("install refused (exit {}): {e}", e.exit_code()),
+                    );
+                    return Err(e);
+                }
+            };
+            log_line(
+                &ctx.home,
+                &format!(
+                    "edition: build={build} fresh={fresh} cli={:?} -> {}",
+                    args.edition.map(Edition::as_str),
+                    edition.map_or("keep", Edition::as_str)
+                ),
+            );
             let (model_mode, skip_model_download) = match args.model_mode {
                 Some(explicit) => (explicit, false),
                 None => match detect_existing_model_mode(ctx, dev_catalog.as_ref()) {
@@ -368,6 +433,7 @@ pub fn dispatch_silent_for_exe(
                     allow_downgrade: args.allow_downgrade,
                     model_mode,
                     skip_model_download,
+                    edition,
                     catalog: dev_catalog,
                     trust_root: None,
                 },
@@ -503,7 +569,7 @@ fn schedule_self_delete(temp_dir: &Path) {
         .spawn();
 }
 
-fn show_message(text: &str, style: MESSAGEBOX_STYLE) {
+pub(crate) fn show_message(text: &str, style: MESSAGEBOX_STYLE) {
     let title: Vec<u16> = OsString::from(strings::WINDOW_TITLE)
         .encode_wide()
         .chain(Some(0))

@@ -475,7 +475,6 @@ pub fn start_mode(onboarded: &str, current: &str) -> Option<OnboardingMode> {
 }
 
 /// Every setting key a card writes.
-#[cfg(test)]
 pub fn written_keys(c: &Card) -> Vec<&'static str> {
     match c.ctl {
         Ctl::Toggle(k) | Ctl::Chips(k, _) | Ctl::IntChips(k, _) => vec![k],
@@ -616,7 +615,14 @@ impl OnboardingView {
         let hello_missing = matches!(c.ctl, Ctl::Chips("security.unlockMethod", _))
             && !self.agent.password_status().hello_available;
 
-        let control: AnyElement = if let Some((_, name)) = missing_model {
+        // BetterRecall Lite (or an old Windows): the option is shown, with why it is off.
+        let gated = written_keys(c)
+            .first()
+            .and_then(|k| crate::views::edition::key_reason(k, s));
+
+        let control: AnyElement = if let Some(why) = gated {
+            caption(why).text_color(t.text_secondary).into_any_element()
+        } else if let Some((_, name)) = missing_model {
             let weak = weak.clone();
             v_flex()
                 .items_end()

@@ -12,6 +12,8 @@ pub struct ModelCatalog;
 
 impl ModelCatalog {
     pub const EMBEDDING_GEMMA: &'static str = "embeddinggemma-2";
+    /// BetterRecall Lite: the same checkpoint's text tower only (int8 ONNX), same model id and revision.
+    pub const EMBEDDING_GEMMA_LITE: &'static str = "embeddinggemma-2-lite";
     pub const SIGLIP: &'static str = "siglip2-base";
     pub const WHISPER: &'static str = "whisper-large-v3-turbo";
     pub const VAD: &'static str = "silero-vad";
@@ -43,6 +45,18 @@ impl ModelCatalog {
             return None;
         }
         Some(m)
+    }
+
+    /// The primary embedder: the full EmbeddingGemma 2 when installed, else its Lite text-only build.
+    pub fn load_embedder(model_dir: &Path) -> Option<ModelManifest> {
+        Self::load(model_dir, Self::EMBEDDING_GEMMA)
+            .or_else(|| Self::load(model_dir, Self::EMBEDDING_GEMMA_LITE))
+    }
+
+    /// True when the Lite embedder is what search runs on: the full one is not installed and Lite is.
+    pub fn lite_installed(model_dir: &Path) -> bool {
+        Self::load(model_dir, Self::EMBEDDING_GEMMA).is_none()
+            && Self::load(model_dir, Self::EMBEDDING_GEMMA_LITE).is_some()
     }
 
     /// OpenVINO GenAI Whisper folder: encoder, decoder, tokenizer and detokenizer IR.

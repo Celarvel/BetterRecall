@@ -4,13 +4,17 @@
 //! Pure wizard state machine: page order, button enabling, defaults, radio mapping, and finish text.
 //! Tested directly without creating any Win32 window.
 
+use br_contracts::Edition;
+use br_contracts::edition::{InstallChoice, install_choice, preselected_edition};
+
 use crate::cli::Action;
 use crate::error::InstallError;
 use crate::install::{ModelMode, ModelsResult, Outcome};
 use crate::progress::Step;
 use crate::strings;
 use crate::wizard::ids::{
-    IDC_MODELS_FULL, IDC_MODELS_LATER, IDC_MODELS_MINIMAL, IDD_FINISH, IDD_LICENCE, IDD_MODELS,
+    IDC_MODELS_FULL, IDC_MODELS_LATER, IDC_MODELS_MINIMAL, IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE,
+    IDD_FINISH, IDD_LICENCE, IDD_MODELS,
     IDD_PROGRESS, IDD_READY, IDD_SYSCHECK, IDD_UNINSTALL_CONFIRM,
 };
 
@@ -77,6 +81,19 @@ pub fn pages_for_action(action: Action) -> &'static [PageId] {
     }
 }
 
+/// Plan 0.4.2 item 9: the System check page (edition choice, hardware issues) shows on every
+/// fresh install, on an upgrade when stage 1 warns, and whenever the Windows build is refused.
+/// Modify and uninstall never show it.
+pub fn show_system_check(
+    action: Action,
+    fresh_install: bool,
+    hardware_warns: bool,
+    choice: InstallChoice,
+) -> bool {
+    action == Action::Install
+        && (fresh_install || hardware_warns || choice == InstallChoice::Refuse)
+}
+
 /// Pages for `action`, with the System check page after the licence when stage 1 of the hardware
 /// check found issues (fresh installs and upgrades only).
 pub fn pages_for(action: Action, system_check: bool) -> Vec<PageId> {
@@ -109,6 +126,16 @@ pub struct WizardInit {
     pub cli_delete_data: bool,
     pub cli_no_run: bool,
     pub licence_found: bool,
+    /// No install marker in the install folder.
+    pub fresh_install: bool,
+    /// Windows build the floors are judged against (0 = unknown).
+    pub windows_build: u32,
+    /// Stage 1 of the hardware check warned.
+    pub hardware_warns: bool,
+    /// Edition installed now (upgrades and Modify keep it).
+    pub installed_edition: Edition,
+    /// `/edition=` from the command line.
+    pub cli_edition: Option<Edition>,
 }
 
 impl Default for WizardInit {
@@ -120,6 +147,11 @@ impl Default for WizardInit {
             cli_delete_data: false,
             cli_no_run: false,
             licence_found: true,
+            fresh_install: true,
+            windows_build: 0,
+            hardware_warns: false,
+            installed_edition: Edition::Full,
+            cli_edition: None,
         }
     }
 }
@@ -137,6 +169,12 @@ pub struct WizardModel {
     pub current_step: Option<Step>,
     pub swap_started: bool,
     pub work_done: bool,
+    /// Edition shown on the System check page and used for the model set (plan 0.4.2 item 9).
+    pub edition: Edition,
+    /// What the Windows build allows.
+    pub install_choice: InstallChoice,
+    /// Upgrade without `/edition=`: the radios are greyed and the installed edition is kept.
+    pub edition_locked: bool,
 }
 
 impl WizardModel {
@@ -154,7 +192,23 @@ impl WizardModel {
                 .unwrap_or(ModelMode::Later),
             Action::Uninstall => ModelMode::Later,
         };
+        let install_choice = install_choice(init.windows_build);
+        let fresh = init.action == Action::Install && init.fresh_install;
+        let edition = match init.cli_edition {
+            Some(e) => e,
+            None if fresh => preselected_edition(init.windows_build, init.hardware_warns),
+            None => init.installed_edition,
+        };
+        // A Lite-only build never offers Full on a fresh install.
+        let edition = if fresh && install_choice != InstallChoice::Both {
+            Edition::Lite
+        } else {
+            edition
+        };
         Self {
+            edition,
+            install_choice,
+            edition_locked: !fresh && init.cli_edition.is_none(),
             action: init.action,
             licence_found: init.licence_found,
             licence_accepted: false,
@@ -211,7 +265,7 @@ impl WizardModel {
             },
             PageId::SystemCheck => WizardButtons {
                 back: true,
-                next: true,
+                next: self.install_choice != InstallChoice::Refuse,
                 finish: false,
                 cancel: true,
                 next_label: None,
@@ -265,6 +319,30 @@ impl WizardModel {
         }
     }
 
+    /// The edition `install()` writes: `None` keeps the installed one (upgrade without `/edition=`).
+    pub fn edition_for_install(&self) -> Option<Edition> {
+        (!self.edition_locked).then_some(self.edition)
+    }
+
+    /// Whether the Full radio can be picked.
+    pub fn full_edition_enabled(&self) -> bool {
+        !self.edition_locked && self.install_choice == InstallChoice::Both
+    }
+
+    /// Whether the Lite radio can be picked.
+    pub fn lite_edition_enabled(&self) -> bool {
+        !self.edition_locked && self.install_choice != InstallChoice::Refuse
+    }
+
+    /// Applies a click on an edition radio; ignored when that radio is greyed.
+    pub fn pick_edition(&mut self, control_id: u16) {
+        match edition_from_radio(control_id) {
+            Some(Edition::Full) if self.full_edition_enabled() => self.edition = Edition::Full,
+            Some(Edition::Lite) if self.lite_edition_enabled() => self.edition = Edition::Lite,
+            _ => {}
+        }
+    }
+
     /// Whether the delete-data warning and "I understand" checkbox are shown on the Uninstall Confirm page.
     pub fn show_delete_warning(&self) -> bool {
         self.delete_data
@@ -278,6 +356,44 @@ pub fn model_mode_from_radio(control_id: u16) -> Option<ModelMode> {
         IDC_MODELS_MINIMAL => Some(ModelMode::Minimal),
         IDC_MODELS_LATER => Some(ModelMode::Later),
         _ => None,
+    }
+}
+
+/// Maps a System check page edition radio to its [`Edition`].
+pub fn edition_from_radio(control_id: u16) -> Option<Edition> {
+    match control_id {
+        IDC_SYSCHECK_FULL => Some(Edition::Full),
+        IDC_SYSCHECK_LITE => Some(Edition::Lite),
+        _ => None,
+    }
+}
+
+/// Maps an [`Edition`] to its radio on the System check page.
+pub fn radio_from_edition(edition: Edition) -> u16 {
+    match edition {
+        Edition::Full => IDC_SYSCHECK_FULL,
+        Edition::Lite => IDC_SYSCHECK_LITE,
+    }
+}
+
+/// Models page in Lite: two radios, "Lite models" (the Full radio) and Later. Picking the
+/// download radio keeps a stored Full/Minimal choice (it decides the set after a later switch to
+/// Full) and otherwise records Minimal, the fresh-install default.
+pub fn lite_model_mode_from_radio(control_id: u16, current: ModelMode) -> Option<ModelMode> {
+    match control_id {
+        IDC_MODELS_FULL if current == ModelMode::Later => Some(ModelMode::Minimal),
+        IDC_MODELS_FULL => Some(current),
+        IDC_MODELS_LATER => Some(ModelMode::Later),
+        _ => None,
+    }
+}
+
+/// Radio checked on the Models page for `mode` in `edition` (Lite has no Minimal radio).
+pub fn models_radio_for(mode: ModelMode, edition: Edition) -> u16 {
+    match (edition, mode) {
+        (Edition::Lite, ModelMode::Later) => IDC_MODELS_LATER,
+        (Edition::Lite, _) => IDC_MODELS_FULL,
+        (Edition::Full, m) => radio_from_model_mode(m),
     }
 }
 
@@ -405,7 +521,10 @@ pub fn format_finish_error(err: &InstallError) -> FinishMessage {
             summary: err.to_string(),
             detail: strings::HINT_INTEGRITY.to_string(),
         },
-        InstallError::Other(_) | InstallError::Usage(_) | InstallError::Io { .. } => {
+        InstallError::Other(_)
+        | InstallError::Usage(_)
+        | InstallError::UnsupportedWindows(_)
+        | InstallError::Io { .. } => {
             FinishMessage {
                 header: strings::FINISH_HEADER_ERROR,
                 summary: err.to_string(),
@@ -752,5 +871,129 @@ mod tests {
             },
         );
         assert!(kept.detail.contains(r"C:\dev\home"));
+    }
+
+    #[test]
+    fn edition_preselection_and_system_check_page() {
+        use br_contracts::Edition;
+        use br_contracts::edition::InstallChoice;
+
+        // Fresh install on Windows 11: Full unless the hardware check warns.
+        let strong = WizardModel::new(WizardInit {
+            windows_build: 26100,
+            ..Default::default()
+        });
+        assert_eq!(Edition::Full, strong.edition);
+        assert_eq!(Some(Edition::Full), strong.edition_for_install());
+        assert!(strong.full_edition_enabled() && strong.lite_edition_enabled());
+        let weak = WizardModel::new(WizardInit {
+            windows_build: 26100,
+            hardware_warns: true,
+            ..Default::default()
+        });
+        assert_eq!(Edition::Lite, weak.edition);
+        assert!(weak.full_edition_enabled(), "a weak PC may still pick Full");
+
+        // Windows 10: Lite only, Full greyed; a click on Full changes nothing.
+        let mut win10 = WizardModel::new(WizardInit {
+            windows_build: 19045,
+            ..Default::default()
+        });
+        assert_eq!(InstallChoice::LiteOnly, win10.install_choice);
+        assert_eq!(Edition::Lite, win10.edition);
+        assert!(!win10.full_edition_enabled());
+        win10.pick_edition(IDC_SYSCHECK_FULL);
+        assert_eq!(Edition::Lite, win10.edition);
+        assert!(win10.buttons_for(PageId::SystemCheck).next);
+
+        // Below the Lite floor: Next disabled.
+        let old = WizardModel::new(WizardInit {
+            windows_build: 18363,
+            ..Default::default()
+        });
+        assert!(!old.buttons_for(PageId::SystemCheck).next);
+        assert!(!old.lite_edition_enabled());
+
+        // Picking works both ways on a capable build.
+        let mut m = WizardModel::new(WizardInit {
+            windows_build: 22631,
+            ..Default::default()
+        });
+        m.pick_edition(radio_from_edition(Edition::Lite));
+        assert_eq!(Some(Edition::Lite), m.edition_for_install());
+        m.pick_edition(IDC_SYSCHECK_FULL);
+        assert_eq!(Edition::Full, m.edition);
+
+        // Upgrade keeps the installed edition, greyed; /edition= unlocks it.
+        let mut up = WizardModel::new(WizardInit {
+            fresh_install: false,
+            windows_build: 26100,
+            hardware_warns: true,
+            installed_edition: Edition::Full,
+            ..Default::default()
+        });
+        assert_eq!(Edition::Full, up.edition);
+        assert_eq!(None, up.edition_for_install());
+        up.pick_edition(IDC_SYSCHECK_LITE);
+        assert_eq!(Edition::Full, up.edition);
+        let up_cli = WizardModel::new(WizardInit {
+            fresh_install: false,
+            installed_edition: Edition::Full,
+            cli_edition: Some(Edition::Lite),
+            ..Default::default()
+        });
+        assert_eq!(Some(Edition::Lite), up_cli.edition_for_install());
+        let modify = WizardModel::new(WizardInit {
+            action: Action::Modify,
+            installed_edition: Edition::Lite,
+            ..Default::default()
+        });
+        assert_eq!(Edition::Lite, modify.edition);
+        assert_eq!(None, modify.edition_for_install());
+
+        // Page shown: every fresh install, an upgrade only when warned or refused.
+        assert!(show_system_check(Action::Install, true, false, InstallChoice::Both));
+        assert!(!show_system_check(Action::Install, false, false, InstallChoice::Both));
+        assert!(show_system_check(Action::Install, false, true, InstallChoice::Both));
+        assert!(show_system_check(Action::Install, false, false, InstallChoice::Refuse));
+        assert!(!show_system_check(Action::Modify, true, true, InstallChoice::Refuse));
+        assert!(!show_system_check(Action::Uninstall, true, true, InstallChoice::Both));
+    }
+
+    #[test]
+    fn lite_models_page_radios() {
+        use br_contracts::Edition;
+
+        assert_eq!(
+            Some(ModelMode::Minimal),
+            lite_model_mode_from_radio(IDC_MODELS_FULL, ModelMode::Later)
+        );
+        assert_eq!(
+            Some(ModelMode::Full),
+            lite_model_mode_from_radio(IDC_MODELS_FULL, ModelMode::Full)
+        );
+        assert_eq!(
+            Some(ModelMode::Later),
+            lite_model_mode_from_radio(IDC_MODELS_LATER, ModelMode::Full)
+        );
+        assert_eq!(None, lite_model_mode_from_radio(IDC_MODELS_MINIMAL, ModelMode::Full));
+        assert_eq!(IDC_MODELS_FULL, models_radio_for(ModelMode::Minimal, Edition::Lite));
+        assert_eq!(IDC_MODELS_LATER, models_radio_for(ModelMode::Later, Edition::Lite));
+        assert_eq!(IDC_MODELS_MINIMAL, models_radio_for(ModelMode::Minimal, Edition::Full));
+
+        let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
+        assert!(strings::lite_models_radio_label(Some(&cat)).starts_with("Lite models (about "));
+        assert!(
+            strings::ready_lite_models_summary(ModelMode::Minimal, Some(&cat))
+                .starts_with("Models to download: Lite (about ")
+        );
+        assert_eq!(
+            strings::ready_models_summary(ModelMode::Later, None),
+            strings::ready_lite_models_summary(ModelMode::Later, None)
+        );
+        assert_eq!(
+            "BetterRecall Lite 0.4.2 is installed.",
+            strings::finish_installed_as(Edition::Lite.product_name(), "0.4.2")
+        );
     }
 }

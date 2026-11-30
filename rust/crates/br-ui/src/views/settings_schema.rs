@@ -95,6 +95,10 @@ impl SettingDescriptor {
     }
 
     pub fn is_enabled(&self, s: &Settings) -> bool {
+        // BetterRecall Lite and Windows build floors grey a setting first (plan 0.4.2 item 9).
+        if crate::views::edition::key_reason(self.key, s).is_some() {
+            return false;
+        }
         let Some((gate_key, gate_val)) = self.enabled_when else {
             return true;
         };
@@ -836,7 +840,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.keyProtection", group: "security", kind: SettingKind::Choice,
         label: "Key protection",
-        description: Some("How the encryption key is protected. Automatic picks the TPM when there is one."),
+        description: Some("How the encryption key is protected. Automatic picks the TPM when there is one. Without a TPM there is no security guarantee; a passphrase is the strongest choice then."),
         min: None, max: None, choices: CHOICES_KEY_PROT, warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1304,6 +1308,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "inference.device" => s.inference.device.clone(),
         "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
         "inference.modelDir" => s.inference.model_dir.clone(),
+        "inference.edition" => s.inference.edition.clone(),
         "security.keyProtection" => s.security.key_protection.clone(),
         "security.unlockMethod" => s.security.unlock_method.clone(),
         "ipc.pipeName" => s.ipc.pipe_name.clone(),
@@ -1335,6 +1340,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.device" => s.inference.device = v,
         "inference.gpuAdapter" => s.inference.gpu_adapter = v,
         "inference.modelDir" => s.inference.model_dir = v,
+        "inference.edition" => s.inference.edition = v,
         "security.keyProtection" => s.security.key_protection = v,
         "security.unlockMethod" => s.security.unlock_method = v,
         "ipc.pipeName" => s.ipc.pipe_name = v,
@@ -2009,6 +2015,8 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
         list.full_bytes
     } else if target.eq_ignore_ascii_case("minimal") {
         list.minimal_bytes
+    } else if target.eq_ignore_ascii_case("lite") {
+        list.lite_bytes
     } else {
         list.components
             .iter()

@@ -17,6 +17,8 @@ pub mod exit_code {
     pub const CANCELLED: i32 = 8;
     pub const MODELS: i32 = 9;
     pub const INTEGRITY: i32 = 10;
+    /// Windows build too old for any edition, or `/edition=full` on a Lite-only build.
+    pub const UNSUPPORTED_WINDOWS: i32 = 11;
 }
 
 /// Installer error with one variant per CLI exit code plus `Io`.
@@ -54,6 +56,9 @@ pub enum InstallError {
     #[error("integrity check failed: {0}")]
     Integrity(String),
 
+    #[error("{0}")]
+    UnsupportedWindows(String),
+
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -75,6 +80,7 @@ impl InstallError {
             Self::Cancelled => exit_code::CANCELLED,
             Self::Models(_) => exit_code::MODELS,
             Self::Integrity(_) => exit_code::INTEGRITY,
+            Self::UnsupportedWindows(_) => exit_code::UNSUPPORTED_WINDOWS,
         }
     }
 

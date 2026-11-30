@@ -242,6 +242,38 @@ fn embeds_drops_nsfw_and_text_under_governance() {
 }
 
 #[test]
+fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
+    let store = FakeStore::new();
+    let mut settings = Settings::default();
+    settings.inference.edition = "lite".to_string();
+    let settings = br_contracts::edition::effective_settings(&settings, 26100);
+    let mut with_text = new_screen_capture(vec![0xEE, 2, 3]);
+    with_text.text = Some("invoice 42".to_string());
+    let with_text = store.add_screen(with_text);
+    let blank = store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    sched.step(&CancelToken::none());
+    let g = store.inner.lock().unwrap();
+    // The NSFW-marked image is not looked at: Lite has no image model or NSFW gate.
+    assert!(g.dropped.is_empty());
+    assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
+    assert!(!g.vectors.contains_key(&blank), "no OCR text, no vector");
+    drop(g);
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
 fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
     let store = FakeStore::new();
     store.add_screen(new_screen_capture(vec![1, 2, 3]));

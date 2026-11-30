@@ -20,9 +20,11 @@ API = f"https://huggingface.co/api/models/{REPO}"
 OUT = Path(__file__).resolve().parents[2] / "rust" / "crates" / "br-fetch" / "models-catalog.json"
 UA = {"User-Agent": "br-catalog/1"}
 
-# Which components each install mode downloads (docs/rust-port.md, R6).
+# Which components each install mode downloads (docs/rust-port.md, R6; Lite: plan 0.4.2 item 9).
 MINIMAL = ["embeddinggemma-2", "nsfw-classifier", "nsfw-detector", "ocr", "ner"]
 FULL_ONLY = ["siglip2-base", "whisper-large-v3-turbo", "silero-vad"]
+LITE = ["embeddinggemma-2-lite", "ocr"]
+LITE_ONLY = ["embeddinggemma-2-lite"]
 
 
 def get(url: str) -> bytes:
@@ -36,7 +38,8 @@ def main(revision: str | None) -> None:
     tree = json.loads(get(f"{API}/tree/{revision}?recursive=true"))
     base = f"https://huggingface.co/{REPO}/resolve/{revision}/"
     components = []
-    for comp in MINIMAL + FULL_ONLY:
+    present = {e["path"].split("/", 1)[0] for e in tree if e["type"] == "file"}
+    for comp in MINIMAL + FULL_ONLY + [c for c in LITE_ONLY if c in present]:
         files = []
         for e in sorted((e for e in tree if e["type"] == "file" and e["path"].startswith(comp + "/")), key=lambda e: e["path"]):
             rel = e["path"].split("/", 1)[1]
@@ -50,7 +53,9 @@ def main(revision: str | None) -> None:
             files.append({"path": rel, "size": size, "sha256": sha})
         if not any(f["path"] == "manifest.json" for f in files):
             raise SystemExit(f"{comp}: no manifest.json at {revision}")
-        sets = ["full", "minimal"] if comp in MINIMAL else ["full"]
+        sets = ["lite"] if comp in LITE_ONLY else ["full", "minimal"] if comp in MINIMAL else ["full"]
+        if comp in LITE and comp not in LITE_ONLY:
+            sets.append("lite")
         components.append({"id": comp, "sets": sets, "bytes": sum(f["size"] for f in files), "files": files})
     catalog = {"repo": REPO, "revision": revision, "baseUrl": base, "components": components}
     OUT.parent.mkdir(parents=True, exist_ok=True)
@@ -59,7 +64,9 @@ def main(revision: str | None) -> None:
         print(f"{c['id']:24} {len(c['files']):3} files {c['bytes'] / 1e9:6.3f} GB  {'/'.join(c['sets'])}")
     full = sum(c["bytes"] for c in components)
     minimal = sum(c["bytes"] for c in components if "minimal" in c["sets"])
-    print(f"full {full / 1e9:.2f} GB, minimal {minimal / 1e9:.2f} GB -> {OUT}")
+    lite = sum(c["bytes"] for c in components if "lite" in c["sets"])
+    full = sum(c["bytes"] for c in components if "full" in c["sets"])
+    print(f"full {full / 1e9:.2f} GB, minimal {minimal / 1e9:.2f} GB, lite {lite / 1e9:.2f} GB -> {OUT}")
 
 
 if __name__ == "__main__":

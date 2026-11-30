@@ -1405,6 +1405,7 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog.clone()),
             trust_root: None,
         },
@@ -1509,6 +1510,7 @@ fn i3_offline_returns_offline() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(offline_cat),
             trust_root: None,
         },
@@ -1589,6 +1591,7 @@ fn i3_install_space_check_includes_model_bytes() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(cat),
             trust_root: None,
         },
@@ -1898,6 +1901,7 @@ fn i5_silent_upgrade_without_models_keeps_full_and_fetches_nothing() {
             allow_downgrade: false,
             model_mode: ModelMode::Full,
             skip_model_download: true,
+            edition: None,
             catalog: None,
             trust_root: None,
         },
@@ -2193,6 +2197,7 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog.clone()),
             trust_root: None,
         },
@@ -2409,6 +2414,7 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog.clone()),
             trust_root: None,
         },
@@ -2464,6 +2470,7 @@ fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
         cli_delete_data: false,
         cli_no_run: false,
         licence_found: true,
+        ..Default::default()
     };
     let model_full = WizardModel::new(init_full);
     assert_eq!(model_full.model_mode, ModelMode::Full, "stored Full mode must be default on upgrade");
@@ -2476,6 +2483,7 @@ fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
         cli_delete_data: false,
         cli_no_run: false,
         licence_found: true,
+        ..Default::default()
     };
     let model_none = WizardModel::new(init_none);
     assert_eq!(model_none.model_mode, ModelMode::Minimal, "fresh install must default to Minimal");
@@ -2488,6 +2496,7 @@ fn c6_wizard_upgrade_defaults_to_stored_model_mode() {
         cli_delete_data: false,
         cli_no_run: false,
         licence_found: true,
+        ..Default::default()
     };
     let model_cli = WizardModel::new(init_cli);
     assert_eq!(model_cli.model_mode, ModelMode::Later, "CLI flag overrides stored mode");
@@ -2607,6 +2616,7 @@ fn f2_free_space_check_counts_only_uninstalled_model_components() {
         allow_downgrade: false,
         model_mode: ModelMode::Full,
         skip_model_download: false,
+        edition: None,
         catalog: Some(catalog.clone()),
         trust_root: None,
     };
@@ -2879,6 +2889,7 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog.clone()),
             trust_root: None,
         },
@@ -2941,6 +2952,7 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog),
             trust_root: None,
         },
@@ -2983,6 +2995,7 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog.clone()),
             trust_root: None,
         },
@@ -3199,6 +3212,7 @@ fn cp5b_modify_stop_still_removes_full_only_models() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog.clone()),
             trust_root: None,
         },
@@ -3278,6 +3292,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog.clone()),
             trust_root: None,
         },
@@ -3498,6 +3513,7 @@ fn cp5_stop_download_keeps_install_and_chosen_mode() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog),
             trust_root: None,
         },
@@ -3566,6 +3582,7 @@ fn cp5_cancel_after_commit_is_ignored() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog),
             trust_root: None,
         },
@@ -3624,6 +3641,7 @@ fn cp5b_stop_after_a_component_finished_restarts_agent() {
             allow_downgrade: false,
             model_mode: ModelMode::Full,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog),
             trust_root: None,
         },
@@ -3667,6 +3685,7 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog.clone()),
             trust_root: None,
         },
@@ -3761,6 +3780,7 @@ fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
             allow_downgrade: false,
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
+            edition: None,
             catalog: Some(cat),
             trust_root: None,
         },
@@ -3891,6 +3911,7 @@ fn offline_after_completed_component_restarts_agent_s7_10() {
             allow_downgrade: false,
             model_mode: ModelMode::Full,
             skip_model_download: false,
+            edition: None,
             catalog: Some(catalog),
             trust_root: None,
         },
@@ -3950,4 +3971,226 @@ fn already_running_does_not_overwrite_last_install_s7_14() {
 
     let after = fs::read_to_string(&report_path).expect("read report after AlreadyRunning");
     assert_eq!(after, before, "AlreadyRunning must not clobber last-install.json");
+}
+
+// --- Plan 0.4.2 item 9: Lite edition ---
+
+#[test]
+fn lite_cli_parses_edition_and_dev_windows_build() {
+    use br_contracts::Edition;
+
+    let a = parse_args(["/S", "/edition=lite"]).expect("parse /edition=lite");
+    assert_eq!(a.edition, Some(Edition::Lite));
+    assert_eq!(a.dev_windows_build, None);
+    let b = parse_args(["/S", "--edition=FULL", "/dev-windows-build=19045"]).expect("parse");
+    assert_eq!(b.edition, Some(Edition::Full));
+    assert_eq!(b.dev_windows_build, Some(19045));
+    let c = parse_args(["/S"]).expect("parse no edition");
+    assert_eq!(c.edition, None);
+
+    let err = parse_args(["/edition=pro"]).expect_err("bad edition");
+    assert!(matches!(err, InstallError::Usage(_)), "{err:?}");
+    let err = parse_args(["/uninstall", "/edition=lite"]).expect_err("edition with uninstall");
+    assert!(err.to_string().contains("/edition"), "{err}");
+    let err = parse_args(["/modify", "/edition=lite"]).expect_err("edition with modify");
+    assert!(err.to_string().contains("/edition"), "{err}");
+    let err = parse_args(["/dev-windows-build=abc"]).expect_err("bad build");
+    assert!(err.to_string().contains("dev-windows-build"), "{err}");
+    let err = parse_args(["/dev-windows-build="]).expect_err("empty build");
+    assert_eq!(err.exit_code(), exit_code::USAGE);
+}
+
+#[test]
+fn lite_setup_edition_registry_round_trip_and_unregister() {
+    use br_contracts::Edition;
+    use br_installer::{read_setup_edition, write_setup_edition};
+
+    let env = TestEnv::new("lite-reg");
+    assert_eq!(read_setup_edition(&env.ctx), None);
+    write_setup_edition(&env.ctx, Edition::Lite).expect("write lite");
+    assert_eq!(read_setup_edition(&env.ctx), Some(Edition::Lite));
+    assert_eq!(
+        read_reg_sz(&env.ctx.reg_key(APP_SUBKEY), "SetupEdition").unwrap(),
+        Some("lite".to_string())
+    );
+    write_setup_edition(&env.ctx, Edition::Full).expect("write full");
+    assert_eq!(read_setup_edition(&env.ctx), Some(Edition::Full));
+    // Anything else is not a pending edition.
+    write_reg_sz(&env.ctx.reg_key(APP_SUBKEY), "SetupEdition", "pro").unwrap();
+    assert_eq!(read_setup_edition(&env.ctx), None);
+    write_setup_edition(&env.ctx, Edition::Lite).unwrap();
+    unregister(&env.ctx).expect("unregister");
+    assert_eq!(read_setup_edition(&env.ctx), None);
+}
+
+fn lite_silent_args(env: &TestEnv, extra: &[&str]) -> br_installer::CliArgs {
+    let mut args: Vec<String> = vec![
+        "/S".into(),
+        "/norun".into(),
+        "--dev-root".into(),
+        env.root.to_str().unwrap().into(),
+        "--dev-reg-prefix".into(),
+        env.reg_prefix.clone(),
+    ];
+    args.extend(extra.iter().map(|s| s.to_string()));
+    parse_args(&args).expect("parse args")
+}
+
+#[test]
+fn lite_silent_install_refuses_old_windows_and_full_on_windows_10() {
+    use br_installer::read_setup_edition;
+
+    let env = TestEnv::new("lite-refuse");
+    let v1 = env.build_installer(
+        "v1",
+        b"MZ-STUB-V1",
+        "0.4.2",
+        &[(InstallLayout::AGENT_EXE, b"agent-v1")],
+    );
+    // Below the Lite floor: refused, nothing installed.
+    let args = lite_silent_args(&env, &["/dev-windows-build=18363"]);
+    let err = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1)
+        .expect_err("refused below 19041");
+    assert_eq!(err.exit_code(), exit_code::UNSUPPORTED_WINDOWS);
+    assert!(err.to_string().contains("18363"), "{err}");
+    assert!(read_install_marker(&env.ctx.install_dir).is_none());
+    let log_path = env.ctx.home.join("logs").join("setup.log");
+    let log = fs::read_to_string(log_path).unwrap_or_default();
+    assert!(log.contains("install refused"), "{log}");
+
+    // Full on Windows 10: refused with a clear message.
+    let args = lite_silent_args(&env, &["/dev-windows-build=19045", "/edition=full"]);
+    let err = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1)
+        .expect_err("full refused on 19045");
+    assert_eq!(err.exit_code(), exit_code::UNSUPPORTED_WINDOWS);
+    assert!(err.to_string().contains("Windows 11"), "{err}");
+    assert!(read_install_marker(&env.ctx.install_dir).is_none());
+
+    // Windows 10 without /edition=: Lite.
+    let args = lite_silent_args(&env, &["/dev-windows-build=19045"]);
+    br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1).expect("lite install");
+    assert_eq!(read_setup_edition(&env.ctx), Some(br_contracts::Edition::Lite));
+}
+
+#[test]
+fn lite_silent_fresh_install_writes_edition_and_upgrade_keeps_it() {
+    use br_contracts::Edition;
+    use br_installer::read_setup_edition;
+
+    let env = TestEnv::new("lite-upgrade");
+    let v1 = env.build_installer(
+        "v1",
+        b"MZ-STUB-V1",
+        "0.4.2",
+        &[(InstallLayout::AGENT_EXE, b"agent-v1")],
+    );
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100", "/edition=lite"]);
+    br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1).expect("fresh lite");
+    assert_eq!(read_setup_edition(&env.ctx), Some(Edition::Lite));
+
+    // The agent consumes the value at its next start and records the edition in settings.json.
+    delete_reg_value(&env.ctx.reg_key(APP_SUBKEY), "SetupEdition");
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    fs::write(
+        DataPaths::settings_file(&env.ctx.home),
+        r#"{ "inference": { "edition": "lite" } }"#,
+    )
+    .unwrap();
+    assert_eq!(br_installer::edition::installed_edition(&env.ctx), Edition::Lite);
+
+    // Upgrade without /edition=: the value is not written again.
+    let v2 = env.build_installer(
+        "v2",
+        b"MZ-STUB-V2",
+        "0.4.3",
+        &[(InstallLayout::AGENT_EXE, b"agent-v2")],
+    );
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100"]);
+    br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v2).expect("upgrade");
+    assert_eq!(read_setup_edition(&env.ctx), None);
+    assert_eq!(br_installer::edition::installed_edition(&env.ctx), Edition::Lite);
+    let log_path = env.ctx.home.join("logs").join("setup.log");
+    let log = fs::read_to_string(log_path).unwrap_or_default();
+    assert!(log.contains("edition=lite kept"), "{log}");
+
+    // An explicit /edition= on an upgrade is written.
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100", "/edition=full"]);
+    br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v2).expect("upgrade to full");
+    assert_eq!(read_setup_edition(&env.ctx), Some(Edition::Full));
+}
+
+fn delete_reg_value(subkey: &str, name: &str) {
+    use windows::Win32::System::Registry::{
+        HKEY, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+    };
+    let key: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    let val: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut hkey = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_ok()
+        {
+            let _ = RegDeleteValueW(hkey, PCWSTR(val.as_ptr()));
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
+#[test]
+fn lite_install_downloads_only_the_lite_set() {
+    use br_contracts::Edition;
+
+    let env = TestEnv::new("lite-models");
+    let (server, mut cat) = start_tiny_model_server();
+    // comp-min joins the Lite set; comp-full stays Full only.
+    cat.components[0].sets.push("lite".to_string());
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    let exe = env.build_installer(
+        "v1",
+        b"MZ-STUB-V1",
+        "0.4.2",
+        &[(InstallLayout::AGENT_EXE, b"agent-v1")],
+    );
+    let out = install(
+        &env.ctx,
+        &exe,
+        &InstallOpts {
+            model_mode: ModelMode::Full,
+            edition: Some(Edition::Lite),
+            catalog: Some(cat.clone()),
+            ..Default::default()
+        },
+    )
+    .expect("lite install");
+    assert_eq!(
+        out,
+        Outcome::Installed {
+            version: "0.4.2".to_string(),
+            models: ModelsResult::Complete,
+        }
+    );
+    assert!(models_dir.join("comp-min").join("manifest.json").is_file());
+    assert!(
+        !models_dir.join("comp-full").exists(),
+        "a Full-only model was downloaded in Lite"
+    );
+    assert!(
+        server.requests().iter().all(|r| !r.contains("comp-full")),
+        "{:?}",
+        server.requests()
+    );
+    assert_eq!(read_model_mode(&env.ctx), Some(ModelMode::Full));
+    assert_eq!(br_installer::read_setup_edition(&env.ctx), Some(Edition::Lite));
+    let log_path = env.ctx.home.join("logs").join("setup.log");
+    let log = fs::read_to_string(log_path).unwrap_or_default();
+    assert!(
+        log.contains("hwcheck stage 2 skipped: the Lite set has no image model"),
+        "{log}"
+    );
 }

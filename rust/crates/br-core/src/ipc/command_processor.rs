@@ -399,7 +399,7 @@ impl CommandProcessor {
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
     pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat clear";
     pub const USAGE_MODELS: &'static str =
-        "Usage: models list | models download <full|minimal|<id>>";
+        "Usage: models list | models download <full|minimal|lite|<id>>";
     pub const ERR_MODELS_BUSY: &'static str = "A model download is already running.";
     pub const USAGE_UPDATE: &'static str =
         "Usage: update status | update check | update download | update apply";
@@ -548,7 +548,7 @@ impl CommandProcessor {
             let keys_for_api = keys.clone();
             let settings_for_api = deps.settings.clone();
             Arc::new(ChatService::new(ChatDeps {
-                settings: Arc::new(move || settings_fn.current()),
+                settings: Arc::new(move || settings_fn.effective()),
                 store: Arc::new(move || {
                     if !agent_for_store.is_unlocked() {
                         return None;
@@ -701,6 +701,11 @@ impl CommandProcessor {
 
     fn settings(&self) -> Settings {
         self.d.settings.current()
+    }
+
+    /// Settings as modules run them (edition and OS floors applied; see `SettingsStore::effective`).
+    fn live(&self) -> Settings {
+        self.d.settings.effective()
     }
 
     /// Rows left the store for any reason (`ICoreHost.Purged`).
@@ -3113,7 +3118,7 @@ impl CommandProcessor {
         if args.len() != 2 {
             return Reply::err(Self::USAGE_DESCRIBE);
         }
-        let ai = self.settings().ai;
+        let ai = self.live().ai;
         let (Some(ai_key), Some(describer)) = (self.d.ai_key.as_ref(), self.d.describer.as_ref())
         else {
             return Reply::err(Self::ERR_AI_OFF);

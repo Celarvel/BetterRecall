@@ -703,7 +703,14 @@ impl EmbeddingScheduler {
         s: &Settings,
         ct: &CancelToken,
     ) -> Result<(), JobErr> {
-        if job.kind != CaptureKind::Audio {
+        // Plan 0.4.2 item 9: without image search (Lite) a screen gets a vector of its OCR text,
+        // in the same embedding space as Full's image vectors.
+        let image_search = br_contracts::edition::is_on(
+            br_contracts::Feature::ImageSearch,
+            br_contracts::Edition::parse(&s.inference.edition),
+            0,
+        );
+        if job.kind != CaptureKind::Audio && image_search {
             let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref()) else {
                 let _ = store.fail_embedding(&job.id, "no image");
                 return Ok(());

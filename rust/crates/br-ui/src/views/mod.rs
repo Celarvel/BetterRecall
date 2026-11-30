@@ -11,6 +11,7 @@ pub mod chat_view;
 pub mod consent;
 pub mod danger;
 pub mod detail_pane;
+pub mod edition;
 pub mod help;
 pub mod home;
 pub mod launcher;

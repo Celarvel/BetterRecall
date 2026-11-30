@@ -295,6 +295,44 @@ impl RealState {
         Ok(main)
     }
 
+    /// Backend an embedder runs on. The text-only (Lite) graph is int8 ONNX: on the CPU it always runs on
+    /// ONNX Runtime, even where OpenVINO is the main backend.
+    fn embedder_backend(
+        &mut self,
+        d: &DeviceInfo,
+        text_only: bool,
+    ) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
+        if text_only && d.kind == DeviceKind::Cpu {
+            return self.cpu_ort_backend();
+        }
+        self.backend_for(d)
+    }
+
+    /// Devices for the text-only (Lite) embedder, in benchmark order: a DirectML card when
+    /// `inference.device` is `gpu` and one resolves, then the ONNX Runtime CPU. `auto` and `npu` use the
+    /// CPU: the int8 graph has dynamic shapes and no OpenVINO IR, and Lite PCs are expected to lack an NPU.
+    fn text_only_devices(
+        &mut self,
+        gpu: Option<&DeviceInfo>,
+    ) -> Result<Vec<DeviceInfo>, WorkerError> {
+        let cpu = self
+            .cpu_ort_backend()?
+            .devices()
+            .iter()
+            .find(|d| d.kind == DeviceKind::Cpu)
+            .cloned()
+            .ok_or_else(|| WorkerError::DeviceFailed("no CPU device".to_string()))?;
+        let mut list = Vec::new();
+        if self.s.device == "gpu"
+            && let Some(g) = gpu
+            && g.ep == "DirectML"
+        {
+            list.push(g.clone());
+        }
+        list.push(cpu);
+        Ok(list)
+    }
+
     fn adapters(&mut self) -> &[DxgiAdapter] {
         if self.adapters.is_none() {
             self.adapters = Some(if self.probe_dml {
@@ -376,6 +414,13 @@ impl RealState {
 
     fn missing(&self) -> Vec<String> {
         let mut m = Vec::new();
+        // Lite: text embedder + OCR only; the image, audio, NSFW and NER models are not part of it.
+        if ModelCatalog::lite_installed(&self.s.model_dir) {
+            if ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR).is_none() {
+                m.push(ModelCatalog::OCR.to_string());
+            }
+            return m;
+        }
         if ModelCatalog::load(&self.s.model_dir, ModelCatalog::EMBEDDING_GEMMA).is_none() {
             m.push(ModelCatalog::EMBEDDING_GEMMA.to_string());
         }
@@ -406,8 +451,13 @@ impl RealState {
     fn models(
         &mut self,
     ) -> Result<(Option<ModelManifest>, Option<ModelManifest>, DeviceCacheKey), WorkerError> {
-        let primary = ModelCatalog::load(&self.s.model_dir, ModelCatalog::EMBEDDING_GEMMA);
-        let fallback = ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP);
+        let primary = ModelCatalog::load_embedder(&self.s.model_dir);
+        // A text-only primary (Lite) never falls back to SigLIP 2: that would be another embedding space.
+        let fallback = if primary.as_ref().is_some_and(ModelManifest::is_text_only) {
+            None
+        } else {
+            ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP)
+        };
         if primary.is_none() && fallback.is_none() {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::EMBEDDING_GEMMA.to_string(),
@@ -463,6 +513,12 @@ impl RealState {
 
     fn select_device(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
         let (primary, fallback, key) = self.models()?;
+        let text_only = primary.as_ref().is_some_and(ModelManifest::is_text_only);
+        let primary_name = primary
+            .as_ref()
+            .map_or(ModelCatalog::EMBEDDING_GEMMA.to_string(), |m| {
+                m.name.clone()
+            });
         let cache_path = DataPaths::device_cache(&self.home);
         // inference.gpuAdapter is resolved against today's adapters (a DXGI index can move when cards change).
         let gpu = if self.s.device == "gpu" {
@@ -475,9 +531,21 @@ impl RealState {
             && let Some(cached) = DeviceCache::read(&cache_path, &key)
             && let Some(cc) = cached.chosen
         {
-            let mut dev = self.find_device(&cc.device_id);
+            let lite_devices = if text_only {
+                self.text_only_devices(gpu.as_ref())?
+            } else {
+                Vec::new()
+            };
+            let find = |st: &mut Self, id: &str| {
+                if text_only {
+                    lite_devices.iter().find(|d| d.id == id).cloned()
+                } else {
+                    st.find_device(id)
+                }
+            };
+            let mut dev = find(self, &cc.device_id);
             let text_dev = match cc.text_device_id.as_deref() {
-                Some(tid) => self.find_device(tid),
+                Some(tid) => find(self, tid),
                 None => dev.clone(),
             };
             let m = if cc.model == ModelCatalog::SIGLIP {
@@ -504,7 +572,7 @@ impl RealState {
             if let (Some(d), Some(td), Some(manifest)) = (dev, text_dev, m) {
                 let started = Instant::now();
                 let compiled = self.compiled_dir(manifest, &key);
-                let backend = self.backend_for(&d)?;
+                let backend = self.embedder_backend(&d, text_only)?;
                 let mut e = Embedder::new(
                     backend,
                     d,
@@ -546,13 +614,17 @@ impl RealState {
         let mut outcomes: Vec<BenchOutcome> = Vec::new();
         let mut keep: HashMap<OutcomeKey, Embedder> = HashMap::new();
         let mut tokens: Option<Vec<TokenRow>> = if force { Some(Vec::new()) } else { None };
-        let base_allowed = DevicePolicy::allowed(&self.s.device, &main_devices, gpu.as_ref());
+        let base_allowed = if text_only {
+            self.text_only_devices(gpu.as_ref())?
+        } else {
+            DevicePolicy::allowed(&self.s.device, &main_devices, gpu.as_ref())
+        };
         let mut allowed = if force {
             base_allowed
         } else {
             self.without_failed(&base_allowed)
         };
-        if allowed.iter().any(|d| d.ep == "DirectML") {
+        if !text_only && allowed.iter().any(|d| d.ep == "DirectML") {
             allowed = allowed
                 .into_iter()
                 .map(|d| {
@@ -565,7 +637,7 @@ impl RealState {
                 .collect();
         }
         let allowed_ids: HashSet<String> = allowed.iter().map(|d| d.id.clone()).collect();
-        let measured = if force {
+        let measured = if force && !text_only {
             DevicePolicy::bench_devices(&allowed, &all_gpus)
         } else {
             allowed.clone()
@@ -581,13 +653,13 @@ impl RealState {
                 &allowed_ids,
             )?;
         }
-        let npu_primary_failed = outcomes.iter().any(|o| {
-            o.model == ModelCatalog::EMBEDDING_GEMMA && o.device.kind == DeviceKind::Npu && !o.ok
-        });
+        let npu_primary_failed = outcomes
+            .iter()
+            .any(|o| o.model == primary_name && o.device.kind == DeviceKind::Npu && !o.ok);
         let primary_all_failed = primary.is_none()
-            || !outcomes.iter().any(|o| {
-                o.model == ModelCatalog::EMBEDDING_GEMMA && o.ok && allowed_ids.contains(&o.device.id)
-            });
+            || !outcomes
+                .iter()
+                .any(|o| o.model == primary_name && o.ok && allowed_ids.contains(&o.device.id));
         let keep_fallback =
             !force && self.replan_model.as_deref() == Some(ModelCatalog::SIGLIP);
         if let Some(ref fb) = fallback
@@ -625,12 +697,8 @@ impl RealState {
             candidates.retain(|o| o.model == *km);
         }
 
-        let chosen = DevicePolicy::choose(
-            &candidates,
-            ModelCatalog::EMBEDDING_GEMMA,
-            ModelCatalog::SIGLIP,
-        )
-        .cloned();
+        let chosen =
+            DevicePolicy::choose(&candidates, &primary_name, ModelCatalog::SIGLIP).cloned();
 
         let mut chosen_embedder = chosen.as_ref().and_then(|c| keep.remove(&outcome_key(c)));
         // Dispose non-chosen compiled embedders before optional budget sweep so NPU memory stays free.
@@ -829,9 +897,10 @@ impl RealState {
         };
         let dir = self.compiled_dir(m, key);
         let blobs_before = count_files(&dir);
+        let text_only = m.is_text_only();
         let attempt = (|| -> Result<(Embedder, BenchOutcome), WorkerError> {
             let started = Instant::now();
-            let backend = self.backend_for(dev)?;
+            let backend = self.embedder_backend(dev, text_only)?;
             let is_ov = backend.is_openvino_backend();
             let mut e = Embedder::new(
                 backend,
@@ -845,7 +914,12 @@ impl RealState {
             let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
             let cached = is_ov && count_files(&dir) == blobs_before;
             let runs = if dev.kind == DeviceKind::Cpu { 1 } else { 3 };
-            let (img, img_ms) = time_fn(|| e.embed_image(image, None), runs)?;
+            // Text-only (Lite): the device is picked on text embedding alone.
+            let (img, img_ms) = if text_only {
+                (Vec::new(), 0.0)
+            } else {
+                time_fn(|| e.embed_image(image, None), runs)?
+            };
             let text_runs = if dev.kind == text_dev.kind { runs } else { 1 };
             let (txt, txt_ms) = time_fn(|| e.embed_text(BENCH_TEXT, TextKind::Query), text_runs)?;
             let nan = VectorMath::has_non_finite(&img) || VectorMath::has_non_finite(&txt);
@@ -862,7 +936,11 @@ impl RealState {
                 let (Some(ri), Some(rt)) = (ref_img.as_deref(), ref_txt.as_deref()) else {
                     return Err(WorkerError::DeviceFailed("no CPU reference".to_string()));
                 };
-                let c1 = VectorMath::cosine(&img, ri).unwrap_or(f64::NAN);
+                let c1 = if text_only {
+                    1.0
+                } else {
+                    VectorMath::cosine(&img, ri).unwrap_or(f64::NAN)
+                };
                 let c2 = VectorMath::cosine(&txt, rt).unwrap_or(f64::NAN);
                 c1.min(c2)
             };
@@ -1417,9 +1495,12 @@ impl IWorkerEngine for RealEngine {
             }
         }
         // Preload NSFW gate when filter enabled so hello reports `nsfwDevice`.
-        let nsfw_device = if st.s.nsfw_filter && !missing.iter().any(|m| m == ModelCatalog::NSFW) {
-            let need_det =
-                st.s.nsfw_detector && !missing.iter().any(|m| m == ModelCatalog::NSFW_DETECTOR);
+        // Checked on disk, not in `missing`: Lite leaves NSFW out of `missing` without installing it.
+        let nsfw_device = if st.s.nsfw_filter
+            && ModelCatalog::load(&st.s.model_dir, ModelCatalog::NSFW).is_some()
+        {
+            let need_det = st.s.nsfw_detector
+                && ModelCatalog::load(&st.s.model_dir, ModelCatalog::NSFW_DETECTOR).is_some();
             match st.ensure_nsfw(need_det) {
                 Ok(()) => st.nsfw.as_ref().map(|g| g.device_label.clone()),
                 Err(e) => {
@@ -1456,6 +1537,14 @@ impl IWorkerEngine for RealEngine {
         nsfw_detector: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
         let mut st = self.state.lock().expect("real engine lock");
+        // Lite has no image model: refuse before the NSFW gate loads (it is not installed there either).
+        let text_only = match st.embedder.as_ref() {
+            Some(e) => !e.has_vision(),
+            None => ModelCatalog::lite_installed(&st.s.model_dir),
+        };
+        if text_only {
+            return Err(Embedder::no_image_model());
+        }
         let rgb = ImagePipeline::decode(image)?;
         if nsfw_threshold.is_some() || nsfw_detector.is_some() {
             st.ensure_nsfw(nsfw_detector.is_some())?;

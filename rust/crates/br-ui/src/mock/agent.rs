@@ -29,6 +29,8 @@ pub struct MockOptions {
     pub os_integrity: Option<String>,
     /// `ui.onboarded` override (`--mock-onboarding new` -> an older version, so "What's new" shows).
     pub onboarded: Option<String>,
+    /// `--mock-edition lite|full` (plan 0.4.2 item 9 screenshots).
+    pub edition: Option<String>,
 }
 
 impl Default for MockOptions {
@@ -44,6 +46,7 @@ impl Default for MockOptions {
             key_state: None,
             os_integrity: None,
             onboarded: None,
+            edition: None,
         }
     }
 }
@@ -431,6 +434,9 @@ impl MockAgent {
             settings.security.unlock_method = "password".to_string();
         }
         settings.security.os_integrity = options.os_integrity.is_some();
+        if let Some(ref e) = options.edition {
+            settings.inference.edition = e.clone();
+        }
         // A consented mock install has finished onboarding for this build (no "What's new").
         settings.ui.onboarded = options.onboarded.clone().unwrap_or_else(|| {
             if options.first_run {
@@ -1048,6 +1054,9 @@ impl AgentApi for MockAgent {
             "ui.theme" => s.ui.theme = value,
             "ui.catppuccinAccent" => s.ui.catppuccin_accent = value,
             "ui.onboarded" => s.ui.onboarded = value,
+            "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
+                s.inference.edition = value
+            }
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
             "hotkeys.replay" => s.hotkeys.replay = value,
@@ -2139,6 +2148,12 @@ impl AgentApi for MockAgent {
                 st.models_downloaded.insert("ocr".to_string());
                 st.models_downloaded.insert("whisper".to_string());
             }
+            // Lite: OCR only in the mock list; the Full models go (plan 0.4.2 item 9).
+            "lite" => {
+                st.models_downloaded.insert("ocr".to_string());
+                st.models_downloaded.remove("whisper");
+                st.models_downloaded.remove("embedder");
+            }
             id => {
                 st.models_downloaded.insert(id.to_string());
             }
@@ -2227,6 +2242,7 @@ fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
         ],
         full_bytes: 995_000_000,
         minimal_bytes: 515_000_000,
+        lite_bytes: 450_000_000,
         free_bytes: 128_000_000_000,
         downloading: false,
     }

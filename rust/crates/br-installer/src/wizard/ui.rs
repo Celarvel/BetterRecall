@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use br_contracts::Edition;
+use br_contracts::edition::{InstallChoice, install_choice};
 use br_fetch::Catalog;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -25,7 +27,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, DWLP_MSGRESULT, GWL_STYLE, GetDlgItem, GetParent,
+    BM_GETCHECK, MB_ICONERROR, MB_OK, BM_SETCHECK, BN_CLICKED, DWLP_MSGRESULT, GWL_STYLE, GetDlgItem, GetParent,
     GetWindowLongPtrW, GetWindowLongW, PostMessageW, SW_HIDE, SW_SHOW, SendMessageW,
     SetDlgItemTextW, SetWindowLongPtrW, SetWindowLongW, ShowWindow, WINDOW_LONG_PTR_INDEX, WM_APP,
     WM_COMMAND, WM_DRAWITEM, WM_INITDIALOG, WM_NOTIFY, WM_TIMER, SetTimer, KillTimer,
@@ -35,8 +37,11 @@ use windows::core::PCWSTR;
 
 use crate::cli::{Action, CliArgs, load_dev_catalog};
 use crate::ctx::Ctx;
+use crate::edition::{
+    effective_build, installed_edition, resolve_edition, unsupported_windows_message,
+};
 use crate::error::{InstallError, exit_code};
-use crate::extract::available_disk_space;
+use crate::extract::{available_disk_space, read_install_marker};
 use crate::hwcheck;
 use crate::log::log_line;
 use crate::install::{
@@ -54,14 +59,15 @@ use crate::wizard::ids::{
     IDC_MODELS_NOTE, IDC_PROGRESS_BAR, IDC_PROGRESS_DETAIL, IDC_PROGRESS_STATUS,
     IDC_READY_DATA_LABEL, IDC_READY_DATA_PATH, IDC_READY_DOWNLOAD_INFO, IDC_READY_INSTALL_LABEL,
     IDC_READY_INSTALL_PATH, IDC_READY_MODELS_LABEL, IDC_READY_MODELS_PATH, IDC_READY_START_CHECK,
-    IDC_SYSCHECK_INTRO, IDC_SYSCHECK_LIST, IDC_SYSCHECK_NOTE,
+    IDC_SYSCHECK_EDITION_NOTE, IDC_SYSCHECK_FULL, IDC_SYSCHECK_FULL_DESC, IDC_SYSCHECK_INTRO,
+    IDC_SYSCHECK_LIST, IDC_SYSCHECK_LITE, IDC_SYSCHECK_LITE_DESC, IDC_SYSCHECK_NOTE,
     IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
     IDC_TOUR_BACK, IDC_TOUR_IMAGE, IDC_TOUR_NEXT, IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
-    FinishMessage, PageId, WizardButtons, WizardInit, WizardModel, format_finish_error,
-    format_finish_outcome, model_mode_from_radio, pages_for, radio_from_model_mode,
-    scale_progress,
+    FinishMessage, PageId, WizardButtons, WizardInit, WizardModel, edition_from_radio,
+    format_finish_error, format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio,
+    models_radio_for, pages_for, radio_from_edition, scale_progress, show_system_check,
 };
 
 const WM_APP_STEP: u32 = WM_APP + 1;
@@ -91,6 +97,8 @@ struct WizardState {
     exit_code: i32,
     /// System check page bullets (stage 1 hardware check); empty when the page is not shown.
     hw_lines: String,
+    /// Windows build the edition floors were judged against (plan 0.4.2 item 9).
+    windows_build: u32,
     page_count: usize,
     /// Hardware check stage 2 verdict, set by the worker thread.
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
@@ -179,6 +187,42 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         Action::Install => detect_existing_model_mode(&ctx, catalog.as_ref()),
         Action::Uninstall => None,
     };
+    // Stage 1 hardware check (0.4.1): fresh installs and upgrades only.
+    let (hw_lines, hardware_warns) = if args.action == Action::Install {
+        let hw = hwcheck::probe();
+        let verdict = hwcheck::evaluate(&hw);
+        log_line(&ctx.home, &verdict.log_line(&hw));
+        (strings::hw_issue_lines(&verdict.issues), verdict.is_weak())
+    } else {
+        (String::new(), false)
+    };
+
+    // Plan 0.4.2 item 9: edition choice. A build below every floor is shown on the System check
+    // page (Next disabled); `/edition=full` on a Lite-only build is refused before the wizard.
+    let windows_build = effective_build(args.dev_windows_build);
+    let fresh_install = read_install_marker(&ctx.install_dir).is_none();
+    let choice = install_choice(windows_build);
+    if args.action == Action::Install
+        && choice != InstallChoice::Refuse
+        && let Err(e) = resolve_edition(windows_build, args.edition, fresh_install, hardware_warns)
+    {
+        log_line(
+            &ctx.home,
+            &format!("install refused (exit {}): {e}", e.exit_code()),
+        );
+        crate::cli::show_message(&e.to_string(), MB_OK | MB_ICONERROR);
+        return e.exit_code();
+    }
+    if args.action == Action::Install && choice == InstallChoice::Refuse {
+        log_line(
+            &ctx.home,
+            &format!(
+                "install refused: {}",
+                unsupported_windows_message(windows_build)
+            ),
+        );
+    }
+
     let model = WizardModel::new(WizardInit {
         action: args.action,
         existing_model_mode,
@@ -187,18 +231,16 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         // A dev or test root never starts the app (`Ctx::from_dev_root` sets `start_after` false).
         cli_no_run: args.no_run || !ctx.start_after,
         licence_found,
+        fresh_install,
+        windows_build,
+        hardware_warns,
+        installed_edition: installed_edition(&ctx),
+        cli_edition: args.edition,
     });
-
-    // Stage 1 hardware check (0.4.1): fresh installs and upgrades only.
-    let hw_lines = if args.action == Action::Install {
-        let hw = hwcheck::probe();
-        let verdict = hwcheck::evaluate(&hw);
-        log_line(&ctx.home, &verdict.log_line(&hw));
-        strings::hw_issue_lines(&verdict.issues)
-    } else {
-        String::new()
-    };
-    let page_ids = pages_for(args.action, !hw_lines.is_empty());
+    let page_ids = pages_for(
+        args.action,
+        show_system_check(args.action, fresh_install, hardware_warns, choice),
+    );
 
     let mut state = Box::new(WizardState {
         ctx,
@@ -217,6 +259,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         finish_message: None,
         exit_code: exit_code::CANCELLED,
         hw_lines,
+        windows_build,
         page_count: page_ids.len(),
         speed: Arc::new(std::sync::Mutex::new(None)),
         tour: None,
@@ -346,7 +389,7 @@ unsafe extern "system" fn licence_proc(
 unsafe extern "system" fn syscheck_proc(
     hwnd: HWND,
     msg: u32,
-    _wparam: WPARAM,
+    wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
     match msg {
@@ -354,17 +397,73 @@ unsafe extern "system" fn syscheck_proc(
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
                 return 0;
             };
+            // Edition choice (plan 0.4.2 item 9).
+            set_item_text(hwnd, IDC_SYSCHECK_FULL, strings::SYSCHECK_EDITION_FULL);
+            set_item_text(
+                hwnd,
+                IDC_SYSCHECK_FULL_DESC,
+                strings::SYSCHECK_EDITION_FULL_DESC,
+            );
+            set_item_text(hwnd, IDC_SYSCHECK_LITE, strings::SYSCHECK_EDITION_LITE);
+            set_item_text(
+                hwnd,
+                IDC_SYSCHECK_LITE_DESC,
+                strings::SYSCHECK_EDITION_LITE_DESC,
+            );
+            enable_item(hwnd, IDC_SYSCHECK_FULL, state.model.full_edition_enabled());
+            enable_item(hwnd, IDC_SYSCHECK_LITE, state.model.lite_edition_enabled());
+            let note = if state.model.install_choice == InstallChoice::Refuse {
+                unsupported_windows_message(state.windows_build)
+            } else if state.model.edition_locked {
+                strings::SYSCHECK_EDITION_KEPT.to_string()
+            } else if state.model.install_choice == InstallChoice::LiteOnly {
+                strings::SYSCHECK_FULL_NEEDS_WIN11.to_string()
+            } else {
+                String::new()
+            };
+            set_item_text(hwnd, IDC_SYSCHECK_EDITION_NOTE, &note);
+            check_only_edition_radio(hwnd, state.model.edition);
+            // Hardware issues (stage 1), only when it warned.
+            let warned = !state.hw_lines.is_empty();
             set_item_text(hwnd, IDC_SYSCHECK_INTRO, strings::SYSCHECK_INTRO);
             set_item_text(hwnd, IDC_SYSCHECK_LIST, &state.hw_lines);
             set_item_text(hwnd, IDC_SYSCHECK_NOTE, strings::SYSCHECK_NOTE);
+            for id in [IDC_SYSCHECK_INTRO, IDC_SYSCHECK_LIST, IDC_SYSCHECK_NOTE] {
+                show_item(hwnd, id, warned);
+            }
             1
         }
+        WM_COMMAND => {
+            let id = loword(wparam.0);
+            if hiword(wparam.0) == BN_CLICKED as u16
+                && edition_from_radio(id).is_some()
+                && let Some(state) = (unsafe { page_state(hwnd) })
+            {
+                state.model.pick_edition(id);
+                check_only_edition_radio(hwnd, state.model.edition);
+                return 1;
+            }
+            0
+        }
         WM_NOTIFY => {
-            if notify_code(lparam) == PSN_SETACTIVE {
+            let code = notify_code(lparam);
+            if code == PSN_SETACTIVE {
                 if let Some(state) = unsafe { page_state(hwnd) } {
                     apply_buttons(hwnd, state.model.buttons_for(PageId::SystemCheck));
                 }
                 return 1;
+            }
+            // The choice is what is checked when the page is left (arrow keys included).
+            if code == PSN_KILLACTIVE
+                && let Some(state) = unsafe { page_state(hwnd) }
+            {
+                if let Some(id) = [IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE]
+                    .into_iter()
+                    .find(|&id| is_checked(hwnd, id))
+                {
+                    state.model.pick_edition(id);
+                }
+                return 0;
             }
             0
         }
@@ -383,41 +482,18 @@ unsafe extern "system" fn models_proc(
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
                 return 0;
             };
-            let cat = state.catalog.as_ref();
-            let full_label = strings::model_mode_radio_label(ModelMode::Full, cat);
-            let minimal_label = strings::model_mode_radio_label(ModelMode::Minimal, cat);
-            let later_label = strings::model_mode_radio_label(ModelMode::Later, cat);
-            set_item_text(hwnd, IDC_MODELS_FULL, &full_label);
-            set_item_text(
-                hwnd,
-                IDC_MODELS_FULL_DESC,
-                strings::model_mode_description(ModelMode::Full),
-            );
-            set_item_text(hwnd, IDC_MODELS_MINIMAL, &minimal_label);
-            set_item_text(
-                hwnd,
-                IDC_MODELS_MINIMAL_DESC,
-                strings::model_mode_description(ModelMode::Minimal),
-            );
-            set_item_text(hwnd, IDC_MODELS_LATER, &later_label);
-            set_item_text(
-                hwnd,
-                IDC_MODELS_LATER_DESC,
-                strings::model_mode_description(ModelMode::Later),
-            );
-            check_only_model_radio(hwnd, state.model.model_mode);
-            update_models_note(hwnd, state);
+            label_models_page(hwnd, state);
             1
         }
         WM_COMMAND => {
             let id = loword(wparam.0);
             let code = hiword(wparam.0);
             if code == BN_CLICKED as u16
-                && let Some(mode) = model_mode_from_radio(id)
                 && let Some(state) = (unsafe { page_state(hwnd) })
+                && let Some(mode) = models_radio_mode(id, state)
             {
                 state.model.model_mode = mode;
-                check_only_model_radio(hwnd, mode);
+                check_only_model_radio(hwnd, mode, state.model.edition);
                 update_models_note(hwnd, state);
                 return 1;
             }
@@ -427,6 +503,8 @@ unsafe extern "system" fn models_proc(
             let code = notify_code(lparam);
             if code == PSN_SETACTIVE {
                 if let Some(state) = unsafe { page_state(hwnd) } {
+                    // The edition may have changed on the System check page (Back and Next).
+                    label_models_page(hwnd, state);
                     apply_buttons(hwnd, state.model.buttons_for(PageId::Models));
                 }
                 return 1;
@@ -436,9 +514,10 @@ unsafe extern "system" fn models_proc(
             if code == PSN_KILLACTIVE
                 && let Some(state) = unsafe { page_state(hwnd) }
             {
-                if let Some(mode) = [ModelMode::Full, ModelMode::Minimal, ModelMode::Later]
+                if let Some(mode) = [IDC_MODELS_FULL, IDC_MODELS_MINIMAL, IDC_MODELS_LATER]
                     .into_iter()
-                    .find(|&m| is_checked(hwnd, radio_from_model_mode(m)))
+                    .filter(|&id| is_checked(hwnd, id))
+                    .find_map(|id| models_radio_mode(id, state))
                 {
                     state.model.model_mode = mode;
                 }
@@ -472,9 +551,7 @@ unsafe extern "system" fn ready_proc(
             set_item_text(hwnd, IDC_READY_MODELS_LABEL, strings::READY_MODELS_LABEL);
             let models_dir = resolve_models_dir(&state.ctx.home);
             set_item_text(hwnd, IDC_READY_MODELS_PATH, &models_dir.to_string_lossy());
-            let dl_summary =
-                strings::ready_models_summary(state.model.model_mode, state.catalog.as_ref());
-            set_item_text(hwnd, IDC_READY_DOWNLOAD_INFO, &dl_summary);
+            set_item_text(hwnd, IDC_READY_DOWNLOAD_INFO, &ready_summary(state));
             set_item_text(hwnd, IDC_READY_START_CHECK, strings::READY_START_CHECK);
             set_checked(hwnd, IDC_READY_START_CHECK, state.model.start_after);
             1
@@ -493,11 +570,7 @@ unsafe extern "system" fn ready_proc(
         WM_NOTIFY => {
             if notify_code(lparam) == PSN_SETACTIVE {
                 if let Some(state) = unsafe { page_state(hwnd) } {
-                    let dl_summary = strings::ready_models_summary(
-                        state.model.model_mode,
-                        state.catalog.as_ref(),
-                    );
-                    set_item_text(hwnd, IDC_READY_DOWNLOAD_INFO, &dl_summary);
+                    set_item_text(hwnd, IDC_READY_DOWNLOAD_INFO, &ready_summary(state));
                     apply_buttons(hwnd, state.model.buttons_for(PageId::Ready));
                 }
                 clear_selection_later(
@@ -756,6 +829,15 @@ unsafe extern "system" fn progress_proc(
                             _ => exit_code::OK,
                         };
                         let mut msg = format_finish_outcome(state.model.action, outcome);
+                        // Plan 0.4.2 item 9: name the edition ("BetterRecall Lite 0.4.2 ...").
+                        if let Outcome::Installed { version, .. } = outcome
+                            && state.model.edition == Edition::Lite
+                        {
+                            msg.summary = strings::finish_installed_as(
+                                Edition::Lite.product_name(),
+                                version,
+                            );
+                        }
                         if let Some(check) = state.speed.lock().ok().and_then(|s| s.clone())
                             && check.weak
                         {
@@ -827,6 +909,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
     let action = state.model.action;
     let allow_downgrade = state.allow_downgrade;
     let model_mode = state.model.model_mode;
+    let edition = state.model.edition_for_install();
     let delete_data = state.model.delete_data;
     let hwnd_raw = hwnd.0 as isize;
     let gate = Arc::clone(&state.gate);
@@ -851,6 +934,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
                     allow_downgrade,
                     model_mode,
                     skip_model_download: false,
+                    edition,
                     catalog: dev_catalog,
                     trust_root: None,
                 },
@@ -1051,9 +1135,79 @@ fn set_item_text(hwnd: HWND, id: u16, text: &str) {
     }
 }
 
-fn check_only_model_radio(hwnd: HWND, mode: ModelMode) {
-    for m in [ModelMode::Full, ModelMode::Minimal, ModelMode::Later] {
-        set_checked(hwnd, radio_from_model_mode(m), m == mode);
+fn check_only_model_radio(hwnd: HWND, mode: ModelMode, edition: Edition) {
+    let on = models_radio_for(mode, edition);
+    for id in [IDC_MODELS_FULL, IDC_MODELS_MINIMAL, IDC_MODELS_LATER] {
+        set_checked(hwnd, id, id == on);
+    }
+}
+
+fn check_only_edition_radio(hwnd: HWND, edition: Edition) {
+    let on = radio_from_edition(edition);
+    for id in [IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE] {
+        set_checked(hwnd, id, id == on);
+    }
+}
+
+/// The model mode a Models page radio stands for in the current edition.
+fn models_radio_mode(id: u16, state: &WizardState) -> Option<ModelMode> {
+    match state.model.edition {
+        Edition::Lite => lite_model_mode_from_radio(id, state.model.model_mode),
+        Edition::Full => model_mode_from_radio(id),
+    }
+}
+
+/// Models page labels for the edition: Full/Minimal/Later, or in Lite one "Lite models" radio
+/// (the Full radio) and Later, with Minimal hidden.
+fn label_models_page(hwnd: HWND, state: &WizardState) {
+    let cat = state.catalog.as_ref();
+    let lite = state.model.edition == Edition::Lite;
+    if lite {
+        set_item_text(hwnd, IDC_MODELS_FULL, &strings::lite_models_radio_label(cat));
+        set_item_text(hwnd, IDC_MODELS_FULL_DESC, strings::LITE_MODELS_DESC);
+    } else {
+        let full_label = strings::model_mode_radio_label(ModelMode::Full, cat);
+        set_item_text(hwnd, IDC_MODELS_FULL, &full_label);
+        set_item_text(
+            hwnd,
+            IDC_MODELS_FULL_DESC,
+            strings::model_mode_description(ModelMode::Full),
+        );
+    }
+    let minimal_label = strings::model_mode_radio_label(ModelMode::Minimal, cat);
+    set_item_text(hwnd, IDC_MODELS_MINIMAL, &minimal_label);
+    set_item_text(
+        hwnd,
+        IDC_MODELS_MINIMAL_DESC,
+        strings::model_mode_description(ModelMode::Minimal),
+    );
+    for id in [IDC_MODELS_MINIMAL, IDC_MODELS_MINIMAL_DESC] {
+        show_item(hwnd, id, !lite);
+    }
+    let later_label = strings::model_mode_radio_label(ModelMode::Later, cat);
+    set_item_text(hwnd, IDC_MODELS_LATER, &later_label);
+    set_item_text(
+        hwnd,
+        IDC_MODELS_LATER_DESC,
+        strings::model_mode_description(ModelMode::Later),
+    );
+    check_only_model_radio(hwnd, state.model.model_mode, state.model.edition);
+    update_models_note(hwnd, state);
+}
+
+fn ready_summary(state: &WizardState) -> String {
+    let cat = state.catalog.as_ref();
+    match state.model.edition {
+        Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat),
+        Edition::Full => strings::ready_models_summary(state.model.model_mode, cat),
+    }
+}
+
+fn show_item(hwnd: HWND, id: u16, visible: bool) {
+    if let Ok(ctrl) = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) } {
+        unsafe {
+            let _ = ShowWindow(ctrl, if visible { SW_SHOW } else { SW_HIDE });
+        }
     }
 }
 

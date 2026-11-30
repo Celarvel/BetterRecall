@@ -785,6 +785,7 @@ pub struct ModelsList {
     pub components: Vec<ModelComponent>,
     pub full_bytes: i64,
     pub minimal_bytes: i64,
+    pub lite_bytes: i64,
     pub free_bytes: i64,
     pub downloading: bool,
 }
@@ -1078,6 +1079,8 @@ pub struct InferenceSettings {
     pub image_tokens: i32,
     pub idle_exit_s: i32,
     pub fake: bool,
+    /// `full` or `lite` (plan 0.4.2 item 9).
+    pub edition: String,
 }
 
 impl Default for InferenceSettings {
@@ -1089,6 +1092,7 @@ impl Default for InferenceSettings {
             image_tokens: 140,
             idle_exit_s: 120,
             fake: false,
+            edition: "full".to_string(),
         }
     }
 }

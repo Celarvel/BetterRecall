@@ -17,6 +17,8 @@ const EMBEDDED_CATALOG_JSON: &str = include_str!("../models-catalog.json");
 pub enum ModelSet {
     Full,
     Minimal,
+    /// BetterRecall Lite (plan 0.4.2 item 9): OCR and the int8 text tower of the embedder.
+    Lite,
 }
 
 impl ModelSet {
@@ -25,9 +27,13 @@ impl ModelSet {
         match self {
             Self::Full => "full",
             Self::Minimal => "minimal",
+            Self::Lite => "lite",
         }
     }
 }
+
+/// Folder of the Lite embedder (same embedding space as `embeddinggemma-2`).
+pub const LITE_EMBEDDER: &str = "embeddinggemma-2-lite";
 
 /// Pinned catalog of all converted BetterRecall models at a single Hugging Face commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

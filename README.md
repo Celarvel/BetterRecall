@@ -73,15 +73,17 @@ Estimates for 0.4.0-dev, from the code's defaults and the dev PC's measurements.
 
 **Minimum**
 
-| Part | Requirement | Why |
-|---|---|---|
-| OS | Windows 11 (build 22000 or later), x64 | The exes target build 20348 or later, which no Windows 10 release reached; system audio uses process loopback, which needs it. Windows on Arm is untested (x64 build only) |
-| Runtime | Nothing to install | Release builds ship the Microsoft Visual C++ 2015-2022 runtime DLLs next to the agent and worker (app-local), which the worker's OpenVINO and ONNX Runtime need. If they are missing, the agent says so instead of starting the worker |
-| CPU | 4 cores, x64 | With no NPU or usable GPU, embeddings, screen text (OCR) and speech run on the CPU: it works, but indexing lags behind and costs more power (OCR alone is about 1 s of CPU per screen) |
-| RAM | 8 GB | Below 8 GB the benchmark cuts the replay to 60 s and, with long retention, the vectors to 512 dimensions. The replay ring stays in RAM (about 90 MB per monitor at the default 120 s and 6 Mbit/s) |
-| GPU | DirectX 11 GPU with a WDDM driver | Screen capture uses Desktop Duplication. Replay also needs a hardware video encoder (H.264, HEVC or AV1); with none the benchmark turns replay off |
-| Disk | SSD with about 35 GB free | The app takes about 0.6 GB and the models 4 to 6 GB. The history may grow to `storage.maxGb` (20 GB by default), and capture pauses when free space drops under `storage.minFreeGb` (25 GB by default); lower both on a small disk |
-| Security | TPM 2.0 recommended | Without a TPM the data key is protected with DPAPI or a passphrase. Without Windows Hello, an unlock password can guard reads |
+BetterRecall comes in two editions from the same installer (0.4.2). **Lite** does what Windows Recall does: screen snapshots, screen text (OCR), text search over them and the same security. **Full** adds instant replay, sound transcription, search by picture content, the explicit-content filter, name and address redaction and screenshot tools for AI. Setup preselects Lite when its hardware check warns, and you can switch either way later on Settings > Models; the history and keys stay.
+
+| Part | Lite | Full | Why |
+|---|---|---|---|
+| OS | Windows 10 2004 (build 19041) or later, x64 | Windows 11 (build 22000) or later, x64 | Capture without the yellow border and Windows Hello for the app window need Windows 11. Below build 19041 Setup refuses; between 19041 and 22000 only Lite installs, with no security promises. Windows on Arm is untested (x64 build only) |
+| Runtime | Nothing to install | Nothing to install | Release builds ship the Microsoft Visual C++ 2015-2022 runtime DLLs next to the agent and worker (app-local). If they are missing, the agent says so instead of starting the worker |
+| CPU | 4 cores, x64 | 4 cores, x64 | Lite runs its text model and OCR on the CPU (OCR is about 1 s of CPU per screen). Full without an NPU or usable GPU also runs image embeddings and speech on the CPU: it works, but indexing lags behind |
+| RAM | 8 GB | 8 GB | Below 8 GB the benchmark cuts the replay to 60 s and, with long retention, the vectors to 512 dimensions. The replay ring stays in RAM (about 90 MB per monitor at the default 120 s and 6 Mbit/s) |
+| GPU | Any DirectX 11 GPU with a WDDM driver | DirectX 11 GPU with a WDDM driver and a hardware video encoder | Screen capture uses Desktop Duplication. Replay needs a hardware encoder (H.264, HEVC or AV1); with none the benchmark turns replay off |
+| Disk | SSD with about 26 GB free | SSD with about 35 GB free | The app takes about 0.6 GB; the models about 0.5 GB (Lite) or 4 to 6 GB (Full). The history may grow to `storage.maxGb` (20 GB by default), and capture pauses under `storage.minFreeGb` (25 GB by default); lower both on a small disk |
+| Security | TPM 2.0 recommended | TPM 2.0 recommended | Without a TPM BetterRecall runs but makes no security guarantee: the data key is protected by Windows (DPAPI) unless you set a passphrase. Without Windows Hello, an unlock password can guard reads |
 
 **Recommended**
 
@@ -96,7 +98,7 @@ Estimates for 0.4.0-dev, from the code's defaults and the dev PC's measurements.
 
 **Setup's hardware check**
 
-The app runs on the minimum above, but Setup warns that the experience is not guaranteed when the PC has fewer than 6 CPU cores, less than 12 GB of RAM, or no AI accelerator. An Intel NPU counts as the accelerator. Without one, a dedicated GPU of about 3.2 TFLOPS (FP32, theoretical) or more counts, such as a GTX 1060, RX 570 or RTX 3050. After the models download, Setup also runs them once and warns when the default settings would keep the chosen device more than 20 % busy.
+The app runs on the minimum above, but Setup warns (and preselects Lite) when the PC has fewer than 6 CPU cores, less than 12 GB of RAM, or no AI accelerator. An Intel NPU counts as the accelerator. Without one, a dedicated GPU of about 3.2 TFLOPS (FP32, theoretical) or more counts, such as a GTX 1060, RX 570 or RTX 3050. After the models download, Setup also runs them once and warns when the default settings would keep the chosen device more than 20 % busy.
 
 ## Build
 

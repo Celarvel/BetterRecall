@@ -26,6 +26,7 @@ use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
 };
 use crate::views::templates::TransferRate;
+use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
 
 #[derive(Debug, Clone)]
 struct DownloadConfirm {
@@ -46,7 +47,43 @@ pub struct ModelsView {
     /// Live: the last `models list` failed (WinUI `LoadAsync` error path); downloads stay disabled.
     load_failed: bool,
     confirm_dialog: Option<DownloadConfirm>,
+    /// Plan 0.4.2 item 9: the edition switch's warning dialog (the edition switched to).
+    edition_dialog: Option<Edition>,
+    edition_error: Option<String>,
     focus_handle: FocusHandle,
+}
+
+/// What the switch dialog says changes, one line per feature.
+pub fn switch_lines(to: Edition, build: u32) -> Vec<String> {
+    let lite_off = unavailable(Edition::Lite, build);
+    let full_off = unavailable(Edition::Full, build);
+    let changed: Vec<&str> = lite_off
+        .iter()
+        .filter(|(f, _)| !full_off.iter().any(|(g, _)| g == f))
+        .map(|(f, _)| f.label())
+        .collect();
+    let mut lines = Vec::new();
+    match to {
+        Edition::Lite => {
+            lines.push(format!("Turns off: {}.", changed.join(", ")));
+            lines.push(
+                "The full models are deleted once the smaller Lite models are downloaded."
+                    .to_string(),
+            );
+        }
+        Edition::Full => {
+            lines.push(format!("Turns on: {}.", changed.join(", ")));
+            lines.push(
+                "Downloads the full models. The Lite model is deleted once they are in."
+                    .to_string(),
+            );
+        }
+    }
+    lines.push(
+        "Your history, keys and settings stay. Settings of turned-off features keep their values."
+            .to_string(),
+    );
+    lines
 }
 
 impl ModelsView {
@@ -63,8 +100,128 @@ impl ModelsView {
             result_banner: None,
             load_failed: false,
             confirm_dialog: None,
+            edition_dialog: None,
+            edition_error: None,
             focus_handle: cx.focus_handle().tab_stop(true),
         }
+    }
+
+    fn edition(&self) -> Edition {
+        crate::views::edition::edition(&self.agent.settings())
+    }
+
+    /// Writes `inference.edition`, then downloads that edition's models (the agent deletes the
+    /// other edition's models once they are in).
+    fn switch_edition(&mut self, to: Edition, cx: &mut Context<Self>) {
+        self.edition_dialog = None;
+        self.edition_error = None;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    agent.set_string_setting("inference.edition", to.as_str().to_string())
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(_) => this.execute_download(to.as_str(), cx),
+                    Err(e) => this.edition_error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_edition_card(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.edition();
+        let to = match current {
+            Edition::Full => Edition::Lite,
+            Edition::Lite => Edition::Full,
+        };
+        let build = crate::views::edition::build();
+        // Below the Full floor only Lite runs (plan 0.4.2 item 9).
+        let full_blocked = to == Edition::Full && install_choice(build) != InstallChoice::Both;
+        let desc = match current {
+            Edition::Full => "Everything BetterRecall does: screen and sound, instant replay, search by text and by picture.",
+            Edition::Lite => "What Windows Recall does: screen snapshots, text recognition and text search, with the same security. For older or slower PCs.",
+        };
+        fluent_card(t)
+            .py(px(12.0))
+            .px(px(16.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(body_strong(format!("Edition: {}", current.product_name())).text_color(t.text_primary))
+                            .child(caption(desc).text_color(t.text_secondary))
+                            .when(full_blocked, |d| {
+                                d.child(
+                                    caption(format!(
+                                        "The full edition needs {} or later.",
+                                        br_contracts::edition::windows_name(br_contracts::edition::MIN_BUILD_FULL)
+                                    ))
+                                    .text_color(t.text_secondary),
+                                )
+                            })
+                            .when_some(self.edition_error.clone(), |d, e| {
+                                d.child(caption(e).text_color(t.system_critical))
+                            }),
+                    )
+                    .child(
+                        FluentButton::new("models-edition-switch")
+                            .disabled(is_busy || full_blocked)
+                            .label(match to {
+                                Edition::Lite => "Switch to Lite",
+                                Edition::Full => "Switch to Full",
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.edition_dialog = Some(to);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_edition_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let to = self.edition_dialog?;
+        let size = download_size_for(&self.list, to.as_str());
+        let mut body_el = v_flex().gap(px(6.0));
+        for line in switch_lines(to, crate::views::edition::build()) {
+            body_el = body_el.child(body(line).text_color(t.text_primary));
+        }
+        body_el = body_el.child(
+            caption(format!("Download: {}", format_decimal_size(size))).text_color(t.text_secondary),
+        );
+        Some(render_content_dialog(
+            "models-edition-confirm",
+            match to {
+                Edition::Lite => "Switch to BetterRecall Lite?",
+                Edition::Full => "Switch to the full BetterRecall?",
+            },
+            body_el.into_any_element(),
+            match to {
+                Edition::Lite => "Switch to Lite",
+                Edition::Full => "Switch to Full",
+            },
+            "Cancel",
+            to == Edition::Lite,
+            false,
+            t,
+            cx.listener(move |this, _, _, cx| this.switch_edition(to, cx)),
+            cx.listener(|this, _, _, cx| {
+                this.edition_dialog = None;
+                cx.notify();
+            }),
+        ))
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -220,7 +377,10 @@ impl Render for ModelsView {
         // WinUI `RenderList`: a set with nothing left to download stays disabled (S8-12).
         let can_minimal = !is_busy && self.list.minimal_bytes > 0;
         let can_full = !is_busy && self.list.full_bytes > 0;
+        let lite = self.edition() == Edition::Lite;
+        let can_lite = !is_busy && self.list.lite_bytes > 0;
         let progress = self.progress_text();
+        let edition_card = self.render_edition_card(&t, is_busy, cx);
 
         let actions_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
             v_flex()
@@ -230,7 +390,26 @@ impl Render for ModelsView {
                     h_flex()
                         .gap(px(8.0))
                         .items_center()
-                        .child(
+                        // BetterRecall Lite downloads only its own set.
+                        .when(lite, |d| {
+                            d.child(
+                                FluentButton::new("models-dl-lite")
+                                    .accent()
+                                    .disabled(!can_lite)
+                                    .label(format!(
+                                        "Download Lite ({})",
+                                        format_decimal_size(self.list.lite_bytes)
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_download(
+                                            "lite".to_string(),
+                                            "Lite set".to_string(),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
+                        .when(!lite, |d| d.child(
                             FluentButton::new("models-dl-minimal")
                                 .accent()
                                 .disabled(!can_minimal)
@@ -245,8 +424,8 @@ impl Render for ModelsView {
                                         cx,
                                     );
                                 })),
-                        )
-                        .child(
+                        ))
+                        .when(!lite, |d| d.child(
                             FluentButton::new("models-dl-full")
                                 .disabled(!can_full)
                                 .label(format!(
@@ -260,7 +439,7 @@ impl Render for ModelsView {
                                         cx,
                                     );
                                 })),
-                        )
+                        ))
                         .when(self.busy, |d| {
                             d.child(FluentProgressRing::new("models-loading-ring").size(20.0))
                         }),
@@ -330,6 +509,9 @@ impl Render for ModelsView {
                 }
                 if c.sets.iter().any(|s| s.eq_ignore_ascii_case("full")) {
                     sets.push("Full");
+                }
+                if c.sets.iter().any(|s| s.eq_ignore_ascii_case("lite")) {
+                    sets.push("Lite");
                 }
                 let size_str = format_decimal_size(c.bytes);
                 let meta = if sets.is_empty() {
@@ -433,7 +615,9 @@ impl Render for ModelsView {
                 ),
         );
 
-        let dialog_overlay = self.render_confirm_dialog(&t, cx);
+        let dialog_overlay = self
+            .render_confirm_dialog(&t, cx)
+            .or_else(|| self.render_edition_dialog(&t, cx));
 
         div()
             .id("models-page")
@@ -441,8 +625,11 @@ impl Render for ModelsView {
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key.as_str() == "escape" && this.confirm_dialog.is_some() {
+                if ev.keystroke.key.as_str() == "escape"
+                    && (this.confirm_dialog.is_some() || this.edition_dialog.is_some())
+                {
                     this.confirm_dialog = None;
+                    this.edition_dialog = None;
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -484,6 +671,7 @@ impl Render for ModelsView {
                                         })),
                                 )
                             })
+                            .child(edition_card)
                             .child(actions_card)
                             .child(v_flex().w_full().gap(px(8.0)).children(component_cards))
                             .child(folder_card),
@@ -597,5 +785,21 @@ impl ModelsView {
             format!("{:.1} of {:.1} MB, {speed}", done / 1e6, total / 1e6)
         };
         Some(((done.min(total) / total) as f32, text))
+    }
+}
+
+#[cfg(test)]
+mod edition_tests {
+    use super::switch_lines;
+    use br_contracts::edition::Edition;
+
+    #[test]
+    fn switch_dialog_lists_what_changes_and_that_history_stays() {
+        let lite = switch_lines(Edition::Lite, 26100);
+        assert!(lite[0].starts_with("Turns off: Instant replay, Audio transcription"));
+        assert!(lite[1].contains("deleted"));
+        assert!(lite.last().unwrap().contains("history, keys and settings stay"));
+        let full = switch_lines(Edition::Full, 26100);
+        assert!(full[0].starts_with("Turns on: Instant replay"));
     }
 }

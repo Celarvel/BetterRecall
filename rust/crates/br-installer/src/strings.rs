@@ -26,6 +26,16 @@ pub const SYSCHECK_HEADER: &str = "System Check";
 pub const SYSCHECK_INTRO: &str = "This PC is below what BetterRecall is built for:";
 pub const SYSCHECK_NOTE: &str = "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.";
 
+// Edition choice on the System check page (plan 0.4.2 item 9).
+pub const SYSCHECK_EDITION_FULL: &str = "BetterRecall (full)";
+pub const SYSCHECK_EDITION_FULL_DESC: &str =
+    "Everything, including instant replay, sound and search by picture.";
+pub const SYSCHECK_EDITION_LITE: &str = "BetterRecall Lite";
+pub const SYSCHECK_EDITION_LITE_DESC: &str = "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs.";
+pub const SYSCHECK_FULL_NEEDS_WIN11: &str = "The full edition needs Windows 11 or later.";
+pub const SYSCHECK_EDITION_KEPT: &str =
+    "An upgrade keeps the installed edition. Change it in BetterRecall under Settings > Models.";
+
 /// One bullet line of the System check page.
 pub fn hw_issue_line(issue: &HwIssue) -> String {
     match issue {
@@ -174,6 +184,33 @@ pub fn model_mode_radio_label(mode: ModelMode, catalog: Option<&Catalog>) -> Str
     }
 }
 
+/// Download radio label on the Models page when the edition is Lite (the Lite set replaces
+/// Full and Minimal).
+pub fn lite_models_radio_label(catalog: Option<&Catalog>) -> String {
+    match catalog {
+        Some(c) => format!(
+            "Lite models ({})",
+            format_approx_size(c.bytes_for(ModelSet::Lite))
+        ),
+        None => "Lite models".to_string(),
+    }
+}
+
+/// Description under the Lite download radio.
+pub const LITE_MODELS_DESC: &str = "Text recognition (OCR) and text search: everything BetterRecall Lite needs.";
+
+/// Ready page summary when the edition is Lite.
+pub fn ready_lite_models_summary(mode: ModelMode, catalog: Option<&Catalog>) -> String {
+    match (mode, catalog) {
+        (ModelMode::Later, _) => ready_models_summary(ModelMode::Later, catalog),
+        (_, Some(c)) => format!(
+            "Models to download: Lite ({})",
+            format_approx_size(c.bytes_for(ModelSet::Lite))
+        ),
+        (_, None) => "Models to download: Lite".to_string(),
+    }
+}
+
 /// Description text shown beneath each radio button on the Models wizard page.
 pub fn model_mode_description(mode: ModelMode) -> &'static str {
     match mode {
@@ -239,6 +276,11 @@ pub fn uninstall_keep_label(home: &Path) -> String {
 
 pub fn finish_installed(version: &str) -> String {
     format!("BetterRecall {version} is installed.")
+}
+
+/// Finish page summary naming the edition ("BetterRecall Lite 0.4.2 is installed.").
+pub fn finish_installed_as(product_name: &str, version: &str) -> String {
+    format!("{product_name} {version} is installed.")
 }
 
 /// N10 (sweep 6 retest): the download error names the full model URL (too long to wrap on the

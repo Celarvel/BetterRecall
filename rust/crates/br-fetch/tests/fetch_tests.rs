@@ -332,6 +332,14 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
     let cat = Catalog::embedded().expect("embedded catalog must parse");
     assert_eq!(cat.components_for(ModelSet::Minimal).len(), 5);
     assert_eq!(cat.components_for(ModelSet::Full).len(), 8);
+    // Lite: OCR now; the int8 embedder joins once it is on Hugging Face. Never a Full-only model.
+    let lite: Vec<&str> = cat
+        .components_for(ModelSet::Lite)
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert!(lite.contains(&"ocr"));
+    assert!(lite.iter().all(|id| ["ocr", br_fetch::LITE_EMBEDDER].contains(id)));
 
     let minimal_ids: Vec<&str> = cat
         .components_for(ModelSet::Minimal)

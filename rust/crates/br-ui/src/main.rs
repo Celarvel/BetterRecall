@@ -34,6 +34,9 @@ use crate::views::shell::MainShell;
 fn main() {
     integrity_gate::enforce();
     let args = LaunchArgs::parse_from_env();
+    if let Some(build) = args.mock_build {
+        views::edition::set_build_override(build);
+    }
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let event_names = EventNames::for_current_home(args.mock);
 

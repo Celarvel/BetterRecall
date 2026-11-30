@@ -142,6 +142,7 @@ impl Render for ConsentView {
                                 .gap(px(6.0))
                                 .child(body_strong("Where it is stored").text_color(t.text_primary))
                                 .child(wrap_body("• Only on this PC, in your user profile (%LOCALAPPDATA%\\BetterRecall), encrypted with a key protected by the TPM, a passphrase or Windows. Data protected by the TPM or Windows cannot be opened on another PC, after a TPM clear or a Windows reinstall; a passphrase or a recovery code can."))
+                                .child(wrap_body("• On a PC without a TPM, BetterRecall still runs but makes no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. A passphrase closes that gap."))
                                 .child(wrap_body("• Kept for 30 days by default. You can delete a time range, an app, or everything at any time."))
                                 .child(wrap_body("• BetterRecall makes no network connections while Cloud describe is off, which is the default. Turned on in Settings, it sends only what you approve to the AI provider you choose.")),
                         ),

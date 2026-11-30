@@ -92,6 +92,10 @@ pub struct LaunchArgs {
     /// `--mock-onboarding <1-8|new>`: open onboarding at that page, or "What's new" after an
     /// upgrade from 0.4.1 (plan 0.4.2 item 4 screenshots).
     pub mock_onboarding: Option<String>,
+    /// `--mock-edition lite|full` and `--mock-build <n>`: BetterRecall Lite and the Windows build
+    /// floors (plan 0.4.2 item 9 screenshots).
+    pub mock_edition: Option<String>,
+    pub mock_build: Option<u32>,
     pub mock_query: Option<String>,
     pub mock_menu: bool,
     pub mock_now: Option<DateTime<Utc>>,
@@ -128,6 +132,8 @@ impl Default for LaunchArgs {
             mock_key_state: None,
             mock_os_integrity: None,
             mock_onboarding: None,
+            mock_edition: None,
+            mock_build: None,
             mock_query: None,
             mock_menu: false,
             mock_now: None,
@@ -164,13 +170,14 @@ impl LaunchArgs {
             key_state: self.mock_key_state.clone(),
             os_integrity: self.mock_os_integrity.clone(),
             onboarded: (self.mock_onboarding.as_deref() == Some("new")).then(|| "0.4.1".to_string()),
+            edition: self.mock_edition.clone(),
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-onboarding 1-8|new] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
 
@@ -244,6 +251,24 @@ impl LaunchArgs {
                         return Err(format!("--mock-onboarding expects 1-8 or new (got '{val}')"));
                     }
                     args.mock_onboarding = Some(val);
+                }
+                "--mock-edition" => {
+                    args.mock = true;
+                    let val = next_value("--mock-edition", &mut it)?;
+                    if !matches!(val.as_str(), "lite" | "full") {
+                        return Err(format!("--mock-edition expects lite or full (got '{val}')"));
+                    }
+                    args.mock_edition = Some(val);
+                }
+                "--mock-build" => {
+                    args.mock = true;
+                    let val = next_value("--mock-build", &mut it)?;
+                    let build = val
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|b| (10240..100_000).contains(b))
+                        .ok_or_else(|| format!("--mock-build expects a Windows build number (got '{val}')"))?;
+                    args.mock_build = Some(build);
                 }
                 "--mock-os-integrity" => {
                     args.mock = true;

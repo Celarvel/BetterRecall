@@ -39,7 +39,7 @@ impl CommandProcessor {
     pub const USAGE_CLIENT: &'static str = "Usage: client {\"name\":\"...\"}";
 
     pub(super) fn mcp_tools_state(&self) -> McpToolsState {
-        let m = self.settings().mcp;
+        let m = self.live().mcp;
         McpToolsState {
             enabled: MCP_TOOLS
                 .iter()
@@ -97,7 +97,7 @@ impl CommandProcessor {
 
     /// `Some(error)` when an existing MCP verb's tool is switched off.
     pub(super) fn mcp_switch_error(&self, s: &ClientSession, tool: &str) -> Option<Reply> {
-        (s.kind == PipeKind::Mcp && !self.settings().mcp.tool_on(tool))
+        (s.kind == PipeKind::Mcp && !self.live().mcp.tool_on(tool))
             .then(|| Reply::err(Self::ERR_TOOL_OFF))
     }
 
@@ -189,7 +189,7 @@ impl CommandProcessor {
         let Some(def) = mcp_tool(&name) else {
             return Reply::err(Self::ERR_TOOL_UNKNOWN);
         };
-        if !self.settings().mcp.tool_on(def.name) {
+        if !self.live().mcp.tool_on(def.name) {
             return Reply::err(Self::ERR_TOOL_OFF);
         }
         // Locking and resuming never need the history; everything else answers nothing while locked.
@@ -318,7 +318,7 @@ impl CommandProcessor {
 
     /// Image width sent: the 768 px thumbnail, or the full keyframe with `mcp.fullImages`.
     fn mcp_image_width(&self) -> i32 {
-        if self.settings().mcp.full_images {
+        if self.live().mcp.full_images {
             FULL_IMAGE_MAX_WIDTH
         } else {
             crate::ai::chat_share::ChatShareGate::IMAGE_WIDTH

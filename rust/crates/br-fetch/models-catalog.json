@@ -142,7 +142,8 @@
       "id": "ocr",
       "sets": [
         "full",
-        "minimal"
+        "minimal",
+        "lite"
       ],
       "bytes": 100059153,
       "files": [

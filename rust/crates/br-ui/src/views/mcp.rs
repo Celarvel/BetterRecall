@@ -786,6 +786,15 @@ pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
     format!("{}: {rule}", d.name)
 }
 
+/// True when the edition or Windows build turns this MCP switch off (`mcp.fullImages`, a tool).
+pub(crate) fn edition_blocked(key: &str, s: &crate::mock::Settings) -> bool {
+    if let Some(tool) = key.strip_prefix("mcp.tools.") {
+        return br_contracts::edition::tool_feature(tool)
+            .is_some_and(|f| !crate::views::edition::is_on(f, s));
+    }
+    crate::views::edition::key_reason(key, s).is_some()
+}
+
 /// "Choose which tools AI clients can use. 9 of 17 on."
 pub(crate) fn tools_summary(m: &crate::mock::McpSettings) -> String {
     let all = br_contracts::mcp_tools::MCP_TOOLS;
@@ -1116,7 +1125,10 @@ impl McpView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let weak = cx.entity().downgrade();
-        FluentToggleSwitch::new(id, on)
+        // BetterRecall Lite (or an old Windows) turns some tools off for good (plan 0.4.2 item 9).
+        let gated = edition_blocked(&key, &self.agent.settings());
+        FluentToggleSwitch::new(id, on && !gated)
+            .disabled(gated)
             .accessible_name(name)
             .on_off_content("On", "Off")
             .on_toggle(move |next, window, cx| {
@@ -1214,10 +1226,16 @@ impl McpView {
             for (group, header, desc) in TOOL_GROUPS {
                 tools = tools.child(expander_item(t, header.to_string(), desc.to_string(), None));
                 for d in br_contracts::mcp_tools::MCP_TOOLS.iter().filter(|d| d.group == group) {
+                    let caption = match br_contracts::edition::tool_feature(d.name)
+                        .and_then(|f| crate::views::edition::feature(f, &s).reason())
+                    {
+                        Some(why) => format!("{} \u{b7} {why}", tool_caption(d)),
+                        None => tool_caption(d),
+                    };
                     tools = tools.child(expander_item(
                         t,
                         d.title.to_string(),
-                        tool_caption(d),
+                        caption,
                         Some(self.switch(
                             gpui::ElementId::Name(format!("mcp-tool-{}", d.name).into()),
                             format!("mcp.tools.{}", d.name),

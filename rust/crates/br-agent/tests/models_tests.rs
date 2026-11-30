@@ -556,3 +556,66 @@ fn models_download_restarts_worker_after_partial_failure_s2_10() {
 
     host.shutdown();
 }
+
+#[test]
+fn edition_switch_keeps_one_embedder_until_the_other_is_complete() {
+    use br_agent::host::models::stale_components;
+    use br_contracts::Edition;
+    let dir = TempDir::new("edition-stale");
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let comp = |id: &str, sets: &[&str]| Component {
+        id: id.to_string(),
+        sets: sets.iter().map(|s| s.to_string()).collect(),
+        bytes: 1,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            comp("embeddinggemma-2", &["full", "minimal"]),
+            comp("ocr", &["full", "minimal", "lite"]),
+            comp("whisper-large-v3-turbo", &["full"]),
+            comp("embeddinggemma-2-lite", &["lite"]),
+        ],
+    );
+    let models = dir.path().join("models");
+    let install = |id: &str| {
+        fs::create_dir_all(models.join(id)).unwrap();
+        fs::write(models.join(id).join("manifest.json"), m(id)).unwrap();
+    };
+    install("embeddinggemma-2");
+    install("ocr");
+    install("whisper-large-v3-turbo");
+    // Full -> Lite before the Lite embedder is in: the Full embedder stays.
+    assert_eq!(
+        vec!["whisper-large-v3-turbo".to_string()],
+        stale_components(&models, &catalog, Edition::Lite)
+    );
+    assert!(stale_components(&models, &catalog, Edition::Full).is_empty());
+    install("embeddinggemma-2-lite");
+    assert_eq!(
+        vec!["embeddinggemma-2".to_string(), "whisper-large-v3-turbo".to_string()],
+        stale_components(&models, &catalog, Edition::Lite)
+    );
+    // Lite -> Full with both embedders: the Lite one goes.
+    assert_eq!(
+        vec!["embeddinggemma-2-lite".to_string()],
+        stale_components(&models, &catalog, Edition::Full)
+    );
+    fs::remove_dir_all(models.join("embeddinggemma-2")).unwrap();
+    assert!(stale_components(&models, &catalog, Edition::Full).is_empty(), "Full embedder not in yet");
+}
+
+#[test]
+fn setup_edition_becomes_the_setting_and_junk_is_ignored() {
+    let dir = TempDir::new("setup-edition");
+    let host = make_test_host(&dir);
+    let file = DataPaths::settings_file(&dir.path().join("home"));
+    host.apply_setup_edition("pro");
+    let raw = fs::read_to_string(&file).unwrap_or_default();
+    assert!(!raw.contains("\"edition\": \"pro\"") && !raw.contains("\"edition\":\"pro\""));
+    host.apply_setup_edition("lite");
+    let raw = fs::read_to_string(&file).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&br_contracts::strip_jsonc(&raw)).unwrap();
+    assert_eq!("lite", v["inference"]["edition"]);
+}

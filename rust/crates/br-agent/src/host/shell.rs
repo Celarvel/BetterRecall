@@ -87,6 +87,33 @@ impl StartupRegistration {
     pub fn is_registered() -> bool {
         reg_get_string(HKEY_CURRENT_USER, Self::RUN_KEY, Self::VALUE_NAME).is_some()
     }
+
+    /// The edition Setup chose (plan 0.4.2 item 9), read once: the value is deleted so a later
+    /// change in Settings is not undone at the next start. `None` when Setup left none.
+    pub fn take_setup_edition() -> Option<String> {
+        let name = br_contracts::edition::SETUP_EDITION_VALUE;
+        let value = reg_get_string(HKEY_CURRENT_USER, Self::APP_KEY, name)?;
+        let key_w = to_wide_z(Self::APP_KEY);
+        let val_w = to_wide_z(name);
+        let mut hkey = HKEY::default();
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key_w.as_ptr()),
+                Some(0),
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+        }
+        .is_ok()
+        {
+            unsafe {
+                let _ = RegDeleteValueW(hkey, PCWSTR(val_w.as_ptr()));
+                let _ = RegCloseKey(hkey);
+            }
+        }
+        Some(value.trim().to_ascii_lowercase())
+    }
 }
 
 pub struct UiLauncher;

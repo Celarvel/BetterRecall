@@ -61,6 +61,13 @@ pub const IDC_TOUR_COUNTER: u16 = 1409;
 pub const IDC_SYSCHECK_INTRO: u16 = 1601;
 pub const IDC_SYSCHECK_LIST: u16 = 1602;
 pub const IDC_SYSCHECK_NOTE: u16 = 1603;
+// Edition choice (plan 0.4.2 item 9).
+pub const IDC_SYSCHECK_FULL: u16 = 1604;
+pub const IDC_SYSCHECK_FULL_DESC: u16 = 1605;
+pub const IDC_SYSCHECK_LITE: u16 = 1606;
+pub const IDC_SYSCHECK_LITE_DESC: u16 = 1607;
+/// "Needs Windows 11", "upgrade keeps the edition", or the refusal error.
+pub const IDC_SYSCHECK_EDITION_NOTE: u16 = 1608;
 
 // Finish page controls.
 pub const IDC_FINISH_SUMMARY: u16 = 1501;

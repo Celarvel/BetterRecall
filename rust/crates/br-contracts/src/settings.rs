@@ -539,6 +539,10 @@ pub struct InferenceSettings {
     pub image_tokens: i32,
     pub idle_exit_s: i32,
     pub fake: bool,
+    /// Plan 0.4.2 item 9: `full` or `lite`; one value gates every module (see `edition`).
+    /// Settings of features Lite drops keep their values and are gated at runtime.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub edition: String,
 }
 
 impl Default for InferenceSettings {
@@ -550,6 +554,7 @@ impl Default for InferenceSettings {
             image_tokens: 140,
             idle_exit_s: 120,
             fake: false,
+            edition: "full".to_string(),
         }
     }
 }
@@ -976,7 +981,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 76] = [
+    let rules: [(&'static str, bool); 77] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1060,6 +1065,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("inference.modelDir", abs_or_empty(&s.inference.model_dir)),
         ("inference.imageTokens", matches!(s.inference.image_tokens, 70 | 140 | 280)),
         ("inference.idleExitS", range_i32(s.inference.idle_exit_s, 10, 3600)),
+        (
+            "inference.edition",
+            crate::edition::EDITIONS.contains(&s.inference.edition.as_str()),
+        ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
         ("security.unlockTimeoutMin", range_i32(s.security.unlock_timeout_min, 1, 1440)),

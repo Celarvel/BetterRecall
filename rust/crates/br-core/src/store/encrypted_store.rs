@@ -1046,7 +1046,8 @@ impl EncryptedStore {
                 kind: kind_of(kind),
                 image: Some(data),
                 image_mime: Some(mime),
-                text: None,
+                // BetterRecall Lite embeds a screen by its OCR text (no image model).
+                text,
             });
             st.inflight.insert(rid, lease_now);
         }

@@ -1418,6 +1418,9 @@ pub struct ModelsList {
     pub components: Vec<ModelComponent>,
     pub full_bytes: u64,
     pub minimal_bytes: u64,
+    /// Bytes still to download for BetterRecall Lite's set (plan 0.4.2 item 9).
+    #[serde(default)]
+    pub lite_bytes: u64,
     pub free_bytes: u64,
     pub downloading: bool,
 }
