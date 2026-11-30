@@ -903,6 +903,9 @@ fn is_image_tool(name: &str) -> bool {
 
 /// Image tool reply: a text block with the list (image bytes left out), one `image` block per
 /// image, and the untrusted-content note.
+/// Plan 0.4.2 item 7.3: a client that does not show images still gets the text list.
+pub const IMAGE_TEXT_NOTE: &str = "The images follow the list above, in the same order. If this client cannot show images, use the time, app and window of each item instead.";
+
 fn image_result(id: Option<&Value>, modern: bool, mut parsed: Value) -> String {
     let mut content: Vec<Value> = Vec::new();
     let mut images: Vec<Value> = Vec::new();
@@ -926,7 +929,11 @@ fn image_result(id: Option<&Value>, modern: bool, mut parsed: Value) -> String {
     if images.is_empty() {
         content.push(serde_json::json!({"type": "text", "text": "No image could be shared: images leave only after private details were removed."}));
     }
+    let had_images = !images.is_empty();
     content.extend(images);
+    if had_images {
+        content.push(serde_json::json!({"type": "text", "text": IMAGE_TEXT_NOTE}));
+    }
     content.push(serde_json::json!({"type": "text", "text": UNTRUSTED_NOTE}));
     let mut body = serde_json::Map::new();
     if modern {

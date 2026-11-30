@@ -994,7 +994,11 @@ fn image_tools_return_image_content_without_bytes_in_the_text() {
     assert_eq!("QUJD", content[1]["data"]);
     assert_eq!("image/jpeg", content[1]["mimeType"]);
     assert_eq!(
-        Some(br_mcp::server::UNTRUSTED_NOTE),
+        Some(br_mcp::server::IMAGE_TEXT_NOTE),
         content[2]["text"].as_str()
+    );
+    assert_eq!(
+        Some(br_mcp::server::UNTRUSTED_NOTE),
+        content[3]["text"].as_str()
     );
 }
