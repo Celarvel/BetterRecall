@@ -2,6 +2,12 @@
 
 Written 2026-11-22. Status: plan, not implemented. Decision R10 in `docs\rust-port.md`; milestones K1 to K5 there.
 
+**Update 2026-11-30:** the final decisions are in `docs\v0.4.2-plan.md`:
+- Section 5: K1–K3 and K5 ship in 0.4.2 and K4 in 0.4.3. The port is Rust only (the C# parts below are dropped). It also sets expiry, overlap and status reasons.
+- Section 6: several maintainers, each with their own release key. Any one active key signs. Keys gain `owner`, `channels` and `release.threshold`.
+
+Where they differ from this file, those sections win.
+
 ## Why
 
 R9 and R8 rest on one ECDSA P-256 key. Its public half is compiled into every program (`BR_RELEASE_PUBKEY`); its private half signs `integrity.json` and `update.json`. That has three failure modes:
