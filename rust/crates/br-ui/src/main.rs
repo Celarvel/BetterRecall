@@ -376,6 +376,20 @@ fn main() {
                 .ok();
             *main_handle_slot.borrow_mut() = main_window;
 
+            if args.mock_capture_flip {
+                if let Some(handle) = main_window {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
+                        let _ = cx.update_window(handle.into(), |_, window, _cx| {
+                            if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                platform::apply_display_affinity(hwnd, true);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            }
+
             if show_main || show_launcher {
                 cx.activate(true);
             }
