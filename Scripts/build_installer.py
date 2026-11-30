@@ -91,6 +91,18 @@ def check_versions(props_ver: str, cargo_ver: str) -> str:
             f"build_installer: version mismatch: Directory.Build.props has '{props_ver}' "
             f"but rust/Cargo.toml has '{cargo_ver}'"
         )
+    # Sweep 10 L15: semver compares "hotfix10" < "hotfix9" as text. Numbers inside a prerelease
+    # identifier must be their own dot-separated part ("Prerelease.hotfix.10") to sort as numbers.
+    pre = props_ver.partition("-")[2]
+    if pre:
+        for ident in pre.split("."):
+            m = re.fullmatch(r"([A-Za-z]+)([0-9]{2,})", ident)
+            if m:
+                fixed = f"{m.group(1)}.{m.group(2)}"
+                raise SystemExit(
+                    f"build_installer: prerelease part '{ident}' in '{props_ver}' sorts as text "
+                    f"(10 before 9); write it as '{fixed}'"
+                )
     return props_ver
 
 

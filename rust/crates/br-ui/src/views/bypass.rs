@@ -145,6 +145,17 @@ impl BypassFlow {
         {
             self.show_pass = true;
         }
+        // Sweep 10 L7: no Hello and no password is a dead end; say how to get out of it.
+        if ["No unlock password is set.", "Windows Hello is not set up."]
+            .iter()
+            .any(|m| e.message.contains(m))
+        {
+            self.error = Some(
+                "This needs Windows Hello or an unlock password. Set an unlock password in Settings > Security, then try again."
+                    .to_string(),
+            );
+            return;
+        }
         self.error = Some(e.message.clone());
     }
 

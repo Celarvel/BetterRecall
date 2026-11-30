@@ -47,7 +47,12 @@ impl OsIntegrityView {
         on_settings_changed: SettingsChangedCallback,
         _cx: &mut Context<Self>,
     ) -> Self {
-        let state = agent.os_integrity_state().unwrap_or_default();
+        // Sweep 10 L6: loaded off the GPUI thread when the page opens (`reload`).
+        let state = if agent.is_live() {
+            OsIntegrityState::default()
+        } else {
+            agent.os_integrity_state().unwrap_or_default()
+        };
         Self {
             agent,
             state,

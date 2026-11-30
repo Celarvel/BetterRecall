@@ -3982,9 +3982,16 @@ fn lite_cli_parses_edition_and_dev_windows_build() {
     let a = parse_args(["/S", "/edition=lite"]).expect("parse /edition=lite");
     assert_eq!(a.edition, Some(Edition::Lite));
     assert_eq!(a.dev_windows_build, None);
-    let b = parse_args(["/S", "--edition=FULL", "/dev-windows-build=19045"]).expect("parse");
+    let b = parse_args([
+        "/S", "--edition=FULL", "/dev-windows-build=19045", "--dev-root", r"C:\x", "--dev-reg-prefix",
+        "T",
+    ])
+    .expect("parse");
     assert_eq!(b.edition, Some(Edition::Full));
     assert_eq!(b.dev_windows_build, Some(19045));
+    // Sweep 10 L16: not in a release install.
+    let err = parse_args(["/S", "/dev-windows-build=19045"]).expect_err("dev flag alone");
+    assert!(err.to_string().contains("--dev-root"), "{err}");
     let c = parse_args(["/S"]).expect("parse no edition");
     assert_eq!(c.edition, None);
 

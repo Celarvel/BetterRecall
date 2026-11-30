@@ -548,7 +548,13 @@ impl McpView {
         let backend = build_backend(&mode);
         let (clients, target_hints, server) = collect_clients_and_hints(backend.as_ref());
         let focus_handle = cx.focus_handle();
-        let approvals = agent.mcp_approvals().unwrap_or_default();
+        // Sweep 10 L6: no pipe round trip on the GPUI thread while the main window opens; the
+        // page loads its approvals when it is opened (`refresh`). The mock answers in memory.
+        let approvals = if agent.is_live() {
+            Default::default()
+        } else {
+            agent.mcp_approvals().unwrap_or_default()
+        };
         Self {
             bypass: BypassFlow::new(window, cx),
             agent,

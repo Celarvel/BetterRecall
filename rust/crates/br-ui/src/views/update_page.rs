@@ -261,6 +261,10 @@ impl UpdateView {
     }
 
     fn check_now(&mut self, cx: &mut Context<Self>) {
+        // Sweep 10 L8: one check at a time; the button shows the ring and stays disabled.
+        if self.checking {
+            return;
+        }
         self.result_banner = None;
         if !self.agent.is_live() {
             let res = self.agent.update_check();
@@ -268,6 +272,8 @@ impl UpdateView {
             return;
         }
         // The check goes to the release server: keep the UI thread free while it runs.
+        self.checking = true;
+        cx.notify();
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.update_check() }).await;
@@ -277,6 +283,7 @@ impl UpdateView {
     }
 
     fn finish_check(&mut self, res: Result<UpdateStatus, AgentError>, cx: &mut Context<Self>) {
+        self.checking = false;
         match res {
             Ok(st) => {
                 self.set_status(st, cx);

@@ -185,6 +185,12 @@ where
             "--dev-root and --dev-reg-prefix must be supplied together".to_string(),
         ));
     }
+    // Sweep 10 L16: faking the Windows build is a test aid, like the other dev flags.
+    if dev_windows_build.is_some() && dev_root.is_none() {
+        return Err(InstallError::Usage(
+            "/dev-windows-build requires --dev-root and --dev-reg-prefix".to_string(),
+        ));
+    }
     if (dev_models_catalog.is_some() || dev_models_url.is_some()) && dev_root.is_none() {
         return Err(InstallError::Usage(
             "--dev-models-catalog and --dev-models-url require --dev-root and --dev-reg-prefix"

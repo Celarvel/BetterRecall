@@ -222,16 +222,25 @@ pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
 
 /// Call before a window is hidden: excludes it from capture while it is still shown, so the
 /// hidden window can never appear in a capture.
+/// Bumped by every show, so a hide's helper thread stops once the window is shown again
+/// (sweep 10 L9: it must never exclude a window that is visible and capturable).
+static SHOW_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn exclude_before_hide(hwnd: HWND) {
     set_affinity(hwnd, false, "before_hide");
+    let generation = SHOW_GENERATION.load(std::sync::atomic::Ordering::Acquire);
     // GPUI hides with ShowWindowAsync(SW_HIDE) on a task, and the hide drops the window's
     // affinity back to none (sandbox trace, 2026-11-30). Set the exclusion again once it is hidden.
     let raw = hwnd.0 as isize;
     std::thread::spawn(move || {
         use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
         let hwnd = HWND(raw as *mut c_void);
-        for _ in 0..20 {
+        // Up to 5 s: a slow PC can take longer than 1 s to run GPUI's hide task.
+        for _ in 0..100 {
             std::thread::sleep(std::time::Duration::from_millis(50));
+            if SHOW_GENERATION.load(std::sync::atomic::Ordering::Acquire) != generation {
+                return;
+            }
             if !unsafe { IsWindowVisible(hwnd).as_bool() } {
                 set_affinity(hwnd, false, "after_hide");
                 return;
@@ -255,6 +264,7 @@ pub fn current_exe_dir() -> PathBuf {
 /// display affinity must be applied before this call so the first frame is excluded too; a
 /// window recorded as capturable has its exclusion cleared here, just before it shows.
 pub fn show_hwnd(hwnd: HWND) {
+    SHOW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     if wanted(hwnd) {
         set_affinity(hwnd, true, "show");
     }
