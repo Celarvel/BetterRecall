@@ -2,7 +2,7 @@
 # Copyright (c) BetterRecall contributors
 r"""Build every BetterRecall process into the install layout (docs/v1-design.md section 2).
 
-Usage: python Scripts/dev_build.py [--out DIR] [--config Release|Debug] [--test] [--only Agent,UI,...] [--run] [--release] [--release-pubkey PATH]
+Usage: python Scripts/dev_build.py [--out DIR] [--config Release|Debug] [--test] [--only Agent,UI,...] [--run] [--release] [--trust-root DIR]
 Default output: artifacts/dev. Run from anywhere; paths resolve from the repo root.
 --run starts the built agent afterwards with its own data folder (BETTERRECALL_DEV_HOME, default
 K:\scratch\betterrecall-dev-home) and --no-autostart; --run-only starts it without building.
@@ -10,7 +10,7 @@ The output folder gets a .devbuild marker: an agent started from it refuses the 
 (%LOCALAPPDATA%\BetterRecall) unless given --allow-default-home.
 --release (implied for an output folder under artifacts/release): no marker, third-party
 licence notices in LICENSES/third-party, no .pdb, .lib or createdump.exe (Scripts/release_layout.py).
---release-pubkey PATH embeds the ECDSA P-256 release public key (BR_RELEASE_PUBKEY / BetterRecallReleasePubKey).
+--trust-root DIR embeds trust-1.json and trust-1.sig.json (sets BR_TRUST_ROOT for Rust builds).
 """
 import argparse
 import os
@@ -58,9 +58,9 @@ def start_agent(out: Path) -> None:
     print(f"started {exe} with BETTERRECALL_HOME={home}")
 
 
-def strip_release_pubkey_env(env: dict[str, str]) -> dict[str, str]:
-    """Return a copy of `env` with ambient release pubkey vars removed (case-insensitive for Windows)."""
-    targets = {"BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY"}
+def strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
+    """Return a copy of `env` with ambient trust/release-key vars removed (case-insensitive for Windows)."""
+    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY"}
     return {k: v for k, v in env.items() if k.upper() not in targets}
 
 
@@ -73,19 +73,21 @@ def clean_layout_dir(out: Path, has_only_filter: bool) -> None:
 def _self_test() -> None:
     import tempfile
 
-    # S7-12: ambient release pubkey vars stripped regardless of Windows upper-casing.
-    cleaned = strip_release_pubkey_env({
+    # S7-12: ambient trust/pubkey vars stripped regardless of Windows upper-casing.
+    cleaned = strip_trust_root_env({
         "PATH": "C:\\Windows",
+        "BR_TRUST_ROOT": "trust-dir",
         "BR_RELEASE_PUBKEY": "k.pem",
         "BETTERRECALLRELEASEPUBKEY": "k.pem",
         "BetterRecallReleasePubKey": "k.pem",
     })
     assert list(cleaned.keys()) == ["PATH"], f"unexpected keys: {cleaned}"
 
-    # Sweep 9 F1: the UI build gets the release key when one is given, and never an ambient one.
-    ambient = {"PATH": "x", "BR_RELEASE_PUBKEY": "ambient.pem"}
+    # Sweep 9 F1: the UI build gets the trust root when one is given, and never an ambient one.
+    ambient = {"PATH": "x", "BR_TRUST_ROOT": "ambient-dir", "BR_RELEASE_PUBKEY": "ambient.pem"}
+    assert "BR_TRUST_ROOT" not in ui_build_env(ambient, None)
     assert "BR_RELEASE_PUBKEY" not in ui_build_env(ambient, None)
-    assert ui_build_env(ambient, Path("k.pem"))["BR_RELEASE_PUBKEY"] == str(Path("k.pem"))
+    assert ui_build_env(ambient, Path("trust-dir"))["BR_TRUST_ROOT"] == str(Path("trust-dir"))
 
     # S7-17: full build cleans root, `--only` build preserves existing files.
     scratch = Path(r"K:\scratch")
@@ -108,20 +110,20 @@ def crt_static_target_dir(env: dict[str, str]) -> Path:
     return base.resolve() / "crt-static"
 
 
-def ui_build_env(env: dict[str, str], pubkey: Path | None) -> dict[str, str]:
-    """Env for the br-ui build: the release key when given (sweep 9 F1: the UI runs the same start check as
-    every other exe, R9), never an ambient one."""
-    ui_env = strip_release_pubkey_env(env)
-    if pubkey is not None:
-        ui_env["BR_RELEASE_PUBKEY"] = str(pubkey)
+def ui_build_env(env: dict[str, str], trust_root: Path | None) -> dict[str, str]:
+    """Env for the br-ui build: the trust root when given (sweep 9 F1: the UI runs the same start check as
+    every other exe, R9/R10), never an ambient one."""
+    ui_env = strip_trust_root_env(env)
+    if trust_root is not None:
+        ui_env["BR_TRUST_ROOT"] = str(trust_root)
     return ui_env
 
 
-def build_ui(dest: Path, config: str, env: dict[str, str], pubkey: Path | None = None) -> None:
+def build_ui(dest: Path, config: str, env: dict[str, str], trust_root: Path | None = None) -> None:
     """br-ui with a static CRT: the UI then starts on a PC without the VC++ runtime (docs/gpui-spike-report.md)."""
     if not shutil.which("cargo"):
         sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
-    ui_env = ui_build_env(env, pubkey)
+    ui_env = ui_build_env(env, trust_root)
     ui_env["RUSTFLAGS"] = (ui_env.get("RUSTFLAGS", "").strip() + " -C target-feature=+crt-static").strip()
     target = crt_static_target_dir(env)
     release = config.lower() == "release"
@@ -146,7 +148,7 @@ def main() -> None:
     ap.add_argument("--run", action="store_true", help="start the dev agent on its own data folder after the build")
     ap.add_argument("--run-only", action="store_true", help="start the dev agent without building")
     ap.add_argument("--release", action="store_true", help="release layout: no dev marker, licence notices, no pdb/lib/createdump")
-    ap.add_argument("--release-pubkey", default="", help="embed ECDSA P-256 public key PEM (sets BR_RELEASE_PUBKEY and BetterRecallReleasePubKey)")
+    ap.add_argument("--trust-root", default="", help="folder holding trust-1.json and trust-1.sig.json (sets BR_TRUST_ROOT)")
     ap.add_argument("--self-test", action="store_true", help="run build script self-tests")
     a = ap.parse_args()
 
@@ -170,25 +172,21 @@ def main() -> None:
     if a.test:
         if not shutil.which("cargo"):
             sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
-        rust_env = strip_release_pubkey_env(env)
+        rust_env = strip_trust_root_env(env)
         if not rust_env.get("CARGO_TARGET_DIR"):
             rust_env["CARGO_TARGET_DIR"] = str(ROOT / "artifacts" / "cargo")
         run(["cargo", "test", "--workspace", "-j", "4"], rust_env, cwd=ROOT / "rust")
-        test_env = strip_release_pubkey_env(env)
+        test_env = strip_trust_root_env(env)
         for t in TESTS:
             run(["dotnet", "test", t, "-c", a.config], test_env)
 
-    publish_env = env.copy()
-    publish_extra: list[str] = []
-    pubkey: Path | None = None
-    if a.release_pubkey:
-        pubkey = Path(a.release_pubkey).resolve()
-        if not pubkey.is_file():
-            sys.exit(f"--release-pubkey not found: {pubkey}")
-        publish_env["BR_RELEASE_PUBKEY"] = str(pubkey)
-        publish_extra.append(f"-p:BetterRecallReleasePubKey={pubkey}")
-    else:
-        publish_env = strip_release_pubkey_env(publish_env)
+    publish_env = strip_trust_root_env(env)
+    trust_root: Path | None = None
+    if a.trust_root:
+        trust_root = Path(a.trust_root).resolve()
+        if not (trust_root / "trust-1.json").is_file() or not (trust_root / "trust-1.sig.json").is_file():
+            sys.exit(f"--trust-root must contain trust-1.json and trust-1.sig.json: {trust_root}")
+        publish_env["BR_TRUST_ROOT"] = str(trust_root)
 
     clean_layout_dir(out, bool(a.only))
 
@@ -198,9 +196,9 @@ def main() -> None:
             shutil.rmtree(dest)  # subfolder belongs to one project only
         dest.mkdir(parents=True, exist_ok=True)
         if p == "UI":
-            build_ui(dest, a.config, env, pubkey)
+            build_ui(dest, a.config, env, trust_root)
             continue
-        run(["dotnet", "publish", f"src/BetterRecall.{p}", "-c", a.config, "-o", str(dest), *publish_extra], publish_env)
+        run(["dotnet", "publish", f"src/BetterRecall.{p}", "-c", a.config, "-o", str(dest)], publish_env)
 
     if a.release or (ROOT / "artifacts" / "release") in out.parents:
         if a.run:

@@ -1983,6 +1983,11 @@ fn build_update_status(st: &MockState) -> UpdateStatus {
         last_check: st.update_last_check,
         auto: st.settings.update.auto,
         error: None,
+        trust_version: Some(3),
+        trust_expires: Some("2027-11-30T00:00:00Z".to_string()),
+        trust_expiring_soon: false,
+        installed_signed_by: Some("Jane Doe (@jdoe)".to_string()),
+        latest_signed_by: Some("Jane Doe (@jdoe)".to_string()),
     }
 }
 

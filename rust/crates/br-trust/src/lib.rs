@@ -11,6 +11,9 @@ mod base64;
 mod canonical;
 mod time;
 
+#[cfg(feature = "testkit")]
+pub mod testkit;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{self, Write as _};
 use std::time::SystemTime;

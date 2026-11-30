@@ -1,6 +1,6 @@
 # Release key trust: rotation, revocation and remote update
 
-Written 2026-11-22. Status: plan, not implemented. Decision R10 in `docs\rust-port.md`; milestones K1 to K5 there.
+Written 2026-11-22. Status: K1-K3 implemented on branch v042 (0.4.2); K5 checklists in `rust\crates\br-sign\README.md`, the sandbox run is pending; K4 in 0.4.3. Decision R10 in `docs\rust-port.md`; milestones K1 to K5 there.
 
 **Update 2026-11-30:** the final decisions are in `docs\v0.4.2-plan.md`:
 - Section 5: K1–K3 and K5 ship in 0.4.2 and K4 in 0.4.3. The port is Rust only (the C# parts below are dropped). It also sets expiry, overlap and status reasons.

@@ -1318,6 +1318,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "release-key-revoked" => (
+                "Signing key withdrawn".to_string(),
+                "BetterRecall's installed files are signed with a key that has been withdrawn. Update BetterRecall.".to_string(),
+                true,
+                false,
+            ),
             "ocr-failing" => (
                 "Text recognition is failing".to_string(),
                 "Screens are stored without their text, or not at all, so text search and on-screen redaction miss them. The log has details.".to_string(),

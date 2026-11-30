@@ -799,7 +799,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
                     model_mode,
                     skip_model_download: false,
                     catalog: dev_catalog,
-                    integrity_key: None,
+                    trust_root: None,
                 },
                 available_disk_space,
                 &progress,
@@ -809,7 +809,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
                 &ModifyOpts {
                     model_mode,
                     catalog: dev_catalog,
-                    integrity_key: None,
+                    trust_root: None,
                 },
                 &progress,
             ),
@@ -817,7 +817,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
                 &ctx,
                 &UninstallOpts {
                     delete_data,
-                    integrity_key: None,
+                    trust_root: None,
                 },
                 &progress,
             ),

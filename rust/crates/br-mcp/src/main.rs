@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 
 use br_contracts::{DataPaths, InstallLayout, PipeNames};
 use br_core::win32;
-use br_integrity::{ProgramKind, check_copy_of, embedded_public_key_pem, enforce_or_exit};
+use br_integrity::{
+    ProgramKind, Purpose, check_copy_of, embedded_trust_root, enforce_or_exit,
+    load_startup_trust_with_root,
+};
 use br_mcp::{
     HostOptions, McpHost, McpPipe, McpServer, RelayConfig, RelayDeps, StartError, is_server_role,
     read_install_record, read_registry_install_path, resolve_install_dir, run_relay,
@@ -73,10 +76,11 @@ fn run_relay_role(exe_dir: &Path) -> i32 {
     // review 5: checked inside the server start, which `run_relay` calls only after its Setup
     // mutex wait, so a relay started mid-upgrade (new manifest, relay copy not yet replaced) is
     // not refused; `run_relay` reports a failure as an integrity error (exit 86).
-    let key = embedded_public_key_pem();
+    let trust_root = embedded_trust_root();
     let own = std::env::current_exe().unwrap_or_else(|_| exe_dir.join(InstallLayout::MCP_EXE));
     let home = DataPaths::home();
     let setup_mutex = PipeNames::setup_mutex_for(&home);
+    let home_for_check = home.clone();
     let outcome = run_relay(RelayDeps {
         client_in: io::stdin(),
         client_out: io::stdout(),
@@ -84,12 +88,25 @@ fn run_relay_role(exe_dir: &Path) -> i32 {
         install_dir,
         mutex_exists: move || win32::mutex_exists(&setup_mutex),
         start_child: move |dir: &Path| {
-            if let Some(key) = key
-                && let Err(e) = check_copy_of(dir, key, InstallLayout::MCP_EXE, &own)
-            {
-                return Err(StartError::Integrity(format!(
-                    "BetterRecall's files were changed or are damaged ({e}). Reinstall BetterRecall."
-                )));
+            if let Some(ref v1) = trust_root {
+                let trust = load_startup_trust_with_root(
+                    v1,
+                    &home_for_check,
+                    dir,
+                    std::time::SystemTime::now(),
+                )
+                .map_err(|e| {
+                    StartError::Integrity(format!(
+                        "BetterRecall's files were changed or are damaged ({e}). Reinstall BetterRecall."
+                    ))
+                })?;
+                if let Err(e) =
+                    check_copy_of(dir, &trust, Purpose::Startup, InstallLayout::MCP_EXE, &own)
+                {
+                    return Err(StartError::Integrity(format!(
+                        "BetterRecall's files were changed or are damaged ({e}). Reinstall BetterRecall."
+                    )));
+                }
             }
             start_real_server(dir, &forward_args)
         },
