@@ -124,3 +124,28 @@ fn auto_run_once_a_day_and_last_fix_folder() {
     assert_eq!(Some("backup-20261130T120000Z".to_string()), svc.last_fix());
     assert_eq!(svc.last_fix(), svc.state(false).last_fix);
 }
+
+#[test]
+fn plan_lists_changes_and_drops_values_that_changed() {
+    let home = TempDir::new("osi-plan");
+    let (f, cur) = switchable(bad_shell("explorer.exe, C:/Temp/one.exe"));
+    let svc = OsIntegrityService::new(home.path(), f);
+    svc.run(OsIntegrityService::MANUAL_BUDGET);
+    let st = svc.state(true);
+    let fp = st.rows.iter().find(|r| r.check == "winlogon").unwrap().findings[0]
+        .fingerprint
+        .clone();
+    let items = vec![("winlogon".to_string(), fp)];
+
+    let plan = svc.plan(&items).unwrap();
+    assert_eq!(1, plan.items.len(), "{plan:?}");
+    let item = &plan.items[0];
+    assert_eq!("winlogon", item.check);
+    assert!(!item.title.is_empty() && !item.changes.is_empty(), "{item:?}");
+
+    // The value changed since the check: nothing to fix for that fingerprint.
+    *cur.lock().unwrap() = bad_shell("explorer.exe, C:/Temp/two.exe");
+    assert!(svc.plan(&items).unwrap().items.is_empty());
+
+    assert!(svc.plan(&[("bogus".to_string(), "a".repeat(64))]).is_err());
+}

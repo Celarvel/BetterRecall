@@ -414,7 +414,7 @@ impl CommandProcessor {
     pub const USAGE_RECOVERY: &'static str =
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
-    pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all";
+    pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all | os-integrity plan <check>:<fingerprint>[,...]";
     pub const ERR_WRONG_RECOVERY_CODE: &'static str = "Wrong recovery code.";
     pub const ERR_NO_RECOVERY_CODE: &'static str = "No recovery code is set.";
     pub const ERR_PURGE_CONFIRM_DELETE: &'static str =
@@ -2819,6 +2819,21 @@ impl CommandProcessor {
             return Reply::err(locked);
         }
         let agent = &self.d.agent;
+        if sub == "plan" {
+            let Some(items) = (args.len() == 2).then(|| Self::os_integrity_items(args[1])).flatten()
+            else {
+                return Reply::err(Self::USAGE_OS_INTEGRITY);
+            };
+            return match agent.os_integrity_plan(&items) {
+                Ok(plan) => Reply::ok(CoreJson::to_string(&plan).unwrap()),
+                Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+                Err(AgentError::NotSupported) => Reply::err("Not supported."),
+                Err(e) => {
+                    Log::error_err("os-integrity plan failed", &e.to_string());
+                    Reply::err(Self::ERR_INTERNAL)
+                }
+            };
+        }
         let res = match (sub.as_str(), args.len()) {
             ("", 0) => agent.os_integrity_state(),
             ("run", 1) => agent.os_integrity_run(ct),
@@ -2841,6 +2856,26 @@ impl CommandProcessor {
                 Reply::err(Self::ERR_INTERNAL)
             }
         }
+    }
+
+    /// `check:fingerprint[,check:fingerprint...]`; at most 64 items, fingerprints 64 hex digits.
+    fn os_integrity_items(list: &str) -> Option<Vec<(String, String)>> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for item in list.split(',').filter(|s| !s.is_empty()) {
+            let (check, fp) = item.split_once(':')?;
+            let ok_check = !check.is_empty()
+                && check.len() <= 64
+                && check.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            let ok_fp = fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit());
+            if !ok_check || !ok_fp {
+                return None;
+            }
+            let pair = (check.to_ascii_lowercase(), fp.to_ascii_lowercase());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+        (!out.is_empty() && out.len() <= 64).then_some(out)
     }
 
     fn notice_verb(&self, args: &[&str]) -> Reply {

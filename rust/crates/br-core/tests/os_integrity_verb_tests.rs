@@ -15,7 +15,11 @@ fn os_integrity_verb_grammar_and_lock_gate() {
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
 
-    for bad in ["os-integrity bogus", "os-integrity run now", "os-integrity ignore winlogon"] {
+    for bad in [
+        "os-integrity bogus",
+        "os-integrity run now",
+        "os-integrity ignore winlogon",
+    ] {
         let (ok, _, err) = f.call(&mut ui, bad);
         assert!(!ok, "{bad}");
         assert_eq!(CommandProcessor::USAGE_OS_INTEGRITY, err.unwrap(), "{bad}");
@@ -40,6 +44,25 @@ fn os_integrity_verb_grammar_and_lock_gate() {
     }
     f.agent.unlocked.store(true, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui, "os-integrity ignore-all");
+    assert!(!ok);
+    assert_eq!("Not supported.", err.unwrap());
+
+    // plan: check:fingerprint list, validated before the agent sees it.
+    for bad in [
+        "os-integrity plan".to_string(),
+        "os-integrity plan winlogon".to_string(),
+        "os-integrity plan winlogon:abc".to_string(),
+        format!("os-integrity plan win/logon:{fp}"),
+        format!("os-integrity plan winlogon:{fp} extra"),
+    ] {
+        let (ok, _, err) = f.call(&mut ui, &bad);
+        assert!(!ok, "{bad}");
+        assert_eq!(CommandProcessor::USAGE_OS_INTEGRITY, err.unwrap(), "{bad}");
+    }
+    let (ok, _, err) = f.call(
+        &mut ui,
+        &format!("os-integrity plan winlogon:{fp},uac-off:{fp}"),
+    );
     assert!(!ok);
     assert_eq!("Not supported.", err.unwrap());
 

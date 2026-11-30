@@ -2702,6 +2702,15 @@ impl AgentControl for AgentHost {
         self.os_integrity_state()
     }
 
+    fn os_integrity_plan(
+        &self,
+        items: &[(String, String)],
+    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
+        self.os_integrity
+            .plan(items)
+            .map_err(AgentError::InvalidOperation)
+    }
+
     fn os_integrity_ignore_all(&self) -> Result<OsIntegrityState, AgentError> {
         let before = self.os_integrity.critical_open();
         self.os_integrity

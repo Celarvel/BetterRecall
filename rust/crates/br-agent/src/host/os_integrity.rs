@@ -10,10 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
+use br_contracts::{
+    OsIntegrityFinding, OsIntegrityPlan, OsIntegrityPlanItem, OsIntegrityRow, OsIntegrityState,
+};
 use br_osintegrity::{
-    CHECKS, IgnoreList, Outcome, Report, Severity, SystemProvider, WindowsProvider, findings,
-    run_all,
+    CHECKS, CheckId, IgnoreList, Outcome, Report, Severity, SystemProvider, WindowsProvider,
+    findings, run_all,
 };
 
 use crate::util::AgentLog;
@@ -139,8 +141,16 @@ impl OsIntegrityService {
     }
 
     pub fn state(&self, enabled: bool) -> OsIntegrityState {
-        let rep = self.report.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let ig = self.ignore.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let rep = self
+            .report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let ig = self
+            .ignore
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let mut st = OsIntegrityState {
             enabled,
             running: self.running(),
@@ -201,7 +211,12 @@ impl OsIntegrityService {
     }
 
     /// Ignore or stop ignoring one finding value; `Err` with user text on bad input.
-    pub fn set_ignored(&self, check: &str, fingerprint: &str, ignored: bool) -> Result<bool, String> {
+    pub fn set_ignored(
+        &self,
+        check: &str,
+        fingerprint: &str,
+        ignored: bool,
+    ) -> Result<bool, String> {
         let mut ig = self.ignore.lock().unwrap_or_else(|e| e.into_inner());
         let before = ig.clone();
         if ignored {
@@ -220,14 +235,22 @@ impl OsIntegrityService {
         })?;
         AgentLog::info(&format!(
             "os-integrity: {check} {}",
-            if ignored { "ignored" } else { "no longer ignored" }
+            if ignored {
+                "ignored"
+            } else {
+                "no longer ignored"
+            }
         ));
         Ok(true)
     }
 
     /// Ignore every finding of the last report ("Ignore all").
     pub fn ignore_all(&self) -> Result<usize, String> {
-        let rep = self.report.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let rep = self
+            .report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let Some(report) = rep else {
             return Ok(0);
         };
@@ -242,6 +265,37 @@ impl OsIntegrityService {
     }
 
     /// Newest `backup-<time>` folder written by the elevated fix helper, for "Undo last fix".
+    /// Plans Fix for `(check, fingerprint)` items from a fresh read-only check; findings whose
+    /// value changed since are left out. Unknown check ids are an error.
+    pub fn plan(&self, items: &[(String, String)]) -> Result<OsIntegrityPlan, String> {
+        let mut wanted = Vec::new();
+        for (check, fp) in items {
+            let id: CheckId = check
+                .parse()
+                .map_err(|_| format!("Unknown OS Integrity check '{check}'."))?;
+            wanted.push((id, fp.clone()));
+        }
+        let provider = (self.provider)();
+        let planned = br_osintegrity::fix::plan(provider.as_ref(), &wanted);
+        Ok(OsIntegrityPlan {
+            items: planned
+                .into_iter()
+                .map(|p| OsIntegrityPlanItem {
+                    check: p.check.as_str().to_string(),
+                    title: CHECKS
+                        .iter()
+                        .find(|c| c.id == p.check)
+                        .map(|c| c.title)
+                        .unwrap_or_default()
+                        .to_string(),
+                    fingerprint: p.fingerprint,
+                    changes: p.summary,
+                    restart_needed: p.restart_needed,
+                })
+                .collect(),
+        })
+    }
+
     pub fn last_fix(&self) -> Option<String> {
         let mut names: Vec<String> = fs::read_dir(&self.dir)
             .ok()?
