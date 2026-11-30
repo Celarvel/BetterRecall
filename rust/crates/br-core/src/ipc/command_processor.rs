@@ -4027,7 +4027,7 @@ fn only_unlock_method(root: &Value) -> bool {
     sec.len() == 1 && sec.get("unlockMethod").is_some_and(Value::is_string)
 }
 
-mod mcp;
+pub(crate) mod mcp;
 
 fn split_verb(line: &str) -> (&str, &str) {
     let t = line.trim();

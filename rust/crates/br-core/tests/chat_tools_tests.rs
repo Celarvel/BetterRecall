@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! 0.4.2 item 7: chat local tools (app_timeline, get_transcript, get_images) by share level, and
+//! Bypass Permissions skipping the approval card for text only.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use br_contracts::{AiDefaults, AiShare, Settings};
+use br_core::{CancelToken, ChatDeps, ChatService, PassThroughRedactor, ProviderHttp};
+use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+
+use common::a3::{FakeEmbedder, FakeThumbs, MockTransport};
+use common::{TempStore, audio, vec_info, vec_seeded};
+
+fn call_sse(name: &str, args: &str) -> String {
+    format!(
+        "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"functionCall\":{{\"name\":\"{name}\",\"args\":{args}}}}}]}},\"finishReason\":\"STOP\"}}],\"usageMetadata\":{{\"promptTokenCount\":10,\"candidatesTokenCount\":5}}}}\n\n"
+    )
+}
+
+fn answer_sse(text: &str) -> String {
+    format!(
+        "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"{text}\"}}]}},\"finishReason\":\"STOP\"}}],\"usageMetadata\":{{\"promptTokenCount\":20,\"candidatesTokenCount\":10}}}}\n\n"
+    )
+}
+
+type Audit = Arc<Mutex<Vec<String>>>;
+
+fn service(
+    store: Arc<br_core::EncryptedStore>,
+    share: &str,
+    bypass: bool,
+    responses: Vec<String>,
+) -> (ChatService, Audit) {
+    let responses = Arc::new(Mutex::new(responses));
+    let transport = Arc::new(MockTransport::new(move |_, _, _| {
+        let body = responses.lock().unwrap().remove(0);
+        Ok(MockTransport::ok_text(body, vec![]))
+    }));
+    let http = Arc::new(ProviderHttp::with_transport(
+        transport,
+        None,
+        Some(Arc::new(|_, _| true)),
+    ));
+    let mut s = Settings::default();
+    s.ai.enabled = true;
+    s.ai.provider = AiDefaults::GEMINI.to_string();
+    s.ai.share = share.to_string();
+    s.ai.bypass_permissions = bypass;
+    let audit: Audit = Arc::new(Mutex::new(Vec::new()));
+    let a = audit.clone();
+    let svc = ChatService::new(ChatDeps {
+        settings: Arc::new(move || s.clone()),
+        store: Arc::new(move || Some(store.clone())),
+        embedder: Arc::new(FakeEmbedder::new()),
+        thumbnailer: Arc::new(FakeThumbs::new()),
+        api_key: Arc::new(|| Some("fake-key".to_string())),
+        http,
+        providers: ChatDeps::default_providers(),
+        image_redactor: Some(Arc::new(PassThroughRedactor)),
+        text_redactor: ChatDeps::default_text_redactor(),
+        audit: Arc::new(move |verb: &str, n: i32, _: &str| {
+            a.lock().unwrap().push(format!("{verb} {n}"))
+        }),
+    });
+    (svc, audit)
+}
+
+#[test]
+fn extra_tools_follow_the_share_level() {
+    let mut t = TempStore::new();
+    let store = Arc::new(t.store.take().unwrap());
+    let names = |share: &str| {
+        let (svc, _) = service(store.clone(), share, false, vec![]);
+        let mut s = Settings::default();
+        s.ai.share = share.to_string();
+        svc.extra_tool_specs(&s.ai)
+            .into_iter()
+            .map(|t| t.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(vec!["app_timeline"], names(AiShare::METADATA));
+    assert_eq!(vec!["app_timeline", "get_transcript"], names(AiShare::TEXT));
+    // A redactor that does not check images: no image tool.
+    assert_eq!(
+        vec!["app_timeline", "get_transcript"],
+        names(AiShare::TEXT_IMAGES)
+    );
+}
+
+fn transcript_store() -> (TempStore, Arc<br_core::EncryptedStore>, String) {
+    let mut t = TempStore::new();
+    let store = Arc::new(t.store.take().unwrap());
+    let ts = Utc::now() - ChronoDuration::minutes(30);
+    let id = store
+        .add_audio_capture(&audio(ts, "budget review at noon", "teams.exe"))
+        .unwrap();
+    store
+        .set_embedding(&id, &vec_seeded(1), &vec_info())
+        .unwrap();
+    let from = (Utc::now() - ChronoDuration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    (t, store, from)
+}
+
+#[test]
+fn transcript_tool_goes_through_the_approval_card() {
+    let (_t, store, from) = transcript_store();
+    let (svc, audit) = service(
+        store,
+        AiShare::TEXT,
+        false,
+        vec![
+            call_sse("get_transcript", &format!("{{\"from\":\"{from}\"}}")),
+            answer_sse("Noon [S1]."),
+        ],
+    );
+    let mut evs = Vec::new();
+    svc.send(
+        None,
+        "what did they say?",
+        &mut |e| evs.push(e),
+        &CancelToken::none(),
+        None,
+    );
+    let card = evs
+        .iter()
+        .find(|e| e.event_type == "approval")
+        .expect("approval card");
+    assert_eq!(1, card.items.as_ref().unwrap().len());
+    assert!(
+        audit
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|a| !a.starts_with("chat bypass"))
+    );
+}
+
+#[test]
+fn bypass_skips_the_card_for_text_and_audits_it() {
+    let (_t, store, from) = transcript_store();
+    let (svc, audit) = service(
+        store,
+        AiShare::TEXT,
+        true,
+        vec![
+            call_sse("get_transcript", &format!("{{\"from\":\"{from}\"}}")),
+            answer_sse("Noon [S1]."),
+        ],
+    );
+    let mut evs = Vec::new();
+    svc.send(
+        None,
+        "what did they say?",
+        &mut |e| evs.push(e),
+        &CancelToken::none(),
+        None,
+    );
+    assert!(!evs.iter().any(|e| e.event_type == "approval"), "{evs:?}");
+    assert!(evs.iter().any(|e| e.event_type == "done"));
+    assert!(
+        audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
+        "{audit:?}"
+    );
+}
+
+#[test]
+fn period_over_24_hours_is_refused_to_the_model() {
+    let (_t, store, _) = transcript_store();
+    let from = (Utc::now() - ChronoDuration::hours(30)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let (svc, _) = service(
+        store,
+        AiShare::TEXT,
+        false,
+        vec![
+            call_sse("get_transcript", &format!("{{\"from\":\"{from}\"}}")),
+            answer_sse("Sorry."),
+        ],
+    );
+    let mut evs = Vec::new();
+    svc.send(
+        None,
+        "yesterday?",
+        &mut |e| evs.push(e),
+        &CancelToken::none(),
+        None,
+    );
+    assert!(evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
+}

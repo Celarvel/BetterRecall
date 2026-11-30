@@ -43,14 +43,14 @@ impl ChatProvider for OpenAiChat {
             "stream": true,
             "stream_options": { "include_usage": true },
             "messages": messages,
-            "tools": [{
+            "tools": request.all_tools().map(|t| json!({
                 "type": "function",
                 "function": {
-                    "name": request.tool.name,
-                    "description": request.tool.description,
-                    "parameters": Value::Object(request.tool.parameters.clone())
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": Value::Object(t.parameters.clone())
                 }
-            }]
+            })).collect::<Vec<_>>()
         });
         let mut req = HttpRequest::post_json(url, root.to_string().into_bytes());
         req.headers

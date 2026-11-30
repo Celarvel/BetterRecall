@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use br_contracts::{
     AiDefaults, AiShare, CaptureKind, ChatDetail, ChatEvent, ChatMessage, ChatRecord, ChatSource,
-    ChatSummary, SearchHit, SearchMode, SearchRequest, Settings,
+    ChatSummary, SearchHit, SearchMode, SearchRequest, Settings, ThumbData,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde_json::{Map, Value, json};
@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ai::chat_provider::{ChatProvider, ChatRequest, ToolCall, ToolOutput, ToolSpec};
 use crate::ai::chat_share::{
-    BasicTextRedactor, ChatShareGate, ShareGateInput, SharePlan, TextRedactor,
+    BasicTextRedactor, ChatShareGate, ShareGateInput, SharePlan, SharedHit, TextRedactor,
 };
 use crate::ai::cloud_describer::DescribeRedactor;
 use crate::ai::provider_http::{AiBudget, ChatFailure, ProviderErrors, ProviderHttp};
@@ -31,7 +31,8 @@ use crate::traits::{QueryEmbedder, Thumbnailer};
 use crate::win32;
 
 pub type AuditFn = Arc<dyn Fn(&str, i32, &str) + Send + Sync>;
-pub type ProviderFactoryFn = Arc<dyn Fn(&str) -> Result<Arc<dyn ChatProvider>, String> + Send + Sync>;
+pub type ProviderFactoryFn =
+    Arc<dyn Fn(&str) -> Result<Arc<dyn ChatProvider>, String> + Send + Sync>;
 
 /// Everything a chat turn reads or calls (`ChatDeps`).
 pub struct ChatDeps {
@@ -219,7 +220,8 @@ impl ChatService {
 
     /// E1: Shorten or configure idle timeout for testing
     pub fn set_idle_timeout_for_test(&self, dur: Duration) {
-        self.idle_timeout_ms.store(dur.as_millis() as u64, Ordering::Release);
+        self.idle_timeout_ms
+            .store(dur.as_millis() as u64, Ordering::Release);
     }
 
     fn idle_timeout(&self) -> Duration {
@@ -468,10 +470,7 @@ impl ChatService {
         let model = AiDefaults::effective_model(&ai);
         let endpoint = AiDefaults::effective_endpoint(&ai);
         let mut transcript: Vec<Value> = Vec::new();
-        let mut messages = rec
-            .as_ref()
-            .map(|r| r.messages.clone())
-            .unwrap_or_default();
+        let mut messages = rec.as_ref().map(|r| r.messages.clone()).unwrap_or_default();
         let mut fresh = false;
 
         if let Some(ref r) = rec {
@@ -784,6 +783,7 @@ impl ChatService {
                 system: self.system_prompt(&ai.share),
                 transcript: turn.transcript.clone(),
                 tool: Self::tool_spec(),
+                extra_tools: self.extra_tool_specs(&ai),
                 max_tokens: Self::MAX_ANSWER_TOKENS,
             };
 
@@ -838,7 +838,8 @@ impl ChatService {
             let stream_ct = stream_to.token();
             let body = resp.body;
             // E1: Read body on dedicated thread with <= 250 ms wake and idle timeout
-            let mut channel_reader = SseReader::channel_reader(body, stream_ct.clone(), self.idle_timeout());
+            let mut channel_reader =
+                SseReader::channel_reader(body, stream_ct.clone(), self.idle_timeout());
             let mut on_text = |t: &str| {
                 turn.text.push_str(t);
                 emit(ChatEvent {
@@ -860,7 +861,11 @@ impl ChatService {
                     if outer_ct.is_cancelled() {
                         return;
                     }
-                    fail_turn(&mut turn, emit, &ProviderErrors::timeout(Self::STREAM_TIMEOUT));
+                    fail_turn(
+                        &mut turn,
+                        emit,
+                        &ProviderErrors::timeout(Self::STREAM_TIMEOUT),
+                    );
                     return;
                 }
                 Err(SseReadError::IdleTimeout) => {
@@ -870,7 +875,8 @@ impl ChatService {
                 }
                 Err(SseReadError::Stream(ex)) => {
                     audit_send(&mut turn, 0);
-                    let f = ProviderErrors::from_stream(&ex, &turn.model, self.now(), key.as_deref());
+                    let f =
+                        ProviderErrors::from_stream(&ex, &turn.model, self.now(), key.as_deref());
                     fail_turn(&mut turn, emit, &f);
                     return;
                 }
@@ -944,11 +950,22 @@ impl ChatService {
             let calls = result.calls;
             let mut plans: Vec<Option<SharePlan>> = Vec::with_capacity(calls.len());
             let rank = AiShare::rank(Some(&ai.share)).max(0);
-            let purge_gen = self.gate.lock().unwrap_or_else(|e| e.into_inner()).purge_gen;
+            let purge_gen = self
+                .gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .purge_gen;
 
             for (i, call) in calls.iter().enumerate() {
-                if call.name != Self::TOOL_NAME || i >= Self::MAX_CALLS_PER_ROUND || turn.declined {
+                if !Self::is_known_tool(&call.name)
+                    || i >= Self::MAX_CALLS_PER_ROUND
+                    || turn.declined
+                {
                     plans.push(None);
+                    continue;
+                }
+                if call.name != Self::TOOL_NAME {
+                    plans.push(Some(self.period_tool_plan(&store, call, &ai, ct)));
                     continue;
                 }
                 let q = arg_str(&call.args, "query");
@@ -959,9 +976,8 @@ impl ChatService {
                 });
                 let hits = self.search_local(&store, &call.args, ai.chat_max_hits, ct);
                 let detail_fn = |id: &str| store.get(id).ok().flatten();
-                let thumb_fn = |id: &str, w: i32, tok: &CancelToken| {
-                    self.d.thumbnailer.get_thumb(id, w, tok)
-                };
+                let thumb_fn =
+                    |id: &str, w: i32, tok: &CancelToken| self.chat_image(&store, id, w, &ai, tok);
                 let plan = ChatShareGate::build(ShareGateInput {
                     hits: &hits,
                     share: &ai.share,
@@ -1012,7 +1028,11 @@ impl ChatService {
                 }
             }
 
-            let shares_data = plans.iter().flatten().any(|p| !p.hits.is_empty());
+            // A refusal note (empty ref) carries no user data, so it needs no card.
+            let shares_data = plans
+                .iter()
+                .flatten()
+                .any(|p| p.hits.iter().any(|h| !h.ref_id.is_empty()));
             let (approved, unseen) = {
                 let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                 let app = approved_locked(&st, &turn.chat_id, rank, &turn.endpoint);
@@ -1024,7 +1044,22 @@ impl ChatService {
                 (app, uns)
             };
 
-            if shares_data && (!approved || !unseen.is_empty()) {
+            // 0.4.2 item 7.2: Bypass Permissions skips the card, except when images would leave.
+            let has_images = plans
+                .iter()
+                .flatten()
+                .any(|p| p.hits.iter().any(|h| h.image.is_some()));
+            let bypass = ai.bypass_permissions && !has_images;
+            if bypass && shares_data && (!approved || !unseen.is_empty()) {
+                let n = plans
+                    .iter()
+                    .flatten()
+                    .flat_map(|p| &p.hits)
+                    .filter(|h| !h.ref_id.is_empty())
+                    .count();
+                (self.d.audit)("chat bypass", n as i32, "");
+            }
+            if !bypass && shares_data && (!approved || !unseen.is_empty()) {
                 let mut token_bytes = [0u8; 16];
                 win32::fill_random(&mut token_bytes);
                 let token = hex_lower(&token_bytes);
@@ -1032,7 +1067,7 @@ impl ChatService {
                 let mut seen_ids = HashSet::new();
                 let mut items = Vec::new();
                 for pl in plans.iter().flatten() {
-                    for h in &pl.hits {
+                    for h in pl.hits.iter().filter(|h| !h.ref_id.is_empty()) {
                         if (!approved || unseen.contains(&h.hit.id))
                             && seen_ids.insert(h.hit.id.clone())
                         {
@@ -1062,8 +1097,15 @@ impl ChatService {
                 {
                     let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                     // S4-2: recheck under the gate stop_all takes, so no approval outlives a stop.
-                    let start_gen = st.running.iter().find(|r| r.id == run_id).map(|r| r.stop_gen);
-                    if start_gen != Some(st.stop_gen) || halt.is_cancelled() || outer_ct.is_cancelled() {
+                    let start_gen = st
+                        .running
+                        .iter()
+                        .find(|r| r.id == run_id)
+                        .map(|r| r.stop_gen);
+                    if start_gen != Some(st.stop_gen)
+                        || halt.is_cancelled()
+                        || outer_ct.is_cancelled()
+                    {
                         drop(st);
                         if !outer_ct.is_cancelled() {
                             emit(stopped_event(turn.purged.load(Ordering::Acquire)));
@@ -1102,6 +1144,227 @@ impl ChatService {
                 }
             }
         }
+    }
+
+    /// Longest period one chat tool call may cover.
+    const PERIOD_MAX_HOURS: i64 = 24;
+    const IMAGES_PER_CALL: usize = 20;
+    const EXTRA_TOOLS: [&'static str; 3] = ["app_timeline", "get_transcript", "get_images"];
+
+    fn is_known_tool(name: &str) -> bool {
+        name == Self::TOOL_NAME || Self::EXTRA_TOOLS.contains(&name)
+    }
+
+    fn period_params(extra: Value) -> Map<String, Value> {
+        let mut props = json!({
+            "from": { "type": "string", "description": "Start, ISO 8601 date or date-time." },
+            "to": { "type": "string", "description": "Optional end, ISO 8601; default now. At most 24 hours after from." }
+        });
+        if let (Some(p), Some(e)) = (props.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                p.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::from_value(
+            json!({ "type": "object", "properties": props, "required": ["from"] }),
+        )
+        .expect("valid tool schema")
+    }
+
+    /// Local tools beyond search, by share level: app_timeline always, get_transcript with text,
+    /// get_images with text and images and a redactor that checks images.
+    pub fn extra_tool_specs(&self, ai: &br_contracts::AiSettings) -> Vec<ToolSpec> {
+        let rank = AiShare::rank(Some(&ai.share)).max(0);
+        let mut out = vec![ToolSpec {
+            name: "app_timeline".to_string(),
+            description: "Which app and window the user had in front, from when to when, in a period of at most 24 hours. Returns spans as [S1], [S2].".to_string(),
+            parameters: Self::period_params(json!({ "app": { "type": "string", "description": "Optional: only apps whose name contains this." } })),
+        }];
+        if rank >= 1 {
+            out.push(ToolSpec {
+                name: "get_transcript".to_string(),
+                description: "Speech transcript lines in a period of at most 24 hours, oldest first; mic is the user, system is PC sound.".to_string(),
+                parameters: Self::period_params(json!({ "source": { "type": "string", "enum": ["all", "mic", "system"] } })),
+            });
+        }
+        if rank >= 2
+            && self
+                .d
+                .image_redactor
+                .as_ref()
+                .is_some_and(|r| r.redacts_images())
+        {
+            out.push(ToolSpec {
+                name: "get_images".to_string(),
+                description: "Redacted screenshots from a period of at most 24 hours, optionally of one app, spread evenly. The user always reviews images before they are sent.".to_string(),
+                parameters: Self::period_params(json!({ "app": { "type": "string", "description": "Optional: only apps whose name contains this." } })),
+            });
+        }
+        out
+    }
+
+    /// Thumbnail for chat, or the stored keyframe (up to 2048 px) with `ai.fullImages`.
+    fn chat_image(
+        &self,
+        store: &EncryptedStore,
+        id: &str,
+        w: i32,
+        ai: &br_contracts::AiSettings,
+        ct: &CancelToken,
+    ) -> Option<ThumbData> {
+        if ai.full_images
+            && let Ok(Some(kf)) = store.get_keyframe(id)
+        {
+            if kf.width <= 2048 {
+                return Some(self.d.thumbnailer.transcode(kf, "jpeg"));
+            }
+            return self.d.thumbnailer.get_thumb(id, 1280, ct);
+        }
+        self.d.thumbnailer.get_thumb(id, w, ct)
+    }
+
+    /// Plan for app_timeline, get_transcript or get_images: the same share gate and approval card
+    /// as search, with hits built from the period instead of a query.
+    fn period_tool_plan(
+        &self,
+        store: &EncryptedStore,
+        call: &ToolCall,
+        ai: &br_contracts::AiSettings,
+        ct: &CancelToken,
+    ) -> SharePlan {
+        let empty = |note: &str| SharePlan {
+            share: ai.share.clone(),
+            hits: vec![SharedHit {
+                ref_id: String::new(),
+                hit: SearchHit::default(),
+                text: note.to_string(),
+                image: None,
+            }],
+            images_unavailable: false,
+        };
+        let from = parse_chat_date(&arg_str(&call.args, "from"), false);
+        let to = match arg_str(&call.args, "to").as_str() {
+            "" => Some(self.now()),
+            t => parse_chat_date(t, true),
+        };
+        let (Some(from), Some(to)) = (from, to) else {
+            return empty("Give from (and optionally to) as ISO 8601 dates.");
+        };
+        if from >= to || to - from > ChronoDuration::hours(Self::PERIOD_MAX_HOURS) {
+            return empty("A period may be at most 24 hours, and from must be before to.");
+        }
+        let rank = AiShare::rank(Some(&ai.share)).max(0);
+        let app_filter = arg_str(&call.args, "app").to_lowercase();
+        let mut span_ends: HashMap<String, (DateTime<Utc>, DateTime<Utc>)> = HashMap::new();
+        let (hits, max_images): (Vec<SearchHit>, i32) = match call.name.as_str() {
+            "app_timeline" => {
+                let mut rows = store.timeline(from, to, 50_000).unwrap_or_default();
+                rows.retain(|c| c.kind == CaptureKind::Screen);
+                rows.reverse();
+                let interval = i64::from(self.settings().capture.interval_ms.max(500));
+                let mut spans =
+                    crate::ipc::command_processor::mcp::build_spans(&rows, to, interval);
+                if !app_filter.is_empty() {
+                    spans.retain(|s| s.app.to_lowercase().contains(&app_filter));
+                }
+                spans.truncate(40);
+                let hits = spans
+                    .into_iter()
+                    .map(|sp| {
+                        span_ends.insert(sp.first_id.clone(), (sp.from, sp.to));
+                        SearchHit {
+                            id: sp.first_id,
+                            ts: sp.from,
+                            kind: CaptureKind::Screen,
+                            app: sp.app,
+                            title: sp.title,
+                            site: sp.site,
+                            ..SearchHit::default()
+                        }
+                    })
+                    .collect();
+                (hits, 0)
+            }
+            "get_transcript" => {
+                let src = arg_str(&call.args, "source");
+                let lines = store.transcript(from, to, 200).unwrap_or_default();
+                let hits = lines
+                    .into_iter()
+                    .filter(|l| src.is_empty() || src == "all" || l.source == src)
+                    .take(40)
+                    .map(|l| SearchHit {
+                        id: l.id,
+                        ts: l.ts,
+                        kind: CaptureKind::Audio,
+                        app: if l.source == "mic" {
+                            "microphone".into()
+                        } else {
+                            "PC sound".into()
+                        },
+                        snippet: l.text,
+                        duration_s: Some((l.duration_ms + 500) / 1000),
+                        ..SearchHit::default()
+                    })
+                    .collect();
+                (hits, 0)
+            }
+            _ => {
+                let mut rows = store.timeline(from, to, 50_000).unwrap_or_default();
+                rows.retain(|c| {
+                    c.kind == CaptureKind::Screen
+                        && c.has_thumb
+                        && (app_filter.is_empty() || c.app.to_lowercase().contains(&app_filter))
+                });
+                rows.reverse();
+                let n = rows.len();
+                let k = Self::IMAGES_PER_CALL.min(ai.chat_max_images.max(1) as usize);
+                let picked: Vec<&br_contracts::CaptureMeta> = if n <= k {
+                    rows.iter().collect()
+                } else if k == 1 {
+                    rows.first().into_iter().collect()
+                } else {
+                    (0..k).map(|i| &rows[i * (n - 1) / (k - 1)]).collect()
+                };
+                let hits = picked
+                    .into_iter()
+                    .map(|c| SearchHit {
+                        id: c.id.clone(),
+                        ts: c.ts,
+                        kind: CaptureKind::Screen,
+                        app: c.app.clone(),
+                        title: c.title.clone(),
+                        has_thumb: true,
+                        site: c.site.clone(),
+                        ..SearchHit::default()
+                    })
+                    .collect();
+                (hits, ai.chat_max_images)
+            }
+        };
+        let detail_fn = |_: &str| None;
+        let thumb_fn = |id: &str, w: i32, tok: &CancelToken| self.chat_image(store, id, w, ai, tok);
+        let mut plan = ChatShareGate::build(ShareGateInput {
+            hits: &hits,
+            share: &ai.share,
+            max_hits: 40,
+            max_images,
+            detail: &detail_fn,
+            thumb: &thumb_fn,
+            image_redactor: self.d.image_redactor.as_deref(),
+            text_redactor: self.d.text_redactor.as_ref(),
+            ct,
+        });
+        for h in &mut plan.hits {
+            if let Some((a, b)) = span_ends.get(&h.hit.id) {
+                let mins = (*b - *a).num_minutes();
+                h.text.push_str(&format!(
+                    "\n  in front until {} ({mins} min)",
+                    b.with_timezone(&chrono::Local).format("%H:%M")
+                ));
+            }
+        }
+        let _ = rank;
+        plan
     }
 
     /// True once stop_all ran after this turn started (its token may not have fired yet).
@@ -1278,17 +1541,13 @@ fn approved_locked(st: &ServiceState, chat_id: &str, rank: i32, endpoint: &str) 
         .is_some_and(|a| a.rank >= rank && a.endpoint == endpoint)
 }
 
-fn unseen_locked(
-    st: &ServiceState,
-    turn: &Turn,
-    plans: &[Option<SharePlan>],
-) -> HashSet<String> {
+fn unseen_locked(st: &ServiceState, turn: &Turn, plans: &[Option<SharePlan>]) -> HashSet<String> {
     let mut unseen = HashSet::new();
     let Some(a) = st.approved.get(&turn.chat_id) else {
         return unseen;
     };
     for pl in plans.iter().flatten() {
-        for h in &pl.hits {
+        for h in pl.hits.iter().filter(|h| !h.ref_id.is_empty()) {
             if !a.reviewed.contains(&h.hit.id) && turn.sources.iter().all(|s| s.id != h.hit.id) {
                 unseen.insert(h.hit.id.clone());
             }
@@ -1314,7 +1573,7 @@ fn append_results(
     for (i, call) in calls.iter().enumerate() {
         let plan = plans.and_then(|ps| ps.get(i)).and_then(Option::as_ref);
         let mut images = Vec::new();
-        let text = if call.name != ChatService::TOOL_NAME {
+        let text = if !ChatService::is_known_tool(&call.name) {
             "Unknown tool.".to_string()
         } else if turn.declined || plans.is_none() {
             ChatShareGate::tool_text(
@@ -1330,7 +1589,7 @@ fn append_results(
                 if let Some(ref img) = h.image {
                     images.push(img.clone());
                 }
-                if turn.sources.iter().all(|s| s.id != h.hit.id) {
+                if !h.ref_id.is_empty() && turn.sources.iter().all(|s| s.id != h.hit.id) {
                     turn.sources.push(ChatShareGate::source(&h.hit));
                 }
             }
@@ -1377,7 +1636,11 @@ fn audit_send(turn: &mut Turn, extra: i32) {
     let json = Value::Array(turn.transcript.clone()).to_string();
     let digest = Sha256::digest(json.as_bytes());
     let sha = hex_lower(&digest);
-    (turn.audit)(&format!("chat {}", turn.provider), turn.shared_now + extra, &sha);
+    (turn.audit)(
+        &format!("chat {}", turn.provider),
+        turn.shared_now + extra,
+        &sha,
+    );
     turn.shared_now = 0;
 }
 

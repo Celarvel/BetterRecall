@@ -14,9 +14,10 @@ use crate::json::{dotnet_base64, dotnet_float, utc_timestamp};
 
 // ---- UI, public IPC, and Core domain models (src/BetterRecall.Contracts/Models.cs) ----
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CaptureKind {
+    #[default]
     Screen,
     Audio,
     Replay,
@@ -219,7 +220,7 @@ pub struct SearchRequest {
     pub site: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub id: String,
