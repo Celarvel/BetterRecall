@@ -34,6 +34,97 @@ const DEFAULT_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(4),
     Duration::from_secs(8),
 ];
+/// Hard cap on connections for one file when [`StallPolicy::reset_retries_on_progress`] is on.
+const MAX_CONNECTIONS_PER_FILE: usize = 1024;
+
+/// How [`Downloader::download_file`] spots a body transfer that stops or crawls. Such a connection
+/// is dropped and retried with `Range` from the bytes already in the `.part` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StallPolicy {
+    /// No body bytes for this long ends the connection.
+    pub idle_timeout: Duration,
+    /// Throughput floor `(bytes_per_sec, window)`: fewer than `bytes_per_sec * window` bytes in one
+    /// window ends the connection. `None`: no floor.
+    pub min_rate: Option<(u64, Duration)>,
+    /// A connection that grew the `.part` past its previous best restarts the retry schedule, so a
+    /// download that keeps moving is not cut off after `retry_delays.len()` reconnects. Connections
+    /// per file stay capped at 1024 (a slow link reconnecting on the throughput floor needs many).
+    pub reset_retries_on_progress: bool,
+    /// Cap on one request's body time. ureq has no idle timeout per read, so a reader thread
+    /// abandoned after a stall lingers until this budget runs out.
+    pub max_body_time: Option<Duration>,
+}
+
+impl Default for StallPolicy {
+    /// 60 s idle timeout, no throughput floor, fixed retry count, no body-time cap.
+    fn default() -> Self {
+        Self {
+            idle_timeout: READ_STALL_TIMEOUT,
+            min_rate: None,
+            reset_retries_on_progress: false,
+            max_body_time: None,
+        }
+    }
+}
+
+/// Tracks one connection's body against a [`StallPolicy`].
+struct StallWatch {
+    policy: StallPolicy,
+    last_data: Instant,
+    window_start: Instant,
+    window_bytes: u64,
+}
+
+impl StallWatch {
+    fn new(policy: StallPolicy, now: Instant) -> Self {
+        Self {
+            policy,
+            last_data: now,
+            window_start: now,
+            window_bytes: 0,
+        }
+    }
+
+    fn on_data(&mut self, n: u64, now: Instant) {
+        self.last_data = now;
+        self.window_bytes = self.window_bytes.saturating_add(n);
+    }
+
+    /// Why the connection counts as stalled at `now`, if it does.
+    fn check(&mut self, now: Instant) -> Option<String> {
+        let idle = now.saturating_duration_since(self.last_data);
+        if idle >= self.policy.idle_timeout {
+            return Some(format!("no data for {} s", idle.as_secs()));
+        }
+        if let Some((rate, window)) = self.policy.min_rate
+            && now.saturating_duration_since(self.window_start) >= window
+        {
+            let floor = (rate as f64 * window.as_secs_f64()) as u64;
+            if self.window_bytes < floor {
+                return Some(format!(
+                    "{} bytes in {} s, below {rate} B/s",
+                    self.window_bytes,
+                    window.as_secs()
+                ));
+            }
+            self.window_start = now;
+            self.window_bytes = 0;
+        }
+        None
+    }
+}
+
+/// Parses `Content-Range: bytes <start>-<end>/<total>`.
+fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((
+        start.trim().parse().ok()?,
+        end.trim().parse().ok()?,
+        total.trim().parse().ok()?,
+    ))
+}
 
 /// Injectable free-space query callback.
 pub type FreeSpaceFn = Box<dyn Fn(&Path) -> Result<u64, FetchError>>;
@@ -46,6 +137,9 @@ pub trait FetchProgress {
     fn bytes(&self, delta: u64);
     /// Called before each file starts downloading with `<component_id>/<rel_path>`.
     fn file(&self, _rel_path: &str) {}
+    /// Called when a connection starts writing the current file at byte `offset` (0 on a fresh
+    /// start, the kept `.part` length on a resume). Later `bytes` deltas count from there.
+    fn position(&self, _offset: u64) {}
 }
 
 /// No-op [`FetchProgress`] implementation.
@@ -192,6 +286,7 @@ pub struct Downloader {
     agent: ureq::Agent,
     user_agent: String,
     retry_delays: Vec<Duration>,
+    stall: StallPolicy,
 }
 
 impl Default for Downloader {
@@ -222,7 +317,14 @@ impl Downloader {
             agent,
             user_agent,
             retry_delays: DEFAULT_RETRY_DELAYS.to_vec(),
+            stall: StallPolicy::default(),
         }
+    }
+
+    /// Overrides how stalled or crawling body transfers are detected and retried.
+    pub fn with_stall_policy(mut self, policy: StallPolicy) -> Self {
+        self.stall = policy;
+        self
     }
 
     /// Overrides the retry backoff schedule (primarily for fast unit/integration tests).
@@ -264,10 +366,24 @@ impl Downloader {
         let mut received_any_byte = false;
         let mut retried_416 = false;
         let mut attempt = 0usize;
+        // Cleared after a 206 whose Content-Range does not match the request: the rest of this
+        // call downloads from the start.
+        let mut send_range = true;
+        // Longest `.part` seen in this call; growing it restarts the retry schedule when the stall
+        // policy asks for that.
+        let mut best_len = existing_part_len(&part)?.min(expected_size);
+        let mut connections = 0usize;
 
         loop {
             if cancel() {
                 return Err(FetchError::Cancelled);
+            }
+            connections += 1;
+            if self.stall.reset_retries_on_progress && connections > MAX_CONNECTIONS_PER_FILE {
+                return Err(FetchError::io(
+                    format!("downloading {url}"),
+                    io::Error::new(io::ErrorKind::TimedOut, "too many reconnects"),
+                ));
             }
 
             let mut resume_from = existing_part_len(&part)?;
@@ -285,14 +401,17 @@ impl Downloader {
                 resume_from = 0;
             }
 
-            let range_header = if resume_from > 0 {
+            let range_header = if resume_from > 0 && send_range {
                 Some(format!("bytes={resume_from}-"))
             } else {
                 None
             };
 
-            let body_budget = READ_STALL_TIMEOUT
+            let mut body_budget = READ_STALL_TIMEOUT
                 + Duration::from_secs(expected_size.saturating_sub(resume_from) / MIN_BYTES_PER_SEC);
+            if let Some(cap) = self.stall.max_body_time {
+                body_budget = body_budget.min(cap);
+            }
             let resp = match self.send_following_redirects(
                 url,
                 range_header.as_deref(),
@@ -343,7 +462,35 @@ impl Downloader {
                 });
             }
 
-            let appending = status == 206 && resume_from > 0;
+            if status == 206 {
+                // The body must continue exactly where the `.part` ends and belong to a file of
+                // the expected size; anything else would splice foreign bytes into the part.
+                let want_start = if range_header.is_some() { resume_from } else { 0 };
+                let range_ok = resp
+                    .headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range)
+                    .is_some_and(|(start, end, total)| {
+                        start == want_start
+                            && total == expected_size
+                            && end.checked_add(1) == Some(expected_size)
+                    });
+                if !range_ok {
+                    drop(resp);
+                    if range_header.is_none() {
+                        return Err(FetchError::Http {
+                            status,
+                            url: url.to_string(),
+                        });
+                    }
+                    send_range = false;
+                    remove_file_if_exists(&part)?;
+                    continue;
+                }
+            }
+
+            let appending = status == 206 && range_header.is_some();
             let mut hasher = Sha256::new();
             let mut written: u64 = 0;
 
@@ -367,6 +514,7 @@ impl Downloader {
                     .open(&part)
                     .map_err(|e| open_part_err(e, "creating", &part))?
             };
+            progress.position(written);
 
             // The body is read on its own thread so a stalled connection cannot block this loop:
             // Cancel is honoured within a quarter second, and 60 s without data counts as a failed
@@ -374,7 +522,7 @@ impl Downloader {
             // request's body budget runs out.
             let chunks = spawn_body_reader(resp.into_body().into_reader());
             let mut transfer_err: Option<io::Error> = None;
-            let mut last_data = Instant::now();
+            let mut watch = StallWatch::new(self.stall, Instant::now());
 
             loop {
                 if cancel() {
@@ -399,7 +547,7 @@ impl Downloader {
                                 path: dest.to_path_buf(),
                             });
                         }
-                        last_data = Instant::now();
+                        watch.on_data(chunk.len() as u64, Instant::now());
                         received_any_byte = true;
                         hasher.update(&chunk);
                         out.write_all(&chunk).map_err(|e| {
@@ -412,17 +560,13 @@ impl Downloader {
                         transfer_err = Some(e);
                         break;
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if last_data.elapsed() >= READ_STALL_TIMEOUT {
-                            transfer_err = Some(io::Error::new(
-                                io::ErrorKind::TimedOut,
-                                "no data for 60 s",
-                            ));
-                            break;
-                        }
-                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     // The reader finished: end of body.
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                if let Some(why) = watch.check(Instant::now()) {
+                    transfer_err = Some(io::Error::new(io::ErrorKind::TimedOut, why));
+                    break;
                 }
             }
 
@@ -432,6 +576,10 @@ impl Downloader {
 
             if let Some(err) = transfer_err {
                 // Keep `.part` for resume on the next retry or caller invocation.
+                if self.stall.reset_retries_on_progress && written > best_len {
+                    best_len = written;
+                    attempt = 0;
+                }
                 if self.backoff(&mut attempt, cancel)? {
                     continue;
                 }
@@ -1242,6 +1390,63 @@ fn sleep_cancellable(delay: Duration, cancel: &dyn Fn() -> bool) -> Result<(), F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_range_parses_and_rejects_junk() {
+        assert_eq!(parse_content_range("bytes 100-199/200"), Some((100, 199, 200)));
+        assert_eq!(parse_content_range(" bytes 0-0/1 "), Some((0, 0, 1)));
+        assert_eq!(parse_content_range("bytes 0-99/*"), None);
+        assert_eq!(parse_content_range("bytes */200"), None);
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+        assert_eq!(parse_content_range(""), None);
+    }
+
+    #[test]
+    fn stall_watch_idle_timeout() {
+        let t0 = Instant::now();
+        let policy = StallPolicy {
+            idle_timeout: Duration::from_secs(20),
+            ..StallPolicy::default()
+        };
+        let mut w = StallWatch::new(policy, t0);
+        assert!(w.check(t0 + Duration::from_secs(19)).is_none());
+        w.on_data(1, t0 + Duration::from_secs(19));
+        assert!(w.check(t0 + Duration::from_secs(38)).is_none());
+        assert!(w.check(t0 + Duration::from_secs(39)).is_some());
+    }
+
+    #[test]
+    fn stall_watch_throughput_floor() {
+        let t0 = Instant::now();
+        let policy = StallPolicy {
+            idle_timeout: Duration::from_secs(20),
+            min_rate: Some((1000, Duration::from_secs(10))),
+            ..StallPolicy::default()
+        };
+        let mut w = StallWatch::new(policy, t0);
+        // First window: 10 000 bytes in 10 s meets the floor; the window rolls over.
+        for s in 1..=10 {
+            w.on_data(1000, t0 + Duration::from_secs(s));
+        }
+        assert!(w.check(t0 + Duration::from_secs(10)).is_none());
+        // Second window: a trickle that keeps the idle timer happy but stays under the floor.
+        for s in 11..=20 {
+            w.on_data(100, t0 + Duration::from_secs(s));
+            if s < 20 {
+                assert!(w.check(t0 + Duration::from_secs(s)).is_none());
+            }
+        }
+        assert!(w.check(t0 + Duration::from_secs(20)).is_some());
+    }
+
+    #[test]
+    fn default_stall_policy_matches_old_behaviour() {
+        let p = StallPolicy::default();
+        assert_eq!(p.idle_timeout, Duration::from_secs(60));
+        assert!(p.min_rate.is_none());
+        assert!(!p.reset_retries_on_progress);
+        assert!(p.max_body_time.is_none());
+    }
 
     #[test]
     fn dns_failure_counts_as_offline_o1() {

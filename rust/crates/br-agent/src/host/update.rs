@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use br_contracts::{DataPaths, UpdateProgress, UpdateStatus};
 use br_core::{AgentError, CancelToken, CommandProcessor, win32};
-use br_fetch::{Downloader, FetchError, FetchProgress};
+use br_fetch::{Downloader, FetchError, FetchProgress, StallPolicy};
 use br_integrity::{
     TrustRoot, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, VerifiedTrust,
     verify_update_manifest,
@@ -62,6 +62,19 @@ pub const AUTO_IDLE_THRESHOLD_MS: i64 = 10 * 60 * 1000;
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 const HASH_BUF_LEN: usize = 1024 * 1024;
 const STATE_FILE_NAME: &str = "state.json";
+
+/// Installer download: no body bytes for this long drops the connection and reconnects with
+/// `Range` from the `.part` (release-assets.githubusercontent.com sometimes stops mid-body).
+const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Installer download throughput floor: under 128 KiB/s averaged over 30 s reconnects too (a
+/// stuck CDN connection crawled at ~95 KB/s while fresh ones ran at 3-6 MB/s).
+const DOWNLOAD_MIN_RATE: (u64, Duration) = (128 * 1024, Duration::from_secs(30));
+/// Longest one installer connection may run before it is recycled (bounds an abandoned reader).
+const DOWNLOAD_MAX_BODY_TIME: Duration = Duration::from_secs(10 * 60);
+/// Backoff between reconnects that made no progress; a connection that grew the part restarts it.
+const DOWNLOAD_RETRY_DELAYS_SECS: [u64; 8] = [1, 2, 4, 8, 15, 30, 30, 30];
+/// Test mode: stall timeout above the 2 s slow drips existing tests use.
+const TEST_DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Test launcher hook invoked instead of `CreateProcessW` so tests never start a process.
 pub type InstallerLauncher =
@@ -773,7 +786,28 @@ impl UpdateManager {
         }
 
         let installer_path = ver_dir.join(&rel.manifest.installer);
-        let part_len = fs::metadata(part_path_for(&installer_path))
+        let part_path = part_path_for(&installer_path);
+        let meta_path = part_meta_path_for(&installer_path);
+        let part_meta = PartMeta {
+            version: ver_str.clone(),
+            url: rel.installer_url.clone(),
+            size: rel.manifest.size,
+            sha256: rel.manifest.sha256.to_ascii_lowercase(),
+        };
+        // A kept `.part` is resumed only when it was started for this same signed installer
+        // (version, size, sha256); otherwise it starts over. The final hash check is unchanged.
+        if load_part_meta(&meta_path).is_none_or(|old| !old.same_installer(&part_meta)) {
+            if part_path.exists() {
+                AgentLog::info(&format!(
+                    "update download: discarding partial installer not matching version={ver_str}"
+                ));
+            }
+            let _ = fs::remove_file(&part_path);
+        }
+        if let Err(e) = save_part_meta(&meta_path, &part_meta) {
+            AgentLog::warn(&format!("update download: could not save resume info: {e}"));
+        }
+        let part_len = fs::metadata(&part_path)
             .map(|m| m.len().min(rel.manifest.size))
             .unwrap_or(0);
 
@@ -790,7 +824,7 @@ impl UpdateManager {
             error: None,
         });
 
-        let downloader = make_downloader(cfg.fast_retries);
+        let downloader = make_installer_downloader(cfg.fast_retries);
         let cancel = || ct.is_cancelled();
         match downloader.download_file(
             &rel.installer_url,
@@ -801,6 +835,7 @@ impl UpdateManager {
             &cancel,
         ) {
             Ok(()) => {
+                let _ = fs::remove_file(&meta_path);
                 sink.emit_now(UpdateProgress {
                     phase: "verifying".to_string(),
                     done_bytes: rel.manifest.size,
@@ -852,6 +887,11 @@ impl UpdateManager {
                 });
             }
             Err(e) => {
+                if matches!(e, FetchError::Verify { .. }) {
+                    // br-fetch already deleted the part; its resume info goes with it.
+                    let _ = fs::remove_file(&part_path);
+                    let _ = fs::remove_file(&meta_path);
+                }
                 let msg = sanitize_fetch_error(&e);
                 AgentLog::warn(&format!(
                     "update download failed: version={ver_str}, reason={msg}"
@@ -1748,7 +1788,10 @@ impl Drop for FlagGuard<'_> {
 
 struct UpdateProgressSink<'a> {
     emit: RefCell<&'a mut dyn FnMut(UpdateProgress)>,
+    /// Bytes shown to the UI: never goes down, even when a reconnect has to start over.
     done: RefCell<u64>,
+    /// Bytes really in the `.part` on the current connection.
+    actual: RefCell<u64>,
     total: RefCell<u64>,
     last_emit: RefCell<Option<Instant>>,
 }
@@ -1758,6 +1801,7 @@ impl<'a> UpdateProgressSink<'a> {
         Self {
             emit: RefCell::new(emit),
             done: RefCell::new(0),
+            actual: RefCell::new(0),
             total: RefCell::new(0),
             last_emit: RefCell::new(None),
         }
@@ -1765,6 +1809,7 @@ impl<'a> UpdateProgressSink<'a> {
 
     fn init_progress(&self, done: u64, total: u64) {
         *self.done.borrow_mut() = done;
+        *self.actual.borrow_mut() = done;
         *self.total.borrow_mut() = total;
     }
 
@@ -1785,10 +1830,18 @@ impl FetchProgress for UpdateProgressSink<'_> {
         }
     }
 
+    fn position(&self, offset: u64) {
+        *self.actual.borrow_mut() = offset;
+        let mut d = self.done.borrow_mut();
+        *d = (*d).max(offset);
+    }
+
     fn bytes(&self, delta: u64) {
         let done = {
+            let mut a = self.actual.borrow_mut();
+            *a = a.saturating_add(delta);
             let mut d = self.done.borrow_mut();
-            *d = d.saturating_add(delta);
+            *d = (*d).max(*a);
             *d
         };
         let due = self
@@ -1813,6 +1866,77 @@ fn make_downloader(fast_retries: bool) -> Downloader {
     } else {
         Downloader::new()
     }
+}
+
+/// Downloader for the installer: stall detection, throughput floor, and reconnects with `Range`.
+/// Test mode keeps stall detection but drops the floor so loopback tests stay fast and steady.
+fn make_installer_downloader(fast_retries: bool) -> Downloader {
+    let (delays, policy) = if fast_retries {
+        (
+            vec![Duration::from_millis(10); DOWNLOAD_RETRY_DELAYS_SECS.len()],
+            StallPolicy {
+                idle_timeout: TEST_DOWNLOAD_IDLE_TIMEOUT,
+                min_rate: None,
+                reset_retries_on_progress: true,
+                max_body_time: Some(DOWNLOAD_MAX_BODY_TIME),
+            },
+        )
+    } else {
+        (
+            DOWNLOAD_RETRY_DELAYS_SECS
+                .iter()
+                .map(|&s| Duration::from_secs(s))
+                .collect(),
+            StallPolicy {
+                idle_timeout: DOWNLOAD_IDLE_TIMEOUT,
+                min_rate: Some(DOWNLOAD_MIN_RATE),
+                reset_retries_on_progress: true,
+                max_body_time: Some(DOWNLOAD_MAX_BODY_TIME),
+            },
+        )
+    };
+    Downloader::new()
+        .with_retry_delays(delays)
+        .with_stall_policy(policy)
+}
+
+/// Resume info kept next to `<installer>.part`: which signed installer the part belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PartMeta {
+    version: String,
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+impl PartMeta {
+    /// Same signed installer bytes. The URL is recorded but not compared: the hash decides.
+    fn same_installer(&self, other: &PartMeta) -> bool {
+        self.version == other.version
+            && self.size == other.size
+            && self.sha256.eq_ignore_ascii_case(&other.sha256)
+    }
+}
+
+fn part_meta_path_for(dest: &Path) -> PathBuf {
+    let mut os = dest.as_os_str().to_os_string();
+    os.push(".part.json");
+    PathBuf::from(os)
+}
+
+fn load_part_meta(path: &Path) -> Option<PartMeta> {
+    let raw = fs::read(path).ok()?;
+    if raw.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&raw).ok()
+}
+
+fn save_part_meta(path: &Path, meta: &PartMeta) -> io::Result<()> {
+    let bytes =
+        serde_json::to_vec(meta).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    save_bytes_atomic(path, &bytes)
 }
 
 fn updates_state_path(home: &Path) -> PathBuf {

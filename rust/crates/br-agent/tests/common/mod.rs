@@ -1432,12 +1432,21 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub struct RecordedReq {
     pub path: String,
     pub range: Option<String>,
+    /// Status the server answered with (0 until the answer is chosen).
+    pub status: u16,
 }
 
 #[derive(Default)]
 struct HttpServerState {
     files: HashMap<String, Vec<u8>>,
     slow_path: Option<(String, usize, Duration)>,
+    /// Next request for the path sends this many body bytes, holds the connection silent for
+    /// the delay, then closes it without the rest. One-shot.
+    stall_once: Option<(String, usize, Duration)>,
+    /// Paths answered with a full 200 even when a Range is asked for.
+    ignore_range: Vec<String>,
+    /// Paths whose 206 answers carry a Content-Range one byte off from the request.
+    bad_content_range: Vec<String>,
     requests: Vec<RecordedReq>,
 }
 
@@ -1456,8 +1465,7 @@ impl LocalHttpServer {
         let addr = format!("127.0.0.1:{port}");
         let state = Arc::new(Mutex::new(HttpServerState {
             files,
-            slow_path: None,
-            requests: Vec::new(),
+            ..Default::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st_c = state.clone();
@@ -1511,6 +1519,33 @@ impl LocalHttpServer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .slow_path = Some((path.to_string(), first_chunk, delay));
+    }
+
+    /// The next request for `path` sends `first_bytes` of body, goes silent for `hold`, then
+    /// closes without the rest.
+    pub fn stall_once(&self, path: &str, first_bytes: usize, hold: Duration) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stall_once = Some((path.to_string(), first_bytes, hold));
+    }
+
+    /// Answers `path` with a full 200 even when a Range is requested.
+    pub fn ignore_range(&self, path: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ignore_range
+            .push(path.to_string());
+    }
+
+    /// Answers ranged requests for `path` with a 206 whose Content-Range start is one byte off.
+    pub fn bad_content_range(&self, path: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bad_content_range
+            .push(path.to_string());
     }
 
     pub fn clear_slow(&self) {
@@ -1576,21 +1611,37 @@ fn serve_http_one(mut stream: TcpStream, state: &Arc<Mutex<HttpServerState>>) {
         }
     }
 
-    let (data_opt, slow) = {
+    let (data_opt, slow, stall, ignore_range, bad_range) = {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-        st.requests.push(RecordedReq {
-            path: path.clone(),
-            range: range.clone(),
-        });
         let slow = st
             .slow_path
             .as_ref()
             .filter(|(p, _, _)| p == &path)
             .map(|(_, chunk, delay)| (*chunk, *delay));
-        (st.files.get(&path).cloned(), slow)
+        let stall = if st.stall_once.as_ref().is_some_and(|(p, _, _)| p == &path) {
+            st.stall_once.take().map(|(_, n, hold)| (n, hold))
+        } else {
+            None
+        };
+        let ignore_range = st.ignore_range.iter().any(|p| p == &path);
+        let bad_range = st.bad_content_range.iter().any(|p| p == &path);
+        (st.files.get(&path).cloned(), slow, stall, ignore_range, bad_range)
+    };
+
+    let record = |status: u16| {
+        state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .requests
+            .push(RecordedReq {
+                path: path.clone(),
+                range: range.clone(),
+                status,
+            });
     };
 
     let Some(data) = data_opt else {
+        record(404);
         let _ = write!(
             stream,
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1598,26 +1649,38 @@ fn serve_http_one(mut stream: TcpStream, state: &Arc<Mutex<HttpServerState>>) {
         return;
     };
 
-    let (status_line, slice, extra) = if let Some(ref r) = range
+    let (status, status_line, slice, extra) = if !ignore_range
+        && let Some(ref r) = range
         && let Some(start_str) = r.strip_prefix("bytes=").and_then(|s| s.strip_suffix('-'))
         && let Ok(start) = start_str.parse::<usize>()
         && start < data.len()
     {
         let end = data.len() - 1;
+        let claimed = if bad_range { start + 1 } else { start };
         (
+            206,
             "HTTP/1.1 206 Partial Content",
             &data[start..],
-            format!("Content-Range: bytes {start}-{end}/{}\r\n", data.len()),
+            format!("Content-Range: bytes {claimed}-{end}/{}\r\n", data.len()),
         )
     } else {
-        ("HTTP/1.1 200 OK", data.as_slice(), String::new())
+        (200, "HTTP/1.1 200 OK", data.as_slice(), String::new())
     };
+    record(status);
 
     let _ = write!(
         stream,
         "{status_line}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
         slice.len()
     );
+    if let Some((first_bytes, hold)) = stall {
+        let split = first_bytes.min(slice.len());
+        let _ = stream.write_all(&slice[..split]);
+        let _ = stream.flush();
+        thread::sleep(hold);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
+    }
     if let Some((first_chunk, delay)) = slow {
         let split = first_chunk.min(slice.len());
         let _ = stream.write_all(&slice[..split]);
