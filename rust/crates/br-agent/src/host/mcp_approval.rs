@@ -23,10 +23,10 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, S_OK, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TD_WARNING_ICON,
     TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDM_CLICK_BUTTON, TDN_CREATED, TDN_TIMER,
-    TaskDialogIndirect,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowPos,
@@ -275,6 +275,26 @@ pub fn prompt_text(req: &McpApprovalRequest) -> (String, String) {
     (main, body)
 }
 
+type TaskDialogIndirectFn = unsafe extern "system" fn(
+    *const TASKDIALOGCONFIG,
+    *mut i32,
+    *mut i32,
+    *mut windows::core::BOOL,
+) -> HRESULT;
+
+/// `TaskDialogIndirect` exists only in Common Controls 6 (the agent's manifest asks for it); it is
+/// looked up at run time so a process without that manifest (tests) still loads.
+fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
+    unsafe {
+        let module = LoadLibraryW(windows::core::w!("comctl32.dll")).ok()?;
+        let proc = GetProcAddress(module, windows::core::s!("TaskDialogIndirect"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            TaskDialogIndirectFn,
+        >(proc))
+    }
+}
+
 /// Shows one prompt at a time and waits for the answer (Deny after 60 s or on close).
 pub struct McpPrompter {
     one_at_a_time: Mutex<()>,
@@ -331,8 +351,19 @@ impl McpPrompter {
         };
         cfg.Anonymous1.pszMainIcon = TD_WARNING_ICON;
         let mut pressed = 0i32;
-        if let Err(e) = unsafe { TaskDialogIndirect(&cfg, Some(&mut pressed), None, None) } {
-            AgentLog::warn(&format!("MCP approval prompt failed: {e}"));
+        let hr = match task_dialog_indirect() {
+            Some(f) => unsafe {
+                f(
+                    &cfg,
+                    &mut pressed,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            None => HRESULT(-1),
+        };
+        if hr.is_err() {
+            AgentLog::warn(&format!("MCP approval prompt failed: {hr:?}"));
             return McpApprovalAnswer::Deny;
         }
         labels

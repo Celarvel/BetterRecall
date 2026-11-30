@@ -231,6 +231,8 @@ pub struct AgentHost {
     os_integrity: Arc<OsIntegrityService>,
     mcp_identity: crate::host::mcp_approval::McpIdentity,
     mcp_prompter: crate::host::mcp_approval::McpPrompter,
+    /// Client label of the current MCP pause ("Paused by <client>").
+    mcp_paused_by: Mutex<String>,
     last_status_key: Mutex<String>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     settings_snapshot: Mutex<Settings>,
@@ -362,6 +364,7 @@ impl AgentHost {
             os_integrity,
             mcp_identity,
             mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
+            mcp_paused_by: Mutex::new(String::new()),
             last_status_key: Mutex::new(String::new()),
             stats_cache: Mutex::new(None),
             settings_snapshot: Mutex::new(initial_settings),
@@ -2056,6 +2059,20 @@ impl AgentHost {
             "lock" => "Paused: session locked".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "storage" => "Paused: storage limit".to_string(),
+            "mcp" => {
+                let by = self
+                    .mcp_paused_by
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                match until {
+                    Some(u) => {
+                        let local: DateTime<Local> = u.with_timezone(&Local);
+                        format!("Paused by {by} until {}", local.format("%H:%M"))
+                    }
+                    None => format!("Paused by {by}"),
+                }
+            }
             _ => match until {
                 Some(u) => {
                     let local: DateTime<Local> = u.with_timezone(&Local);
@@ -2231,11 +2248,18 @@ impl AgentHost {
         st
     }
 
+    /// The user resumes everything; a script resumes script and MCP pauses; an MCP client
+    /// resumes only MCP pauses (it never lifts a pause the user chose).
     pub fn clear_for_resume(pause: &PauseController, reason: &str) {
-        if reason != "ipc" {
-            pause.clear("user");
+        match reason {
+            "mcp" => {}
+            "ipc" => pause.clear("ipc"),
+            _ => {
+                pause.clear("user");
+                pause.clear("ipc");
+            }
         }
-        pause.clear("ipc");
+        pause.clear("mcp");
     }
 
     // ---------------- shutdown ----------------
@@ -2557,6 +2581,7 @@ impl AgentControl for AgentHost {
     fn get_status(&self) -> AgentStatus {
         let (reason, until) = self.pause.current();
         let paused = reason.is_some();
+        let mcp_paused = reason.as_deref() == Some("mcp");
         let s = self.settings();
         let stats = self.store_stats();
         let device = if self.supervisor.is_running() {
@@ -2589,13 +2614,18 @@ impl AgentControl for AgentHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             warnings: self.warnings(),
-            user_paused: self.pause.has("user") || self.pause.has("ipc"),
+            user_paused: self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp"),
             unlock_needs: None, // filled in by CommandProcessor for UI pipe
             pause_detail: if self.pause.has("keylost") {
                 self.key_lost_detail
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone()
+            } else if mcp_paused {
+                Some(format!(
+                    "Paused by {}",
+                    self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner())
+                ))
             } else {
                 None
             },
@@ -2604,7 +2634,14 @@ impl AgentControl for AgentHost {
     }
 
     fn pause(&self, duration: Option<Duration>, reason: &str) {
-        let r = if reason == "ipc" { "ipc" } else { "user" };
+        let r = if reason == "ipc" {
+            "ipc"
+        } else if let Some(label) = reason.strip_prefix("mcp:") {
+            *self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner()) = label.to_string();
+            "mcp"
+        } else {
+            "user"
+        };
         let until = duration.map(|d| Utc::now() + ChronoDuration::from_std(d).unwrap_or_default());
         self.pause.set(r, until);
         self.flush_audio();
@@ -2695,6 +2732,21 @@ impl AgentControl for AgentHost {
 
     fn mcp_client(&self, server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
         self.mcp_identity.resolve(server_pid)
+    }
+
+    fn mcp_capture_app(
+        &self,
+        app: &str,
+        _ct: &CancelToken,
+    ) -> Result<br_contracts::ThumbData, AgentError> {
+        let s = self.settings();
+        if !s.capture.consented || !s.capture.enabled {
+            return Err(AgentError::InvalidOperation("Capture is off.".to_string()));
+        }
+        if self.get_status().paused {
+            return Err(AgentError::InvalidOperation("Capture is paused.".to_string()));
+        }
+        crate::host::capture_app::capture_app(app, &s.privacy).map_err(AgentError::InvalidOperation)
     }
 
     fn mcp_approve(

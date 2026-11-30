@@ -143,6 +143,7 @@ impl PauseController {
         "storage",
         "user",
         "ipc",
+        "mcp",
         "fullscreen",
         "battery",
     ];

@@ -4,6 +4,7 @@
 pub mod agent_host;
 pub mod agent_state;
 pub mod bench;
+pub mod capture_app;
 pub mod dev_self_test;
 pub mod diagnostics;
 pub mod hardware_probe;

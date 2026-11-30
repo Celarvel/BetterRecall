@@ -1552,6 +1552,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "denylist" => "private window",
         "fullscreen" => "full-screen app",
         "ipc" => "by a script",
+        "mcp" => "by an AI app",
         "keylocked" => "waiting for passphrase",
         "storeerror" => "storage could not be opened, retrying",
         "keylost" => "data key missing, purge all in Danger zone to start over",
@@ -1571,7 +1572,7 @@ pub fn device_display_text(device: &str) -> &str {
 
 pub fn is_user_paused(st: &AgentStatus) -> bool {
     st.user_paused
-        || (st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")))
+        || (st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc" | "mcp")))
 }
 
 pub fn pause_button_label(st: &AgentStatus) -> &'static str {
@@ -1587,7 +1588,15 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     let mut parts = Vec::with_capacity(2);
     if st.paused {
         let reason = pause_reason_text(st.pause_reason.as_deref());
-        if let Some(until) = st.paused_until
+        // MCP pause: "Paused by Claude, until 3:05 PM" (plan 0.4.2 item 7.3).
+        if st.pause_reason.as_deref() == Some("mcp")
+            && let Some(by) = st.pause_detail.as_deref()
+        {
+            match st.paused_until.filter(|u| *u > now) {
+                Some(until) => parts.push(format!("{by}, until {}", format_short_time(until))),
+                None => parts.push(by.to_string()),
+            }
+        } else if let Some(until) = st.paused_until
             && until > now
         {
             parts.push(format!(
