@@ -741,7 +741,17 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
     }
 
     pub fn purge_all(&self, ct: &CancelToken) -> Result<ui::PurgeConfirmReply, AgentError> {
-        self.client.send("purge all", ct).into_typed(|d| {
+        self.purge_all_line("purge all", ct)
+    }
+
+    /// No Windows Hello and no unlock password: the typed confirmation (the Danger page's
+    /// "delete everything" box) is sent as `DELETE` (Hello fix 8).
+    pub fn purge_all_typed(&self, ct: &CancelToken) -> Result<ui::PurgeConfirmReply, AgentError> {
+        self.purge_all_line("purge all DELETE", ct)
+    }
+
+    fn purge_all_line(&self, line: &str, ct: &CancelToken) -> Result<ui::PurgeConfirmReply, AgentError> {
+        self.client.send(line, ct).into_typed(|d| {
             let r: c::PurgeConfirmReply = serde_json::from_value(d.clone()).map_err(|_| ())?;
             if r.confirm.is_empty() {
                 return Err(());
@@ -878,6 +888,44 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
     pub fn verify_passphrase(&self, passphrase: &str, ct: &CancelToken) -> Result<(), AgentError> {
         let line = convert::passphrase_verify_line(passphrase);
         self.client.send(&line, ct).into_unit()
+    }
+
+    pub fn passphrase_rescue(&self, passphrase: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        let line = format!(
+            "passphrase rescue {}",
+            serde_json::json!({ "passphrase": passphrase })
+        );
+        self.client.send(&line, ct).into_unit()
+    }
+
+    pub fn recovery_status(&self, ct: &CancelToken) -> Result<ui::RecoveryStatus, AgentError> {
+        self.client.send("recovery", ct).into_typed(|d| {
+            let r: c::RecoveryStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(ui::RecoveryStatus {
+                set: r.set,
+                retry_after_s: r.retry_after_s,
+            })
+        })
+    }
+
+    pub fn recovery_create(&self, ct: &CancelToken) -> Result<String, AgentError> {
+        self.client.send("recovery create", ct).into_typed(|d| {
+            let r: c::RecoveryCodeReply = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(r.code)
+        })
+    }
+
+    pub fn recovery_remove(&self, ct: &CancelToken) -> Result<(), AgentError> {
+        self.client.send("recovery remove", ct).into_unit()
+    }
+
+    pub fn recovery_unlock(&self, code: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        let line = format!("recovery unlock {}", serde_json::json!({ "code": code }));
+        self.client.send(&line, ct).into_unit()
+    }
+
+    pub fn notice_dismiss(&self, code: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        self.client.send(&format!("notice dismiss {code}"), ct).into_unit()
     }
 
     pub fn ai_status(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {

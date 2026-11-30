@@ -278,6 +278,8 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         warnings: s.warnings.unwrap_or_default(),
         user_paused: s.user_paused,
         unlock_needs: s.unlock_needs.unwrap_or_else(|| "none".to_string()),
+        pause_detail: s.pause_detail,
+        wrong_account: s.wrong_account,
     }
 }
 

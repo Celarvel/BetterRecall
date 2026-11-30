@@ -31,6 +31,7 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 - **Pause:** from the tray, Home or `Ctrl+Alt+P`. Pauses can end on their own after a set time.
 - **Exclusions:** Settings > Privacy lists apps, folders and window titles that are never captured. Private browser windows are always skipped.
 - **Lock:** lock the history from Home or with a lock hotkey you assign on the Shortcuts page, or let it lock with Windows (Settings > Security). Panic locks it too. Reading it again needs Windows Hello or your unlock password.
+- **Key protection:** a TPM key, a passphrase or Windows (DPAPI) protects the key that encrypts your history. Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. Create a recovery code in Settings > Security and keep it outside this PC; the locked screen then offers "Use a recovery code". If the TPM stops working while BetterRecall runs, a banner offers to protect the key with a passphrase at once.
 - **Delete:** the Danger zone page deletes a time range, one app or everything. A result's menu in search deletes that capture, or everything from its app or website.
 - **Cloud AI:** off by default. BetterRecall makes no network connections of its own except the ones you start: update checks (automatic checks are off by default) and model downloads.
 

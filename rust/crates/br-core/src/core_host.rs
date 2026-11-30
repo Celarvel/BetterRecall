@@ -298,6 +298,11 @@ impl CoreHost {
         }
     }
 
+    /// Opens `store.db` when the data key is already loaded in RAM (e.g. after recovery code unlock).
+    pub fn open_store_if_loaded(self: &Arc<Self>, ct: &CancelToken) -> Result<bool, StoreError> {
+        self.open_loaded(ct)
+    }
+
     fn open_loaded(self: &Arc<Self>, ct: &CancelToken) -> Result<bool, StoreError> {
         if ct.is_cancelled() {
             return Err(StoreError::Cancelled);

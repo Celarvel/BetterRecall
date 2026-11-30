@@ -467,6 +467,27 @@ pub trait AgentApi: Send + Sync {
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;
     fn password_clear(&self, current: &str) -> Result<(), AgentError>;
     fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
+    /// Recovery code state (Settings > Security, keylost screen).
+    fn recovery_status(&self) -> RecoveryStatus {
+        RecoveryStatus::default()
+    }
+    /// Creates or replaces the recovery code; the code is returned once.
+    fn recovery_create(&self) -> Result<String, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn recovery_remove(&self) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Unlocks the data key with the recovery code (keylost screen).
+    fn recovery_unlock(&self, _code: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Re-wraps the in-RAM data key to a new passphrase (TPM key at risk).
+    fn passphrase_rescue(&self, _pass: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Dismisses a one-time notice warning (`key-protection-dpapi`).
+    fn notice_dismiss(&self, _code: &str) {}
     fn ai_status(&self) -> AiStatus;
     fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;

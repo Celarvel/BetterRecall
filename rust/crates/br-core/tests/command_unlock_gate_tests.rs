@@ -1013,10 +1013,20 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_NO_PASSWORD, err.unwrap());
 
-    // Now `purge all` + `purge confirm` works while store is waiting for forgotten passphrase.
+    // Hello fix 8: without an unlock password the no-Hello window needs the typed DELETE.
     let r = proc.handle(&mut ui_s, "purge all", &CancelToken::none());
+    let (ok, _, err) = Envelope::parse(&r.line).unwrap();
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_PURGE_CONFIRM_DELETE, err.unwrap());
+    let r = proc.handle(&mut ui_s, "purge all delete", &CancelToken::none());
+    let (ok, _, err) = Envelope::parse(&r.line).unwrap();
+    assert!(!ok, "DELETE is case-sensitive");
+    assert_eq!(CommandProcessor::USAGE_PURGE_UI, err.unwrap());
+
+    // Now `purge all DELETE` + `purge confirm` works while store is waiting for forgotten passphrase.
+    let r = proc.handle(&mut ui_s, "purge all DELETE", &CancelToken::none());
     let (ok, prev, err) = Envelope::parse(&r.line).unwrap();
-    assert!(ok, "purge all should be allowed after empty unlock: {err:?}");
+    assert!(ok, "purge all DELETE should be allowed after empty unlock: {err:?}");
     let tok = prev.unwrap()["confirm"].as_str().unwrap().to_string();
     let r = proc.handle(&mut ui_s, &format!("purge confirm {tok}"), &CancelToken::none());
     let (ok, res, err) = Envelope::parse(&r.line).unwrap();
@@ -1027,6 +1037,10 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     // After 61 s the no-Hello purge window expires and `purge all` requires unlock again.
     *now2.lock().unwrap() += ChronoDuration::seconds(61);
     let r = proc.handle(&mut ui_s, "purge all", &CancelToken::none());
+    let (ok, _, err) = Envelope::parse(&r.line).unwrap();
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+    let r = proc.handle(&mut ui_s, "purge all DELETE", &CancelToken::none());
     let (ok, _, err) = Envelope::parse(&r.line).unwrap();
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());

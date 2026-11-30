@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ColorExt as _, Context, ElementId, Entity, FocusHandle,
+    AnyElement, App, AppContext as _, ClipboardItem, ColorExt as _, Context, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
@@ -34,7 +34,8 @@ use crate::fluent::icons::{MORE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
-    AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, format_int_commas, friendly_error_text,
+    AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, RecoveryStatus, format_int_commas,
+    friendly_error_text,
     provider_display_name,
 };
 use crate::theme;
@@ -61,6 +62,12 @@ enum SettingsDialog {
     PasswordRemove { error: Option<String> },
     /// `SecretCards.PromptPassphraseAsync`: Save hit PassphraseNeeded; verify, then save again.
     PassphrasePrompt { error: Option<String> },
+    /// Hello fix 2: the TPM can no longer unwrap the key; protect the in-RAM key with a passphrase.
+    PassphraseRescue { error: Option<String> },
+    /// Hello fix 3: the new recovery code, shown once.
+    RecoveryShow { code: String },
+    /// Hello fix 3: confirm removing the recovery code.
+    RecoveryRemove { error: Option<String> },
 }
 
 pub struct SettingsShellView {
@@ -99,6 +106,9 @@ pub struct SettingsShellView {
     passphrase_input: Entity<InputState>,
     pw_new_input: Entity<InputState>,
     pw_again_input: Entity<InputState>,
+
+    /// Recovery code state (Hello fix 3).
+    recovery: RecoveryStatus,
 
     /// AI API key status + input.
     ai_status: AiStatus,
@@ -167,6 +177,7 @@ impl SettingsShellView {
             passphrase_input,
             pw_new_input,
             pw_again_input,
+            recovery: agent_recovery_placeholder(),
             ai_status,
             ai_key_input,
             ai_key_error: None,
@@ -198,18 +209,23 @@ impl SettingsShellView {
         if self.agent.is_live() {
             let agent = self.agent.clone();
             cx.spawn(async move |weak, cx| {
-                cx.background_spawn(async move {
-                    agent.refresh_password_status();
-                    agent.refresh_ai_status();
-                })
-                .await;
+                let recovery = cx
+                    .background_spawn(async move {
+                        agent.refresh_password_status();
+                        agent.refresh_ai_status();
+                        agent.recovery_status()
+                    })
+                    .await;
                 let _ = weak.update(cx, |this, cx| {
                     this.pw_status = this.agent.password_status();
                     this.ai_status = this.agent.ai_status();
+                    this.recovery = recovery;
                     cx.notify();
                 });
             })
             .detach();
+        } else {
+            self.recovery = self.agent.recovery_status();
         }
         if self.active_group == "models" {
             self.models_view.update(cx, |v, cx| v.reload(cx));
@@ -456,6 +472,87 @@ impl SettingsShellView {
 
     /// B5: run a blocking agent call on a background thread; `done` runs on the GPUI thread in a
     /// fresh update after `agent_busy` is cleared. A second call while one runs is ignored.
+    /// TPM key at risk banner: Settings > Security with the passphrase dialog open.
+    pub fn open_passphrase_rescue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_group(Some("security"), window, cx);
+        self.pw_new_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.pw_again_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.dialog = Some(SettingsDialog::PassphraseRescue { error: None });
+        cx.notify();
+    }
+
+    fn render_recovery_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let set = self.recovery.set;
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(body("Recovery code").text_color(t.text_primary))
+                    .child(
+                        caption(RECOVERY_CARD_TEXT)
+                        .text_color(t.text_secondary),
+                    )
+                    .child(
+                        caption(if set {
+                            "A recovery code is set."
+                        } else {
+                            "No recovery code is set."
+                        })
+                        .text_color(t.text_secondary),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                FluentButton::new("settings-recovery-create")
+                                    .label(if set { "Replace" } else { "Create a recovery code" })
+                                    .disabled(self.agent_busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_agent_call(
+                                            |agent| agent.recovery_create(),
+                                            |this, res, _window, _cx| match res {
+                                                Ok(code) => {
+                                                    this.recovery.set = true;
+                                                    this.dialog =
+                                                        Some(SettingsDialog::RecoveryShow { code });
+                                                }
+                                                Err(err) => {
+                                                    this.save_bar = Some((
+                                                        InfoBarSeverity::Error,
+                                                        friendly_error_text(
+                                                            err.kind,
+                                                            Some(&err.message),
+                                                        ),
+                                                    ));
+                                                }
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .when(set, |row| {
+                                row.child(
+                                    FluentButton::new("settings-recovery-remove")
+                                        .label("Remove")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.dialog =
+                                                Some(SettingsDialog::RecoveryRemove { error: None });
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn run_agent_call<T: Send + 'static>(
         &mut self,
         call: impl FnOnce(&dyn AgentApi) -> T + Send + 'static,
@@ -1550,6 +1647,188 @@ impl SettingsShellView {
                     }),
                 ))
             }
+            SettingsDialog::PassphraseRescue { error } => {
+                let body_el = v_flex()
+                    .min_w(px(320.0))
+                    .gap(px(8.0))
+                    .child(body(RESCUE_TEXT).text_color(t.text_primary))
+                    .child(caption("New passphrase").text_color(t.text_secondary))
+                    .child(render_fluent_text_box(
+                        "rescue-dlg-new",
+                        &self.pw_new_input,
+                        false,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))
+                    .child(caption("New passphrase again").text_color(t.text_secondary))
+                    .child(render_fluent_text_box(
+                        "rescue-dlg-again",
+                        &self.pw_again_input,
+                        false,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))
+                    .when_some(error.clone(), |col, e| {
+                        col.child(caption(e).text_color(t.system_critical))
+                    })
+                    .into_any_element();
+                Some(render_content_dialog(
+                    "settings-rescue-dlg",
+                    "Protect with a passphrase",
+                    body_el,
+                    "Protect",
+                    "Cancel",
+                    false,
+                    self.agent_busy,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        let next = this.pw_new_input.read(cx).value().to_string();
+                        let again = this.pw_again_input.read(cx).value().to_string();
+                        let err = if next != again {
+                            Some("The passphrases do not match.")
+                        } else if next.chars().count() < 8 {
+                            Some("A new passphrase must be 8 to 1024 characters.")
+                        } else {
+                            None
+                        };
+                        if let Some(e) = err {
+                            this.dialog = Some(SettingsDialog::PassphraseRescue {
+                                error: Some(e.to_string()),
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        this.pw_new_input
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.pw_again_input
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.run_agent_call(
+                            move |agent| agent.passphrase_rescue(&next),
+                            |this, res, window, cx| match res {
+                                Ok(()) => {
+                                    this.dialog = None;
+                                    this.save_bar = Some((
+                                        InfoBarSeverity::Success,
+                                        "Your data key is now protected by the passphrase.".to_string(),
+                                    ));
+                                    this.reload_from_agent(window, cx);
+                                }
+                                Err(err) => {
+                                    this.dialog = Some(SettingsDialog::PassphraseRescue {
+                                        error: Some(friendly_error_text(
+                                            err.kind,
+                                            Some(&err.message),
+                                        )),
+                                    });
+                                }
+                            },
+                            window,
+                            cx,
+                        );
+                    }),
+                    cx.listener(|this, _, window, cx| {
+                        this.pw_new_input
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.pw_again_input
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::RecoveryShow { code } => {
+                let copy = code.clone();
+                let body_el = v_flex()
+                    .min_w(px(360.0))
+                    .gap(px(12.0))
+                    .child(body(RECOVERY_SHOW_TEXT).text_color(t.text_primary))
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .rounded(px(4.0))
+                            .bg(t.control_fill_secondary)
+                            .child(subtitle(code.clone()).text_color(t.text_primary)),
+                    )
+                    .child(
+                        FluentButton::new("settings-recovery-copy")
+                            .label("Copy")
+                            .on_click(move |_, _, cx: &mut App| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            }),
+                    )
+                    .into_any_element();
+                Some(render_content_dialog(
+                    "settings-recovery-show-dlg",
+                    "Your recovery code",
+                    body_el,
+                    "Done",
+                    "Close",
+                    false,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::RecoveryRemove { error } => {
+                let body_el = v_flex()
+                    .min_w(px(320.0))
+                    .gap(px(8.0))
+                    .child(
+                        body("Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.")
+                            .text_color(t.text_primary),
+                    )
+                    .when_some(error.clone(), |col, e| {
+                        col.child(caption(e).text_color(t.system_critical))
+                    })
+                    .into_any_element();
+                Some(render_content_dialog(
+                    "settings-recovery-remove-dlg",
+                    "Remove recovery code",
+                    body_el,
+                    "Remove",
+                    "Cancel",
+                    true,
+                    self.agent_busy,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        this.run_agent_call(
+                            |agent| agent.recovery_remove(),
+                            |this, res, _window, _cx| match res {
+                                Ok(()) => {
+                                    this.recovery.set = false;
+                                    this.dialog = None;
+                                }
+                                Err(err) => {
+                                    this.dialog = Some(SettingsDialog::RecoveryRemove {
+                                        error: Some(friendly_error_text(
+                                            err.kind,
+                                            Some(&err.message),
+                                        )),
+                                    });
+                                }
+                            },
+                            window,
+                            cx,
+                        );
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
             SettingsDialog::PasswordRemove { error } => {
                 let body_el = v_flex()
                     .min_w(px(320.0))
@@ -1713,6 +1992,7 @@ impl SettingsShellView {
         }
         if group == "security" {
             cards.push(self.render_password_card(t, cx));
+            cards.push(self.render_recovery_card(t, cx));
         }
         if group == "ai" {
             cards.push(self.render_api_key_card(t, window, cx));
@@ -1825,6 +2105,14 @@ impl SettingsShellView {
             })
             .into_any_element()
     }
+}
+
+const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code can: keep it somewhere safe outside this PC.";
+const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
+const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
+
+fn agent_recovery_placeholder() -> RecoveryStatus {
+    RecoveryStatus::default()
 }
 
 /// PassphraseNeeded from Save: the mock agent keeps the wire text, the pipe agent the friendly text.

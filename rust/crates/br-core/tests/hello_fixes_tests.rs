@@ -1,0 +1,608 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! 0.4.2 Hello/TPM fixes (b5): TPM error classes and retry cap, rescue re-wrap, recovery code,
+//! owner SID, purge window without Hello, passphrase throttle persistence, DPAPI fallback notice.
+
+mod common;
+
+use std::collections::HashSet;
+use std::fs;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use br_contracts::{DataPaths, Envelope, Settings};
+use br_core::crypto::{
+    CryptoError, DpapiProvider, HelloVerifyResult, KeyVault, TpmProvider, UnlockPassword,
+};
+use br_core::{CancelToken, CommandProcessor, win32};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use common::TempHome;
+use common::ports::PortFixture;
+
+const SID_A: &str = "S-1-5-21-1000-1000-1000-1001";
+const SID_B: &str = "S-1-5-21-1000-1000-1000-1002";
+
+/// In-memory TPM: XOR "wrap", optional failures for the next N decrypts.
+#[derive(Default)]
+struct FakeTpm {
+    keys: Mutex<HashSet<String>>,
+    deleted: Mutex<Vec<String>>,
+    fail_next: Mutex<u32>,
+    fail_code: Mutex<i32>,
+    ensure_fails: Mutex<Option<i32>>,
+    decrypts: AtomicU32,
+}
+
+impl FakeTpm {
+    fn fail(&self, code: i32, times: u32) {
+        *self.fail_code.lock().unwrap() = code;
+        *self.fail_next.lock().unwrap() = times;
+    }
+}
+
+impl TpmProvider for FakeTpm {
+    fn provider_available(&self) -> bool {
+        self.ensure_fails.lock().unwrap().is_none()
+    }
+    fn ensure_key(&self, name: &str) -> Result<(), i32> {
+        if let Some(hr) = *self.ensure_fails.lock().unwrap() {
+            return Err(hr);
+        }
+        self.keys.lock().unwrap().insert(name.to_string());
+        Ok(())
+    }
+    fn encrypt(&self, name: &str, plain: &[u8]) -> Result<Vec<u8>, i32> {
+        self.keys.lock().unwrap().insert(name.to_string());
+        Ok(plain.iter().map(|b| b ^ 0x5A).collect())
+    }
+    fn decrypt(&self, _name: &str, wrapped: &[u8]) -> Result<Vec<u8>, i32> {
+        self.decrypts.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut n = self.fail_next.lock().unwrap();
+            if *n > 0 {
+                *n -= 1;
+                return Err(*self.fail_code.lock().unwrap());
+            }
+        }
+        Ok(wrapped.iter().map(|b| b ^ 0x5A).collect())
+    }
+    fn delete_key(&self, name: &str) -> Result<(), i32> {
+        self.keys.lock().unwrap().remove(name);
+        self.deleted.lock().unwrap().push(name.to_string());
+        Ok(())
+    }
+}
+
+/// In-memory DPAPI: XOR "protect".
+struct FakeDpapi;
+
+impl DpapiProvider for FakeDpapi {
+    fn protect(&self, data: &[u8], _description: &str) -> Result<Vec<u8>, u32> {
+        Ok(data.iter().map(|b| b ^ 0xA5).collect())
+    }
+    fn unprotect(&self, blob: &[u8]) -> Result<Vec<u8>, u32> {
+        Ok(blob.iter().map(|b| b ^ 0xA5).collect())
+    }
+}
+
+fn settings_with(mode: &str) -> impl Fn() -> Settings + Send + Sync + 'static {
+    let mut s = Settings::default();
+    s.security.key_protection = mode.to_string();
+    move || s.clone()
+}
+
+type Clock = Arc<Mutex<DateTime<Utc>>>;
+
+/// Vault over `home` with fake TPM/DPAPI, fixed SID, fast Argon2 and no retry sleeps.
+fn vault(home: &TempHome, mode: &str, tpm: &Arc<FakeTpm>, sid: &'static str, clock: &Clock) -> KeyVault {
+    let v = KeyVault::new(home.path(), settings_with(mode), None, false);
+    v.set_tpm_provider_for_test(tpm.clone());
+    v.set_dpapi_provider_for_test(Arc::new(FakeDpapi));
+    v.set_sid_provider_for_test(move || Some(sid.to_string()));
+    v.set_keylost_retry_delay_for_test(Duration::ZERO);
+    v.set_hello_retry_delay_for_test(Duration::ZERO);
+    v.set_argon_params_for_test(8192, 1, 1);
+    let c = clock.clone();
+    v.set_now_for_test(move || *c.lock().unwrap());
+    v
+}
+
+fn clock() -> Clock {
+    Arc::new(Mutex::new(Utc::now()))
+}
+
+fn fingerprint(v: &KeyVault) -> Vec<u8> {
+    v.derive("b5-test").expect("key loaded").to_vec()
+}
+
+#[test]
+fn tpm_codes_match_windows_sdk() {
+    use windows::Win32::Foundation as F;
+    let pairs: &[(i32, windows::core::HRESULT, bool)] = &[
+        (win32::NTE_DEVICE_NOT_READY, F::NTE_DEVICE_NOT_READY, true),
+        (win32::TPM_20_E_INITIALIZE, F::TPM_20_E_INITIALIZE, true),
+        (win32::TPM_E_RETRY, F::TPM_E_RETRY, true),
+        (win32::TPM_E_DOING_SELFTEST, F::TPM_E_DOING_SELFTEST, true),
+        (win32::TPM_E_DEFEND_LOCK_RUNNING, F::TPM_E_DEFEND_LOCK_RUNNING, true),
+        (win32::TPM_20_E_CONTEXT_GAP, F::TPM_20_E_CONTEXT_GAP, true),
+        (win32::TPM_20_E_OBJECT_MEMORY, F::TPM_20_E_OBJECT_MEMORY, true),
+        (win32::TPM_20_E_SESSION_MEMORY, F::TPM_20_E_SESSION_MEMORY, true),
+        (win32::TPM_20_E_MEMORY, F::TPM_20_E_MEMORY, true),
+        (win32::TPM_20_E_YIELDED, F::TPM_20_E_YIELDED, true),
+        (win32::TPM_20_E_TESTING, F::TPM_20_E_TESTING, true),
+        (win32::TPM_20_E_NV_RATE, F::TPM_20_E_NV_RATE, true),
+        (win32::TPM_20_E_LOCKOUT, F::TPM_20_E_LOCKOUT, true),
+        (win32::TPM_20_E_RETRY, F::TPM_20_E_RETRY, true),
+        (win32::TBS_E_SERVICE_NOT_RUNNING, F::TBS_E_SERVICE_NOT_RUNNING, true),
+        (win32::TBS_E_TOO_MANY_TBS_CONTEXTS, F::TBS_E_TOO_MANY_TBS_CONTEXTS, true),
+        (win32::TBS_E_TOO_MANY_RESOURCES, F::TBS_E_TOO_MANY_RESOURCES, true),
+        (win32::TBS_E_SERVICE_START_PENDING, F::TBS_E_SERVICE_START_PENDING, true),
+        (win32::TBS_E_COMMAND_CANCELED, F::TBS_E_COMMAND_CANCELED, true),
+        (win32::TBSIMP_E_SCHEDULER_NOT_RUNNING, F::TBSIMP_E_SCHEDULER_NOT_RUNNING, true),
+        (win32::TBSIMP_E_COMMAND_CANCELED, F::TBSIMP_E_COMMAND_CANCELED, true),
+        (win32::TBSIMP_E_NOT_ENOUGH_TPM_CONTEXTS, F::TBSIMP_E_NOT_ENOUGH_TPM_CONTEXTS, true),
+        (win32::TBSIMP_E_TOO_MANY_TBS_CONTEXTS, F::TBSIMP_E_TOO_MANY_TBS_CONTEXTS, true),
+        (win32::TBSIMP_E_TOO_MANY_RESOURCES, F::TBSIMP_E_TOO_MANY_RESOURCES, true),
+        (win32::TPM_E_PCP_DEVICE_NOT_READY, F::TPM_E_PCP_DEVICE_NOT_READY, true),
+        (win32::TPM_E_LOCKED_OUT, F::TPM_E_LOCKED_OUT, true),
+        (win32::TPM_20_E_INTEGRITY, F::TPM_20_E_INTEGRITY, false),
+        (win32::TPM_E_COMMAND_BLOCKED, F::TPM_E_COMMAND_BLOCKED, false),
+        (win32::TBS_E_TPM_NOT_FOUND, F::TBS_E_TPM_NOT_FOUND, false),
+        (win32::TBS_E_SERVICE_DISABLED, F::TBS_E_SERVICE_DISABLED, false),
+        (win32::TPM_E_PCP_AUTHENTICATION_FAILED, F::TPM_E_PCP_AUTHENTICATION_FAILED, false),
+        (win32::TPM_E_PCP_VALIDATION_FAILED, F::TPM_E_PCP_VALIDATION_FAILED, false),
+        (win32::TPM_E_PCP_WRONG_PARENT, F::TPM_E_PCP_WRONG_PARENT, false),
+        (win32::NTE_BAD_KEYSET, F::NTE_BAD_KEYSET, false),
+    ];
+    for &(ours, sdk, transient) in pairs {
+        assert_eq!(ours, sdk.0, "value 0x{:08X}", ours as u32);
+        assert_eq!(transient, KeyVault::tpm_transient(ours), "class of 0x{:08X}", ours as u32);
+    }
+}
+
+#[test]
+fn transient_tpm_errors_retry_until_cap_then_keylost() {
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let v = vault(&h, "tpm", &tpm, SID_A, &c);
+    assert!(v.try_load_silent().unwrap());
+    assert_eq!(KeyVault::MODE_TPM, v.protection());
+    let fp = fingerprint(&v);
+
+    let v2 = vault(&h, "tpm", &tpm, SID_A, &c);
+    tpm.fail(win32::TPM_E_RETRY, u32::MAX);
+    for i in 1..KeyVault::TPM_TRANSIENT_MAX_RETRIES {
+        match v2.try_load_silent() {
+            Err(CryptoError::Cryptographic(m)) => assert!(m.contains("transient"), "try {i}: {m}"),
+            other => panic!("try {i}: expected transient error, got {other:?}"),
+        }
+    }
+    match v2.try_load_silent() {
+        Err(CryptoError::KeyLost(m)) => {
+            assert_eq!(KeyVault::tpm_key_lost_message(win32::TPM_E_RETRY), m)
+        }
+        other => panic!("expected keylost at the cap, got {other:?}"),
+    }
+
+    // A transient error that clears before the cap loads the same key.
+    let v3 = vault(&h, "tpm", &tpm, SID_A, &c);
+    tpm.fail(win32::TBS_E_SERVICE_START_PENDING, 2);
+    assert!(v3.try_load_silent().is_err());
+    assert!(v3.try_load_silent().is_err());
+    assert!(v3.try_load_silent().unwrap());
+    assert_eq!(fp, fingerprint(&v3));
+}
+
+#[test]
+fn permanent_tpm_error_is_retried_once_before_keylost() {
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let v = vault(&h, "tpm", &tpm, SID_A, &c);
+    assert!(v.try_load_silent().unwrap());
+    let fp = fingerprint(&v);
+
+    // One permanent failure, then success: the retry loads the key.
+    let v2 = vault(&h, "tpm", &tpm, SID_A, &c);
+    tpm.decrypts.store(0, Ordering::SeqCst);
+    tpm.fail(win32::NTE_BAD_KEYSET, 1);
+    assert!(v2.try_load_silent().unwrap());
+    assert_eq!(2, tpm.decrypts.load(Ordering::SeqCst));
+    assert_eq!(fp, fingerprint(&v2));
+
+    // Two permanent failures: keylost with the code, after exactly two tries.
+    let v3 = vault(&h, "tpm", &tpm, SID_A, &c);
+    tpm.decrypts.store(0, Ordering::SeqCst);
+    tpm.fail(win32::TPM_E_PCP_WRONG_PARENT, 2);
+    match v3.try_load_silent() {
+        Err(CryptoError::KeyLost(m)) => {
+            assert_eq!(KeyVault::tpm_key_lost_message(win32::TPM_E_PCP_WRONG_PARENT), m);
+            assert!(m.contains("0x8029040E"), "{m}");
+        }
+        other => panic!("expected keylost, got {other:?}"),
+    }
+    assert_eq!(2, tpm.decrypts.load(Ordering::SeqCst));
+}
+
+#[test]
+fn tpm_health_check_flags_risk_and_rescue_rewraps_to_passphrase() {
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let v = vault(&h, "tpm", &tpm, SID_A, &c);
+    assert!(v.try_load_silent().unwrap());
+    let fp = fingerprint(&v);
+    assert!(v.check_tpm_health());
+    assert!(!v.tpm_key_at_risk());
+
+    tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+    assert!(!v.check_tpm_health());
+    assert!(v.tpm_key_at_risk());
+    assert!(v.key_loaded(), "the key stays in RAM");
+
+    assert!(matches!(
+        v.rewrap_to_passphrase("short"),
+        Err(CryptoError::InvalidArgument(_))
+    ));
+    v.rewrap_to_passphrase("rescue-passphrase-1").unwrap();
+    assert!(!v.tpm_key_at_risk());
+    assert_eq!(KeyVault::MODE_PASSPHRASE, v.protection());
+    let own = KeyVault::tpm_key_name_for(h.path());
+    assert_eq!(vec![own], *tpm.deleted.lock().unwrap(), "the old TPM key is deleted");
+
+    // After a restart the passphrase opens the same key; the TPM is not needed.
+    // (`passphrase rescue` also sets keyProtection to passphrase, so no migration back to tpm.)
+    let v2 = vault(&h, "passphrase", &tpm, SID_A, &c);
+    assert!(v2.needs_passphrase());
+    assert!(!v2.unlock_with_passphrase("wrong-passphrase-1"));
+    assert!(v2.unlock_with_passphrase("rescue-passphrase-1"));
+    assert_eq!(fp, fingerprint(&v2));
+
+    // A health check outside tpm mode never flags risk.
+    assert!(v2.check_tpm_health());
+    assert!(!v2.tpm_key_at_risk());
+}
+
+#[test]
+fn copied_data_folder_rewraps_but_keeps_the_original_tpm_key() {
+    let h1 = TempHome::new(None);
+    let h2 = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let v1 = vault(&h1, "tpm", &tpm, SID_A, &c);
+    assert!(v1.try_load_silent().unwrap());
+    let fp = fingerprint(&v1);
+    let src = DataPaths::key_file(h1.path());
+    let dst = DataPaths::key_file(h2.path());
+    fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    fs::copy(&src, &dst).unwrap();
+
+    let v2 = vault(&h2, "tpm", &tpm, SID_A, &c);
+    assert!(v2.try_load_silent().unwrap());
+    assert_eq!(fp, fingerprint(&v2));
+    let name2 = KeyVault::tpm_name_in_file(&fs::read(&dst).unwrap()).unwrap();
+    assert_eq!(KeyVault::tpm_key_name_for(h2.path()), name2, "copy re-wrapped under its own key");
+    assert!(tpm.deleted.lock().unwrap().is_empty(), "original folder's key kept");
+
+    let v1b = vault(&h1, "tpm", &tpm, SID_A, &c);
+    assert!(v1b.try_load_silent().unwrap());
+    assert_eq!(fp, fingerprint(&v1b));
+}
+
+#[test]
+fn recovery_code_create_use_replace_remove() {
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(matches!(v.create_recovery_code(), Err(CryptoError::InvalidState(_))));
+    assert!(v.try_load_silent().unwrap());
+    let fp = fingerprint(&v);
+    assert!(!v.has_recovery_code());
+
+    let code1 = v.create_recovery_code().unwrap();
+    let groups: Vec<&str> = code1.split('-').collect();
+    assert_eq!(6, groups.len(), "{code1}");
+    for g in &groups {
+        assert_eq!(5, g.len(), "{code1}");
+        assert!(
+            g.bytes().all(|b| b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(&b)),
+            "{code1}"
+        );
+    }
+    assert!(v.has_recovery_code());
+    assert!(DataPaths::recovery_key_file(h.path()).exists());
+
+    // Replace: the old code stops working.
+    let code2 = v.create_recovery_code().unwrap();
+    assert_ne!(code1, code2);
+
+    // Lost primary wrap: the recovery code opens the history and writes a new primary wrap.
+    fs::remove_file(DataPaths::key_file(h.path())).unwrap();
+    let v2 = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(!v2.unlock_with_recovery_code(&code1).unwrap());
+    assert!(!v2.key_loaded());
+    let typed = format!(" {} ", code2.to_lowercase().replace('-', " "));
+    assert!(v2.unlock_with_recovery_code(&typed).unwrap());
+    assert_eq!(fp, fingerprint(&v2));
+    assert!(DataPaths::key_file(h.path()).exists(), "primary wrap restored");
+    let v3 = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(v3.try_load_silent().unwrap());
+    assert_eq!(fp, fingerprint(&v3));
+
+    // Remove: no code, unlock with a code is a plain no.
+    v3.remove_recovery_code().unwrap();
+    assert!(!v3.has_recovery_code());
+    assert!(!DataPaths::recovery_key_file(h.path()).exists());
+    let v4 = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(!v4.unlock_with_recovery_code(&code2).unwrap());
+    assert_eq!(0, v4.recovery_retry_after_seconds());
+}
+
+#[test]
+fn recovery_code_wrong_tries_throttle_and_survive_restart() {
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(v.try_load_silent().unwrap());
+    let code = v.create_recovery_code().unwrap();
+
+    let v2 = vault(&h, "dpapi", &tpm, SID_A, &c);
+    for _ in 0..UnlockPassword::FREE_TRIES {
+        assert!(!v2.unlock_with_recovery_code("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA").unwrap());
+    }
+    let wait = v2.recovery_retry_after_seconds();
+    assert!((1..=30).contains(&wait), "wait {wait}");
+    assert!(!v2.unlock_with_recovery_code(&code).unwrap(), "locked even for the right code");
+
+    // The throttle lives in recovery.bin, so a restart keeps it.
+    let v3 = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(v3.recovery_retry_after_seconds() > 0);
+    assert!(!v3.unlock_with_recovery_code(&code).unwrap());
+
+    *c.lock().unwrap() += ChronoDuration::seconds(31);
+    assert_eq!(0, v3.recovery_retry_after_seconds());
+    assert!(v3.unlock_with_recovery_code(&code).unwrap());
+    assert!(v3.key_loaded());
+}
+
+#[test]
+fn passphrase_throttle_survives_restart() {
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let v = vault(&h, "passphrase", &tpm, SID_A, &c);
+    assert!(v.unlock_with_passphrase("good-passphrase-1"));
+
+    let v2 = vault(&h, "passphrase", &tpm, SID_A, &c);
+    let mut tries = 0;
+    while v2.passphrase_retry_after_seconds() == 0 {
+        assert!(!v2.unlock_with_passphrase("bad-passphrase-1"));
+        tries += 1;
+        assert!(tries <= 20, "never throttled");
+    }
+    let wait = v2.passphrase_retry_after_seconds();
+    assert!(DataPaths::passphrase_throttle_file(h.path()).exists());
+
+    let v3 = vault(&h, "passphrase", &tpm, SID_A, &c);
+    let wait3 = v3.passphrase_retry_after_seconds();
+    assert!(wait3 > 0 && wait3 <= wait, "restart kept {wait3}, had {wait}");
+    assert!(!v3.unlock_with_passphrase("good-passphrase-1"), "still locked");
+
+    *c.lock().unwrap() += ChronoDuration::seconds(i64::from(wait3) + 1);
+    assert!(v3.unlock_with_passphrase("good-passphrase-1"));
+}
+
+#[test]
+fn owner_sid_mismatch_reports_wrong_account() {
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(v.try_load_silent().unwrap());
+    let owner = DataPaths::key_owner_file(h.path());
+    assert_eq!(SID_A, fs::read_to_string(&owner).unwrap().trim());
+
+    let other = vault(&h, "dpapi", &tpm, SID_B, &c);
+    match other.try_load_silent() {
+        Err(CryptoError::KeyLost(m)) => assert_eq!(KeyVault::ERR_WRONG_ACCOUNT, m),
+        res => panic!("expected wrong account, got {res:?}"),
+    }
+    assert!(other.wrong_account());
+    assert!(!other.key_loaded());
+
+    let same = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(same.try_load_silent().unwrap());
+    assert!(!same.wrong_account());
+
+    // Existing install without owner.sid: written at the next successful load.
+    fs::remove_file(&owner).unwrap();
+    let old = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(old.try_load_silent().unwrap());
+    assert_eq!(SID_A, fs::read_to_string(&owner).unwrap().trim());
+}
+
+#[test]
+fn auto_dpapi_fallback_notice_shows_once() {
+    let c = clock();
+    // TPM works: no notice.
+    let h1 = TempHome::new(None);
+    let tpm_ok = Arc::new(FakeTpm::default());
+    let v1 = vault(&h1, "auto", &tpm_ok, SID_A, &c);
+    assert!(v1.try_load_silent().unwrap());
+    assert_eq!(KeyVault::MODE_TPM, v1.protection());
+    assert!(!v1.dpapi_fallback_notice());
+
+    // TPM key cannot be created: dpapi plus the one-time notice.
+    let h2 = TempHome::new(None);
+    let tpm_bad = Arc::new(FakeTpm::default());
+    *tpm_bad.ensure_fails.lock().unwrap() = Some(win32::TBS_E_TPM_NOT_FOUND);
+    let v2 = vault(&h2, "auto", &tpm_bad, SID_A, &c);
+    assert!(v2.try_load_silent().unwrap());
+    assert_eq!(KeyVault::MODE_DPAPI, v2.protection());
+    assert!(v2.dpapi_fallback_notice());
+    v2.dismiss_dpapi_fallback_notice();
+    assert!(!v2.dpapi_fallback_notice());
+
+    // A restart loads the existing dpapi key and does not raise it again.
+    let v3 = vault(&h2, "auto", &tpm_bad, SID_A, &c);
+    assert!(v3.try_load_silent().unwrap());
+    assert!(!v3.dpapi_fallback_notice());
+
+    // Explicit dpapi never raises it.
+    let h4 = TempHome::new(None);
+    let v4 = vault(&h4, "dpapi", &tpm_bad, SID_A, &c);
+    assert!(v4.try_load_silent().unwrap());
+    assert!(!v4.dpapi_fallback_notice());
+}
+
+#[test]
+fn hello_results_have_distinct_texts() {
+    use HelloVerifyResult as R;
+    assert_eq!(None, R::Verified.error_text());
+    for r in [R::DeviceNotPresent, R::NotConfiguredForUser, R::DisabledByPolicy] {
+        assert!(r.is_unavailable(), "{r:?}");
+    }
+    for r in [R::Verified, R::DeviceBusy, R::RetriesExhausted, R::Canceled, R::TimedOut, R::Error] {
+        assert!(!r.is_unavailable(), "{r:?}");
+    }
+    let texts: HashSet<&str> = [
+        R::NotConfiguredForUser,
+        R::DisabledByPolicy,
+        R::DeviceBusy,
+        R::RetriesExhausted,
+        R::Canceled,
+        R::TimedOut,
+    ]
+    .iter()
+    .map(|r| r.error_text().unwrap())
+    .collect();
+    assert_eq!(6, texts.len());
+    assert_eq!(R::DeviceNotPresent.error_text(), R::NotConfiguredForUser.error_text());
+}
+
+#[test]
+fn logon_hello_probe_retries_once() {
+    struct Flaky(AtomicU32);
+    impl br_core::crypto::HelloProvider for Flaky {
+        fn check_availability(&self) -> HelloVerifyResult {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                HelloVerifyResult::DeviceBusy
+            } else {
+                HelloVerifyResult::Verified
+            }
+        }
+        fn verify(
+            &self,
+            _hwnd: isize,
+            _message: &str,
+            _cancel: Option<&std::sync::atomic::AtomicBool>,
+        ) -> HelloVerifyResult {
+            HelloVerifyResult::Verified
+        }
+    }
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let v = vault(&h, "dpapi", &tpm, SID_A, &clock());
+    let p = Arc::new(Flaky(AtomicU32::new(0)));
+    v.set_hello_provider_for_test(p.clone());
+    assert!(v.probe_hello_with_logon_retry());
+    assert_eq!(2, p.0.load(Ordering::SeqCst));
+    assert!(v.hello_available() && v.hello_checked());
+}
+
+/// Hello fix 8 with an unlock password: no typed-DELETE window, the password opens it.
+#[test]
+fn no_hello_purge_window_needs_password_when_set() {
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
+        key_protection: "passphrase",
+        hello_available: false,
+        load_silent: false,
+        store_open: false,
+        ..Default::default()
+    });
+    assert!(f.vault.unlock_with_passphrase("original-passphrase-123"));
+    let home_path = f.home.path().to_path_buf();
+    let settings2 = Arc::new(br_core::SettingsStore::load(&home_path));
+    let s_clone = settings2.clone();
+    let vault2 = Arc::new(KeyVault::new(&home_path, move || s_clone.current(), None, false));
+    vault2.set_hello_available_for_test(false);
+    assert!(!vault2.try_load_silent().unwrap());
+
+    let agent = Arc::new(common::a3::FakeAgent::new());
+    agent.unlocked.store(false, Ordering::Release);
+    agent.unlock_result.store(false, Ordering::Release);
+    let purged = Arc::new(AtomicU32::new(0));
+    let purged_bg = purged.clone();
+    let now = clock();
+    let now_pw = now.clone();
+    let pw = Arc::new(UnlockPassword::with_options(
+        &home_path,
+        Arc::new(move || *now_pw.lock().unwrap()),
+        1024,
+        1,
+        1,
+    ));
+    pw.set("unlock-password-1").unwrap();
+    let proc = CommandProcessor::new(br_core::CommandDeps {
+        settings: settings2.clone(),
+        store: Arc::new(|| None),
+        keys: vault2.clone(),
+        agent: agent.clone(),
+        embedder: Arc::new(common::a3::FakeEmbedder::new()),
+        thumbnailer: Arc::new(common::a3::FakeThumbs::new()),
+        purge_all: Arc::new(move |_| {
+            purged_bg.fetch_add(1, Ordering::AcqRel);
+            3
+        }),
+        purge_all_undeleted: None,
+        blobs: None,
+        home: Some(home_path.clone()),
+        password: Some(pw),
+        ai_key: None,
+        describer: None,
+        redactor: None,
+        chat_http: None,
+        chat_providers: None,
+    });
+    let now_proc = now.clone();
+    proc.set_now_for_test(move || *now_proc.lock().unwrap());
+    let mut ui = PortFixture::ui();
+    let call = |s: &mut br_core::ClientSession, line: &str| {
+        let r = proc.handle(s, line, &CancelToken::none());
+        Envelope::parse(&r.line).unwrap()
+    };
+
+    // Empty unlock does not open a typed-DELETE window when a password exists.
+    let (ok, _, err) = call(&mut ui, "unlock");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_HELLO_MISSING, err.unwrap());
+    for line in ["purge all", "purge all DELETE"] {
+        let (ok, _, err) = call(&mut ui, line);
+        assert!(!ok, "{line}");
+        assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap(), "{line}");
+    }
+
+    let (ok, _, err) = call(&mut ui, "purge all password wrong-password-1");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_WRONG_PASSWORD, err.unwrap());
+    assert_eq!(0, purged.load(Ordering::Acquire));
+
+    let (ok, data, err) = call(&mut ui, "purge all password unlock-password-1");
+    assert!(ok, "{err:?}");
+    let tok = data.unwrap()["confirm"].as_str().unwrap().to_string();
+    let (ok, res, err) = call(&mut ui, &format!("purge confirm {tok}"));
+    assert!(ok, "{err:?}");
+    assert_eq!(3, res.unwrap()["purged"]);
+    assert_eq!(1, purged.load(Ordering::Acquire));
+
+    // The password window lasts 60 s.
+    *now.lock().unwrap() += ChronoDuration::seconds(61);
+    let (ok, _, err) = call(&mut ui, "purge all");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+}

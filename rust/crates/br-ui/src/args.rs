@@ -84,6 +84,9 @@ pub struct LaunchArgs {
     pub mock_passphrase: bool,
     pub mock_firstrun: bool,
     pub mock_storage: bool,
+    /// `--mock-key-state <at-risk|dpapi|keylost|wrong-account|recovery-set>`: key protection states
+    /// for screenshots (Hello/TPM fixes, 0.4.2).
+    pub mock_key_state: Option<String>,
     pub mock_query: Option<String>,
     pub mock_menu: bool,
     pub mock_now: Option<DateTime<Utc>>,
@@ -117,6 +120,7 @@ impl Default for LaunchArgs {
             mock_passphrase: false,
             mock_firstrun: false,
             mock_storage: false,
+            mock_key_state: None,
             mock_query: None,
             mock_menu: false,
             mock_now: None,
@@ -150,13 +154,14 @@ impl LaunchArgs {
             seed: 42,
             password_unlock: self.mock_password,
             storage_paused: self.mock_storage,
+            key_state: self.mock_key_state.clone(),
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
 
@@ -221,6 +226,19 @@ impl LaunchArgs {
                 "--mock-storage" => {
                     args.mock = true;
                     args.mock_storage = true;
+                }
+                "--mock-key-state" => {
+                    args.mock = true;
+                    let val = next_value("--mock-key-state", &mut it)?;
+                    if !matches!(
+                        val.as_str(),
+                        "at-risk" | "dpapi" | "keylost" | "wrong-account" | "recovery-set"
+                    ) {
+                        return Err(format!(
+                            "--mock-key-state expects at-risk, dpapi, keylost, wrong-account or recovery-set (got '{val}')"
+                        ));
+                    }
+                    args.mock_key_state = Some(val);
                 }
                 "--mock-menu" => {
                     args.mock = true;

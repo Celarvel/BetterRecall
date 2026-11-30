@@ -14,6 +14,7 @@ use br_contracts::{
 use thiserror::Error;
 
 use crate::cancel::{CancelToken, ListenerGuard};
+use crate::crypto::HelloVerifyResult;
 
 /// Errors returned by [`AgentControl`] operations.
 #[derive(Debug, Error)]
@@ -48,6 +49,13 @@ pub trait AgentControl: Send + Sync {
     fn resume(&self, reason: &str);
     fn is_unlocked(&self) -> bool;
     fn unlock(&self, ct: &CancelToken) -> bool;
+    fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
+        if self.unlock(ct) {
+            HelloVerifyResult::Verified
+        } else {
+            HelloVerifyResult::Canceled
+        }
+    }
     fn lock(&self);
     fn consent(&self);
     fn save_replay(&self, ct: &CancelToken) -> Result<ReplayClip, AgentError>;
@@ -95,6 +103,12 @@ pub trait AgentControl: Send + Sync {
     }
 
     fn open_read_gate(&self) {}
+
+    /// Called after `recovery unlock` loads the data key into RAM so the agent can reopen the store.
+    fn on_key_recovered(&self) {}
+
+    /// Called after a key-protection rescue or notice dismissal changes agent warnings.
+    fn on_warnings_changed(&self) {}
 
     fn on_panicked(&self, _cb: Arc<dyn Fn() + Send + Sync>) -> ListenerGuard {
         ListenerGuard::noop()
