@@ -7,14 +7,15 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use br_contracts::CaptureKind;
 use br_contracts::mcp_tools::{
     AppSpan, AppUse, MCP_TOOLS, McpApproval, McpReplay, McpToolDef, McpToolsState, mcp_tool,
 };
+use br_contracts::{CaptureKind, ThumbData};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Map, Value, json};
 
 use super::{ClientSession, CommandProcessor, PipeKind, Reply};
+use crate::ai::cloud_describer::OutgoingImage;
 use crate::cancel::CancelToken;
 use crate::core_json::CoreJson;
 use crate::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
@@ -197,16 +198,30 @@ impl CommandProcessor {
         {
             return Reply::err(locked);
         }
-        if def.group == "images" || def.group == "settings" {
-            return Reply::err("This tool is not available in this version.");
+        // Images leave only redacted: no image redactor, no image tools.
+        if def.group == "images" && !self.d.redactor.as_ref().is_some_and(|r| r.redacts_images()) {
+            return Reply::err(Self::ERR_IMAGES_UNCHECKED);
         }
         // Validate before asking, so the user is never asked about a call that would fail.
         let period = match def.name {
-            "app_timeline" | "list_apps" | "get_transcript" => match self.mcp_period(&args) {
-                Some(p) => Some(p),
-                None => return Reply::err(Self::ERR_PERIOD),
-            },
+            "app_timeline" | "list_apps" | "get_transcript" | "get_images" => {
+                match self.mcp_period(&args) {
+                    Some(p) => Some(p),
+                    None => return Reply::err(Self::ERR_PERIOD),
+                }
+            }
             _ => None,
+        };
+        if def.name == "get_images" && period.is_none() {
+            return Reply::err(Self::ERR_PERIOD);
+        }
+        let settings_patch = if def.name == "change_settings" {
+            match self.mcp_settings_patch(&args) {
+                Ok(p) => Some(p),
+                Err(msg) => return Reply::err(&msg),
+            }
+        } else {
+            None
         };
         let pause_minutes = if def.name == "pause_capture" {
             match args.get("minutes").and_then(Value::as_i64) {
@@ -255,6 +270,28 @@ impl CommandProcessor {
                 );
                 Ok(json!({ "paused": true, "minutes": pause_minutes, "by": label }))
             }
+            "get_images" => {
+                let (from, to) = period.unwrap_or_default();
+                self.mcp_get_images(s, from, to, &args, ct)
+            }
+            "get_app_screenshot" => self.mcp_app_screenshot(s, &args, ct),
+            "capture_app_now" => self.mcp_capture_now(s, &args, ct),
+            "get_replay_frames" => self.mcp_replay_frames(s, &args, ct),
+            "change_settings" => {
+                let patch = settings_patch.unwrap_or(Value::Null);
+                match self.d.settings.try_update(&patch) {
+                    Some(err) => Err(err),
+                    None => {
+                        self.audit(
+                            s,
+                            &format!("mcp change_settings {} ({label})", patch_keys(&patch)),
+                            1,
+                            "",
+                        );
+                        Ok(json!({ "changed": patch }))
+                    }
+                }
+            }
             "save_replay" => match self.d.agent.save_replay(ct) {
                 Ok(clip) => {
                     self.audit(s, &format!("mcp save_replay ({label})"), 1, "");
@@ -273,6 +310,278 @@ impl CommandProcessor {
             Ok(v) => Reply::ok(CoreJson::to_string(&v).unwrap()),
             Err(msg) => Reply::err(&msg),
         }
+    }
+
+    pub const ERR_IMAGES_UNCHECKED: &'static str = "Images are sent only after on-screen text reading has checked them, and it is off, not installed or failed.";
+    pub const ERR_IMAGE_RATE: &'static str =
+        "Too many images: at most 60 images per minute. Try again in a minute.";
+
+    /// Image width sent: the 768 px thumbnail, or the full keyframe with `mcp.fullImages`.
+    fn mcp_image_width(&self) -> i32 {
+        if self.settings().mcp.full_images {
+            FULL_IMAGE_MAX_WIDTH
+        } else {
+            crate::ai::chat_share::ChatShareGate::IMAGE_WIDTH
+        }
+    }
+
+    /// One redacted image of capture `id`; `None` when it has no keyframe or redaction failed.
+    fn mcp_redacted_image(&self, id: &str, ct: &CancelToken) -> Option<ThumbData> {
+        let width = self.mcp_image_width();
+        let raw = if width > THUMB_MAX_WIDTH {
+            let st = (self.d.store)()?;
+            let kf = st.get_keyframe(id).ok().flatten()?;
+            if kf.width > FULL_IMAGE_MAX_WIDTH {
+                self.d.thumbnailer.get_thumb(id, THUMB_MAX_WIDTH, ct)?
+            } else {
+                self.d.thumbnailer.transcode(kf, "jpeg")
+            }
+        } else {
+            self.d.thumbnailer.get_thumb(id, width, ct)?
+        };
+        self.mcp_redact(id, raw, ct)
+    }
+
+    fn mcp_redact(&self, id: &str, raw: ThumbData, ct: &CancelToken) -> Option<ThumbData> {
+        if raw.bytes.is_empty() {
+            return None;
+        }
+        let redactor = self.d.redactor.as_ref()?;
+        let out = redactor
+            .redact(
+                id,
+                OutgoingImage {
+                    bytes: raw.bytes,
+                    mime: raw.mime,
+                    width: raw.width,
+                    height: raw.height,
+                    redacted: false,
+                },
+                ct,
+            )
+            .map_err(|e| Log::warn(&format!("MCP image redaction failed ({e})")))
+            .ok()?;
+        out.redacted.then(|| ThumbData {
+            id: id.to_string(),
+            mime: out.mime,
+            width: out.width,
+            height: out.height,
+            bytes: out.bytes,
+        })
+    }
+
+    /// Redacted images for `metas`, after taking them from the client's per-minute budget.
+    fn mcp_images_for(
+        &self,
+        s: &mut ClientSession,
+        metas: Vec<(String, Value)>,
+        ct: &CancelToken,
+    ) -> Result<Value, String> {
+        let client = self.mcp_client_of(s);
+        if !self.mcp_gate.take_images(&client, metas.len()) {
+            return Err(Self::ERR_IMAGE_RATE.to_string());
+        }
+        let mut items = Vec::new();
+        let mut skipped = 0usize;
+        for (id, mut meta) in metas {
+            if ct.is_cancelled() {
+                break;
+            }
+            match self.mcp_redacted_image(&id, ct) {
+                Some(img) => {
+                    meta["image"] = json!(img);
+                    items.push(meta);
+                }
+                None => skipped += 1,
+            }
+        }
+        self.audit(
+            s,
+            &format!("mcp images ({})", client.label()),
+            items.len() as i32,
+            "",
+        );
+        Ok(json!({ "items": items, "skipped": skipped }))
+    }
+
+    fn mcp_get_images(
+        &self,
+        s: &mut ClientSession,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        args: &Map<String, Value>,
+        ct: &CancelToken,
+    ) -> Result<Value, String> {
+        let Some(store) = (self.d.store)() else {
+            return Err(self.not_open_error().to_string());
+        };
+        let mut rows = store
+            .timeline(from, to, PERIOD_ROWS)
+            .map_err(|_| Self::ERR_INTERNAL.to_string())?;
+        rows.retain(|c| c.kind == CaptureKind::Screen && c.has_thumb);
+        if let Some(app) = args.get("app").and_then(Value::as_str) {
+            let want = app.to_lowercase();
+            rows.retain(|c| c.app.to_lowercase().contains(&want));
+        }
+        rows.reverse();
+        let picked = spread(&rows, MAX_IMAGES_PER_CALL);
+        let metas = picked
+            .into_iter()
+            .map(|c| (c.id.clone(), meta_json(c)))
+            .collect();
+        self.mcp_images_for(s, metas, ct)
+    }
+
+    fn mcp_app_screenshot(
+        &self,
+        s: &mut ClientSession,
+        args: &Map<String, Value>,
+        ct: &CancelToken,
+    ) -> Result<Value, String> {
+        let Some(app) = args
+            .get("app")
+            .and_then(Value::as_str)
+            .filter(|a| !a.trim().is_empty())
+        else {
+            return Err("Missing app.".to_string());
+        };
+        let at = match args.get("at") {
+            None => self.now(),
+            Some(v) => v.as_str().and_then(Self::try_iso).ok_or("Invalid at.")?,
+        };
+        let Some(store) = (self.d.store)() else {
+            return Err(self.not_open_error().to_string());
+        };
+        let want = app.to_lowercase();
+        let rows = store
+            .timeline(
+                at - MAX_PERIOD,
+                at + ChronoDuration::milliseconds(1),
+                PERIOD_ROWS,
+            )
+            .map_err(|_| Self::ERR_INTERNAL.to_string())?;
+        let Some(hit) = rows.iter().find(|c| {
+            c.kind == CaptureKind::Screen && c.has_thumb && c.app.to_lowercase().contains(&want)
+        }) else {
+            return Err(
+                "No stored screenshot of that app in the 24 hours before that time.".into(),
+            );
+        };
+        self.mcp_images_for(s, vec![(hit.id.clone(), meta_json(hit))], ct)
+    }
+
+    fn mcp_capture_now(
+        &self,
+        s: &mut ClientSession,
+        args: &Map<String, Value>,
+        ct: &CancelToken,
+    ) -> Result<Value, String> {
+        let Some(app) = args
+            .get("app")
+            .and_then(Value::as_str)
+            .filter(|a| !a.trim().is_empty())
+        else {
+            return Err("Missing app.".to_string());
+        };
+        let client = self.mcp_client_of(s);
+        if !self.mcp_gate.take_images(&client, 1) {
+            return Err(Self::ERR_IMAGE_RATE.to_string());
+        }
+        let raw = self.d.agent.mcp_capture_app(app, ct).map_err(|e| match e {
+            crate::traits::AgentError::NotSupported => {
+                "Capturing an app now is not available.".to_string()
+            }
+            other => other.to_string(),
+        })?;
+        let img = self
+            .mcp_redact("now", raw, ct)
+            .ok_or_else(|| Self::ERR_IMAGES_UNCHECKED.to_string())?;
+        self.audit(
+            s,
+            &format!("mcp capture_app_now ({})", client.label()),
+            1,
+            "",
+        );
+        Ok(
+            json!({ "items": [ { "app": app, "ts": br_contracts::utc_timestamp::format_utc(&self.now()), "image": img } ], "skipped": 0 }),
+        )
+    }
+
+    fn mcp_replay_frames(
+        &self,
+        s: &mut ClientSession,
+        args: &Map<String, Value>,
+        ct: &CancelToken,
+    ) -> Result<Value, String> {
+        let Some(id) = args
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty() && v.len() <= 64 && !v.chars().any(char::is_whitespace))
+        else {
+            return Err("Missing or bad id.".to_string());
+        };
+        let count = match args.get("count") {
+            None => MAX_IMAGES_PER_CALL,
+            Some(v) => match v.as_u64() {
+                Some(n) if n >= 1 => (n as usize).min(MAX_IMAGES_PER_CALL),
+                _ => return Err("Invalid count.".to_string()),
+            },
+        };
+        let Some(store) = (self.d.store)() else {
+            return Err(self.not_open_error().to_string());
+        };
+        let frames = store
+            .replay_frame_ids(id)
+            .map_err(|_| Self::ERR_INTERNAL.to_string())?;
+        if frames.is_empty() {
+            return Err("Not found, or the replay has no stored frames.".to_string());
+        }
+        let metas = spread(&frames, count)
+            .into_iter()
+            .map(|(fid, off)| (fid.clone(), json!({ "id": fid, "offsetMs": off })))
+            .collect();
+        self.mcp_images_for(s, metas, ct)
+    }
+
+    /// Checks a `change_settings` patch against plan 0.4.2 item 7.3: only capture, replay, audio,
+    /// retention and look settings; redaction only stronger; never anything that stops capture,
+    /// deletes history, or touches security, IPC, MCP, AI, deny lists or OS Integrity.
+    fn mcp_settings_patch(&self, args: &Map<String, Value>) -> Result<Value, String> {
+        let Some(Value::Object(patch)) = args.get("settings") else {
+            return Err("Give settings as {\"group\":{\"key\":value}}.".to_string());
+        };
+        if patch.is_empty() {
+            return Err("No settings given.".to_string());
+        }
+        let cur = serde_json::to_value(self.settings()).map_err(|e| e.to_string())?;
+        for (group, keys) in patch {
+            let Value::Object(keys) = keys else {
+                return Err(format!("{group}: give an object of keys."));
+            };
+            for (key, value) in keys {
+                let full = format!("{group}.{key}");
+                let old = &cur[group.as_str()][key.as_str()];
+                if old.is_null() {
+                    return Err(format!("Unknown setting {full}."));
+                }
+                let ok = match group.as_str() {
+                    "capture" => !matches!(key.as_str(), "enabled" | "consented"),
+                    "replay" => !matches!(key.as_str(), "exportDir" | "encryptExports" | "enabled"),
+                    "audio" => true,
+                    "ui" => matches!(key.as_str(), "theme" | "catppuccinAccent"),
+                    "retention" => value
+                        .as_i64()
+                        .zip(old.as_i64())
+                        .is_some_and(|(n, o)| n >= o),
+                    "privacy" => key.starts_with("redact") && value == &Value::Bool(true),
+                    _ => false,
+                };
+                if !ok {
+                    return Err(format!("change_settings may not change {full}."));
+                }
+            }
+        }
+        Ok(Value::Object(patch.clone()))
     }
 
     /// `from` (required) and `to` (default now), at most 24 h apart.
@@ -418,6 +727,43 @@ impl CommandProcessor {
             }
         }
     }
+}
+
+/// Image tools return at most this many images per call.
+const MAX_IMAGES_PER_CALL: usize = 20;
+/// The thumbnailer's largest width.
+const THUMB_MAX_WIDTH: i32 = 1280;
+/// `mcp.fullImages`: the stored keyframe up to this width, else the largest thumbnail.
+const FULL_IMAGE_MAX_WIDTH: i32 = 2048;
+
+/// At most `n` items spread evenly over `list` (first and last kept).
+fn spread<T>(list: &[T], n: usize) -> Vec<&T> {
+    if list.len() <= n {
+        return list.iter().collect();
+    }
+    if n <= 1 {
+        return list.first().into_iter().collect();
+    }
+    (0..n)
+        .map(|i| &list[i * (list.len() - 1) / (n - 1)])
+        .collect()
+}
+
+fn meta_json(c: &br_contracts::CaptureMeta) -> Value {
+    json!({ "id": c.id, "ts": br_contracts::utc_timestamp::format_utc(&c.ts), "app": c.app, "title": c.title })
+}
+
+/// `group.key, group.key` of a settings patch, for the audit line.
+fn patch_keys(patch: &Value) -> String {
+    let mut keys = Vec::new();
+    if let Some(groups) = patch.as_object() {
+        for (g, v) in groups {
+            if let Some(o) = v.as_object() {
+                keys.extend(o.keys().map(|k| format!("{g}.{k}")));
+            }
+        }
+    }
+    keys.join(", ")
 }
 
 /// Keeps the handshake name (a claim only), without control characters, at most 80 characters.

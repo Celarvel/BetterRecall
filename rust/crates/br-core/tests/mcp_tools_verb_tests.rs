@@ -311,3 +311,133 @@ fn ui_lists_and_removes_stored_approvals() {
     f.call(&mut mcp2, "tool save_replay {}");
     assert_eq!(before + 1, f.agent.mcp_prompts.lock().unwrap().len());
 }
+
+fn image_fixture(redacts: bool) -> PortFixture {
+    use common::ports::{FixedRedactor, PortFixtureOpts};
+    let red = if redacts {
+        FixedRedactor::ok()
+    } else {
+        FixedRedactor::unchecked()
+    };
+    PortFixture::with_opts(PortFixtureOpts {
+        redactor: Some(std::sync::Arc::new(red)),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn image_tools_cap_spread_redact_rate_limit_and_always_ask() {
+    let f = image_fixture(true);
+    let mut mcp = PortFixture::mcp();
+    let base = Utc::now() - ChronoDuration::hours(1);
+    for i in 0..30 {
+        add_ready(
+            &f.store,
+            base + ChronoDuration::seconds(i * 10),
+            &format!("page {i}"),
+            &vec_seeded(i as i32 + 1),
+            "chrome.exe",
+            true,
+        );
+    }
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}, "bypassPermissions": true}}));
+    let from = iso(base - ChronoDuration::minutes(1));
+    let call = format!(r#"tool get_images {{"from":"{from}"}}"#);
+
+    // Bypass is on, but image tools still ask; no answer means no images.
+    let (ok, _, err) = f.call(&mut mcp, &call);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_TOOL_DENIED, err.unwrap());
+
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let (ok, data, err) = f.call(&mut mcp, &call);
+    assert!(ok, "{err:?}");
+    let data = data.unwrap();
+    let items = data["items"].as_array().unwrap().clone();
+    assert_eq!(20, items.len(), "at most 20 per call: {data}");
+    assert_eq!("page 0", items[0]["title"]);
+    assert_eq!("page 29", items[19]["title"], "spread keeps the last one");
+    assert_eq!(768, items[0]["image"]["width"]);
+    let expected = serde_json::to_value(br_contracts::ThumbData {
+        id: String::new(),
+        mime: String::new(),
+        width: 0,
+        height: 0,
+        bytes: common::ports::FixedRedactor::REDACTED_BYTES.to_vec(),
+    })
+    .unwrap();
+    assert_eq!(
+        expected["base64"], items[0]["image"]["base64"],
+        "only redacted bytes leave"
+    );
+
+    // 60 images per minute per client: two more calls fill it, the next is refused.
+    assert!(f.call(&mut mcp, &call).0);
+    assert!(f.call(&mut mcp, &call).0);
+    let (ok, _, err) = f.call(&mut mcp, &call);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_IMAGE_RATE, err.unwrap());
+}
+
+#[test]
+fn unchecked_images_never_leave() {
+    let f = image_fixture(false);
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"mcp": {"tools": {"get_app_screenshot": true}}}));
+    let at = Utc::now() - ChronoDuration::minutes(5);
+    add_ready(&f.store, at, "inbox", &vec_seeded(3), "chrome.exe", true);
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let (ok, data, err) = f.call(&mut mcp, r#"tool get_app_screenshot {"app":"chrome"}"#);
+    assert!(ok, "{err:?}");
+    let data = data.unwrap();
+    assert!(data["items"].as_array().unwrap().is_empty(), "{data}");
+    assert_eq!(1, data["skipped"]);
+}
+
+#[test]
+fn change_settings_allows_only_safe_keys_and_always_asks() {
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"mcp": {"tools": {"change_settings": true}, "bypassPermissions": true}}));
+    for bad in [
+        r#"{"settings":{"security":{"requireUnlock":false}}}"#,
+        r#"{"settings":{"mcp":{"bypassPermissions":true}}}"#,
+        r#"{"settings":{"ai":{"provider":"x"}}}"#,
+        r#"{"settings":{"privacy":{"redactCards":false}}}"#,
+        r#"{"settings":{"privacy":{"denyProcesses":[]}}}"#,
+        r#"{"settings":{"capture":{"enabled":false}}}"#,
+        r#"{"settings":{"retention":{"days":1}}}"#,
+        r#"{"settings":{"replay":{"exportDir":"C:\x"}}}"#,
+        r#"{"settings":{"capture":{"bogus":1}}}"#,
+        r#"{"settings":{}}"#,
+    ] {
+        let (ok, _, err) = f.call(&mut mcp, &format!("tool change_settings {bad}"));
+        assert!(!ok, "{bad}");
+        assert!(!err.unwrap().is_empty(), "{bad}");
+    }
+    assert!(
+        f.agent.mcp_prompts.lock().unwrap().is_empty(),
+        "refused before asking"
+    );
+
+    let good = r#"tool change_settings {"settings":{"capture":{"intervalMs":3000},"privacy":{"redactEmails":true},"retention":{"days":60}}}"#;
+    let (ok, _, _) = f.call(&mut mcp, good);
+    assert!(
+        !ok,
+        "Bypass does not cover change_settings: no answer, no change"
+    );
+    assert_eq!(2000, f.current_settings().capture.interval_ms);
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let (ok, _, err) = f.call(&mut mcp, good);
+    assert!(ok, "{err:?}");
+    let s = f.current_settings();
+    assert_eq!(3000, s.capture.interval_ms);
+    assert!(s.privacy.redact_emails);
+    assert_eq!(60, s.retention.days);
+    // Validation still applies.
+    let (ok, _, _) = f.call(
+        &mut mcp,
+        r#"tool change_settings {"settings":{"capture":{"intervalMs":5}}}"#,
+    );
+    assert!(!ok);
+}

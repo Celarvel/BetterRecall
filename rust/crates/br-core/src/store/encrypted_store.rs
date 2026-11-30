@@ -1589,6 +1589,22 @@ impl EncryptedStore {
         Ok(Some((before, after)))
     }
 
+    /// `(capture id, offset ms)` of a saved replay's sampled frames that still have a keyframe.
+    pub fn replay_frame_ids(&self, replay_id: &str) -> Result<Vec<(String, i32)>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare(
+            "SELECT c.id, r.offset_ms FROM replay_frames r JOIN captures c ON c.rid = r.rid
+             WHERE r.replay_id = $rep AND c.state = 1 AND c.has_keyframe = 1 ORDER BY r.offset_ms ASC",
+        )?;
+        stmt.bind_named("$rep", Value::Text(replay_id))?;
+        let mut list = Vec::new();
+        while stmt.step()? {
+            list.push((stmt.get_string(0)?, stmt.get_i32(1)?));
+        }
+        Ok(list)
+    }
+
     pub fn get(&self, id: &str) -> Result<Option<CaptureDetail>, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;

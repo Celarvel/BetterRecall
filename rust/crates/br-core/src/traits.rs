@@ -139,6 +139,12 @@ pub trait AgentControl: Send + Sync {
         crate::ipc::mcp_gate::McpClientInfo::unknown()
     }
 
+    /// A fresh capture of `app`'s window for MCP `capture_app_now`: refused for excluded apps and
+    /// private windows. The caller redacts it.
+    fn mcp_capture_app(&self, _app: &str, _ct: &CancelToken) -> Result<ThumbData, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
     /// Shows one MCP approval prompt and waits (at most 60 s) for the answer; no UI means Deny.
     fn mcp_approve(
         &self,

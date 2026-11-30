@@ -162,6 +162,40 @@ where
          "required":["id"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
+      {"name":"get_images","title":"Screenshots from a period","description":"Redacted screenshots from the user's history between two times (at most 24 hours), optionally of one app; at most 20 per call, spread evenly. The user is asked first. Returns image content plus a JSON list (id, ts, app, title).",
+       "inputSchema":{"type":"object","properties":{
+         "from":{"type":"string","format":"date-time"},
+         "to":{"type":"string","format":"date-time","description":"Default now."},
+         "app":{"type":"string","description":"Only apps whose name contains this text."}},
+         "required":["from"],"additionalProperties":false},
+       "outputSchema":{"type":"object"},
+       "annotations":{"readOnlyHint":true,"openWorldHint":false}},
+      {"name":"get_app_screenshot","title":"Latest screenshot of an app","description":"The stored screenshot of one app nearest before a time (default now, looking back 24 hours), redacted. The user is asked first.",
+       "inputSchema":{"type":"object","properties":{
+         "app":{"type":"string","description":"App name or part of it, for example chrome."},
+         "at":{"type":"string","format":"date-time"}},
+         "required":["app"],"additionalProperties":false},
+       "outputSchema":{"type":"object"},
+       "annotations":{"readOnlyHint":true,"openWorldHint":false}},
+      {"name":"capture_app_now","title":"Capture an app now","description":"A fresh, redacted capture of one app's window now; refused for excluded apps and private windows. The user is asked first.",
+       "inputSchema":{"type":"object","properties":{
+         "app":{"type":"string","description":"App name or part of it."}},
+         "required":["app"],"additionalProperties":false},
+       "outputSchema":{"type":"object"},
+       "annotations":{"readOnlyHint":true,"openWorldHint":false}},
+      {"name":"get_replay_frames","title":"Frames from a replay","description":"Up to 20 redacted frames from a saved replay (id from list_replays). The user is asked first.",
+       "inputSchema":{"type":"object","properties":{
+         "id":{"type":"string"},
+         "count":{"type":"integer","minimum":1,"maximum":20}},
+         "required":["id"],"additionalProperties":false},
+       "outputSchema":{"type":"object"},
+       "annotations":{"readOnlyHint":true,"openWorldHint":false}},
+      {"name":"change_settings","title":"Change settings","description":"Changes BetterRecall settings, as {\"settings\":{\"group\":{\"key\":value}}}. Allowed: capture, replay, audio and retention settings and the look (ui.theme, ui.catppuccinAccent); redaction (privacy.redact*) may only be turned on; retention may only grow. Never security, IPC, MCP, AI, deny lists or OS Integrity. The user is asked every time.",
+       "inputSchema":{"type":"object","properties":{
+         "settings":{"type":"object"}},
+         "required":["settings"],"additionalProperties":false},
+       "outputSchema":{"type":"object"},
+       "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
       {"name":"save_replay","title":"Save instant replay","description":"Saves the instant replay buffer now and returns its id. The user may be asked first.",
        "inputSchema":{"type":"object","additionalProperties":false},
        "outputSchema":{"type":"object"},
@@ -441,6 +475,11 @@ where
         let answer = (self.pipe)(&request);
         if !answer.ok {
             return tool_result(id, modern, &answer.text, None, true);
+        }
+        if is_image_tool(name)
+            && let Ok(parsed) = serde_json::from_str::<Value>(&answer.text)
+        {
+            return image_result(id, modern, parsed);
         }
         if let Ok(mut parsed) = serde_json::from_str::<Value>(&answer.text)
             && parsed.is_object()
@@ -856,6 +895,46 @@ fn compact_tools_json_no_output_schema() -> &'static str {
         }
         serde_json::to_string(&tools).expect("legacy tools serialize")
     })
+}
+
+fn is_image_tool(name: &str) -> bool {
+    br_contracts::mcp_tools::mcp_tool(name).is_some_and(|d| d.group == "images")
+}
+
+/// Image tool reply: a text block with the list (image bytes left out), one `image` block per
+/// image, and the untrusted-content note.
+fn image_result(id: Option<&Value>, modern: bool, mut parsed: Value) -> String {
+    let mut content: Vec<Value> = Vec::new();
+    let mut images: Vec<Value> = Vec::new();
+    if let Some(items) = parsed.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items.iter_mut() {
+            let Some(img) = item.as_object_mut().and_then(|o| o.remove("image")) else {
+                continue;
+            };
+            if let (Some(data), Some(mime)) = (
+                img.get("base64").and_then(Value::as_str),
+                img.get("mime").and_then(Value::as_str),
+            ) {
+                item["width"] = img["width"].clone();
+                item["height"] = img["height"].clone();
+                images.push(serde_json::json!({"type": "image", "data": data, "mimeType": mime}));
+            }
+        }
+    }
+    let text = serde_json::to_string(&parsed).expect("image list serialize");
+    content.push(serde_json::json!({"type": "text", "text": text}));
+    if images.is_empty() {
+        content.push(serde_json::json!({"type": "text", "text": "No image could be shared: images leave only after private details were removed."}));
+    }
+    content.extend(images);
+    content.push(serde_json::json!({"type": "text", "text": UNTRUSTED_NOTE}));
+    let mut body = serde_json::Map::new();
+    if modern {
+        body.insert("resultType".into(), Value::from("complete"));
+    }
+    body.insert("content".into(), Value::Array(content));
+    body.insert("isError".into(), Value::Bool(false));
+    result_reply(id, &Value::Object(body))
 }
 
 /// The schema entry of one tool in the server's table.
