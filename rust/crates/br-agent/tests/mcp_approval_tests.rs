@@ -34,6 +34,7 @@ fn prompt_names_the_verified_program_first_and_the_claim_second() {
             display: r"Claude (C:\Apps\Claude.exe, signed by Anthropic, PBC)".into(),
             claim: Some("Claude Desktop".into()),
         },
+        detail: None,
     };
     let (main, body) = prompt_text(&req);
     assert_eq!("Claude wants to get screenshots from your history", main);
@@ -47,6 +48,7 @@ fn prompt_names_the_verified_program_first_and_the_claim_second() {
         action: pause.action,
         approval: McpApproval::AskEveryCall,
         client: McpClientInfo::unknown(),
+        detail: None,
     };
     let (main, body) = prompt_text(&req);
     assert_eq!("An unknown program wants to pause capture", main);

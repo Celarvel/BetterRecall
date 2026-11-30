@@ -410,6 +410,11 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
         r#"{"settings":{"replay":{"exportDir":"C:\x"}}}"#,
         r#"{"settings":{"capture":{"bogus":1}}}"#,
         r#"{"settings":{}}"#,
+        // Sweep 10 M8: no blinding capture, no microphone, no deletion.
+        r#"{"settings":{"capture":{"monitors":[63]}}}"#,
+        r#"{"settings":{"capture":{"intervalMs":600000}}}"#,
+        r#"{"settings":{"audio":{"mic":true}}}"#,
+        r#"{"settings":{"replay":{"audio":true}}}"#,
     ] {
         let (ok, _, err) = f.call(&mut mcp, &format!("tool change_settings {bad}"));
         assert!(!ok, "{bad}");
@@ -440,6 +445,14 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
         r#"tool change_settings {"settings":{"capture":{"intervalMs":5}}}"#,
     );
     assert!(!ok);
+    // Thinning off (0) may not be switched on.
+    f.set_settings(json!({"retention": {"progressiveAfterDays": 0}}));
+    let (ok, _, _) = f.call(
+        &mut mcp,
+        r#"tool change_settings {"settings":{"retention":{"progressiveAfterDays":1}}}"#,
+    );
+    assert!(!ok);
+    assert_eq!(0, f.current_settings().retention.progressive_after_days);
 }
 
 #[test]
@@ -498,4 +511,39 @@ fn pause_spans_end_early_purge_with_their_window_and_show_on_the_ui_pipe_only() 
             .unwrap()
             .is_empty()
     );
+}
+
+/// Sweep 10 M5/M9: a lock while the prompt is open voids the answer; any lock ends 15-minute
+/// image grants; a client with no identity is never offered a 15-minute grant.
+#[test]
+fn lock_voids_open_prompt_and_ends_grants() {
+    use br_core::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
+    use br_contracts::mcp_tools::McpApproval;
+
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"mcp": {"tools": {"save_replay": true}}}));
+    *f.agent.mcp_client_key.lock().unwrap() = Some("signer:Anthropic|claude.exe".into());
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Always);
+    f.agent.lock_during_prompt.store(true, Ordering::Release);
+    let (ok, _, err) = f.call(&mut mcp, "tool save_replay {}");
+    assert!(!ok, "an answer given across a lock must not count");
+    assert_eq!(CommandProcessor::ERR_TOOL_DENIED, err.unwrap());
+
+    // Nothing was stored: the next call prompts again.
+    f.agent.lock_during_prompt.store(false, Ordering::Release);
+    let before = f.agent.mcp_prompts.lock().unwrap().len();
+    let (ok, _, _) = f.call(&mut mcp, "tool save_replay {}");
+    assert!(ok);
+    assert_eq!(before + 1, f.agent.mcp_prompts.lock().unwrap().len());
+
+    let req = |key: Option<&str>| McpApprovalRequest {
+        tool: "get_images",
+        action: "x",
+        approval: McpApproval::AskImages,
+        client: McpClientInfo { key: key.map(str::to_string), display: String::new(), claim: None },
+        detail: None,
+    };
+    assert!(!req(None).answers().contains(&McpApprovalAnswer::For15Minutes));
+    assert!(req(Some("k")).answers().contains(&McpApprovalAnswer::For15Minutes));
 }

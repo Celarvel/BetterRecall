@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::time::Duration;
+use std::sync::atomic::Ordering;
 
 use br_contracts::mcp_tools::{
     AppSpan, AppUse, MCP_TOOLS, McpApproval, McpReplay, McpToolDef, McpToolsState, mcp_tool,
@@ -111,7 +112,13 @@ impl CommandProcessor {
     }
 
     /// Runs the approval rule of `def`: bypass, standing approval, or a prompt.
-    fn mcp_authorize(&self, s: &mut ClientSession, def: &'static McpToolDef) -> Result<(), Reply> {
+    fn mcp_authorize(
+        &self,
+        s: &mut ClientSession,
+        def: &'static McpToolDef,
+        detail: Option<String>,
+        ct: &CancelToken,
+    ) -> Result<(), Reply> {
         if def.approval == McpApproval::None {
             return Ok(());
         }
@@ -133,9 +140,20 @@ impl CommandProcessor {
             action: def.action,
             approval: def.approval,
             client: client.clone(),
+            detail,
         };
+        // Sweep 10 M5: the prompt can stay open for a minute. A lock or panic while it is open
+        // (even one already undone by an unlock), a tool switched off meanwhile, or a client that
+        // hung up all void the answer; nothing is recorded then.
+        let epoch = self.describe_epoch.load(Ordering::SeqCst);
         let answer = self.d.agent.mcp_approve(&req);
-        let allowed = req.answers().contains(&answer) && self.mcp_gate.record(&client, def, answer);
+        let still_valid = self.describe_epoch.load(Ordering::SeqCst) == epoch
+            && self.lock_error(PipeKind::Mcp).is_none()
+            && self.live().mcp.tool_on(def.name)
+            && !ct.is_cancelled();
+        let allowed = still_valid
+            && req.answers().contains(&answer)
+            && self.mcp_gate.record(&client, def, answer);
         if allowed {
             Ok(())
         } else {
@@ -231,7 +249,8 @@ impl CommandProcessor {
         } else {
             0
         };
-        if let Err(r) = self.mcp_authorize(s, def) {
+        let detail = settings_patch.as_ref().map(|p| self.mcp_settings_detail(p));
+        if let Err(r) = self.mcp_authorize(s, def, detail, ct) {
             return r;
         }
         let label = self.mcp_client_of(s).label();
@@ -564,16 +583,27 @@ impl CommandProcessor {
                 if old.is_null() {
                     return Err(format!("Unknown setting {full}."));
                 }
-                let ok = match group.as_str() {
-                    "capture" => !matches!(key.as_str(), "enabled" | "consented"),
-                    "replay" => !matches!(key.as_str(), "exportDir" | "encryptExports" | "enabled"),
-                    "audio" => true,
-                    "ui" => matches!(key.as_str(), "theme" | "catppuccinAccent"),
-                    "retention" => value
-                        .as_i64()
-                        .zip(old.as_i64())
-                        .is_some_and(|(n, o)| n >= o),
-                    "privacy" => key.starts_with("redact") && value == &Value::Bool(true),
+                // Sweep 10 M8: never stop or blind capture, never turn a microphone or system
+                // audio on, never start or speed up deletion, never weaken a privacy filter.
+                let int = value.as_i64();
+                let ok = match (group.as_str(), key.as_str()) {
+                    ("capture", "intervalMs") => int.is_some_and(|n| (500..=10_000).contains(&n)),
+                    ("capture", "maxWidth") => int.is_some_and(|n| n >= 640),
+                    ("capture", "eventTriggers") => true,
+                    ("replay", k) => matches!(
+                        k,
+                        "seconds" | "fps" | "bitrateKbps" | "resolution" | "scalePercent" | "notify"
+                            | "layout" | "sampleSeconds"
+                    ),
+                    ("audio", "system" | "mic") => value == &Value::Bool(false),
+                    ("audio", "language" | "maxSegmentS") => true,
+                    ("ui", k) => matches!(k, "theme" | "catppuccinAccent"),
+                    // 0 means thinning is off: 0 -> anything would start deleting.
+                    ("retention", "progressiveAfterDays") => {
+                        int.zip(old.as_i64()).is_some_and(|(n, o)| o != 0 && n >= o)
+                    }
+                    ("retention", _) => int.zip(old.as_i64()).is_some_and(|(n, o)| n >= o),
+                    ("privacy", k) => k.starts_with("redact") && value == &Value::Bool(true),
                     _ => false,
                 };
                 if !ok {
@@ -582,6 +612,23 @@ impl CommandProcessor {
             }
         }
         Ok(Value::Object(patch.clone()))
+    }
+
+    /// Prompt text for a `change_settings` patch: one line per key, old value -> new value.
+    fn mcp_settings_detail(&self, patch: &Value) -> String {
+        let cur = serde_json::to_value(self.settings()).unwrap_or(Value::Null);
+        let mut out = String::from("It will change:");
+        if let Value::Object(groups) = patch {
+            for (group, keys) in groups {
+                if let Value::Object(keys) = keys {
+                    for (key, value) in keys {
+                        let old = &cur[group.as_str()][key.as_str()];
+                        out.push_str(&format!("\n  {group}.{key}: {old} -> {value}"));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// `from` (required) and `to` (default now), at most 24 h apart.

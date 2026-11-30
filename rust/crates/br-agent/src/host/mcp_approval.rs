@@ -166,8 +166,37 @@ impl McpIdentity {
     }
 }
 
+/// Script hosts and shells: every program run through one of them would share its identity, so
+/// they get no identity key and therefore no standing grants ("Always", 15 minutes). Sweep 10 M10.
+const SCRIPT_HOSTS: &[&str] = &[
+    "node.exe", "bun.exe", "deno.exe", "python.exe", "pythonw.exe", "py.exe", "pyw.exe",
+    "uv.exe", "uvx.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "wsl.exe", "bash.exe",
+    "sh.exe", "wscript.exe", "cscript.exe", "java.exe", "javaw.exe", "ruby.exe", "perl.exe",
+    "php.exe", "rundll32.exe", "mshta.exe", "conhost.exe", "dotnet.exe",
+];
+
+fn is_script_host(file: &str) -> bool {
+    let f = file.to_ascii_lowercase();
+    SCRIPT_HOSTS.contains(&f.as_str())
+        || (f.starts_with("python") && f.ends_with(".exe"))
+        || (f.starts_with("node") && f.ends_with(".exe"))
+}
+
 /// Identity and display text for a client image.
 fn describe(path: &Path) -> McpClientInfo {
+    let mut info = describe_signed(path);
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if is_script_host(&file) {
+        info.key = None;
+        info.display = format!("{} (a script host)", info.display);
+    }
+    info
+}
+
+fn describe_signed(path: &Path) -> McpClientInfo {
     let file = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -261,7 +290,13 @@ pub fn prompt_text(req: &McpApprovalRequest) -> (String, String) {
         ));
     }
     if req.client.key.is_none() {
-        body.push_str("\nBetterRecall could not verify this program, so it asks every time.");
+        body.push_str(
+            "\nBetterRecall could not verify this program, or it runs scripts for other programs, so it asks every time.",
+        );
+    }
+    if let Some(detail) = &req.detail {
+        body.push_str("\n\n");
+        body.push_str(detail);
     }
     match req.approval {
         br_contracts::mcp_tools::McpApproval::AskImages => body.push_str(
@@ -370,5 +405,20 @@ impl McpPrompter {
             .iter()
             .find(|(id, _, _)| *id == pressed)
             .map_or(McpApprovalAnswer::Deny, |(_, a, _)| *a)
+    }
+}
+
+#[cfg(test)]
+mod script_host_tests {
+    use super::is_script_host;
+
+    #[test]
+    fn script_hosts_are_recognised() {
+        for f in ["node.exe", "NODE.EXE", "python3.12.exe", "pwsh.exe", "cmd.exe", "uvx.exe"] {
+            assert!(is_script_host(f), "{f}");
+        }
+        for f in ["claude.exe", "Code.exe", "cursor.exe", "BetterRecall.UI.exe"] {
+            assert!(!is_script_host(f), "{f}");
+        }
     }
 }

@@ -235,7 +235,18 @@ impl SettingsStore {
                     }
                     let mut candidate = merged.clone();
                     if let Some(Value::Object(cand_sec)) = candidate.get_mut(sec_name) {
-                        cand_sec.insert(key_name.clone(), key_val.clone());
+                        // Map-valued keys (`mcp.tools`) merge entry by entry: a patch that names
+                        // one tool must not reset every other tool switch.
+                        match (cand_sec.get_mut(key_name), key_val) {
+                            (Some(Value::Object(cur)), Value::Object(inc)) => {
+                                for (k, v) in inc {
+                                    cur.insert(k.clone(), v.clone());
+                                }
+                            }
+                            _ => {
+                                cand_sec.insert(key_name.clone(), key_val.clone());
+                            }
+                        }
                     }
                     if try_deserialize_obj(&candidate).is_none() {
                         return Some(format!("Invalid {sec_name}.{key_name}."));

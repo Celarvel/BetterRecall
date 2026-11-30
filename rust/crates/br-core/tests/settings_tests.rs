@@ -752,3 +752,19 @@ fn conflicting_hotkeys_are_repaired_not_saved_invalid_s3_2() {
     assert!(SettingsStore::validate(&s.current()).is_none());
     assert!(s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)).is_none());
 }
+
+/// Sweep 10 M4: a patch naming one MCP tool keeps every other tool switch.
+#[test]
+fn try_update_merges_mcp_tools_entry_by_entry() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!(
+        None,
+        s.try_update(&j(r#"{"mcp":{"tools":{"search_history":false,"get_transcript":false}}}"#))
+    );
+    assert_eq!(None, s.try_update(&j(r#"{"mcp":{"tools":{"get_images":true}}}"#)));
+    let t = &s.current().mcp.tools;
+    assert_eq!(Some(&false), t.get("search_history"));
+    assert_eq!(Some(&false), t.get("get_transcript"));
+    assert_eq!(Some(&true), t.get("get_images"));
+}

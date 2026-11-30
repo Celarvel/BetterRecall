@@ -322,7 +322,7 @@ type RemovedHandler = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
 /// Verbs, usage strings and errors of research 7.6 and v1-design section 5.
 pub struct CommandProcessor {
     d: CommandDeps,
-    mcp_gate: McpGate,
+    mcp_gate: Arc<McpGate>,
     connect_audit: AuditThrottle,
     last_unlock: Mutex<DateTime<Utc>>,
     last_no_hello_purge: Mutex<DateTime<Utc>>,
@@ -542,6 +542,11 @@ impl CommandProcessor {
         let describe_epoch = Arc::new(AtomicU64::new(0));
         let epoch_status = describe_epoch.clone();
         let epoch_panic = describe_epoch.clone();
+        // Sweep 10 M9: every lock source (hotkey, tray, Win+L, idle) and every panic source ends
+        // temporary MCP image grants, not only the pipe verbs.
+        let mcp_gate = Arc::new(McpGate::new(deps.home.as_deref()));
+        let gate_status = mcp_gate.clone();
+        let gate_panic = mcp_gate.clone();
 
         let chat = deps.ai_key.as_ref().map(|keys| {
             let settings_fn = deps.settings.clone();
@@ -579,6 +584,7 @@ impl CommandProcessor {
             if st.locked {
                 cancel_lock_cts(&lock_cts_status);
                 clear_describe_tickets(&tickets_status, &epoch_status);
+                gate_status.clear_temporary();
                 if let Some(ref c) = chat_for_status {
                     c.stop_all();
                     c.forget_approvals();
@@ -591,6 +597,7 @@ impl CommandProcessor {
         guards.push(deps.agent.on_panicked(Arc::new(move || {
             cancel_lock_cts(&lock_cts_panic);
             clear_describe_tickets(&tickets_panic, &epoch_panic);
+            gate_panic.clear_temporary();
             if let Some(ref c) = chat_for_panic {
                 c.clear();
             }
@@ -610,7 +617,6 @@ impl CommandProcessor {
             }));
         }
 
-        let mcp_gate = McpGate::new(deps.home.as_deref());
         Self {
             d: deps,
             mcp_gate,

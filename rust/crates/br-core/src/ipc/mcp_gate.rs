@@ -48,6 +48,8 @@ pub struct McpApprovalRequest {
     pub action: &'static str,
     pub approval: McpApproval,
     pub client: McpClientInfo,
+    /// What exactly the call does, shown in the prompt (`change_settings`: each key, old -> new).
+    pub detail: Option<String>,
 }
 
 impl McpApprovalRequest {
@@ -60,12 +62,13 @@ impl McpApprovalRequest {
                 McpApprovalAnswer::Always,
                 McpApprovalAnswer::Deny,
             ],
-            McpApproval::AskImages => vec![
+            // Sweep 10 L2: a 15-minute grant needs an identity to bind to.
+            McpApproval::AskImages if self.client.key.is_some() => vec![
                 McpApprovalAnswer::Once,
                 McpApprovalAnswer::For15Minutes,
                 McpApprovalAnswer::Deny,
             ],
-            McpApproval::Ask | McpApproval::AskEveryCall => {
+            McpApproval::Ask | McpApproval::AskImages | McpApproval::AskEveryCall => {
                 vec![McpApprovalAnswer::Once, McpApprovalAnswer::Deny]
             }
         }

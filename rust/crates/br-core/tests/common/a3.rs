@@ -317,6 +317,8 @@ pub struct FakeAgent {
     pub mcp_prompts: Mutex<Vec<String>>,
     /// Verified MCP client key (`None` = unknown program).
     pub mcp_client_key: Mutex<Option<String>>,
+    /// Locks and unlocks again while the MCP prompt is open (sweep 10 M5).
+    pub lock_during_prompt: AtomicBool,
     next_id: AtomicU64,
     status_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&AgentStatus) + Send + Sync>)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&CaptureMeta) + Send + Sync>)>>>,
@@ -368,6 +370,7 @@ impl FakeAgent {
             mcp_answer: Mutex::new(None),
             mcp_prompts: Mutex::new(Vec::new()),
             mcp_client_key: Mutex::new(None),
+            lock_during_prompt: AtomicBool::new(false),
             on_save_replay: Mutex::new(None),
             on_export_replay: Mutex::new(None),
             models_list_reply: Mutex::new(None),
@@ -505,6 +508,11 @@ impl AgentControl for FakeAgent {
             req.client.display,
             req.client.claim.clone().unwrap_or_default()
         ));
+        if self.lock_during_prompt.load(Ordering::Acquire) {
+            self.status.lock().unwrap().locked = true;
+            self.raise_status();
+            self.status.lock().unwrap().locked = false;
+        }
         self.mcp_answer
             .lock()
             .unwrap()
