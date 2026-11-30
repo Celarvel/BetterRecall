@@ -264,7 +264,8 @@ fn wmi_persistence_fires_on_consumer_and_skips_on_access_denied() {
     let findings = findings_of(run_check(CheckId::WmiPersistence, &present).outcome);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Critical);
-    assert_eq!(findings[0].fix, Some(FixId::DisableWmiConsumer));
+    assert_eq!(findings[0].fix, None, "no automatic fix for WMI consumers");
+    assert!(findings[0].manual_steps.is_some());
 
     let denied = FakeProvider::clean().with_wmi_consumers(Err(ProviderError::AccessDenied(
         "root\\subscription".to_string(),
