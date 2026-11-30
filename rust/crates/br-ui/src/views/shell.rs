@@ -1147,6 +1147,30 @@ impl Render for MainShell {
                         this.closed_warnings.push(code.clone());
                         cx.notify();
                     }));
+                    if w.code == "os-integrity" {
+                        bar = bar
+                            .action(
+                                "Open OS Integrity",
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(
+                                        Page::Settings,
+                                        Some("osIntegrity".to_string()),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .secondary_action(
+                                "Ignore all",
+                                cx.listener(|this, _, _window, cx| {
+                                    let agent = this.agent.clone();
+                                    cx.background_spawn(async move {
+                                        let _ = agent.os_integrity_ignore_all();
+                                    })
+                                    .detach();
+                                }),
+                            );
+                    }
                     if w.code == "tpm-key-at-risk" {
                         bar = bar.action(
                             "Protect with a passphrase now",
@@ -1529,6 +1553,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 "Visual C++ runtime missing".to_string(),
                 "Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.".to_string(),
                 false,
+                false,
+            ),
+            "os-integrity" => (
+                crate::views::os_integrity_page::CRITICAL_TITLE.to_string(),
+                "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and fix it, or ignore it if you made this change yourself.".to_string(),
+                true,
                 false,
             ),
             "tpm-key-at-risk" => (

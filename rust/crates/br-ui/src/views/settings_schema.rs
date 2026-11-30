@@ -16,7 +16,7 @@ use crate::fluent::icons::{
 };
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
-/// Navigation entry in `SettingsShellPage` (16 schema groups + `models` + `update`).
+/// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsNavGroup {
     pub id: &'static str,
@@ -36,6 +36,7 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "inference", label: "Inference", glyph: LIGHTNING },
     SettingsNavGroup { id: "governance", label: "Performance", glyph: STOPWATCH },
     SettingsNavGroup { id: "security", label: "Security", glyph: LOCK },
+    SettingsNavGroup { id: "osIntegrity", label: "OS Integrity", glyph: SHIELD },
     SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
     SettingsNavGroup { id: "storage", label: "Storage", glyph: STORAGE },
     SettingsNavGroup { id: "retention", label: "Retention", glyph: CLOCK },
@@ -1143,6 +1144,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "security.excludeOwnWindows" => s.security.exclude_own_windows = v,
         "security.requireUnlock" => s.security.require_unlock = v,
         "security.lockOnSessionLock" => s.security.lock_on_session_lock = v,
+        "security.osIntegrity" => s.security.os_integrity = v,
         "security.memoryIsolation" => s.security.memory_isolation = v,
         "ipc.enabled" => s.ipc.enabled = v,
         "mcp.enabled" => s.mcp.enabled = v,
@@ -2001,7 +2003,10 @@ mod tests {
 
     #[test]
     fn all_sixteen_schema_groups_have_descriptors() {
-        for g in &SETTINGS_NAV_GROUPS[..16] {
+        for g in SETTINGS_NAV_GROUPS
+            .iter()
+            .filter(|g| !matches!(g.id, "osIntegrity" | "models" | "update"))
+        {
             assert!(
                 descriptors_in_group(g.id).next().is_some(),
                 "group {} should have descriptors",

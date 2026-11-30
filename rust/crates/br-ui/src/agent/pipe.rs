@@ -1459,6 +1459,41 @@ impl AgentApi for PipeAgent {
         Ok(())
     }
 
+    fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).os_integrity("os-integrity", &ct)
+    }
+
+    fn os_integrity_run(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).os_integrity("os-integrity run", &ct);
+        run.close();
+        self.refresh_status();
+        res
+    }
+
+    fn os_integrity_ignore(
+        &self,
+        check: &str,
+        fingerprint: &str,
+        ignore: bool,
+    ) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let ct = self.ct();
+        let verb = if ignore { "ignore" } else { "unignore" };
+        let res = WireAgentApi::new(&*self.main_client)
+            .os_integrity(&format!("os-integrity {verb} {check} {fingerprint}"), &ct);
+        self.refresh_status();
+        res
+    }
+
+    fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let ct = self.ct();
+        let res = WireAgentApi::new(&*self.main_client).os_integrity("os-integrity ignore-all", &ct);
+        self.refresh_status();
+        res
+    }
+
     fn notice_dismiss(&self, code: &str) {
         let ct = self.ct();
         let _ = WireAgentApi::new(&*self.main_client).notice_dismiss(code, &ct);

@@ -25,6 +25,8 @@ pub struct MockOptions {
     pub storage_paused: bool,
     /// `--mock-key-state`: at-risk | dpapi | keylost | wrong-account | recovery-set.
     pub key_state: Option<String>,
+    /// `--mock-os-integrity`: on (switch on, sample findings) | clean (switch on, nothing found).
+    pub os_integrity: Option<String>,
 }
 
 impl Default for MockOptions {
@@ -38,6 +40,7 @@ impl Default for MockOptions {
             password_unlock: false,
             storage_paused: false,
             key_state: None,
+            os_integrity: None,
         }
     }
 }
@@ -173,6 +176,11 @@ struct MockState {
     token_seq: u64,
     key_state: Option<String>,
     recovery_set: bool,
+    osi_clean: bool,
+    osi_ran: bool,
+    osi_ignored: HashSet<(String, String)>,
+    osi_fixed: HashSet<(String, String)>,
+    osi_last_fix: Option<String>,
 }
 
 pub struct MockAgent {
@@ -418,6 +426,7 @@ impl MockAgent {
         if options.password_unlock {
             settings.security.unlock_method = "password".to_string();
         }
+        settings.security.os_integrity = options.os_integrity.is_some();
         // Matches MockAgent.cs line 83: demo shows cloud describe on
         settings.ai.enabled = true;
 
@@ -693,6 +702,11 @@ impl MockAgent {
                     Some("recovery-set" | "keylost" | "wrong-account")
                 ),
                 key_state: options.key_state.clone(),
+                osi_clean: options.os_integrity.as_deref() == Some("clean"),
+                osi_ran: options.os_integrity.is_some(),
+                osi_ignored: HashSet::new(),
+                osi_fixed: HashSet::new(),
+                osi_last_fix: None,
             }),
         }
     }
@@ -860,10 +874,16 @@ impl AgentApi for MockAgent {
             },
             retention_days: st.settings.retention.days,
             hotkeys_failed: Vec::new(),
-            warnings: match st.key_state.as_deref() {
-                Some("at-risk") => vec!["tpm-key-at-risk".to_string()],
-                Some("dpapi") => vec!["key-protection-dpapi".to_string()],
-                _ => Vec::new(),
+            warnings: {
+                let mut w = match st.key_state.as_deref() {
+                    Some("at-risk") => vec!["tpm-key-at-risk".to_string()],
+                    Some("dpapi") => vec!["key-protection-dpapi".to_string()],
+                    _ => Vec::new(),
+                };
+                if st.settings.security.os_integrity && mock_os_integrity(&st).critical_open > 0 {
+                    w.push("os-integrity".to_string());
+                }
+                w
             },
             user_paused: st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")),
             unlock_needs: unlock_needs.to_string(),
@@ -963,6 +983,7 @@ impl AgentApi for MockAgent {
             "security.requireUnlock" => s.security.require_unlock = value,
             "security.memoryIsolation" => s.security.memory_isolation = value,
             "security.lockOnSessionLock" => s.security.lock_on_session_lock = value,
+            "security.osIntegrity" => s.security.os_integrity = value,
             "ipc.enabled" => s.ipc.enabled = value,
             "ipc.allowControl" => s.ipc.allow_control = value,
             "ipc.allowPurge" => s.ipc.allow_purge = value,
@@ -1915,6 +1936,86 @@ impl AgentApi for MockAgent {
         Ok(())
     }
 
+    fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Ok(mock_os_integrity(&self.state.lock().unwrap()))
+    }
+
+    fn os_integrity_run(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.osi_ran = true;
+        Ok(mock_os_integrity(&st))
+    }
+
+    fn os_integrity_ignore(
+        &self,
+        check: &str,
+        fingerprint: &str,
+        ignore: bool,
+    ) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let key = (check.to_string(), fingerprint.to_string());
+        if ignore {
+            st.osi_ignored.insert(key);
+        } else {
+            st.osi_ignored.remove(&key);
+        }
+        Ok(mock_os_integrity(&st))
+    }
+
+    fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let all: Vec<(String, String)> = mock_os_integrity(&st)
+            .rows
+            .iter()
+            .flat_map(|r| r.findings.iter().map(move |f| (r.check.clone(), f.fingerprint.clone())))
+            .collect();
+        st.osi_ignored.extend(all);
+        Ok(mock_os_integrity(&st))
+    }
+
+    fn os_integrity_plan(
+        &self,
+        items: &[(String, String)],
+    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
+        let st = self.state.lock().unwrap();
+        let state = mock_os_integrity(&st);
+        let mut plan = br_contracts::OsIntegrityPlan::default();
+        for r in &state.rows {
+            for f in &r.findings {
+                if f.fix.is_none() || !items.contains(&(r.check.clone(), f.fingerprint.clone())) {
+                    continue;
+                }
+                let (changes, restart) = match r.check.as_str() {
+                    "winlogon" => (vec![r"Set HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon Shell to explorer.exe".to_string()], false),
+                    "uac-off" => (vec![r"Set HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System EnableLUA to 1".to_string()], true),
+                    _ => (vec![format!("Fix: {}", f.title)], false),
+                };
+                plan.items.push(br_contracts::OsIntegrityPlanItem {
+                    check: r.check.clone(),
+                    fingerprint: f.fingerprint.clone(),
+                    title: f.title.clone(),
+                    changes,
+                    restart_needed: restart,
+                });
+            }
+        }
+        Ok(plan)
+    }
+
+    fn os_integrity_fix(&self, items: &[(String, String)]) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.osi_fixed.extend(items.iter().cloned());
+        st.osi_last_fix = Some("backup-20261130T120000Z".to_string());
+        Ok(())
+    }
+
+    fn os_integrity_undo(&self, _backup: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.osi_fixed.clear();
+        st.osi_last_fix = None;
+        Ok(())
+    }
+
     fn notice_dismiss(&self, code: &str) {
         let mut st = self.state.lock().unwrap();
         if code == "key-protection-dpapi" && st.key_state.as_deref() == Some("dpapi") {
@@ -2479,6 +2580,131 @@ pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
     EffectiveUnlockMode::Hello
 }
 
+/// The 22 OS Integrity checks (id, title, severity) for the mock report.
+const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
+    ("accessibility-binary", "Accessibility binary integrity", "critical"),
+    ("ifeo-debugger", "Image File Execution Options debugger", "critical"),
+    ("winlogon", "Winlogon shell and logon hooks", "critical"),
+    ("appinit-dlls", "AppInit_DLLs and AppCertDlls", "critical"),
+    ("lsa-packages", "LSA authentication and security packages", "critical"),
+    ("system-shell-service", "LocalSystem services running shells", "critical"),
+    ("system-shell-task", "SYSTEM scheduled tasks running shells", "warning"),
+    ("wmi-persistence", "WMI event consumers", "critical"),
+    ("netsh-helper", "Netsh helper DLLs", "warning"),
+    ("port-monitor", "Print port monitors", "warning"),
+    ("builtin-admin", "Built-in Administrator and Guest", "warning"),
+    ("admin-no-password", "Administrators without a password", "warning"),
+    ("uac-off", "User Account Control", "warning"),
+    ("wdigest", "WDigest plaintext credential caching", "warning"),
+    ("lsa-protection", "LSA protection", "info"),
+    ("defender-off", "Microsoft Defender protection", "warning"),
+    ("firewall-off", "Windows Firewall profiles", "warning"),
+    ("rdp-no-nla", "Remote Desktop without NLA", "warning"),
+    ("smb1", "SMBv1 protocol enabled", "warning"),
+    ("secure-boot-off", "Secure Boot", "info"),
+    ("os-out-of-support", "Windows support and updates", "warning"),
+    ("hosts-redirect", "Hosts file redirects", "warning"),
+];
+
+/// (check, severity, title, detail, fix, manual steps).
+type MockOsiSample = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
+    use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
+    let mut out = OsIntegrityState {
+        enabled: st.settings.security.os_integrity,
+        last_fix: st.osi_last_fix.clone(),
+        ..Default::default()
+    };
+    if !st.osi_ran {
+        return out;
+    }
+    out.last_run = Some("2026-11-30T09:15:02Z".to_string());
+    out.elapsed_ms = 1620;
+    let samples: [MockOsiSample; 4] = [
+        (
+            "winlogon",
+            "critical",
+            "Winlogon Shell is not explorer.exe",
+            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell = explorer.exe, C:\Users\Public\svc.exe",
+            Some("restoreWinlogon"),
+            None,
+        ),
+        (
+            "uac-off",
+            "warning",
+            "User Account Control (EnableLUA) is off",
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA = 0",
+            Some("enableUac"),
+            None,
+        ),
+        (
+            "defender-off",
+            "warning",
+            "Defender real-time protection is off",
+            "Real-time protection: off; tamper protection: on",
+            None,
+            Some("Turn real-time protection on in Windows Security > Virus & threat protection."),
+        ),
+        (
+            "secure-boot-off",
+            "info",
+            "Secure Boot is off",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled = 0",
+            None,
+            Some("Turn on Secure Boot in the PC's UEFI firmware settings."),
+        ),
+    ];
+    for (i, (id, title, sev)) in MOCK_OSI_CHECKS.iter().enumerate() {
+        let mut row = OsIntegrityRow {
+            check: id.to_string(),
+            title: title.to_string(),
+            severity: sev.to_string(),
+            state: "clean".to_string(),
+            ..Default::default()
+        };
+        if *id == "wmi-persistence" {
+            row.state = "notChecked".to_string();
+            row.reason = Some("access denied: root\\subscription".to_string());
+        }
+        if !st.osi_clean {
+            for (sid, fsev, ftitle, detail, fix, manual) in samples.iter() {
+                let fp = format!("{:064x}", i + 1);
+                if sid != id || st.osi_fixed.contains(&(id.to_string(), fp.clone())) {
+                    continue;
+                }
+                let ignored = st.osi_ignored.contains(&(id.to_string(), fp.clone()));
+                if !ignored {
+                    match *fsev {
+                        "critical" => out.critical_open += 1,
+                        "warning" => out.warning_open += 1,
+                        _ => out.info_open += 1,
+                    }
+                }
+                row.state = "findings".to_string();
+                row.findings.push(OsIntegrityFinding {
+                    severity: fsev.to_string(),
+                    title: ftitle.to_string(),
+                    detail: detail.to_string(),
+                    fingerprint: fp,
+                    fix: fix.map(str::to_string),
+                    manual: manual.map(str::to_string),
+                    ignored,
+                });
+            }
+        }
+        out.rows.push(row);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2760,3 +2986,4 @@ mod tests {
         assert_eq!(format_bytes(replays[2].bytes), "64.5 MB");
     }
 }
+

@@ -26,4 +26,5 @@ pub mod templates;
 pub mod timeline;
 pub mod tip;
 pub mod unlock;
+pub mod os_integrity_page;
 pub mod update_page;

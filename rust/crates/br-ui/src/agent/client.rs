@@ -924,6 +924,17 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client.send(&line, ct).into_unit()
     }
 
+    /// `os-integrity [run | ignore <c> <fp> | unignore <c> <fp> | ignore-all]`.
+    pub fn os_integrity(
+        &self,
+        line: &str,
+        ct: &CancelToken,
+    ) -> Result<c::OsIntegrityState, AgentError> {
+        self.client
+            .send(line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn notice_dismiss(&self, code: &str, ct: &CancelToken) -> Result<(), AgentError> {
         self.client.send(&format!("notice dismiss {code}"), ct).into_unit()
     }

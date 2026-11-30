@@ -488,6 +488,40 @@ pub trait AgentApi: Send + Sync {
     }
     /// Dismisses a one-time notice warning (`key-protection-dpapi`).
     fn notice_dismiss(&self, _code: &str) {}
+    /// OS Integrity (0.4.2 item 1): last report with ignore state.
+    fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Runs every check now (can take seconds).
+    fn os_integrity_run(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn os_integrity_ignore(
+        &self,
+        _check: &str,
+        _fingerprint: &str,
+        _ignore: bool,
+    ) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// What a fix of these `(check, fingerprint)` pairs would change (confirm dialog).
+    fn os_integrity_plan(
+        &self,
+        _items: &[(String, String)],
+    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Runs the elevated fix helper (one UAC prompt) and waits for it.
+    fn os_integrity_fix(&self, _items: &[(String, String)]) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Runs the elevated helper to undo the fix saved in `backup`.
+    fn os_integrity_undo(&self, _backup: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn ai_status(&self) -> AiStatus;
     fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;

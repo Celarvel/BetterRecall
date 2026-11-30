@@ -1123,6 +1123,7 @@ pub struct SecuritySettings {
     pub lock_on_session_lock: bool,
     pub key_protection: String,
     pub unlock_method: String,
+    pub os_integrity: bool,
 }
 
 impl Default for SecuritySettings {
@@ -1135,6 +1136,7 @@ impl Default for SecuritySettings {
             lock_on_session_lock: true,
             key_protection: "auto".to_string(),
             unlock_method: "hello".to_string(),
+            os_integrity: false,
         }
     }
 }
@@ -1405,6 +1407,7 @@ impl Settings {
             "security.requireUnlock" => self.security.require_unlock,
             "security.memoryIsolation" => self.security.memory_isolation,
             "security.lockOnSessionLock" => self.security.lock_on_session_lock,
+            "security.osIntegrity" => self.security.os_integrity,
             "ipc.enabled" => self.ipc.enabled,
             "ipc.allowControl" => self.ipc.allow_control,
             "ipc.allowPurge" => self.ipc.allow_purge,

@@ -559,6 +559,24 @@ pub struct OsIntegrityFinding {
     pub ignored: bool,
 }
 
+/// `os-integrity plan` reply: what a fix will change, shown before UAC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityPlan {
+    pub items: Vec<OsIntegrityPlanItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityPlanItem {
+    pub check: String,
+    pub fingerprint: String,
+    pub title: String,
+    /// One line per change, e.g. "Set HKLM\...\Winlogon Shell to explorer.exe".
+    pub changes: Vec<String>,
+    pub restart_needed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryCodeReply {

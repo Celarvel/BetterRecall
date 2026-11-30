@@ -45,6 +45,7 @@ use crate::views::settings_schema::{
     descriptors_in_group, find_descriptor, format_num, format_setting_for_input, get_bool,
     get_double, get_int, get_string, get_string_list, group_label,
 };
+use crate::views::os_integrity_page::OsIntegrityView;
 use crate::views::update_page::{SettingsChangedCallback, UpdateView};
 
 pub type SettingsNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
@@ -81,6 +82,7 @@ pub struct SettingsShellView {
 
     models_view: Entity<ModelsView>,
     update_view: Entity<UpdateView>,
+    os_integrity_view: Entity<OsIntegrityView>,
 
     /// Text/Number/Path/IntList input states keyed by setting key.
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -134,6 +136,8 @@ impl SettingsShellView {
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
         let update_view =
             cx.new(|cx| UpdateView::new(agent.clone(), on_settings_changed.clone(), cx));
+        let os_integrity_view =
+            cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), cx));
 
         let gpu_adapters = agent
             .bench_last()
@@ -164,6 +168,7 @@ impl SettingsShellView {
             on_settings_changed,
             models_view,
             update_view,
+            os_integrity_view,
             inputs: HashMap::new(),
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
@@ -231,6 +236,8 @@ impl SettingsShellView {
             self.models_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "update" {
             self.update_view.update(cx, |v, cx| v.reload(cx));
+        } else if self.active_group == "osIntegrity" {
+            self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
         } else {
             self.ensure_group_inputs(window, cx);
         }
@@ -2145,6 +2152,7 @@ impl Render for SettingsShellView {
         let active_body: AnyElement = match self.active_group.as_str() {
             "models" => self.models_view.clone().into_any_element(),
             "update" => self.update_view.clone().into_any_element(),
+            "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
             _ => self.render_settings_group(&t, window, cx),
         };
 
