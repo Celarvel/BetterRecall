@@ -483,6 +483,10 @@ pub trait AgentApi: Send + Sync {
     }
     /// Dismisses a one-time notice warning (`key-protection-dpapi`).
     fn notice_dismiss(&self, _code: &str) {}
+    /// Tries text recognition again now (Retry on the OCR warning banners, 0.4.3).
+    fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     /// Programs with stored MCP "Always" approvals.
     fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
         Ok(Vec::new())

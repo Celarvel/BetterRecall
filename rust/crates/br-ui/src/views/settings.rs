@@ -2152,6 +2152,7 @@ impl SettingsShellView {
                         .child(div().flex_1().min_w_0().child(
                             if let Some((sev, msg)) = self.save_bar.clone() {
                                 FluentInfoBar::new("settings-save-bar", sev, "", msg)
+                                    .compact(true)
                                     .closable(true)
                                     .on_close(cx.listener(|this, _, _, cx| {
                                         this.save_bar = None;

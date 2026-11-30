@@ -17,7 +17,7 @@ use std::time::Duration;
 use br_contracts::{
     AgentStatus, AudioState, BenchDevice, BenchReport, BenchResult, CaptureBench, CaptureMeta,
     EncoderBench, Envelope, GpuInfo, HardwareInfo, ModelsList, ModelsProgress, MonitorInfo,
-    NpuInfo, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress, UpdateStatus,
+    NpuInfo, OcrRetry, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, BlobCipher, CancelToken, ClientSession, CommandDeps,
@@ -305,6 +305,8 @@ pub struct FakeAgent {
     pub on_save_replay: Mutex<Option<Box<dyn Fn(&CancelToken) -> Result<ReplayClip, AgentError> + Send + Sync>>>,
     pub on_export_replay: Mutex<Option<Box<dyn Fn(&str, &Path, &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub models_list_reply: Mutex<Option<ModelsList>>,
+    /// `ocr retry` answer (`None` = Not supported).
+    pub ocr_retry_reply: Mutex<Option<OcrRetry>>,
     pub on_models_download: Mutex<Option<Arc<dyn Fn(&str, &mut dyn FnMut(ModelsProgress), &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub update_status_reply: Mutex<Option<UpdateStatus>>,
     pub on_update_check: Mutex<Option<Arc<dyn Fn(&CancelToken) -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
@@ -369,6 +371,7 @@ impl FakeAgent {
             on_save_replay: Mutex::new(None),
             on_export_replay: Mutex::new(None),
             models_list_reply: Mutex::new(None),
+            ocr_retry_reply: Mutex::new(None),
             on_models_download: Mutex::new(None),
             update_status_reply: Mutex::new(None),
             on_update_check: Mutex::new(None),
@@ -472,6 +475,15 @@ impl AgentControl for FakeAgent {
             .lock()
             .unwrap()
             .push("warnings_changed".to_string());
+    }
+
+    fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {
+        self.calls.lock().unwrap().push("ocr_retry".to_string());
+        self.ocr_retry_reply
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(AgentError::NotSupported)
     }
 
     fn mcp_client(&self, _server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {

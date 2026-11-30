@@ -389,17 +389,17 @@ fn main() {
 
             // Repro for the capture ghost (0.4.2-Prerelease): 6 s after start, clear the exclusion
             // through the same callback a real `security.excludeOwnWindows` change runs.
-            if args.mock_capture_flip {
-                if let Some(handle) = main_window {
-                    let flip = mock_capturable.clone();
-                    let cb = settings_changed_for_flip;
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
-                        flip.set(true);
-                        let _ = cx.update_window(handle.into(), |_, window, cx| cb(window, cx));
-                    })
-                    .detach();
-                }
+            if args.mock_capture_flip
+                && let Some(handle) = main_window
+            {
+                let flip = mock_capturable.clone();
+                let cb = settings_changed_for_flip;
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
+                    flip.set(true);
+                    let _ = cx.update_window(handle.into(), |_, window, cx| cb(window, cx));
+                })
+                .detach();
             }
 
             if show_main || show_launcher {

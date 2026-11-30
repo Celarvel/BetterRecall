@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! `ocr retry` UI verb (0.4.3): grammar, UI-only, reply shape, warnings refreshed after a retry.
+
+mod common;
+
+use std::sync::atomic::Ordering;
+
+use br_contracts::OcrRetry;
+use br_core::CommandProcessor;
+use common::ports::PortFixture;
+
+#[test]
+fn ocr_verb_grammar_reply_and_pipe_gate() {
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+
+    for bad in ["ocr", "ocr bogus", "ocr retry now"] {
+        let (ok, _, err) = f.call(&mut ui, bad);
+        assert!(!ok, "{bad}");
+        assert_eq!(CommandProcessor::USAGE_OCR, err.unwrap(), "{bad}");
+    }
+
+    // An agent without text recognition says so; warnings are not refreshed.
+    let (ok, _, err) = f.call(&mut ui, "ocr retry");
+    assert!(!ok);
+    assert_eq!("Not supported.", err.unwrap());
+    assert_eq!(0, f.agent.warnings_changed_calls.load(Ordering::Acquire));
+
+    // Works while locked: the retry reads no data.
+    f.agent.unlocked.store(false, Ordering::Release);
+    *f.agent.ocr_retry_reply.lock().unwrap() = Some(OcrRetry {
+        retried: false,
+        models_missing: vec!["ocr".to_string()],
+    });
+    let (ok, data, _) = f.call(&mut ui, "OCR Retry");
+    assert!(ok);
+    let r: OcrRetry = serde_json::from_value(data.unwrap()).unwrap();
+    assert!(!r.retried);
+    assert_eq!(vec!["ocr".to_string()], r.models_missing);
+    assert_eq!(1, f.agent.warnings_changed_calls.load(Ordering::Acquire));
+
+    *f.agent.ocr_retry_reply.lock().unwrap() = Some(OcrRetry {
+        retried: true,
+        models_missing: Vec::new(),
+    });
+    let (ok, data, _) = f.call(&mut ui, "ocr retry");
+    assert!(ok);
+    let data = data.unwrap();
+    assert_eq!(serde_json::json!({ "retried": true, "modelsMissing": [] }), data);
+
+    // UI pipe only.
+    for mut other in [PortFixture::mcp(), PortFixture::pub_sess()] {
+        let (ok, _, err) = f.call(&mut other, "ocr retry");
+        assert!(!ok);
+        assert_eq!("Unknown command 'ocr'.", err.unwrap());
+    }
+
+    // Listed in the UI pipe's help.
+    assert!(f.p.help_verbs(br_core::PipeKind::Ui).iter().any(|v| v == "ocr"));
+    assert!(!f.p.help_verbs(br_core::PipeKind::Public).iter().any(|v| v == "ocr"));
+}

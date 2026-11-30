@@ -434,6 +434,7 @@ impl CommandProcessor {
     pub const USAGE_RECOVERY: &'static str =
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
+    pub const USAGE_OCR: &'static str = "Usage: ocr retry";
     pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all | os-integrity plan <check>:<fingerprint>[,...]";
     pub const ERR_WRONG_RECOVERY_CODE: &'static str = "Wrong recovery code.";
     pub const ERR_NO_RECOVERY_CODE: &'static str = "No recovery code is set.";
@@ -475,7 +476,7 @@ impl CommandProcessor {
     const MCP_VERBS: [&'static str; 8] = [
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
-    const UI_ONLY_VERBS: [&'static str; 25] = [
+    const UI_ONLY_VERBS: [&'static str; 26] = [
         "unlock",
         "lock",
         "consent",
@@ -492,6 +493,7 @@ impl CommandProcessor {
         "passphrase",
         "recovery",
         "notice",
+        "ocr",
         "ai",
         "describe",
         "export",
@@ -1312,6 +1314,7 @@ impl CommandProcessor {
             "passphrase" => self.passphrase_verb(s, raw_rest(line)),
             "recovery" => self.recovery_verb(s, raw_rest(line)),
             "notice" => self.notice_verb(&args),
+            "ocr" => self.ocr_verb(&args),
             "ai" => self.ai_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
@@ -3052,6 +3055,25 @@ impl CommandProcessor {
             self.d.agent.on_warnings_changed();
         }
         Reply::ok("null".to_string())
+    }
+
+    /// `ocr retry` (0.4.3): the warning banners' Retry. Not gated on unlock: it reads no data.
+    fn ocr_verb(&self, args: &[&str]) -> Reply {
+        if args.len() != 1 || !args[0].eq_ignore_ascii_case("retry") {
+            return Reply::err(Self::USAGE_OCR);
+        }
+        match self.d.agent.ocr_retry() {
+            Ok(r) => {
+                self.d.agent.on_warnings_changed();
+                Reply::ok(CoreJson::to_string(&r).unwrap())
+            }
+            Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+            Err(AgentError::NotSupported) => Reply::err("Not supported."),
+            Err(e) => {
+                Log::error_err("ocr retry failed", &e.to_string());
+                Reply::err(Self::ERR_INTERNAL)
+            }
+        }
     }
 
     // ---- ai, describe ----

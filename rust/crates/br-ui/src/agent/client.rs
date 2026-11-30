@@ -1019,6 +1019,13 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_unit()
     }
 
+    /// `ocr retry` (0.4.3).
+    pub fn ocr_retry(&self, ct: &CancelToken) -> Result<c::OcrRetry, AgentError> {
+        self.client
+            .send("ocr retry", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn ai_status(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {
         self.client.send("ai", ct).into_typed(|d| {
             let ai: c::AiStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;

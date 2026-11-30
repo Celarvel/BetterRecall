@@ -31,6 +31,8 @@ pub struct MockOptions {
     pub onboarded: Option<String>,
     /// `--mock-edition lite|full` (plan 0.4.2 item 9 screenshots).
     pub edition: Option<String>,
+    /// `--mock-ocr failing|no-models|ner` (0.4.3 Retry on the text recognition banners).
+    pub ocr: Option<String>,
 }
 
 impl Default for MockOptions {
@@ -47,6 +49,7 @@ impl Default for MockOptions {
             os_integrity: None,
             onboarded: None,
             edition: None,
+            ocr: None,
         }
     }
 }
@@ -188,6 +191,9 @@ struct MockState {
     osi_ignored: HashSet<(String, String)>,
     osi_fixed: HashSet<(String, String)>,
     osi_last_fix: Option<String>,
+    /// `--mock-ocr`: failing (cleared by Retry) | no-models (OCR model missing, Retry cannot
+    /// help until it is downloaded) | ner (name detector missing).
+    ocr_state: Option<String>,
 }
 
 pub struct MockAgent {
@@ -712,7 +718,11 @@ impl MockAgent {
                 last_unlock: None,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
-                models_downloaded: ["embedder", "ocr"].into_iter().map(String::from).collect(),
+                models_downloaded: ["embedder", "ocr"]
+                    .into_iter()
+                    .filter(|m| !(*m == "ocr" && options.ocr.as_deref() == Some("no-models")))
+                    .map(String::from)
+                    .collect(),
                 update_last_check: Some(now - Duration::hours(3)),
                 token_seq: 1,
                 recovery_set: matches!(
@@ -725,6 +735,7 @@ impl MockAgent {
                 osi_ignored: HashSet::new(),
                 osi_fixed: HashSet::new(),
                 osi_last_fix: None,
+                ocr_state: options.ocr.clone(),
                 mcp_approvals: vec![McpStandingApproval {
                     client: "signer:Anthropic, PBC|claude.exe".to_string(),
                     display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
@@ -906,6 +917,7 @@ impl AgentApi for MockAgent {
                 if st.settings.security.os_integrity && mock_os_integrity(&st).critical_open > 0 {
                     w.push("os-integrity".to_string());
                 }
+                w.extend(mock_ocr_warnings(&st));
                 w
             },
             user_paused: st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")),
@@ -2102,6 +2114,22 @@ impl AgentApi for MockAgent {
         Ok(())
     }
 
+    fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let mut models_missing = Vec::new();
+        if !st.models_downloaded.contains("ocr") {
+            models_missing.push("ocr".to_string());
+        }
+        if st.ocr_state.as_deref() == Some("ner") {
+            models_missing.push("ner".to_string());
+        }
+        let retried = models_missing.iter().all(|m| m != "ocr");
+        if retried && st.ocr_state.as_deref() == Some("failing") {
+            st.ocr_state = None;
+        }
+        Ok(br_contracts::OcrRetry { retried, models_missing })
+    }
+
     fn notice_dismiss(&self, code: &str) {
         let mut st = self.state.lock().unwrap();
         if code == "key-protection-dpapi" && st.key_state.as_deref() == Some("dpapi") {
@@ -2709,6 +2737,18 @@ type MockOsiSample = (
     Option<&'static str>,
 );
 
+/// Warning codes of `--mock-ocr`, as the agent reports them. A missing OCR model only keeps
+/// the replay warning while the model is still missing (a download clears it, as in the agent).
+fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
+    let codes: &[&str] = match st.ocr_state.as_deref() {
+        Some("failing") => &["ocr-failing", "replay-text-unchecked"],
+        Some("no-models") if !st.models_downloaded.contains("ocr") => &["replay-text-unchecked"],
+        Some("ner") => &["ner-unavailable"],
+        _ => &[],
+    };
+    codes.iter().map(|c| c.to_string()).collect()
+}
+
 fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
     use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
     let mut out = OsIntegrityState {
@@ -2908,6 +2948,33 @@ mod tests {
         assert!(!st2.locked);
         let res = agent.search(&SearchQuery::simple("invoice")).unwrap();
         assert!(res.count > 0);
+    }
+
+    #[test]
+    fn mock_ocr_banners_and_retry_follow_the_agent() {
+        let has = |a: &MockAgent, code: &str| a.status().warnings.iter().any(|w| w == code);
+
+        let failing = MockAgent::new(MockOptions { ocr: Some("failing".into()), ..Default::default() });
+        assert!(has(&failing, "ocr-failing") && has(&failing, "replay-text-unchecked"));
+        let r = failing.ocr_retry().unwrap();
+        assert!(r.retried && r.models_missing.is_empty());
+        assert!(!has(&failing, "ocr-failing") && !has(&failing, "replay-text-unchecked"));
+
+        // "Download later": Retry cannot help, the banner stays until the model is in.
+        let no_models = MockAgent::new(MockOptions { ocr: Some("no-models".into()), ..Default::default() });
+        assert!(has(&no_models, "replay-text-unchecked"));
+        let r = no_models.ocr_retry().unwrap();
+        assert!(!r.retried);
+        assert_eq!(r.models_missing, vec!["ocr".to_string()]);
+        assert!(has(&no_models, "replay-text-unchecked"));
+        no_models.models_download("ocr").unwrap();
+        assert!(!has(&no_models, "replay-text-unchecked"));
+
+        let ner = MockAgent::new(MockOptions { ocr: Some("ner".into()), ..Default::default() });
+        let r = ner.ocr_retry().unwrap();
+        assert!(r.retried);
+        assert_eq!(r.models_missing, vec!["ner".to_string()]);
+        assert!(has(&ner, "ner-unavailable"));
     }
 
     #[test]

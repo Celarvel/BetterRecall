@@ -769,6 +769,7 @@ pub struct FluentInfoBar {
     action2_label: Option<SharedString>,
     on_action2: Option<ClickHandler>,
     on_close: Option<ClickHandler>,
+    compact: bool,
 }
 
 impl FluentInfoBar {
@@ -790,7 +791,16 @@ impl FluentInfoBar {
             on_action2: None,
             on_action: None,
             on_close: None,
+            compact: false,
         }
+    }
+
+    /// One 32 px row (the height of a standard button row) for a status line beside buttons, e.g.
+    /// Settings' "Settings saved.": 5 px vertical padding, a 28 px Close button, text centred.
+    /// A message too long for the row wraps inside it instead of stacking like a full InfoBar.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub fn closable(mut self, closable: bool) -> Self {
@@ -949,6 +959,54 @@ impl RenderOnce for FluentInfoBar {
                 .children(second_btn)
         });
 
+        if self.compact {
+            let on_close = self.on_close;
+            return h_flex()
+                .id(self.id.clone())
+                .role(Role::Status)
+                .aria_label(a11y_text)
+                .w_full()
+                .min_w_0()
+                .min_h(px(32.0))
+                .pl(px(12.0))
+                .pr(if self.closable { px(1.0) } else { px(12.0) })
+                .gap(px(10.0))
+                .items_center()
+                .bg(bg)
+                .border_1()
+                .border_color(t.card_stroke_default)
+                .rounded(px(4.0))
+                .child(badge)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_x(px(12.0))
+                        .py(px(5.0))
+                        .when(has_title, |d| {
+                            d.child(body_strong(self.title).text_color(t.text_primary).flex_shrink_0())
+                        })
+                        .when(has_msg, |d| {
+                            d.child(body(self.message).text_color(t.text_primary).flex_1().min_w_0())
+                        })
+                        .when_some(action_btn, |d, btn| d.child(h_flex().flex_shrink_0().child(btn))),
+                )
+                .when(self.closable, |d| {
+                    let mut close_btn = FluentButton::new((self.id.clone(), "close"))
+                        .accessible_name("Close")
+                        .subtle()
+                        .size(px(28.0), px(28.0))
+                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                        .content(glyph_icon(DISMISS, 12.0).text_color(t.text_primary));
+                    if let Some(cb) = on_close {
+                        close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+                    }
+                    d.child(div().flex_shrink_0().child(close_btn))
+                })
+                .into_any_element();
+        }
+
         let content_el: AnyElement = if single_row {
             h_flex()
                 .flex_1()
@@ -1045,6 +1103,7 @@ impl RenderOnce for FluentInfoBar {
                         .child(close_btn),
                 )
             })
+            .into_any_element()
     }
 }
 

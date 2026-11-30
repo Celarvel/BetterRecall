@@ -498,6 +498,13 @@ impl WorkerSupervisor {
         self.inner.failures.store(0, Ordering::Release);
     }
 
+    /// The user asked to try again (0.4.3 OCR Retry): the next request starts the worker at once
+    /// instead of waiting out the restart backoff. A failed install integrity check stays.
+    pub fn clear_backoff(&self) {
+        self.inner.failures.store(0, Ordering::Release);
+        self.inner.next_attempt_ticks.store(0, Ordering::Release);
+    }
+
     /// Starts the worker when not running. Shared start runs under the supervisor's lifetime
     /// (never cancelled by a caller's `ct`; `ct` only ends this caller's wait).
     pub fn ensure(self: &Arc<Self>, ct: &CancelToken) -> Result<Arc<WorkerConnection>, WorkerError> {

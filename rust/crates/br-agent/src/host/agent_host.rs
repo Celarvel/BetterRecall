@@ -2515,6 +2515,25 @@ impl AgentHost {
         AgentLog::info(&format!("edition {edition} (from Setup)"));
     }
 
+    /// Text-recognition model components that are not fully installed: `ocr`, and `ner` while
+    /// name or address redaction is on (0.4.3 OCR Retry).
+    fn text_models_missing(&self) -> Vec<String> {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return Vec::new();
+        };
+        let live = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
+        let entities = crate::privacy::RedactionOptions::from_privacy(&live.privacy).entities();
+        br_fetch::installed_state(&models_dir, &catalog)
+            .into_iter()
+            .filter(|(id, state)| {
+                (id == "ocr" || (id == "ner" && entities))
+                    && *state != br_fetch::ComponentState::Complete
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     /// Deletes models the edition no longer uses (plan 0.4.2 item 9). The worker is stopped
     /// first so no file is open; it starts again on the next request. A failure is retried at
     /// the next agent start.
@@ -2777,6 +2796,32 @@ impl AgentControl for AgentHost {
 
     fn on_warnings_changed(&self) {
         self.raise_status(true);
+    }
+
+    fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
+        let models_missing = self.text_models_missing();
+        if models_missing.iter().any(|m| m == "ocr") {
+            AgentLog::info("ocr retry: the OCR model is not installed; download it in Settings > Models");
+            return Ok(br_contracts::OcrRetry { retried: false, models_missing });
+        }
+        if let Some(k) = self.keyframes() {
+            k.retry_ocr();
+        }
+        self.supervisor.clear_backoff();
+        // A worker that failed to load a model keeps failing: restart it once idle (it starts
+        // again on the next request), unless a model download is about to restart it anyway.
+        if !self.models_downloading.load(Ordering::Acquire) {
+            if let Some(ref hook) = *self
+                .on_worker_restart_for_test
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+            {
+                hook("ocr retry");
+            }
+            self.supervisor.request_restart("ocr retry");
+        }
+        AgentLog::info("ocr retry: text recognition is tested again on the next keyframe");
+        Ok(br_contracts::OcrRetry { retried: true, models_missing })
     }
 
     fn mcp_client(&self, server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {

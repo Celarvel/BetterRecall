@@ -34,7 +34,7 @@ pub use models::{
     McpOutputProperties, McpOutputProperty, McpOutputSchema, McpSchemaItems, McpSchemaProperties,
     McpSchemaProperty, McpTool, McpToolAnnotations, McpToolList, ModelComponent, ModelsList,
     ModelsProgress, MonitorInfo, NewAudioCapture, NewReplayFrame, NewScreenCapture, NpuInfo,
-    OcrEntity, OcrLine, OcrResult, OsIntegrityFinding, OsIntegrityPlan, OsIntegrityPlanItem,
+    OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityPlan, OsIntegrityPlanItem,
     OsIntegrityRow, OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply,
     PurgeNotice, PurgeResult, PurgeScope, PurgedWindowError, QueueState, Recommendation,
     RecoveryCodeReply, RecoveryStatus, RemovedEvent, ReplayClip, SearchBench, SearchHit,

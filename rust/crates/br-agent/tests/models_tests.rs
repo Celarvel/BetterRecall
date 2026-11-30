@@ -619,3 +619,42 @@ fn setup_edition_becomes_the_setting_and_junk_is_ignored() {
     let v: serde_json::Value = serde_json::from_str(&br_contracts::strip_jsonc(&raw)).unwrap();
     assert_eq!("lite", v["inference"]["edition"]);
 }
+
+#[test]
+fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_with_it() {
+    let dir = TempDir::new("ocr-retry");
+    let host = make_test_host(&dir);
+    let m_ocr = br#"{"id":"ocr"}"#.to_vec();
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![Component {
+            id: "ocr".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: m_ocr.len() as u64,
+            files: vec![catalog_file("manifest.json", &m_ocr)],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+    let restarts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let restarts_cb = restarts.clone();
+    host.set_on_worker_restart_for_test(Some(Arc::new(move |why| {
+        restarts_cb.lock().unwrap().push(why.to_string());
+    })));
+
+    // OCR model missing ("download later"): nothing to retry, the warning stays.
+    let r = host.ocr_retry().expect("ocr retry");
+    assert!(!r.retried);
+    assert_eq!(vec!["ocr".to_string()], r.models_missing);
+    assert!(restarts.lock().unwrap().is_empty());
+
+    // Model in place: failure state cleared, worker restarted once idle.
+    let models_dir = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    fs::create_dir_all(models_dir.join("ocr")).unwrap();
+    fs::write(models_dir.join("ocr").join("manifest.json"), &m_ocr).unwrap();
+    let r = host.ocr_retry().expect("ocr retry");
+    assert!(r.retried);
+    assert!(r.models_missing.is_empty());
+    assert_eq!(vec!["ocr retry".to_string()], *restarts.lock().unwrap());
+
+    host.shutdown();
+}

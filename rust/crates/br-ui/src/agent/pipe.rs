@@ -1598,6 +1598,13 @@ impl AgentApi for PipeAgent {
         self.refresh_status();
     }
 
+    fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
+        let ct = self.ct();
+        let res = WireAgentApi::new(&*self.main_client).ocr_retry(&ct);
+        self.refresh_status();
+        res
+    }
+
     fn ai_status(&self) -> ui::AiStatus {
         self.state.read().unwrap().ai_status.clone()
     }

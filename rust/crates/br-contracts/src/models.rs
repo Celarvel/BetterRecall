@@ -1394,6 +1394,18 @@ impl WorkerResponse {
     }
 }
 
+/// Reply to the UI-pipe `ocr retry` verb (0.4.3): text recognition is tried again at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrRetry {
+    /// True when the failure state was cleared and the next keyframe tests text recognition again.
+    pub retried: bool,
+    /// Model components text recognition needs that are not installed (`ocr`, `ner`). A missing
+    /// `ocr` means a retry cannot help: the warning stays until the model is downloaded.
+    #[serde(default)]
+    pub models_missing: Vec<String>,
+}
+
 // ---- models page (R7, stage I4) ----
 
 /// One model component entry returned by the UI-pipe `models list` verb.

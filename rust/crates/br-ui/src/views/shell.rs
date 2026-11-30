@@ -92,8 +92,17 @@ pub struct MainShell {
     pane_open: bool,
     last_display_mode: Option<NavDisplayMode>,
     storage_bar_closed: bool,
-    /// Warning codes whose closable banner the user closed; reset when the agent's list changes (WinUI rebuilds then).
+    /// "BetterRecall is not running" closed for this outage; shows again after the next one.
+    offline_bar_closed: bool,
+    /// Store-error bar closed (not the lost-key bar); shows again when the reason comes back.
+    store_bar_closed: bool,
+    /// Warning codes whose banner the user closed this session. A code leaves the list when the
+    /// agent stops reporting it, so a warning that goes away and comes back shows again.
     closed_warnings: Vec<String>,
+    /// Retry on a text recognition banner is running (0.4.3).
+    ocr_retry_busy: bool,
+    /// The last Retry found the OCR or NER model missing: the banners offer Settings > Models.
+    ocr_models_missing: bool,
     last_warning_codes: Vec<String>,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
@@ -385,7 +394,11 @@ impl MainShell {
             pane_open: initial_pane_open,
             last_display_mode: None,
             storage_bar_closed: false,
+            offline_bar_closed: false,
+            store_bar_closed: false,
             closed_warnings: Vec::new(),
+            ocr_retry_busy: false,
+            ocr_models_missing: false,
             last_warning_codes: Vec::new(),
             action_bar: None,
             home_error: None,
@@ -566,6 +579,34 @@ impl MainShell {
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.agent_call_busy = false;
                 done(this, res, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Retry on the text recognition banners (0.4.3): the agent clears the OCR failure state and
+    /// restarts its worker; the banner comes back if the next keyframe still fails.
+    fn retry_text_recognition(&mut self, cx: &mut Context<Self>) {
+        if self.ocr_retry_busy {
+            return;
+        }
+        self.ocr_retry_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.ocr_retry() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.ocr_retry_busy = false;
+                match res {
+                    Ok(r) => {
+                        this.ocr_models_missing = !r.models_missing.is_empty();
+                        this.action_bar = Some(ocr_retry_message(&r));
+                    }
+                    Err(e) => {
+                        this.action_bar = Some((InfoBarSeverity::Warning, e.message));
+                    }
+                }
                 cx.notify();
             });
         })
@@ -1021,9 +1062,18 @@ impl Render for MainShell {
             self.recovery_set = None;
         }
         let recovery_set = self.recovery_set == Some(true);
+        if !is_offline {
+            self.offline_bar_closed = false;
+        }
+        if store_reason.as_deref() != Some("storeerror") {
+            self.store_bar_closed = false;
+        }
         if st.warnings != self.last_warning_codes {
             self.last_warning_codes = st.warnings.clone();
-            self.closed_warnings.clear();
+            self.closed_warnings.retain(|c| st.warnings.contains(c));
+            if !st.warnings.iter().any(|c| is_text_recognition_warning(c)) {
+                self.ocr_models_missing = false;
+            }
         }
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
             warning_banners(&st.warnings)
@@ -1034,6 +1084,8 @@ impl Render for MainShell {
             Vec::new()
         };
         let action_bar = self.action_bar.clone();
+        let ocr_retry_busy = self.ocr_retry_busy;
+        let ocr_models_missing = self.ocr_models_missing;
         let dim_data_page = is_offline && is_data_page(self.active_page);
 
         // MainWindow.xaml.cs UpdateLock: show UnlockPanel over data pages while locked
@@ -1112,7 +1164,7 @@ impl Render for MainShell {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .when(is_offline && show_banners, |d| {
+            .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
                     "Start BetterRecall to resume capturing and searching."
@@ -1125,8 +1177,12 @@ impl Render for MainShell {
                     title,
                     msg,
                 )
-                .closable(false)
-                .available_width(bar_avail_w);
+                .closable(true)
+                .available_width(bar_avail_w)
+                .on_close(cx.listener(|this, _, _window, cx| {
+                    this.offline_bar_closed = true;
+                    cx.notify();
+                }));
                 if conn == AgentErrorKind::NotRunning
                     && let Some(exe_dir) = self.agent.ui_exe_dir()
                     && !self.start_busy
@@ -1158,7 +1214,7 @@ impl Render for MainShell {
                 }
                 d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
             })
-            .when_some(store_reason, |d, reason| {
+            .when_some(store_reason.filter(|_| !self.store_bar_closed), |d, reason| {
                 let lost = reason == "keylost";
                 let (title, message) = key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set);
                 let mut bar = FluentInfoBar::new(
@@ -1167,8 +1223,14 @@ impl Render for MainShell {
                     title,
                     message,
                 )
-                .closable(false)
-                .available_width(bar_avail_w);
+                // The lost-key bar stays: it is the way to the recovery code, without which the
+                // history cannot be opened again. A store error can be closed for this session.
+                .closable(!lost)
+                .available_width(bar_avail_w)
+                .on_close(cx.listener(|this, _, _window, cx| {
+                    this.store_bar_closed = true;
+                    cx.notify();
+                }));
                 if lost && recovery_set {
                     bar = bar.action(
                         "Use a recovery code",
@@ -1200,7 +1262,7 @@ impl Render for MainShell {
                         w.title,
                         w.message,
                     )
-                    .closable(!w.error)
+                    .closable(true)
                     .available_width(bar_avail_w)
                     .on_close(cx.listener(move |this, _, _window, cx| {
                         if code == "key-protection-dpapi" {
@@ -1245,6 +1307,25 @@ impl Render for MainShell {
                                     .update(cx, |v, cx| v.open_passphrase_rescue(window, cx));
                             }),
                         );
+                    }
+                    if is_text_recognition_warning(&w.code) {
+                        bar = bar.action(
+                            if ocr_retry_busy { "Retrying..." } else { "Retry" },
+                            cx.listener(|this, _, _window, cx| this.retry_text_recognition(cx)),
+                        );
+                        if ocr_models_missing {
+                            bar = bar.secondary_action(
+                                "Open Models",
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(
+                                        Page::Settings,
+                                        Some("models".to_string()),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            );
+                        }
                     }
                     if w.can_reset {
                         bar = bar.action(
@@ -1560,6 +1641,32 @@ fn key_lost_texts(
     )
 }
 
+/// Warning codes whose banner offers Retry: text recognition is not working (0.4.3).
+pub fn is_text_recognition_warning(code: &str) -> bool {
+    matches!(code, "replay-text-unchecked" | "ocr-failing" | "ner-unavailable")
+}
+
+/// Result line after Retry on a text recognition banner.
+pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String) {
+    let missing = |id: &str| r.models_missing.iter().any(|m| m == id);
+    if !r.retried || missing("ocr") {
+        return (
+            InfoBarSeverity::Warning,
+            "Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Models.".to_string(),
+        );
+    }
+    if missing("ner") {
+        return (
+            InfoBarSeverity::Warning,
+            "Text recognition is tried again, but the name and address detector (NER) is not installed. Download it in Settings > Models.".to_string(),
+        );
+    }
+    (
+        InfoBarSeverity::Informational,
+        "Text recognition is tried again now. If it still fails, the warning comes back.".to_string(),
+    )
+}
+
 /// One banner per status warning code (WinUI `WarningBanners.For`): settings.json unreadable (with Reset),
 /// names and addresses not redacted, OCR failing, VC++ runtime missing, replay text unchecked. Unknown codes get a
 /// generic banner that names the code, so a warning added later is never silent.
@@ -1659,6 +1766,24 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn text_recognition_codes_get_retry_and_retry_results_read_right() {
+        for c in ["replay-text-unchecked", "ocr-failing", "ner-unavailable"] {
+            assert!(is_text_recognition_warning(c), "{c}");
+        }
+        for c in ["settings-unreadable", "tpm-key-at-risk", "os-integrity", ""] {
+            assert!(!is_text_recognition_warning(c), "{c}");
+        }
+        let ok = br_contracts::OcrRetry { retried: true, models_missing: Vec::new() };
+        assert_eq!(InfoBarSeverity::Informational, ocr_retry_message(&ok).0);
+        let no_ocr = br_contracts::OcrRetry { retried: false, models_missing: vec!["ocr".into()] };
+        let (sev, msg) = ocr_retry_message(&no_ocr);
+        assert_eq!(InfoBarSeverity::Warning, sev);
+        assert!(msg.contains("Settings > Models") && msg.contains("OCR"));
+        let no_ner = br_contracts::OcrRetry { retried: true, models_missing: vec!["ner".into()] };
+        assert!(ocr_retry_message(&no_ner).1.contains("NER"));
+    }
 
     #[test]
     fn codes_map_to_winui_banners_in_order_without_duplicates() {

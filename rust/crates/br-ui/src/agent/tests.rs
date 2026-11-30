@@ -251,6 +251,18 @@ fn status_reply_parses_into_the_ui_status() {
 }
 
 #[test]
+fn ocr_retry_sends_the_verb_and_parses_the_reply() {
+    let server = FakeLineServer::new(|line| {
+        (line == "ocr retry").then(|| Envelope::ok_raw(r#"{"retried":false,"modelsMissing":["ocr"]}"#))
+    });
+    let c = server.client();
+    let r = WireAgentApi::new(&c).ocr_retry(&none()).expect("ocr retry");
+    assert!(!r.retried);
+    assert_eq!(r.models_missing, vec!["ocr".to_string()]);
+    assert_eq!(server.received(), vec!["ocr retry".to_string()]);
+}
+
+#[test]
 fn removed_match_covers_ids_and_the_purged_window() {
     use chrono::TimeZone;
     let t = |h| chrono::Utc.with_ymd_and_hms(2026, 11, 28, h, 0, 0).unwrap();

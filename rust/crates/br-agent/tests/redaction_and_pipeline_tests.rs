@@ -906,6 +906,44 @@ fn persistent_ocr_error_is_reported_instead_of_silently_dropping_every_keyframe(
 }
 
 #[test]
+fn ocr_retry_clears_failing_and_restarts_the_unchecked_warning_delay_but_keeps_masks() {
+    let s = Settings::default();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Transport("Worker pipe closed.".to_string()))
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    for _ in 0..OcrHealth::FAILING_AFTER {
+        let _ = pipe.ocr_health().failed();
+    }
+    let _ = pipe.ocr_health().read(true, true);
+    for _ in 0..OcrHealth::FAILING_AFTER {
+        let _ = pipe.ocr_health().failed();
+    }
+    assert!(pipe.ocr_health().failing());
+    assert!(pipe.ocr_health().entities_missing());
+    assert!(pipe.masks_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert!(pipe.unchecked_for_ms() >= CaptureService::WARN_AFTER_MS);
+
+    pipe.retry_ocr();
+    assert!(!pipe.ocr_health().failing());
+    assert!(!pipe.ocr_health().entities_missing());
+    assert!(pipe.masks_unchecked(), "masks stay until a read really succeeds");
+    assert!(pipe.unchecked_for_ms() < CaptureService::WARN_AFTER_MS);
+    assert_eq!(KeyframePipeline::OCR_TIMEOUT, pipe.ocr_wait());
+    pipe.stop();
+}
+
+#[test]
 fn broken_name_detector_keeps_storing_with_pattern_redaction() {
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();

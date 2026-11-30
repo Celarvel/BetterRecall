@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use br_contracts::{
-    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress,
+    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress, OcrRetry,
     OsIntegrityPlan, OsIntegrityState, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
 };
 use thiserror::Error;
@@ -79,6 +79,12 @@ pub trait AgentControl: Send + Sync {
         _emit: &mut dyn FnMut(ModelsProgress),
         _ct: &CancelToken,
     ) -> Result<(), AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Tries text recognition again now (0.4.3): clears the OCR failure state and restarts the
+    /// worker when idle, unless the OCR model is not installed.
+    fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {
         Err(AgentError::NotSupported)
     }
 
