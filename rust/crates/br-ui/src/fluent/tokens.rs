@@ -26,6 +26,24 @@ pub fn hex_argb(v: u32) -> Hsla {
     )
 }
 
+/// Text color for a fill: black on light fills, white on dark ones (WCAG relative luminance above 0.5).
+pub fn text_on(fill: Hsla) -> Hsla {
+    let c = gpui::hsla_to_rgba(fill);
+    let lin = |v: f32| {
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = 0.2126 * lin(c.red) + 0.7152 * lin(c.green) + 0.0722 * lin(c.blue);
+    if l > 0.5 {
+        hex_argb(0xFF000000)
+    } else {
+        hex_argb(0xFFFFFFFF)
+    }
+}
+
 /// Apply an opacity multiplier to an `Hsla` color.
 pub fn with_opacity(mut c: Hsla, opacity: f32) -> Hsla {
     c.alpha = (c.alpha * opacity).clamp(0.0, 1.0);
@@ -319,11 +337,13 @@ pub struct FluentTheme {
 impl Global for FluentTheme {}
 
 impl FluentTheme {
-    /// Construct the exact WinUI 3 Dark (`Default`) palette from `generic.xaml`.
+    /// The WinUI 3 Dark (`Default`) palette from `generic.xaml`, except accent fills (buttons, toggles,
+    /// selection): they use the Windows accent color itself (`base`) instead of WinUI's lighter `Light2`
+    /// step (user, 2026-11-30). Accent text keeps `Light3`/`Light2` so links stay readable on dark.
     pub fn dark(accent: AccentPalette) -> Self {
-        let accent_default = accent.light2;
-        let accent_secondary = with_opacity(accent.light2, 0.9);
-        let accent_tertiary = with_opacity(accent.light2, 0.8);
+        let accent_default = accent.base;
+        let accent_secondary = with_opacity(accent.base, 0.9);
+        let accent_tertiary = with_opacity(accent.base, 0.8);
         let accent_disabled = hex_argb(0x28FFFFFF);
 
         let control_stroke_default = hex_argb(0x12FFFFFF);
@@ -343,7 +363,7 @@ impl FluentTheme {
         let text_primary = hex_argb(0xFFFFFFFF);
         let text_secondary = hex_argb(0xC5FFFFFF);
         let text_disabled = hex_argb(0x5DFFFFFF);
-        let text_on_accent_primary = hex_argb(0xFF000000);
+        let text_on_accent_primary = text_on(accent.base);
         let text_on_accent_disabled = hex_argb(0x87FFFFFF);
 
         Self {
@@ -362,7 +382,7 @@ impl FluentTheme {
             accent_text_disabled: hex_argb(0x5DFFFFFF),
 
             text_on_accent_primary,
-            text_on_accent_secondary: hex_argb(0x80000000),
+            text_on_accent_secondary: with_opacity(text_on_accent_primary, 0.7),
             text_on_accent_disabled,
             text_on_accent_selected: hex_argb(0xFFFFFFFF),
 
@@ -783,12 +803,24 @@ mod tests {
 
         assert_eq!(dark.variant, ThemeVariant::Dark);
         assert_eq!(light.variant, ThemeVariant::Light);
-        assert_eq!(dark.accent_fill_default, accent.light2);
+        assert_eq!(dark.accent_fill_default, accent.base);
+        assert_eq!(dark.text_on_accent_primary, hex_argb(0xFFFFFFFF));
         assert_eq!(dark.accent_text_primary, accent.light3);
         assert_eq!(light.accent_fill_default, accent.dark1);
         assert_eq!(light.accent_text_primary, accent.dark2);
         assert_eq!(dark.window_bg.alpha, 0.0);
         assert_eq!(light.window_bg.alpha, 0.0);
+    }
+
+    #[test]
+    fn dark_text_on_a_light_accent_is_black() {
+        let accent = AccentPalette {
+            base: hex_argb(0xFFFFB900),
+            ..AccentPalette::default()
+        };
+        let dark = FluentTheme::dark(accent);
+        assert_eq!(dark.accent_fill_default, accent.base);
+        assert_eq!(dark.text_on_accent_primary, hex_argb(0xFF000000));
     }
 
     #[test]
