@@ -1783,6 +1783,17 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
+        // 0.4.2 item 7.2: a panic turns Bypass Permissions off until the user turns it on again.
+        let s = self.settings();
+        if s.ai.bypass_permissions || s.mcp.bypass_permissions {
+            let patch = serde_json::json!({
+                "ai": { "bypassPermissions": false },
+                "mcp": { "bypassPermissions": false },
+            });
+            if let Some(err) = self.core.settings().try_update(&patch) {
+                AgentLog::warn(&format!("panic could not turn Bypass Permissions off: {err}"));
+            }
+        }
         let listeners: Vec<PanicListener> = self
             .panic_listeners
             .lock()

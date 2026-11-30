@@ -3175,6 +3175,24 @@ impl CommandProcessor {
         false
     }
 
+    /// `Some("ai" | "mcp")` when the patch turns a Bypass Permissions key from off to on.
+    fn bypass_turned_on(&self, root: &Value) -> Option<&'static str> {
+        let cur = self.settings();
+        let wants = |group: &str| {
+            root.get(group)
+                .and_then(|g| g.get("bypassPermissions"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        };
+        if wants("ai") && !cur.ai.bypass_permissions {
+            Some("ai")
+        } else if wants("mcp") && !cur.mcp.bypass_permissions {
+            Some("mcp")
+        } else {
+            None
+        }
+    }
+
     fn key_protection_error(&self, root: &Value) -> Option<&'static str> {
         let sec = root.get("security").and_then(Value::as_object)?;
         let protection = sec.get("keyProtection").and_then(Value::as_str);
@@ -3252,8 +3270,19 @@ impl CommandProcessor {
                 if let Some(key_err) = self.key_protection_error(&root) {
                     return Reply::err(key_err);
                 }
+                // 0.4.2 item 7.2: turning Bypass Permissions on needs an unlock in the last 60 s.
+                let bypass_on = self.bypass_turned_on(&root);
+                if bypass_on.is_some() {
+                    let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
+                    if self.now().signed_duration_since(last_u) > ChronoDuration::seconds(60) {
+                        return Reply::err(Self::ERR_UNLOCK_REQUIRED);
+                    }
+                }
                 if let Some(err) = self.d.settings.try_update(&root) {
                     return Reply::err(&err);
+                }
+                if let Some(which) = bypass_on {
+                    self.audit(session, &format!("{which} bypassPermissions on"), 1, "");
                 }
                 let s = self.settings();
                 if !s.privacy.search_history

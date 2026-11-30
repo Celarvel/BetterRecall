@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 
@@ -115,6 +115,10 @@ pub struct AiSettings {
     pub daily_requests: i32,
     pub daily_tokens: i64,
     pub chat_history: bool,
+    /// Send the full redacted keyframe instead of the 768 px thumbnail (0.4.2 item 7.1).
+    pub full_images: bool,
+    /// Do not ask before sharing captures with the AI (7.2). Turning it on needs a fresh unlock.
+    pub bypass_permissions: bool,
 }
 
 impl Default for AiSettings {
@@ -130,6 +134,8 @@ impl Default for AiSettings {
             daily_requests: 200,
             daily_tokens: 500_000,
             chat_history: true,
+            full_images: false,
+            bypass_permissions: false,
         }
     }
 }
@@ -671,6 +677,20 @@ impl Default for IpcSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     pub enabled: bool,
+    /// Image tools return the full redacted keyframe instead of the thumbnail (7.1).
+    pub full_images: bool,
+    /// Skip prompts for tools whose approval allows it (7.2). Turning it on needs a fresh unlock.
+    pub bypass_permissions: bool,
+    /// Per-tool switches by tool name; a missing name uses the catalog default (7.3).
+    pub tools: BTreeMap<String, bool>,
+}
+
+impl McpSettings {
+    /// The tool is known and switched on.
+    pub fn tool_on(&self, name: &str) -> bool {
+        crate::mcp_tools::mcp_tool(name)
+            .is_some_and(|d| self.tools.get(d.name).copied().unwrap_or(d.default_on))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -951,7 +971,12 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 74] = [
+    let rules: [(&'static str, bool); 75] = [
+        (
+            "mcp.tools",
+            s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
+                && s.mcp.tools.keys().all(|k| crate::mcp_tools::mcp_tool(k).is_some()),
+        ),
         ("capture.intervalMs", range_i32(s.capture.interval_ms, 500, 60_000)),
         (
             "capture.monitors",

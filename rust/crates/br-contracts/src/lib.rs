@@ -8,6 +8,7 @@ pub mod framing;
 pub mod json;
 pub mod layout;
 pub mod logfiles;
+pub mod mcp_tools;
 pub mod models;
 pub mod settings;
 pub mod text;
