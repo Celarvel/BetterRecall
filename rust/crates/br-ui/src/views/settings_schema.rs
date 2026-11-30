@@ -1065,6 +1065,20 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.enabled", "true")),
     },
+    SettingDescriptor {
+        key: "ai.fullImages", group: "ai", kind: SettingKind::Bool,
+        label: "Full-size images",
+        description: Some("Send the stored screenshot, up to 2048 px, instead of a 768 px one. It may show more of the screen and costs more tokens; the daily token limit still applies. Redaction still applies."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.bypassPermissions", group: "ai", kind: SettingKind::Bool,
+        label: "Bypass Permissions",
+        description: Some("BetterRecall will not ask before sharing your history with the AI in chat. Images still ask. Turning it on needs Windows Hello or your unlock password."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
 ];
 
 pub fn find_descriptor(key: &str) -> Option<&'static SettingDescriptor> {
@@ -1157,6 +1171,13 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "ui.startMinimized" => s.ui.start_minimized = v,
         "ai.enabled" => s.ai.enabled = v,
         "ai.chatHistory" => s.ai.chat_history = v,
+        "ai.fullImages" => s.ai.full_images = v,
+        "ai.bypassPermissions" => s.ai.bypass_permissions = v,
+        "mcp.fullImages" => s.mcp.full_images = v,
+        "mcp.bypassPermissions" => s.mcp.bypass_permissions = v,
+        k if k.starts_with("mcp.tools.") => {
+            s.mcp.tools.insert(k["mcp.tools.".len()..].to_string(), v);
+        }
         "update.auto" => s.update.auto = v,
         _ => {}
     }

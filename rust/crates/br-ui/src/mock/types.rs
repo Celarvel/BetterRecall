@@ -1220,10 +1220,34 @@ impl Default for IpcSettings {
     }
 }
 
+/// One program with stored "Always" approvals (MCP page, 0.4.2 item 7.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpStandingApproval {
+    /// `signer:<subject>|<file>` or `sha256:<hex>`.
+    pub client: String,
+    /// The verified program as the prompt showed it.
+    pub display: String,
+    pub tools: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     pub enabled: bool,
+    /// 0.4.2 item 7.1: send the stored keyframe (longest side 2048) instead of a 768 px thumb.
+    pub full_images: bool,
+    /// 0.4.2 item 7.2: skip approval prompts (image tools, pause and settings still ask).
+    pub bypass_permissions: bool,
+    /// 0.4.2 item 7.3: per-tool switches; a missing entry means the catalog default.
+    pub tools: std::collections::BTreeMap<String, bool>,
+}
+
+impl McpSettings {
+    pub fn tool_on(&self, name: &str) -> bool {
+        br_contracts::mcp_tools::mcp_tool(name)
+            .is_some_and(|d| self.tools.get(d.name).copied().unwrap_or(d.default_on))
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1293,6 +1317,8 @@ pub struct AiSettings {
     pub daily_requests: i32,
     pub daily_tokens: i64,
     pub chat_history: bool,
+    pub full_images: bool,
+    pub bypass_permissions: bool,
 }
 
 impl Default for AiSettings {
@@ -1308,6 +1334,8 @@ impl Default for AiSettings {
             daily_requests: 200,
             daily_tokens: 500_000,
             chat_history: true,
+            full_images: false,
+            bypass_permissions: false,
         }
     }
 }
@@ -1414,6 +1442,11 @@ impl Settings {
             "ipc.allowThumbnails" => self.ipc.allow_thumbnails,
             "ipc.requireUnlocked" => self.ipc.require_unlocked,
             "mcp.enabled" => self.mcp.enabled,
+            "mcp.fullImages" => self.mcp.full_images,
+            "mcp.bypassPermissions" => self.mcp.bypass_permissions,
+            "ai.fullImages" => self.ai.full_images,
+            "ai.bypassPermissions" => self.ai.bypass_permissions,
+            k if k.starts_with("mcp.tools.") => self.mcp.tool_on(&k["mcp.tools.".len()..]),
             "ui.searchAlwaysOnTop" => self.ui.search_always_on_top,
             "ui.startMinimized" => self.ui.start_minimized,
             "ocr.enabled" => self.ocr.enabled,

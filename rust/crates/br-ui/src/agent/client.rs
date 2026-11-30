@@ -973,6 +973,17 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
+    /// `mcp-approvals [remove <client>]`.
+    pub fn mcp_approvals(
+        &self,
+        line: &str,
+        ct: &CancelToken,
+    ) -> Result<Vec<crate::mock::types::McpStandingApproval>, AgentError> {
+        self.client.send(line, ct).into_typed(|d| {
+            serde_json::from_value(d.get("items").cloned().unwrap_or_default()).map_err(|_| ())
+        })
+    }
+
     /// `pauses <from> <to>`: MCP capture pauses for the timeline gap marker.
     pub fn pauses(
         &self,

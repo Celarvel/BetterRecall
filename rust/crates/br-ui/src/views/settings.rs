@@ -120,6 +120,8 @@ pub struct SettingsShellView {
     dialog: Option<SettingsDialog>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
+    /// 0.4.2 item 7.2: turn-on dialog for `ai.bypassPermissions`.
+    bypass: crate::views::bypass::BypassFlow,
 }
 
 impl SettingsShellView {
@@ -190,6 +192,7 @@ impl SettingsShellView {
             agent_busy: false,
             focus_handle,
             _subscriptions: Vec::new(),
+            bypass: crate::views::bypass::BypassFlow::new(window, cx),
         };
         view.ensure_group_inputs(window, cx);
         view
@@ -717,6 +720,9 @@ impl SettingsShellView {
         let control = self.render_setting_control(d, enabled, t, window, cx);
 
         let mut card = fluent_card(t);
+        if d.key == crate::views::bypass::AI_KEY && get_bool(&self.editor.working, d.key) {
+            card = card.border_color(t.system_critical);
+        }
         if !has_desc && !wide {
             card = card.px(px(16.0)).py(px(6.0));
         } else {
@@ -770,6 +776,12 @@ impl SettingsShellView {
                     .on_off_content("On", "Off")
                     .on_toggle(move |next, _window, cx| {
                         let _ = weak.update(cx, |this, cx| {
+                            if key == crate::views::bypass::AI_KEY && next {
+                                this.bypass
+                                    .open(crate::views::bypass::AI_KEY, this.agent.as_ref());
+                                cx.notify();
+                                return;
+                            }
                             if key == "ai.enabled"
                                 && next
                                 && !this.editor.original.ai.enabled
@@ -1435,6 +1447,40 @@ impl SettingsShellView {
                 .child(popup)
                 .into_any_element(),
         )
+    }
+
+    /// Hello or the password, then `ai.bypassPermissions` is saved at once (not with Save).
+    fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bypass.busy {
+            return;
+        }
+        let secret = self.bypass.secret(cx);
+        self.bypass.busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    crate::views::bypass::turn_on(
+                        &agent,
+                        crate::views::bypass::AI_KEY,
+                        secret.as_deref(),
+                    )
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(fresh) => {
+                        this.bypass.close(window, cx);
+                        this.rebase_on(fresh, window, cx);
+                        (this.on_settings_changed)(window, cx);
+                    }
+                    Err(e) => this.bypass.failed(&e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_dialog(
@@ -2404,7 +2450,19 @@ impl Render for SettingsShellView {
         };
 
         let dropdown_overlay = self.render_active_dropdown_overlay(&t, cx);
-        let dialog_overlay = self.render_dialog(&t, window, cx);
+        let dialog_overlay = self.render_dialog(&t, window, cx).or_else(|| {
+            self.bypass.render(
+                "settings-bypass-dialog",
+                &t,
+                window,
+                cx,
+                cx.listener(|this, _, window, cx| this.confirm_bypass(window, cx)),
+                cx.listener(|this, _, window, cx| {
+                    this.bypass.close(window, cx);
+                    cx.notify();
+                }),
+            )
+        });
 
         div()
             .id("settings-shell-page")

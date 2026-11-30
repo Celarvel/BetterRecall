@@ -1514,6 +1514,17 @@ impl AgentApi for PipeAgent {
         Ok(())
     }
 
+    fn mcp_approvals(&self) -> Result<Vec<ui::McpStandingApproval>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).mcp_approvals("mcp-approvals", &ct)
+    }
+
+    fn mcp_approval_remove(&self, client: &str) -> Result<Vec<ui::McpStandingApproval>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client)
+            .mcp_approvals(&format!("mcp-approvals remove {client}"), &ct)
+    }
+
     fn pauses(
         &self,
         from: DateTime<Utc>,

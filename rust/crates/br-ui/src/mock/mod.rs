@@ -483,6 +483,14 @@ pub trait AgentApi: Send + Sync {
     }
     /// Dismisses a one-time notice warning (`key-protection-dpapi`).
     fn notice_dismiss(&self, _code: &str) {}
+    /// Programs with stored MCP "Always" approvals.
+    fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
+        Ok(Vec::new())
+    }
+    /// Removes every stored approval of one program; returns the rest.
+    fn mcp_approval_remove(&self, _client: &str) -> Result<Vec<McpStandingApproval>, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     /// MCP capture pauses overlapping `[from, to]` (timeline gap marker, 0.4.2 item 7.4).
     fn pauses(
         &self,

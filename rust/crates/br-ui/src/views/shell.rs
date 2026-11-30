@@ -292,7 +292,9 @@ impl MainShell {
 
         let mcp_home = args.mock_mcp_home.clone();
         let show_tips = args.mock_tips;
-        let mcp_view = cx.new(|cx| McpView::new(mcp_home.as_deref(), show_tips, cx));
+        let mcp_agent = agent.clone();
+        let mcp_view =
+            cx.new(|cx| McpView::new(mcp_agent, mcp_home.as_deref(), show_tips, window, cx));
         let no_shell = args.mock_no_shell;
         let about_view = cx.new(|_| AboutView::new(no_shell));
         let help_view = cx.new(|_| HelpView::new(no_shell));

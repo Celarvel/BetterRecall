@@ -10,7 +10,7 @@ use std::time::Instant;
 use chrono::{DateTime, Duration, Local, Timelike, Utc};
 
 use super::types::*;
-use super::{AgentApi, AgentError};
+use super::{AgentApi, AgentError, AgentErrors};
 
 pub const WRONG_PASSPHRASE: &str = "wrong";
 
@@ -169,6 +169,7 @@ struct MockState {
     password_blocked_until: Option<DateTime<Utc>>,
     ai_key_set: bool,
     last_unlock: Option<DateTime<Utc>>,
+    mcp_approvals: Vec<McpStandingApproval>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
     describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
     models_downloaded: HashSet<String>,
@@ -707,6 +708,11 @@ impl MockAgent {
                 osi_ignored: HashSet::new(),
                 osi_fixed: HashSet::new(),
                 osi_last_fix: None,
+                mcp_approvals: vec![McpStandingApproval {
+                    client: "signer:Anthropic, PBC|claude.exe".to_string(),
+                    display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
+                    tools: vec!["save_replay".to_string()],
+                }],
             }),
         }
     }
@@ -941,6 +947,23 @@ impl AgentApi for MockAgent {
 
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
+        if matches!(key, "ai.bypassPermissions" | "mcp.bypassPermissions") {
+            // Same rule as the agent: turning Bypass on needs an unlock in the last 60 s.
+            let now = st.now();
+            if value
+                && st
+                    .last_unlock
+                    .is_none_or(|t| now - t > chrono::Duration::seconds(60))
+            {
+                return Err(AgentError::server(AgentErrors::UNLOCK_REQUIRED));
+            }
+            if key == "ai.bypassPermissions" {
+                st.settings.ai.bypass_permissions = value;
+            } else {
+                st.settings.mcp.bypass_permissions = value;
+            }
+            return Ok(st.settings.clone());
+        }
         let s = &mut st.settings;
         match key {
             "capture.enabled" => s.capture.enabled = value,
@@ -995,6 +1018,11 @@ impl AgentApi for MockAgent {
             "ocr.enabled" => s.ocr.enabled = value,
             "ai.enabled" => s.ai.enabled = value,
             "ai.chatHistory" => s.ai.chat_history = value,
+            "ai.fullImages" => s.ai.full_images = value,
+            "mcp.fullImages" => s.mcp.full_images = value,
+            k if k.starts_with("mcp.tools.") => {
+                s.mcp.tools.insert(k["mcp.tools.".len()..].to_string(), value);
+            }
             "update.auto" => s.update.auto = value,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
@@ -1043,6 +1071,20 @@ impl AgentApi for MockAgent {
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
         Ok(st.settings.clone())
+    }
+
+    fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
+        Ok(self.state.lock().unwrap().mcp_approvals.clone())
+    }
+
+    fn mcp_approval_remove(&self, client: &str) -> Result<Vec<McpStandingApproval>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.mcp_approvals.len();
+        st.mcp_approvals.retain(|a| a.client != client);
+        if st.mcp_approvals.len() == before {
+            return Err(AgentError::server("No stored approvals for that program."));
+        }
+        Ok(st.mcp_approvals.clone())
     }
 
     fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError> {
@@ -2709,6 +2751,27 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
 mod tests {
     use super::*;
     use crate::mock::AgentErrorKind;
+
+    #[test]
+    fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {
+        let agent = MockAgent::new(MockOptions::default());
+        let err = agent.set_bool_setting("mcp.bypassPermissions", true).unwrap_err();
+        assert_eq!(AgentErrors::UNLOCK_REQUIRED, err.message);
+        agent.unlock(None).unwrap();
+        assert!(agent.set_bool_setting("mcp.bypassPermissions", true).unwrap().mcp.bypass_permissions);
+        // Turning it off needs nothing.
+        assert!(!agent.set_bool_setting("ai.bypassPermissions", false).unwrap().ai.bypass_permissions);
+
+        let s = agent.set_bool_setting("mcp.tools.get_images", true).unwrap();
+        assert!(s.mcp.tool_on("get_images"));
+        assert!(s.get_bool("mcp.tools.get_images").unwrap());
+        assert!(s.mcp.tool_on("search_history"), "catalog default");
+
+        let list = agent.mcp_approvals().unwrap();
+        assert_eq!(1, list.len());
+        assert!(agent.mcp_approval_remove(&list[0].client).unwrap().is_empty());
+        assert!(agent.mcp_approval_remove("nobody").is_err());
+    }
 
     #[test]
     fn default_mock_agent_generates_captures_and_unlocked_status() {

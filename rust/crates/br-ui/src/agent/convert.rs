@@ -152,15 +152,18 @@ pub fn passphrase_verify_line(passphrase: &str) -> String {
 
 /// Builds a partial nested JSON object for a single dotted setting key (`capture.enabled` -> `{"capture":{"enabled":true}}`).
 pub fn single_setting_json(dotted_key: &str, val: Value) -> Option<Value> {
-    let (sec, field) = dotted_key.split_once('.')?;
-    if sec.is_empty() || field.is_empty() {
+    let parts: Vec<&str> = dotted_key.split('.').collect();
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
         return None;
     }
-    let mut inner = Map::new();
-    inner.insert(field.to_string(), val);
-    let mut outer = Map::new();
-    outer.insert(sec.to_string(), Value::Object(inner));
-    Some(Value::Object(outer))
+    // `mcp.tools.get_images` nests one level deeper than `section.field`.
+    let mut v = val;
+    for p in parts.iter().rev() {
+        let mut m = Map::new();
+        m.insert((*p).to_string(), v);
+        v = Value::Object(m);
+    }
+    Some(v)
 }
 
 /// Computes the partial JSON diff from `original` to `edited` matching `SettingsDiff.Diff`.

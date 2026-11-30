@@ -17,7 +17,10 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
-use crate::fluent::controls::{FluentButton, fluent_card};
+use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
+use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, ROBOT, glyph_icon};
+use crate::mock::{AgentApi, McpStandingApproval};
+use crate::views::bypass::{self, BypassFlow};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::platform;
@@ -502,6 +505,14 @@ enum BusyAction {
 }
 
 pub struct McpView {
+    agent: Arc<dyn AgentApi>,
+    /// 0.4.2 item 7: Bypass turn-on dialog, Tools and Approvals expanders.
+    bypass: BypassFlow,
+    tools_open: bool,
+    approvals_open: bool,
+    approvals: Vec<McpStandingApproval>,
+    /// Result of the last switch or Remove (error text in red).
+    settings_msg: Option<(bool, String)>,
     backend: Arc<dyn McpBackend>,
     clients: Vec<ClientStatus>,
     target_hints: HashMap<&'static str, String>,
@@ -517,15 +528,34 @@ impl McpView {
     /// Picks the backend from the process command line (`--mock`, `--mock-mcp-home`): the real
     /// clients in a normal run, the fake one only for mock screenshots (D1). `with_mode` takes
     /// the mode directly.
-    pub fn new(mock_mcp_home: Option<&Path>, show_tip: bool, cx: &mut Context<Self>) -> Self {
-        Self::with_mode(McpMode::from_process_args(mock_mcp_home), show_tip, cx)
+    pub fn new(
+        agent: Arc<dyn AgentApi>,
+        mock_mcp_home: Option<&Path>,
+        show_tip: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(agent, McpMode::from_process_args(mock_mcp_home), show_tip, window, cx)
     }
 
-    pub fn with_mode(mode: McpMode, show_tip: bool, cx: &mut Context<Self>) -> Self {
+    pub fn with_mode(
+        agent: Arc<dyn AgentApi>,
+        mode: McpMode,
+        show_tip: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let backend = build_backend(&mode);
         let (clients, target_hints, server) = collect_clients_and_hints(backend.as_ref());
         let focus_handle = cx.focus_handle();
+        let approvals = agent.mcp_approvals().unwrap_or_default();
         Self {
+            bypass: BypassFlow::new(window, cx),
+            agent,
+            tools_open: false,
+            approvals_open: false,
+            approvals,
+            settings_msg: None,
             backend,
             clients,
             target_hints,
@@ -550,11 +580,18 @@ impl McpView {
         self.refresh_gen = self.refresh_gen.wrapping_add(1);
         let epoch = self.refresh_gen;
         let backend = self.backend.clone();
+        let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
-            let (clients, hints, server) = cx
-                .background_spawn(async move { collect_clients_and_hints(backend.as_ref()) })
+            let (clients, hints, server, approvals) = cx
+                .background_spawn(async move {
+                    let (c, h, s) = collect_clients_and_hints(backend.as_ref());
+                    (c, h, s, agent.mcp_approvals().ok())
+                })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if let Some(a) = approvals {
+                    this.approvals = a;
+                }
                 if this.refresh_gen == epoch && this.busy_action.is_none() {
                     this.clients = clients;
                     this.target_hints = hints;
@@ -636,6 +673,74 @@ impl McpView {
         self.run_change(id, slot, |b, id| b.remove(id), window, cx);
     }
 
+    /// Saves one MCP switch now (no Save button on this page). Bypass on goes through the dialog.
+    fn set_switch(&mut self, key: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if key == bypass::MCP_KEY && on {
+            self.bypass.open(bypass::MCP_KEY, self.agent.as_ref());
+            cx.notify();
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.set_bool_setting(&key, on) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.settings_msg = res.err().map(|e| (true, e.message));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bypass.busy {
+            return;
+        }
+        let secret = self.bypass.secret(cx);
+        self.bypass.busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    bypass::turn_on(&agent, bypass::MCP_KEY, secret.as_deref())
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(_) => {
+                        this.bypass.close(window, cx);
+                        this.settings_msg = None;
+                    }
+                    Err(e) => this.bypass.failed(&e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_approval(&mut self, client: String, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.mcp_approval_remove(&client) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(list) => {
+                        this.approvals = list;
+                        this.settings_msg = None;
+                    }
+                    Err(e) => this.settings_msg = Some((true, e.message)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn copy_config(&mut self, id: &'static str, cx: &mut Context<Self>) {
         match self.backend.snippet(id) {
             Ok(snip) => match platform::clipboard::copy_text_excluded(&snip.text) {
@@ -656,9 +761,122 @@ impl McpView {
     }
 }
 
+const GLYPH_REPAIR: &str = "\u{E90F}";
+const GLYPH_PERMISSIONS: &str = "\u{E8D7}";
+const GLYPH_PHOTO: &str = "\u{EB9F}";
+const GLYPH_WARNING: &str = "\u{E7BA}";
+
+/// Group headers of the Tools expander (plan 7.3 table).
+const TOOL_GROUPS: [(&str, &str, &str); 4] = [
+    ("read", "Read", "Search and read text. Never asks."),
+    ("images", "Images", "Send redacted screenshots. Always asks, even with Bypass on."),
+    ("actions", "Actions", "Change what BetterRecall is doing."),
+    ("settings", "Settings", "Change allowed settings. Asks every time."),
+];
+
+/// Second line of a tool row: its name and when it asks.
+pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
+    use br_contracts::mcp_tools::McpApproval;
+    let rule = match d.approval {
+        McpApproval::None => return d.name.to_string(),
+        McpApproval::Ask => "asks until you choose Always",
+        McpApproval::AskImages => "asks every time, or allow for 15 minutes",
+        McpApproval::AskEveryCall => "asks every time",
+    };
+    format!("{}: {rule}", d.name)
+}
+
+/// "Choose which tools AI clients can use. 9 of 17 on."
+pub(crate) fn tools_summary(m: &crate::mock::McpSettings) -> String {
+    let all = br_contracts::mcp_tools::MCP_TOOLS;
+    let on = all.iter().filter(|d| m.tool_on(d.name)).count();
+    format!("Choose which tools AI clients can use. {on} of {} on.", all.len())
+}
+
+/// A WinUI `SettingsCard`: icon, header and description, control on the right.
+fn settings_card(
+    t: &FluentTheme,
+    card: gpui::Div,
+    glyph: &'static str,
+    header: &'static str,
+    desc: String,
+    control: gpui::AnyElement,
+) -> gpui::AnyElement {
+    card.child(
+        h_flex()
+            .w_full()
+            .min_h(px(44.0))
+            .items_center()
+            .gap(px(16.0))
+            .child(glyph_icon(glyph, 20.0).text_color(t.text_primary))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(body(header).text_color(t.text_primary))
+                    .child(caption(desc).text_color(t.text_secondary)),
+            )
+            .child(control),
+    )
+    .into_any_element()
+}
+
+/// A row inside an expander: text aligned with the header text, control on the right.
+fn expander_item(
+    t: &FluentTheme,
+    header: String,
+    desc: String,
+    control: Option<gpui::AnyElement>,
+) -> gpui::AnyElement {
+    h_flex()
+        .w_full()
+        .min_h(px(52.0))
+        .items_center()
+        .gap(px(16.0))
+        .pl(px(58.0))
+        .pr(px(16.0))
+        .py(px(8.0))
+        .border_t_1()
+        .border_color(t.card_stroke_default)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(body(header).text_color(t.text_primary))
+                .child(caption(desc).text_color(t.text_secondary)),
+        )
+        .children(control)
+        .into_any_element()
+}
+
+fn expander_shell(t: &FluentTheme) -> gpui::Div {
+    v_flex()
+        .w_full()
+        .bg(t.card_bg_default)
+        .border_1()
+        .border_color(t.card_stroke_default)
+        .rounded(px(8.0))
+}
+
 impl Render for McpView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        let bypass_on = self.agent.settings().mcp.bypass_permissions;
+        let settings_cards = self.render_settings(&t, cx);
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let dialog = self.bypass.render(
+            "mcp-bypass-dialog",
+            &t,
+            window,
+            cx,
+            cx.listener(|this, _, window, cx| this.confirm_bypass(window, cx)),
+            cx.listener(|this, _, window, cx| {
+                this.bypass.close(window, cx);
+                cx.notify();
+            }),
+        );
 
         let server_row = |label: &'static str, value: String| {
             h_flex()
@@ -801,7 +1019,7 @@ impl Render for McpView {
             })
             .collect();
 
-        div()
+        let page = div()
             .id("mcp-scroll")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -839,6 +1057,20 @@ impl Render for McpView {
                             .text_color(t.text_primary)
                             .min_h(px(38.0)),
                     )
+                    .children(bypass_on.then(|| {
+                        let weak = cx.entity().downgrade();
+                        bypass::banner(
+                            "mcp-bypass-banner",
+                            bypass::MCP_KEY,
+                            (viewport_w - 400.0).clamp(300.0, 852.0),
+                            move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.set_switch(bypass::MCP_KEY.to_string(), false, window, cx)
+                                });
+                            },
+                        )
+                    }))
+                    .children(settings_cards)
                     .child(
                         fluent_card(&t).p(px(16.0)).child(
                             v_flex()
@@ -865,7 +1097,193 @@ impl Render for McpView {
                     )
                     .child(body_strong("Clients").text_color(t.text_primary))
                     .children(client_cards),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(bypass::page_frame(&t, bypass_on, page))
+            .children(dialog)
+    }
+}
+
+impl McpView {
+    fn switch(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        key: String,
+        on: bool,
+        name: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let weak = cx.entity().downgrade();
+        FluentToggleSwitch::new(id, on)
+            .accessible_name(name)
+            .on_off_content("On", "Off")
+            .on_toggle(move |next, window, cx| {
+                let key = key.clone();
+                let _ = weak.update(cx, |this, cx| this.set_switch(key, next, window, cx));
+            })
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expander_header(
+        &self,
+        t: &FluentTheme,
+        id: &'static str,
+        glyph: &'static str,
+        header: &'static str,
+        desc: String,
+        open: bool,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .w_full()
+            .px(px(16.0))
+            .py(px(12.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+            .child(settings_card(
+                t,
+                div().w_full(),
+                glyph,
+                header,
+                desc,
+                glyph_icon(if open { CHEVRON_UP } else { CHEVRON_DOWN }, 12.0)
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+            ))
+            .into_any_element()
+    }
+
+    /// MCP server, Bypass, full images, Tools and Approvals (plan 0.4.2 item 7, WinUI reference).
+    fn render_settings(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let s = self.agent.settings();
+        let m = &s.mcp;
+        let mut out = Vec::new();
+
+        out.push(settings_card(
+            t,
+            fluent_card(t).px(px(16.0)).py(px(12.0)),
+            ROBOT,
+            "MCP server",
+            "Let AI tools such as Claude and Cursor search your history.".to_string(),
+            self.switch("mcp-set-enabled", "mcp.enabled".into(), m.enabled, "MCP server", cx),
+        ));
+        out.push(settings_card(
+            t,
+            bypass::red_card(t, m.bypass_permissions),
+            GLYPH_WARNING,
+            "Bypass Permissions",
+            bypass::card_text(bypass::MCP_KEY).to_string(),
+            self.switch(
+                "mcp-set-bypass",
+                bypass::MCP_KEY.into(),
+                m.bypass_permissions,
+                "Bypass Permissions",
+                cx,
+            ),
+        ));
+        out.push(settings_card(
+            t,
+            fluent_card(t).px(px(16.0)).py(px(12.0)),
+            GLYPH_PHOTO,
+            "Full-size images",
+            "Image tools send the stored screenshot, up to 2048 px, instead of a 768 px one. It may show more of the screen and costs the client more tokens. Redaction still applies."
+                .to_string(),
+            self.switch("mcp-set-full", "mcp.fullImages".into(), m.full_images, "Full-size images", cx),
+        ));
+
+        // Tools expander.
+        let mut tools = expander_shell(t).child(self.expander_header(
+            t,
+            "mcp-tools-header",
+            GLYPH_REPAIR,
+            "Tools",
+            tools_summary(m),
+            self.tools_open,
+            |this, cx| {
+                this.tools_open = !this.tools_open;
+                cx.notify();
+            },
+            cx,
+        ));
+        if self.tools_open {
+            for (group, header, desc) in TOOL_GROUPS {
+                tools = tools.child(expander_item(t, header.to_string(), desc.to_string(), None));
+                for d in br_contracts::mcp_tools::MCP_TOOLS.iter().filter(|d| d.group == group) {
+                    tools = tools.child(expander_item(
+                        t,
+                        d.title.to_string(),
+                        tool_caption(d),
+                        Some(self.switch(
+                            gpui::ElementId::Name(format!("mcp-tool-{}", d.name).into()),
+                            format!("mcp.tools.{}", d.name),
+                            m.tool_on(d.name),
+                            d.title,
+                            cx,
+                        )),
+                    ));
+                }
+            }
+        }
+        out.push(tools.into_any_element());
+
+        // Approvals expander.
+        let mut approvals = expander_shell(t).child(self.expander_header(
+            t,
+            "mcp-approvals-header",
+            GLYPH_PERMISSIONS,
+            "Approvals",
+            "Programs allowed to use tools without asking each time.".to_string(),
+            self.approvals_open,
+            |this, cx| {
+                this.approvals_open = !this.approvals_open;
+                cx.notify();
+            },
+            cx,
+        ));
+        if self.approvals_open {
+            if self.approvals.is_empty() {
+                approvals = approvals.child(expander_item(
+                    t,
+                    "No approvals".to_string(),
+                    "When you choose Always for this client in a prompt, the program shows here."
+                        .to_string(),
+                    None,
+                ));
+            }
+            for (i, a) in self.approvals.iter().enumerate() {
+                let client = a.client.clone();
+                let name = a.display.split(" (").next().unwrap_or(&a.display).to_string();
+                let detail = format!("{}. Tools: {}", a.display, a.tools.join(", "));
+                approvals = approvals.child(expander_item(
+                    t,
+                    name,
+                    detail,
+                    Some(
+                        FluentButton::new(("mcp-approval-remove", i))
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_approval(client.clone(), window, cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                ));
+            }
+        }
+        out.push(approvals.into_any_element());
+
+        if let Some((err, msg)) = self.settings_msg.clone() {
+            out.push(
+                caption(msg)
+                    .text_color(if err { t.system_critical } else { t.text_secondary })
+                    .into_any_element(),
+            );
+        }
+        out
     }
 }
 
@@ -1042,6 +1460,20 @@ mod tests {
         assert_eq!(fake_snip.text, real_snip.text);
         assert_eq!(fake_snip.command, real_snip.command);
         assert_eq!(fake_snip.target_hint, real_snip.target_hint);
+    }
+
+    #[test]
+    fn tools_summary_counts_defaults_and_captions_name_the_rule() {
+        let mut m = crate::mock::McpSettings::default();
+        assert_eq!("Choose which tools AI clients can use. 9 of 17 on.", tools_summary(&m));
+        m.tools.insert("get_images".into(), true);
+        m.tools.insert("lock".into(), false);
+        assert_eq!("Choose which tools AI clients can use. 9 of 17 on.", tools_summary(&m));
+        let cap = |n| tool_caption(br_contracts::mcp_tools::mcp_tool(n).unwrap());
+        assert_eq!("search_history", cap("search_history"));
+        assert_eq!("save_replay: asks until you choose Always", cap("save_replay"));
+        assert_eq!("get_images: asks every time, or allow for 15 minutes", cap("get_images"));
+        assert_eq!("change_settings: asks every time", cap("change_settings"));
     }
 
     #[test]
