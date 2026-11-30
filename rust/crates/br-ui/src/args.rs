@@ -89,6 +89,9 @@ pub struct LaunchArgs {
     pub mock_key_state: Option<String>,
     /// `--mock-os-integrity <on|clean>`: OS Integrity switched on with sample findings / nothing found.
     pub mock_os_integrity: Option<String>,
+    /// `--mock-onboarding <1-8|new>`: open onboarding at that page, or "What's new" after an
+    /// upgrade from 0.4.1 (plan 0.4.2 item 4 screenshots).
+    pub mock_onboarding: Option<String>,
     pub mock_query: Option<String>,
     pub mock_menu: bool,
     pub mock_now: Option<DateTime<Utc>>,
@@ -124,6 +127,7 @@ impl Default for LaunchArgs {
             mock_storage: false,
             mock_key_state: None,
             mock_os_integrity: None,
+            mock_onboarding: None,
             mock_query: None,
             mock_menu: false,
             mock_now: None,
@@ -159,13 +163,14 @@ impl LaunchArgs {
             storage_paused: self.mock_storage,
             key_state: self.mock_key_state.clone(),
             os_integrity: self.mock_os_integrity.clone(),
+            onboarded: (self.mock_onboarding.as_deref() == Some("new")).then(|| "0.4.1".to_string()),
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-onboarding 1-8|new] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
 
@@ -230,6 +235,15 @@ impl LaunchArgs {
                 "--mock-storage" => {
                     args.mock = true;
                     args.mock_storage = true;
+                }
+                "--mock-onboarding" => {
+                    args.mock = true;
+                    let val = next_value("--mock-onboarding", &mut it)?;
+                    let page_ok = val.parse::<usize>().is_ok_and(|n| (1..=8).contains(&n));
+                    if !page_ok && val != "new" {
+                        return Err(format!("--mock-onboarding expects 1-8 or new (got '{val}')"));
+                    }
+                    args.mock_onboarding = Some(val);
                 }
                 "--mock-os-integrity" => {
                     args.mock = true;

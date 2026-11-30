@@ -27,6 +27,8 @@ pub struct MockOptions {
     pub key_state: Option<String>,
     /// `--mock-os-integrity`: on (switch on, sample findings) | clean (switch on, nothing found).
     pub os_integrity: Option<String>,
+    /// `ui.onboarded` override (`--mock-onboarding new` -> an older version, so "What's new" shows).
+    pub onboarded: Option<String>,
 }
 
 impl Default for MockOptions {
@@ -41,6 +43,7 @@ impl Default for MockOptions {
             storage_paused: false,
             key_state: None,
             os_integrity: None,
+            onboarded: None,
         }
     }
 }
@@ -428,6 +431,14 @@ impl MockAgent {
             settings.security.unlock_method = "password".to_string();
         }
         settings.security.os_integrity = options.os_integrity.is_some();
+        // A consented mock install has finished onboarding for this build (no "What's new").
+        settings.ui.onboarded = options.onboarded.clone().unwrap_or_else(|| {
+            if options.first_run {
+                String::new()
+            } else {
+                env!("CARGO_PKG_VERSION").to_string()
+            }
+        });
         // Matches MockAgent.cs line 83: demo shows cloud describe on
         settings.ai.enabled = true;
 
@@ -1036,6 +1047,7 @@ impl AgentApi for MockAgent {
         match key {
             "ui.theme" => s.ui.theme = value,
             "ui.catppuccinAccent" => s.ui.catppuccin_accent = value,
+            "ui.onboarded" => s.ui.onboarded = value,
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
             "hotkeys.replay" => s.hotkeys.replay = value,

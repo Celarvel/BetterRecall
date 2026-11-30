@@ -24,6 +24,13 @@ use crate::views::settings::SettingsNavigateCb;
 
 pub type ConsentHideCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Consent was given on this page: the shell starts onboarding (plan 0.4.2 item 4).
+pub enum ConsentEvent {
+    Agreed,
+}
+
+impl gpui::EventEmitter<ConsentEvent> for ConsentView {}
+
 pub struct ConsentView {
     agent: Arc<dyn AgentApi>,
     on_navigate: SettingsNavigateCb,
@@ -188,6 +195,7 @@ impl Render for ConsentView {
                                                         Ok(()) => {
                                                             this.error = None;
                                                             this.consented_here = true;
+                                                            cx.emit(ConsentEvent::Agreed);
                                                         }
                                                         Err(e) => {
                                                             this.error = Some(e.message);

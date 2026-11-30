@@ -43,7 +43,8 @@ use crate::views::bench::BenchView;
 use crate::views::chat::ChatPageView;
 use crate::views::consent::ConsentView;
 use crate::views::danger::DangerZoneView;
-use crate::views::first_run::{FirstRunEvent, FirstRunView};
+use crate::views::consent::ConsentEvent;
+use crate::views::onboarding::{OnboardingEvent, OnboardingMode, OnboardingView};
 use crate::views::help::{HelpEvent, HelpView};
 use crate::views::home::{HomeAgentCall, HomeCallbacks, render_home_page};
 use crate::views::templates::{flush_retired_images, flush_retired_images_later};
@@ -125,7 +126,9 @@ pub struct MainShell {
     mcp_view: Entity<McpView>,
     about_view: Entity<AboutView>,
     help_view: Entity<HelpView>,
-    first_run_view: Entity<FirstRunView>,
+    onboarding_view: Entity<OnboardingView>,
+    /// "What's new" was checked once this session (plan 0.4.2 item 4).
+    whats_new_checked: bool,
     /// Keeps the window's focus path inside Root, so Tab / Shift+Tab reach the first tab stop.
     focus_handle: FocusHandle,
     /// Focus handle for the NavigationView hamburger toggle button (initial keyboard focus on launch).
@@ -298,23 +301,26 @@ impl MainShell {
         let no_shell = args.mock_no_shell;
         let about_view = cx.new(|_| AboutView::new(no_shell));
         let help_view = cx.new(|_| HelpView::new(no_shell));
-        let first_run_view = cx.new(|cx| FirstRunView::new(assets_dir, window, cx));
+        let _ = assets_dir;
+        let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(
-            &first_run_view,
+            &onboarding_view,
             window,
-            |this, _, _ev: &FirstRunEvent, window, cx| {
+            |this, _, ev: &OnboardingEvent, window, cx| {
+                let OnboardingEvent::Done(page, param) = ev;
                 this.show_intro_wizard = false;
-                // B5: the consent round trip runs off the GPUI thread.
-                let agent = this.agent.clone();
-                cx.background_spawn(async move {
-                    let _ = agent.consent();
-                })
-                .detach();
-                this.active_page = Page::Home;
+                this.navigate(*page, param.clone(), window, cx);
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &consent_view,
+            window,
+            |this, _, _ev: &ConsentEvent, window, cx| {
+                this.start_onboarding(OnboardingMode::Full, 0, window, cx);
             },
         ));
         subscriptions.push(cx.subscribe_in(
@@ -325,11 +331,7 @@ impl MainShell {
                     if this.active_page == Page::Player {
                         this.player_view.update(cx, |p, cx| p.on_leave(cx));
                     }
-                    this.first_run_view.update(cx, |v, cx| v.reset(window, cx));
-                    this.show_intro_wizard = true;
-                    let h = this.first_run_view.read(cx).focus_handle();
-                    window.focus(&h, cx);
-                    cx.notify();
+                    this.start_onboarding(OnboardingMode::Full, 0, window, cx);
                 }
             },
         ));
@@ -362,6 +364,15 @@ impl MainShell {
         window.focus(&initial_focus, cx);
 
         let initial_pane_open = initial_page != Page::Settings;
+
+        let mock_onboarding_page = args
+            .mock_onboarding
+            .as_deref()
+            .and_then(|v| v.parse::<usize>().ok());
+        cx.defer_in(window, move |this: &mut Self, window, cx| match mock_onboarding_page {
+            Some(n) => this.start_onboarding(OnboardingMode::Full, n - 1, window, cx),
+            None => this.maybe_show_whats_new(window, cx),
+        });
 
         Self {
             hide_main_hook,
@@ -404,7 +415,8 @@ impl MainShell {
             mcp_view,
             about_view,
             help_view,
-            first_run_view,
+            onboarding_view,
+            whats_new_checked: false,
             focus_handle,
             nav_toggle_focus,
             _subscriptions: subscriptions,
@@ -620,7 +632,41 @@ impl MainShell {
         );
     }
 
+    /// Shows onboarding (or "What's new") over the shell.
+    pub fn start_onboarding(
+        &mut self,
+        mode: OnboardingMode,
+        page: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.onboarding_view.update(cx, |v, cx| v.start(mode, page, cx));
+        self.show_intro_wizard = true;
+        let h = self.onboarding_view.read(cx).focus_handle();
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    /// Once per session, after settings load: an upgraded install shows the options added since
+    /// the version it last onboarded with.
+    pub fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.whats_new_checked || self.show_intro_wizard {
+            return;
+        }
+        let s = self.agent.settings();
+        if !s.capture.consented {
+            return;
+        }
+        self.whats_new_checked = true;
+        if let Some(mode) =
+            crate::views::onboarding::start_mode(&s.ui.onboarded, env!("CARGO_PKG_VERSION"))
+        {
+            self.start_onboarding(mode, 0, window, cx);
+        }
+    }
+
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.maybe_show_whats_new(window, cx);
         if self.active_page == Page::Settings {
             self.settings_view
                 .update(cx, |v, cx| v.on_settings_loaded(window, cx));
@@ -981,7 +1027,7 @@ impl Render for MainShell {
                 || (is_data_page(self.active_page) && !self.danger_wipe_mode));
 
         let page_body: gpui::AnyElement = if self.show_intro_wizard {
-            self.first_run_view.clone().into_any_element()
+            self.onboarding_view.clone().into_any_element()
         } else if show_unlock {
             self.unlock_view.clone().into_any_element()
         } else {

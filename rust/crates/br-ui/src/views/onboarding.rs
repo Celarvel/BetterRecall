@@ -1,0 +1,1106 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! Onboarding after the first install, and "What's new" after an upgrade (plan 0.4.2 item 4).
+//!
+//! Pages of option cards. Every control writes the same setting key as Settings, at once, so
+//! leaving half way keeps what was chosen. Skip writes nothing but the `ui.onboarded` marker.
+//! Defaults are never changed unless the user changes them; nothing that sends data off the PC
+//! is switched on here.
+
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, AppContext as _, Context, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
+};
+use gpui_component::{h_flex, v_flex};
+
+use crate::args::Page;
+use crate::fluent::controls::{
+    FluentButton, FluentCheckBox, FluentHyperlinkButton, FluentToggleButton, FluentToggleSwitch,
+    fluent_card,
+};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::mock::{AgentApi, AgentErrorKind, Settings};
+
+/// What a card's control does.
+#[derive(Clone, Copy)]
+pub enum Ctl {
+    /// A switch for a bool key.
+    Toggle(&'static str),
+    /// One of a few string values.
+    Chips(&'static str, &'static [(&'static str, &'static str)]),
+    /// One of a few numbers.
+    IntChips(&'static str, &'static [(i64, &'static str)]),
+    /// Several bool keys, one check box each.
+    Checks(&'static [(&'static str, &'static str)]),
+    /// Shows the current value; changed in Settings.
+    Info(fn(&Settings) -> String),
+}
+
+#[derive(Clone, Copy)]
+pub struct Card {
+    pub title: &'static str,
+    /// One line on what it does.
+    pub what: &'static str,
+    /// One line on what it means for privacy or battery.
+    pub note: &'static str,
+    pub ctl: Ctl,
+    /// Settings group for "More in Settings".
+    pub group: &'static str,
+    /// `(model id, name)` the option needs; without it the card offers Download instead.
+    pub needs_model: Option<(&'static str, &'static str)>,
+    pub recommended: bool,
+}
+
+const fn card(
+    title: &'static str,
+    what: &'static str,
+    note: &'static str,
+    ctl: Ctl,
+    group: &'static str,
+) -> Card {
+    Card {
+        title,
+        what,
+        note,
+        ctl,
+        group,
+        needs_model: None,
+        recommended: false,
+    }
+}
+
+pub struct OnboardingPage {
+    pub title: &'static str,
+    pub intro: &'static str,
+    pub cards: &'static [Card],
+}
+
+fn monitors_text(s: &Settings) -> String {
+    if s.capture.monitors.is_empty() {
+        "All monitors".to_string()
+    } else {
+        format!("{} selected monitors", s.capture.monitors.len())
+    }
+}
+
+fn language_text(s: &Settings) -> String {
+    if s.audio.language.is_empty() || s.audio.language == "auto" {
+        "Detect the language".to_string()
+    } else {
+        s.audio.language.clone()
+    }
+}
+
+fn excluded_text(s: &Settings) -> String {
+    format!(
+        "{} apps and {} window titles are never captured",
+        s.privacy.deny_processes.len(),
+        s.privacy.deny_title_patterns.len()
+    )
+}
+
+fn key_protection_text(s: &Settings) -> String {
+    match s.security.key_protection.as_str() {
+        "passphrase" => "Passphrase: you can open your history on another PC with it.".to_string(),
+        "dpapi" => "Windows: only this Windows account on this PC can open your history.".to_string(),
+        _ => "TPM when this PC has one: only this PC can open your history. Create a recovery code to keep a way back.".to_string(),
+    }
+}
+
+const SPEECH: Option<(&str, &str)> = Some(("whisper", "speech"));
+
+pub const PAGES: &[OnboardingPage] = &[
+    OnboardingPage {
+        title: "Capture",
+        intro: "What BetterRecall keeps. You can pause anytime from the tray.",
+        cards: &[
+            card(
+                "Screen capture",
+                "Keeps a screen image about every 2 seconds while the screen changes.",
+                "Pause anytime from the tray.",
+                Ctl::Toggle("capture.enabled"),
+                "capture",
+            ),
+            card(
+                "Monitors",
+                "Which screens are captured.",
+                "Change it in Settings.",
+                Ctl::Info(monitors_text),
+                "capture",
+            ),
+            card(
+                "Pause in full screen",
+                "Stops capture while a game or video fills the screen.",
+                "Saves battery and keeps games private.",
+                Ctl::Toggle("capture.pauseOnFullscreen"),
+                "capture",
+            ),
+            Card {
+                needs_model: SPEECH,
+                ..card(
+                    "Microphone",
+                    "Transcribes what you say.",
+                    "Transcribed on this PC; no audio leaves it.",
+                    Ctl::Toggle("audio.mic"),
+                    "audio",
+                )
+            },
+            Card {
+                needs_model: SPEECH,
+                ..card(
+                    "PC sound",
+                    "Transcribes what your PC plays, such as meetings.",
+                    "Transcribed on this PC; no audio leaves it.",
+                    Ctl::Toggle("audio.system"),
+                    "audio",
+                )
+            },
+            card(
+                "Speech language",
+                "The language of what is said.",
+                "Change it in Settings.",
+                Ctl::Info(language_text),
+                "audio",
+            ),
+        ],
+    },
+    OnboardingPage {
+        title: "Instant replay",
+        intro: "Save the last minutes of your screen with one key.",
+        cards: &[
+            card(
+                "Instant replay",
+                "Keeps the last minutes of screen video in memory.",
+                "Kept in memory only until you press the replay key.",
+                Ctl::Toggle("replay.enabled"),
+                "replay",
+            ),
+            card(
+                "Length",
+                "How much is kept.",
+                "Longer uses more memory.",
+                Ctl::IntChips(
+                    "replay.seconds",
+                    &[(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min")],
+                ),
+                "replay",
+            ),
+            card(
+                "With sound",
+                "Saves PC sound with the video.",
+                "Sound stays in memory until you save.",
+                Ctl::Toggle("replay.audio"),
+                "replay",
+            ),
+            card(
+                "Encrypt exported clips",
+                "Exports are locked with your key.",
+                "Exports are plain video files unless this is on.",
+                Ctl::Toggle("replay.encryptExports"),
+                "replay",
+            ),
+        ],
+    },
+    OnboardingPage {
+        title: "Privacy",
+        intro: "What is never kept.",
+        cards: &[
+            card(
+                "Excluded apps and sites",
+                "Password managers, remote desktops and private windows are excluded.",
+                "Never captured.",
+                Ctl::Info(excluded_text),
+                "privacy",
+            ),
+            card(
+                "Private windows",
+                "Detects private browser windows by their badge.",
+                "Never captured.",
+                Ctl::Toggle("privacy.browserBadgeDetection"),
+                "privacy",
+            ),
+            card(
+                "Redaction",
+                "Hides these in text and images before anything is saved.",
+                "Hidden before anything is saved.",
+                Ctl::Checks(&[
+                    ("privacy.redactPasswords", "Passwords"),
+                    ("privacy.redactCards", "Card numbers"),
+                    ("privacy.redactIds", "ID numbers"),
+                    ("privacy.redactBirthDates", "Birth dates"),
+                    ("privacy.redactEmails", "Email addresses"),
+                    ("privacy.redactPhones", "Phone numbers"),
+                    ("privacy.redactNames", "Names"),
+                    ("privacy.redactAddresses", "Addresses"),
+                ]),
+                "privacy",
+            ),
+            card(
+                "NSFW filter",
+                "Explicit images are not kept.",
+                "Checked on this PC.",
+                Ctl::Toggle("privacy.nsfwFilter"),
+                "privacy",
+            ),
+        ],
+    },
+    OnboardingPage {
+        title: "Security",
+        intro: "Your history is encrypted on this PC.",
+        cards: &[
+            card(
+                "Unlock with",
+                "How you open your history.",
+                "Windows Hello needs a PIN, face or fingerprint set up in Windows.",
+                Ctl::Chips(
+                    "security.unlockMethod",
+                    &[("hello", "Windows Hello"), ("password", "Password")],
+                ),
+                "security",
+            ),
+            card(
+                "Lock when Windows locks",
+                "Locks your history with the PC.",
+                "Unlock again with Hello or your password.",
+                Ctl::Toggle("security.lockOnSessionLock"),
+                "security",
+            ),
+            card(
+                "Stay unlocked for",
+                "Locks again after this time.",
+                "Shorter is safer.",
+                Ctl::IntChips(
+                    "security.unlockTimeoutMin",
+                    &[(5, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 hour")],
+                ),
+                "security",
+            ),
+            Card {
+                recommended: true,
+                ..card(
+                    "Key and recovery",
+                    "Where the key that opens your history is kept.",
+                    "Create a recovery code in Settings so you can still open it after a TPM clear or a Windows reinstall.",
+                    Ctl::Info(key_protection_text),
+                    "security",
+                )
+            },
+            Card {
+                recommended: true,
+                ..card(
+                    "OS Integrity check",
+                    "Checks Windows for signs of backdoors at start and once a day.",
+                    "Runs on this PC; nothing is sent.",
+                    Ctl::Toggle("security.osIntegrity"),
+                    "osIntegrity",
+                )
+            },
+        ],
+    },
+    OnboardingPage {
+        title: "AI",
+        intro: "Search runs on this PC. Cloud AI is off unless you turn it on.",
+        cards: &[
+            card(
+                "Search and Ask on this PC",
+                "Finds captures by their text and by what they look like.",
+                "Runs on this PC's NPU, GPU or CPU.",
+                Ctl::Info(|_| "Always on".to_string()),
+                "inference",
+            ),
+            card(
+                "Cloud describe and chat",
+                "Sends captures you approve to an AI provider.",
+                "Off. Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
+                Ctl::Info(|s| {
+                    if s.ai.enabled {
+                        "On".to_string()
+                    } else {
+                        "Off".to_string()
+                    }
+                }),
+                "ai",
+            ),
+        ],
+    },
+    OnboardingPage {
+        title: "Connections",
+        intro: "Other programs that may use your history.",
+        cards: &[
+            card(
+                "MCP server for AI tools",
+                "Lets Claude, Cursor and other AI tools search your history. Add clients on the MCP page.",
+                "Off by default; AI tools can only search, never change or delete.",
+                Ctl::Toggle("mcp.enabled"),
+                "ipc",
+            ),
+            card(
+                "Automatic update checks",
+                "Checks GitHub for signed updates.",
+                "Nothing installs without you.",
+                Ctl::Toggle("update.auto"),
+                "update",
+            ),
+        ],
+    },
+    OnboardingPage {
+        title: "Look",
+        intro: "Changes show at once.",
+        cards: &[
+            card(
+                "Theme",
+                "Windows look or a Catppuccin flavor.",
+                "Live preview.",
+                Ctl::Chips(
+                    "ui.theme",
+                    &[
+                        ("system", "System"),
+                        ("light", "Light"),
+                        ("dark", "Dark"),
+                        ("catppuccin-latte", "Latte"),
+                        ("catppuccin-frappe", "Frappe"),
+                        ("catppuccin-macchiato", "Macchiato"),
+                        ("catppuccin-mocha", "Mocha"),
+                    ],
+                ),
+                "appearance",
+            ),
+            card(
+                "Start minimized",
+                "Starts in the tray when Windows starts.",
+                "Capture runs in the background either way.",
+                Ctl::Toggle("ui.startMinimized"),
+                "appearance",
+            ),
+            card(
+                "Animations",
+                "Follows Windows Settings > Accessibility > Animation effects.",
+                "Turn animations off there for Limited Motion.",
+                Ctl::Info(|_| "Follows Windows".to_string()),
+                "appearance",
+            ),
+        ],
+    },
+];
+
+/// The last page (summary) comes after `PAGES`.
+pub const TOTAL_PAGES: usize = PAGES.len() + 1;
+
+/// One option added in a version, for "What's new" after an upgrade.
+pub struct WhatsNew {
+    pub since: (u32, u32, u32),
+    pub card: Card,
+}
+
+pub const WHATS_NEW: &[WhatsNew] = &[
+    WhatsNew {
+        since: (0, 4, 2),
+        card: Card {
+            recommended: true,
+            ..card(
+                "OS Integrity check",
+                "Checks Windows for signs of backdoors at start and once a day.",
+                "Runs on this PC; nothing is sent.",
+                Ctl::Toggle("security.osIntegrity"),
+                "osIntegrity",
+            )
+        },
+    },
+    WhatsNew {
+        since: (0, 4, 2),
+        card: card(
+            "MCP tools",
+            "Each MCP tool has its own switch, and new tools can read timelines, transcripts and images. Image tools always ask.",
+            "New tools that send images or change things are off.",
+            Ctl::Info(|s| {
+                if s.mcp.enabled {
+                    "MCP server on".to_string()
+                } else {
+                    "MCP server off".to_string()
+                }
+            }),
+            "ipc",
+        ),
+    },
+    WhatsNew {
+        since: (0, 4, 2),
+        card: card(
+            "Panic key",
+            "The first press locks at once; a second press within 10 seconds deletes recent history.",
+            "Nothing is deleted by one press.",
+            Ctl::Info(|s| s.hotkeys.panic.clone()),
+            "appearance",
+        ),
+    },
+];
+
+/// `0.4.2-dev` -> `(0, 4, 2)`; `None` for an empty or unreadable version.
+pub fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let core = v.trim().split(['-', '+']).next()?;
+    let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
+    Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
+}
+
+/// What to show at start: full onboarding (never onboarded and consent was just given), the
+/// options added since `onboarded`, or nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnboardingMode {
+    Full,
+    WhatsNew,
+}
+
+pub fn whats_new_since(onboarded: &str) -> Vec<&'static Card> {
+    let from = parse_version(onboarded).unwrap_or((0, 0, 0));
+    WHATS_NEW
+        .iter()
+        .filter(|w| w.since > from)
+        .map(|w| &w.card)
+        .collect()
+}
+
+/// At start of a consented install: "What's new" when the marker is older than this build and
+/// something was added since; nothing otherwise. A fresh install gets `Full` from the consent page.
+pub fn start_mode(onboarded: &str, current: &str) -> Option<OnboardingMode> {
+    let cur = parse_version(current)?;
+    match parse_version(onboarded) {
+        Some(v) if v >= cur => None,
+        _ => (!whats_new_since(onboarded).is_empty()).then_some(OnboardingMode::WhatsNew),
+    }
+}
+
+/// Every setting key a card writes.
+#[cfg(test)]
+pub fn written_keys(c: &Card) -> Vec<&'static str> {
+    match c.ctl {
+        Ctl::Toggle(k) | Ctl::Chips(k, _) | Ctl::IntChips(k, _) => vec![k],
+        Ctl::Checks(list) => list.iter().map(|(k, _)| *k).collect(),
+        Ctl::Info(_) => Vec::new(),
+    }
+}
+
+pub enum OnboardingEvent {
+    /// Finished or skipped; go to `Page` (Home, or Bench when the benchmark was chosen).
+    Done(Page, Option<String>),
+}
+
+pub struct OnboardingView {
+    agent: Arc<dyn AgentApi>,
+    mode: OnboardingMode,
+    /// 0-based page; `PAGES.len()` is the summary.
+    page: usize,
+    settings: Settings,
+    error: Option<String>,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<OnboardingEvent> for OnboardingView {}
+
+impl OnboardingView {
+    pub fn new(agent: Arc<dyn AgentApi>, cx: &mut Context<Self>) -> Self {
+        let settings = agent.settings();
+        Self {
+            agent,
+            mode: OnboardingMode::Full,
+            page: 0,
+            settings,
+            error: None,
+            focus_handle: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn start(&mut self, mode: OnboardingMode, page: usize, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.page = page.min(TOTAL_PAGES - 1);
+        self.settings = self.agent.settings();
+        self.error = None;
+        cx.notify();
+    }
+
+    /// The agent is not running or settings.json could not be read: only Skip is offered.
+    fn blocked(&self) -> Option<String> {
+        if matches!(
+            self.agent.connection_state(),
+            AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
+        ) {
+            return Some("BetterRecall is not running, so these options cannot be saved now. Skip, and change them later in Settings.".to_string());
+        }
+        self.agent
+            .status()
+            .warnings
+            .iter()
+            .any(|w| w == "settings-unreadable")
+            .then(|| "settings.json could not be read, so these options cannot be saved now. Skip, and fix it in Settings.".to_string())
+    }
+
+    fn write(&mut self, w: Write, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    match w {
+                        Write::Bool(k, v) => agent.set_bool_setting(k, v),
+                        Write::Str(k, v) => agent.set_string_setting(k, v.to_string()),
+                        Write::Int(k, v) => agent.set_int_setting(k, v),
+                    }
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(s) => {
+                        this.settings = s;
+                        this.error = None;
+                    }
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ends the flow; only the `ui.onboarded` marker is written here.
+    fn done(&mut self, to: Page, param: Option<String>, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            let _ = agent.set_string_setting("ui.onboarded", env!("CARGO_PKG_VERSION").to_string());
+        })
+        .detach();
+        cx.emit(OnboardingEvent::Done(to, param));
+    }
+
+    fn go(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let last = if self.mode == OnboardingMode::WhatsNew {
+            0
+        } else {
+            TOTAL_PAGES - 1
+        };
+        let next = (self.page as isize + delta).clamp(0, last as isize) as usize;
+        if delta > 0 && self.page == last {
+            self.done(Page::Home, None, cx);
+            return;
+        }
+        self.page = next;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn render_card(
+        &self,
+        idx: usize,
+        c: &Card,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = &self.settings;
+        let blocked = self.blocked().is_some();
+        let weak = cx.entity().downgrade();
+        let link_weak = weak.clone();
+        let missing_model = c.needs_model.filter(|(id, _)| {
+            !self
+                .agent
+                .models_list()
+                .components
+                .iter()
+                .any(|m| m.id == *id && m.state == "complete")
+        });
+        let hello_missing = matches!(c.ctl, Ctl::Chips("security.unlockMethod", _))
+            && !self.agent.password_status().hello_available;
+
+        let control: AnyElement = if let Some((_, name)) = missing_model {
+            let weak = weak.clone();
+            v_flex()
+                .items_end()
+                .gap(px(4.0))
+                .child(caption(format!("Needs the {name} model")).text_color(t.text_secondary))
+                .child(
+                    FluentButton::new(("onb-download", idx))
+                        .label("Download")
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.done(Page::Settings, Some("models".to_string()), cx)
+                            });
+                        }),
+                )
+                .into_any_element()
+        } else {
+            match c.ctl {
+                Ctl::Toggle(key) => {
+                    let on = s.get_bool(key).unwrap_or(false);
+                    FluentToggleSwitch::new(("onb-toggle", idx), on)
+                        .accessible_name(c.title)
+                        .disabled(blocked)
+                        .on_off_content("On", "Off")
+                        .on_toggle(move |next, _, cx| {
+                            let _ =
+                                weak.update(cx, |this, cx| this.write(Write::Bool(key, next), cx));
+                        })
+                        .into_any_element()
+                }
+                Ctl::Chips(key, options) => {
+                    let cur = crate::views::settings_schema::get_string(s, key);
+                    h_flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(4.0))
+                        .children(options.iter().enumerate().map(|(i, (value, label))| {
+                            let weak = weak.clone();
+                            let disabled = blocked || (hello_missing && *value == "hello");
+                            FluentToggleButton::new(("onb-chip", idx * 16 + i), cur == *value)
+                                .label(*label)
+                                .disabled(disabled)
+                                .on_toggle(move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.write(Write::Str(key, value), cx)
+                                    });
+                                })
+                        }))
+                        .into_any_element()
+                }
+                Ctl::IntChips(key, options) => {
+                    let cur = crate::views::settings_schema::get_int(s, key);
+                    h_flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(4.0))
+                        .children(options.iter().enumerate().map(|(i, (value, label))| {
+                            let weak = weak.clone();
+                            let value = *value;
+                            FluentToggleButton::new(("onb-int", idx * 16 + i), cur == value)
+                                .label(*label)
+                                .disabled(blocked)
+                                .on_toggle(move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.write(Write::Int(key, value), cx)
+                                    });
+                                })
+                        }))
+                        .into_any_element()
+                }
+                Ctl::Checks(list) => v_flex()
+                    .gap(px(4.0))
+                    .children(list.iter().enumerate().map(|(i, (key, label))| {
+                        let weak = weak.clone();
+                        let key = *key;
+                        FluentCheckBox::new(
+                            ("onb-check", idx * 16 + i),
+                            s.get_bool(key).unwrap_or(false),
+                        )
+                        .label(*label)
+                        .on_toggle(move |next, _, cx| {
+                            if blocked {
+                                return;
+                            }
+                            let _ =
+                                weak.update(cx, |this, cx| this.write(Write::Bool(key, next), cx));
+                        })
+                    }))
+                    .into_any_element(),
+                Ctl::Info(f) => body(f(s)).text_color(t.text_primary).into_any_element(),
+            }
+        };
+
+        let group = c.group;
+        let wide = matches!(c.ctl, Ctl::Checks(_)) || matches!(c.ctl, Ctl::Info(_));
+        let text_col = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.0))
+            .child(
+                h_flex()
+                    .gap(px(8.0))
+                    .child(body_strong(c.title).text_color(t.text_primary))
+                    .when(c.recommended, |d| {
+                        d.child(caption("Recommended").text_color(t.accent_text_primary))
+                    }),
+            )
+            .child(caption(c.what).text_color(t.text_secondary))
+            .child(caption(c.note).text_color(t.text_secondary))
+            .when(hello_missing, |d| {
+                d.child(
+                    caption("Windows Hello is not set up on this PC.").text_color(t.text_secondary),
+                )
+            })
+            .child(
+                FluentHyperlinkButton::new(("onb-more", idx), "More in Settings")
+                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                    .on_click(move |_, _, cx| {
+                        let _ = link_weak.update(cx, |this, cx| {
+                            this.done(Page::Settings, Some(group.to_string()), cx)
+                        });
+                    }),
+            );
+        let row = if wide {
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(text_col)
+                .child(control)
+        } else {
+            h_flex()
+                .w_full()
+                .gap(px(16.0))
+                .items_center()
+                .child(text_col)
+                .child(control)
+        };
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(row)
+            .into_any_element()
+    }
+
+    fn render_summary(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.settings;
+        let on = |b: bool| if b { "On" } else { "Off" };
+        let rows = [
+            ("Screen capture", on(s.capture.enabled).to_string()),
+            (
+                "Microphone / PC sound",
+                format!("{} / {}", on(s.audio.mic), on(s.audio.system)),
+            ),
+            ("Instant replay", on(s.replay.enabled).to_string()),
+            ("Cloud AI", on(s.ai.enabled).to_string()),
+            ("MCP server", on(s.mcp.enabled).to_string()),
+            (
+                "OS Integrity check",
+                on(s.security.os_integrity).to_string(),
+            ),
+        ];
+        let keys = [
+            ("Search", s.hotkeys.search.clone()),
+            ("Save replay", s.hotkeys.replay.clone()),
+            ("Lock", s.hotkeys.lock.clone()),
+            ("Panic", s.hotkeys.panic.clone()),
+        ];
+        let line = |a: &str, b: String| {
+            h_flex()
+                .w_full()
+                .justify_between()
+                .child(body(a.to_string()).text_color(t.text_primary))
+                .child(
+                    body(if b.is_empty() {
+                        "Not set".to_string()
+                    } else {
+                        b
+                    })
+                    .text_color(t.text_secondary),
+                )
+        };
+        let weak = cx.entity().downgrade();
+        let weak2 = weak.clone();
+        v_flex()
+            .gap(px(8.0))
+            .child(
+                fluent_card(t).px(px(16.0)).py(px(12.0)).child(
+                    v_flex()
+                        .gap(px(6.0))
+                        .child(body_strong("What is on").text_color(t.text_primary))
+                        .children(rows.into_iter().map(|(a, b)| line(a, b))),
+                ),
+            )
+            .child(
+                fluent_card(t).px(px(16.0)).py(px(12.0)).child(
+                    v_flex()
+                        .gap(px(6.0))
+                        .child(body_strong("Keys").text_color(t.text_primary))
+                        .children(keys.into_iter().map(|(a, b)| line(a, b))),
+                ),
+            )
+            .child(
+                fluent_card(t).px(px(16.0)).py(px(12.0)).child(
+                    v_flex()
+                        .gap(px(8.0))
+                        .child(body_strong("Tune BetterRecall for this PC?").text_color(t.text_primary))
+                        .child(
+                            body("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.")
+                                .text_color(t.text_secondary),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(8.0))
+                                .child(
+                                    FluentButton::new("onb-bench")
+                                        .label("Run benchmark")
+                                        .on_click(move |_, _, cx| {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.done(Page::Bench, Some("run".to_string()), cx)
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    FluentHyperlinkButton::new("onb-guide", "Open the user guide")
+                                        .on_click(move |_, _, cx| {
+                                            let _ = weak2.update(cx, |this, cx| {
+                                                this.done(Page::Help, None, cx)
+                                            });
+                                        }),
+                                ),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Write {
+    Bool(&'static str, bool),
+    Str(&'static str, &'static str),
+    Int(&'static str, i64),
+}
+
+impl Render for OnboardingView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
+        let col_w = (viewport_w - 48.0).clamp(320.0, 860.0);
+        let blocked = self.blocked();
+        let whats_new = self.mode == OnboardingMode::WhatsNew;
+        let last = if whats_new { 0 } else { TOTAL_PAGES - 1 };
+        let on_summary = !whats_new && self.page == PAGES.len();
+
+        let (heading, intro, cards): (String, String, Vec<Card>) = if whats_new {
+            let list: Vec<Card> = whats_new_since(&self.settings.ui.onboarded)
+                .into_iter()
+                .copied()
+                .collect();
+            (
+                "What's new".to_string(),
+                "Options added since your last version. Everything else is as you left it."
+                    .to_string(),
+                list,
+            )
+        } else if on_summary {
+            (
+                "You're set".to_string(),
+                "Change anything later in Settings.".to_string(),
+                Vec::new(),
+            )
+        } else {
+            let p = &PAGES[self.page];
+            (p.title.to_string(), p.intro.to_string(), p.cards.to_vec())
+        };
+        let body_el: AnyElement = if on_summary {
+            self.render_summary(&t, cx)
+        } else {
+            v_flex()
+                .gap(px(8.0))
+                .children(
+                    cards
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| self.render_card(self.page * 32 + i, c, &t, cx)),
+                )
+                .into_any_element()
+        };
+
+        let step_text = if whats_new {
+            String::new()
+        } else {
+            format!("Step {} of {}", self.page + 1, TOTAL_PAGES)
+        };
+        let dots = (!whats_new).then(|| {
+            h_flex().gap(px(6.0)).children((0..TOTAL_PAGES).map(|i| {
+                div()
+                    .w(px(if i == self.page { 16.0 } else { 6.0 }))
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(if i == self.page {
+                        t.accent_fill_default
+                    } else {
+                        t.control_strong_stroke_default
+                    })
+            }))
+        });
+
+        let next_label = if self.page == last { "Finish" } else { "Next" };
+        v_flex()
+            .id("onboarding-root")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .overflow_y_scroll()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.done(Page::Home, None, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                v_flex()
+                    .w(px(col_w))
+                    .pt(px(8.0))
+                    .px(px(24.0))
+                    .pb(px(24.0))
+                    .gap(px(12.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .child(caption(step_text).text_color(t.text_secondary))
+                            .children(dots),
+                    )
+                    .child(title(heading).text_color(t.text_primary).min_h(px(38.0)))
+                    .child(body(intro).text_color(t.text_secondary))
+                    .when_some(blocked.clone(), |d, msg| {
+                        d.child(body(msg).text_color(t.system_critical))
+                    })
+                    .when_some(self.error.clone(), |d, msg| {
+                        d.child(caption(msg).text_color(t.system_critical))
+                    })
+                    .child(body_el)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .pt(px(8.0))
+                            .gap(px(8.0))
+                            .justify_between()
+                            .child(
+                                FluentButton::new("onb-skip")
+                                    .label("Skip")
+                                    .accessible_name("Skip the rest and keep the defaults")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.done(Page::Home, None, cx)
+                                    })),
+                            )
+                            .when(blocked.is_none(), |d| {
+                                d.child(
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .child(
+                                            FluentButton::new("onb-back")
+                                                .label("Back")
+                                                .disabled(self.page == 0)
+                                                .on_click(
+                                                    cx.listener(|this, _, _, cx| this.go(-1, cx)),
+                                                ),
+                                        )
+                                        .child(
+                                            FluentButton::new("onb-next")
+                                                .accent()
+                                                .label(next_label)
+                                                .on_click(
+                                                    cx.listener(|this, _, _, cx| this.go(1, cx)),
+                                                ),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn every_card_writes_a_real_setting_key() {
+        let s = Settings::default();
+        let all = PAGES
+            .iter()
+            .flat_map(|p| p.cards.iter())
+            .chain(WHATS_NEW.iter().map(|w| &w.card));
+        for c in all {
+            for k in written_keys(c) {
+                assert!(
+                    crate::views::settings_schema::find_descriptor(k).is_some()
+                        || s.get_bool(k).is_some(),
+                    "{k} is not a setting"
+                );
+            }
+            assert!(
+                crate::views::settings_schema::SETTINGS_NAV_GROUPS
+                    .iter()
+                    .any(|g| g.id == c.group),
+                "{} links to unknown group {}",
+                c.title,
+                c.group
+            );
+        }
+    }
+
+    #[test]
+    fn chip_values_pass_validation() {
+        for c in PAGES.iter().flat_map(|p| p.cards.iter()) {
+            let mut s = br_contracts::Settings::default();
+            match c.ctl {
+                Ctl::Chips("ui.theme", opts) => {
+                    for (v, _) in opts {
+                        s.ui.theme = v.to_string();
+                        assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
+                    }
+                }
+                Ctl::Chips("security.unlockMethod", opts) => {
+                    for (v, _) in opts {
+                        s.security.unlock_method = v.to_string();
+                        assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
+                    }
+                }
+                Ctl::IntChips("replay.seconds", opts) => {
+                    for (v, _) in opts {
+                        s.replay.seconds = *v as i32;
+                        assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
+                    }
+                }
+                Ctl::IntChips("security.unlockTimeoutMin", opts) => {
+                    for (v, _) in opts {
+                        s.security.unlock_timeout_min = *v as i32;
+                        assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
+                    }
+                }
+                Ctl::Chips(k, _) | Ctl::IntChips(k, _) => panic!("no validation test for {k}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_that_sends_data_is_switched_on_by_default() {
+        let s = Settings::default();
+        for k in ["mcp.enabled", "ai.enabled", "update.auto"] {
+            assert_eq!(Some(false), s.get_bool(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn versions_and_whats_new() {
+        assert_eq!(Some((0, 4, 2)), parse_version("0.4.2-dev"));
+        assert_eq!(Some((1, 2, 0)), parse_version("1.2"));
+        assert_eq!(None, parse_version(""));
+        assert_eq!(3, whats_new_since("0.4.1").len());
+        assert!(whats_new_since("0.4.2").is_empty());
+        assert_eq!(
+            Some(OnboardingMode::WhatsNew),
+            start_mode("0.4.1", "0.4.2-dev")
+        );
+        assert_eq!(Some(OnboardingMode::WhatsNew), start_mode("", "0.4.2"));
+        assert_eq!(None, start_mode("0.4.2", "0.4.2-dev"));
+        assert_eq!(None, start_mode("0.5.0", "0.4.2"));
+    }
+
+    #[test]
+    fn skip_writes_only_the_marker() {
+        let agent = MockAgent::new(MockOptions::default());
+        let before = serde_json::to_value(agent.settings()).unwrap();
+        agent
+            .set_string_setting("ui.onboarded", "0.4.2".to_string())
+            .unwrap();
+        let mut after = serde_json::to_value(agent.settings()).unwrap();
+        assert_eq!("0.4.2", after["ui"]["onboarded"]);
+        after["ui"]["onboarded"] = before["ui"]["onboarded"].clone();
+        assert_eq!(before, after);
+    }
+}

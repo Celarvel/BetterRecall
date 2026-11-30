@@ -1271,6 +1271,8 @@ pub struct UiSettings {
     pub catppuccin_accent: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
+    /// Version whose onboarding or "What's new" was last finished or skipped.
+    pub onboarded: String,
 }
 
 impl Default for UiSettings {
@@ -1280,6 +1282,7 @@ impl Default for UiSettings {
             catppuccin_accent: "mauve".to_string(),
             search_always_on_top: true,
             start_minimized: true,
+            onboarded: String::new(),
         }
     }
 }
