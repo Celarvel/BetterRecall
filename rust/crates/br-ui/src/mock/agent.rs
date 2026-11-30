@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Local, Timelike, Utc};
+use chrono::{DateTime, Duration, Local, TimeZone as _, Timelike, Utc};
 
 use super::types::*;
 use super::{AgentApi, AgentError, AgentErrors};
@@ -1083,6 +1083,29 @@ impl AgentApi for MockAgent {
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
         Ok(st.settings.clone())
+    }
+
+    fn pauses(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
+        // Demo: an MCP client paused capture for 30 minutes at 14:05 today.
+        let st = self.state.lock().unwrap();
+        let day = st.now().with_timezone(&Local).date_naive();
+        let start = Local
+            .from_local_datetime(&day.and_hms_opt(14, 5, 0).unwrap())
+            .earliest()
+            .map(|t| t.with_timezone(&Utc));
+        Ok(start
+            .map(|s| br_contracts::PauseSpan {
+                from: s,
+                to: s + Duration::minutes(30),
+                by: "Claude Desktop".to_string(),
+            })
+            .filter(|p| p.from < to && p.to > from)
+            .into_iter()
+            .collect())
     }
 
     fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
