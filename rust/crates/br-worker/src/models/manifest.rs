@@ -19,7 +19,7 @@ pub struct ModelManifest {
     pub name: String,
     pub id: String,
     pub revision: String,
-    /// Build of the same checkpoint, e.g. `text-int8` for the Lite text tower. Not part of the embedding
+    /// Build of the same checkpoint, e.g. `text-int8-mixed` for the Lite text tower. Not part of the embedding
     /// space key: that stays (`id`, `revision`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
