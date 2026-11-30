@@ -172,43 +172,72 @@ pub fn center_launcher_on_cursor_monitor(
     }
 }
 
-/// Apply `WDA_EXCLUDEFROMCAPTURE` unless `capturable` is true (clears exclusion when `capturable`).
-/// Called before the window's first show so no frame can be captured, and when
-/// `security.exclude_own_windows` changes at runtime.
-pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, IsWindowVisible};
+/// Wanted capture state per window (`true` = capturable), applied when the window is shown.
+static WANTED_CAPTURABLE: std::sync::Mutex<Vec<(isize, bool)>> = std::sync::Mutex::new(Vec::new());
+
+fn set_wanted(hwnd: HWND, capturable: bool) {
+    let mut w = WANTED_CAPTURABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = hwnd.0 as isize;
+    match w.iter_mut().find(|(h, _)| *h == key) {
+        Some(e) => e.1 = capturable,
+        None => w.push((key, capturable)),
+    }
+}
+
+fn wanted(hwnd: HWND) -> bool {
+    let w = WANTED_CAPTURABLE.lock().unwrap_or_else(|e| e.into_inner());
+    w.iter().find(|(h, _)| *h == hwnd.0 as isize).is_some_and(|e| e.1)
+}
+
+fn set_affinity(hwnd: HWND, capturable: bool, tag: &str) {
     let affinity = if capturable {
         windows::Win32::UI::WindowsAndMessaging::WINDOW_DISPLAY_AFFINITY(0)
     } else {
         WDA_EXCLUDEFROMCAPTURE
     };
-    unsafe {
-        let mut old = 0u32;
-        let had = GetWindowDisplayAffinity(hwnd, &mut old).is_ok();
-        let _ = SetWindowDisplayAffinity(hwnd, affinity);
-        // GPUI draws through DirectComposition (WS_EX_NOREDIRECTIONBITMAP). Clearing
-        // WDA_EXCLUDEFROMCAPTURE on a shown window leaves it black in screen captures until DWM
-        // rebuilds its visual, so rebuild it now (hotfix1).
-        if capturable && had && old != 0 && IsWindowVisible(hwnd).as_bool() {
-            refresh_capture_visual(hwnd);
+    let r = unsafe { SetWindowDisplayAffinity(hwnd, affinity) };
+    if let Ok(path) = std::env::var("BR_UI_AFFINITY_LOG") {
+        use std::io::Write;
+        let vis = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() };
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{} {tag} hwnd={:?} capturable={capturable} visible={vis} ok={}",
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
+                hwnd.0, r.is_ok());
         }
     }
 }
 
-/// Makes DWM rebuild a shown window's composition visual after its display affinity changed:
-/// hide and show it again, keeping it in front if it was.
-fn refresh_capture_visual(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, SW_HIDE, SW_SHOW, SW_SHOWNA,
-    };
-    unsafe {
-        let was_foreground = GetForegroundWindow() == hwnd;
-        let _ = ShowWindow(hwnd, SW_HIDE);
-        let _ = ShowWindow(hwnd, if was_foreground { SW_SHOW } else { SW_SHOWNA });
-        if was_foreground {
-            let _ = SetForegroundWindow(hwnd);
+/// Records whether a window may be captured (`security.excludeOwnWindows` off) and applies it.
+///
+/// A hidden window always stays excluded: GPUI draws through DirectComposition
+/// (`WS_EX_NOREDIRECTIONBITMAP`), and a hidden launcher whose exclusion was cleared showed up as a
+/// black 1204x732 box in screen shares and screenshots (0.4.2-Prerelease, still in hotfix1). So
+/// the exclusion is only cleared on a shown window, or by [`show_hwnd`] right before it shows one.
+pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    set_wanted(hwnd, capturable);
+    let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    set_affinity(hwnd, capturable && visible, "apply");
+}
+
+/// Call before a window is hidden: excludes it from capture while it is still shown, so the
+/// hidden window can never appear in a capture.
+pub fn exclude_before_hide(hwnd: HWND) {
+    set_affinity(hwnd, false, "before_hide");
+    // GPUI hides with ShowWindowAsync(SW_HIDE) on a task, and the hide drops the window's
+    // affinity back to none (sandbox trace, 2026-11-30). Set the exclusion again once it is hidden.
+    let raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let hwnd = HWND(raw as *mut c_void);
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+                set_affinity(hwnd, false, "after_hide");
+                return;
+            }
         }
-    }
+    });
 }
 
 /// Directory containing the current `br-ui` executable (`AppContext.BaseDirectory` parity).
@@ -223,8 +252,12 @@ pub fn current_exe_dir() -> PathBuf {
 ///
 /// GPUI keeps the placement of a hidden-created window and `Window::set_visible(true)` only
 /// re-applies that placement, which leaves the window hidden (checkpoint 5b sandbox run). The
-/// display affinity must be applied before this call so the first frame is excluded too.
+/// display affinity must be applied before this call so the first frame is excluded too; a
+/// window recorded as capturable has its exclusion cleared here, just before it shows.
 pub fn show_hwnd(hwnd: HWND) {
+    if wanted(hwnd) {
+        set_affinity(hwnd, true, "show");
+    }
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(hwnd);

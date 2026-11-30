@@ -93,12 +93,14 @@ fn main() {
             let cursor_display = platform::display_for_cursor(cx);
             let assets_dir = resolve_demo_assets_dir(args.assets_dir.as_ref());
             let is_mock = args.mock;
-            let mock_capturable = args.mock_capturable;
+            // `--mock-capture-flip` turns the exclusion off at run time, like the real setting.
+            let mock_capturable = Rc::new(std::cell::Cell::new(args.mock_capturable));
             let capturable_now = {
                 let agent = agent.clone();
+                let mock_capturable = mock_capturable.clone();
                 Rc::new(move || {
                     if is_mock {
-                        mock_capturable
+                        mock_capturable.get()
                     } else {
                         !agent.settings().security.exclude_own_windows
                     }
@@ -269,8 +271,13 @@ fn main() {
                 let main_h_slot = main_handle_slot.clone();
                 let cap_fn = capturable_now.clone();
                 let agent_s = agent.clone();
-                Rc::new(move |_window, cx| {
+                Rc::new(move |window, cx| {
                     let cap = cap_fn();
+                    // The callback runs inside one of the two windows (Settings save), where
+                    // `update_window` on that same window fails: apply to it directly too.
+                    if let Some(hwnd) = platform::hwnd_from_window(window) {
+                        platform::apply_display_affinity(hwnd, cap);
+                    }
                     if !is_mock {
                         let ui = agent_s.settings().ui;
                         theme::apply_theme_setting(&ui.theme, &ui.catppuccin_accent, cx);
@@ -319,6 +326,7 @@ fn main() {
             let launcher_vis_for_main = launcher_visible.clone();
             let pipe_for_quit = pipe_agent.clone();
 
+            let settings_changed_for_flip = on_settings_changed_cb.clone();
             let main_window = cx
                 .open_window(main_opts, move |window, cx| {
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
@@ -348,6 +356,9 @@ fn main() {
                             return;
                         }
                         mv.set(false);
+                        if let Some(hwnd) = platform::hwnd_from_window(window) {
+                            platform::exclude_before_hide(hwnd);
+                        }
                         window.set_visible(false);
                         shell_close.update(cx, |s, cx| s.on_hidden(window, cx));
                         if UiExitPolicy::should_exit(agent_close.is_agent_dead(), lv.get(), false) {
@@ -376,15 +387,16 @@ fn main() {
                 .ok();
             *main_handle_slot.borrow_mut() = main_window;
 
+            // Repro for the capture ghost (0.4.2-Prerelease): 6 s after start, clear the exclusion
+            // through the same callback a real `security.excludeOwnWindows` change runs.
             if args.mock_capture_flip {
                 if let Some(handle) = main_window {
+                    let flip = mock_capturable.clone();
+                    let cb = settings_changed_for_flip;
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
-                        let _ = cx.update_window(handle.into(), |_, window, _cx| {
-                            if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                platform::apply_display_affinity(hwnd, true);
-                            }
-                        });
+                        flip.set(true);
+                        let _ = cx.update_window(handle.into(), |_, window, cx| cb(window, cx));
                     })
                     .detach();
                 }

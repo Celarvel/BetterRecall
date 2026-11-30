@@ -605,6 +605,9 @@ impl LauncherView {
         }
         self.is_shown = false;
         self.pending_open_menu = false;
+        if let Some(hwnd) = platform::hwnd_from_window(window) {
+            platform::exclude_before_hide(hwnd);
+        }
         window.set_visible(false);
         self.chat_view.update(cx, |v, cx| v.reset(window, cx));
         self.drop_data();
