@@ -1514,6 +1514,15 @@ impl AgentApi for PipeAgent {
         Ok(())
     }
 
+    fn pauses(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).pauses(from, to, &ct)
+    }
+
     fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).os_integrity("os-integrity", &ct)

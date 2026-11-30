@@ -441,3 +441,61 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
     );
     assert!(!ok);
 }
+
+#[test]
+fn pause_spans_end_early_purge_with_their_window_and_show_on_the_ui_pipe_only() {
+    let f = PortFixture::new();
+    let now = Utc::now();
+    f.store
+        .add_pause_span(
+            now - ChronoDuration::minutes(30),
+            now + ChronoDuration::minutes(30),
+            "Claude Desktop",
+        )
+        .unwrap();
+    // Capture resumed now: the span ends here, not at its planned end.
+    assert_eq!(1, f.store.end_pause_spans(now).unwrap());
+    let spans = f
+        .store
+        .pause_spans(
+            now - ChronoDuration::hours(1),
+            now + ChronoDuration::hours(1),
+        )
+        .unwrap();
+    assert_eq!(1, spans.len());
+    assert_eq!(now.timestamp_millis(), spans[0].to.timestamp_millis());
+    assert_eq!("Claude Desktop", spans[0].by);
+
+    let mut ui = PortFixture::ui();
+    let line = format!(
+        "pauses {} {}",
+        iso(now - ChronoDuration::hours(1)),
+        iso(now + ChronoDuration::hours(1))
+    );
+    let (ok, data, _) = f.call(&mut ui, &line);
+    assert!(ok);
+    assert_eq!("Claude Desktop", data.unwrap()[0]["by"]);
+    let mut mcp = PortFixture::mcp();
+    assert!(!f.call(&mut mcp, &line).0, "not on the MCP pipe");
+    assert!(!f.call(&mut ui, "pauses").0);
+
+    f.store
+        .purge(&br_contracts::PurgeScope {
+            kind: "range".into(),
+            from: Some(now - ChronoDuration::hours(1)),
+            to: Some(now + ChronoDuration::minutes(1)),
+            app: None,
+            site: None,
+            id: None,
+        })
+        .unwrap();
+    assert!(
+        f.store
+            .pause_spans(
+                now - ChronoDuration::hours(1),
+                now + ChronoDuration::hours(1)
+            )
+            .unwrap()
+            .is_empty()
+    );
+}

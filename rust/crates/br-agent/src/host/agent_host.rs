@@ -2616,8 +2616,20 @@ impl AgentControl for AgentHost {
         } else {
             "user"
         };
-        let until = duration.map(|d| Utc::now() + ChronoDuration::from_std(d).unwrap_or_default());
+        let now = Utc::now();
+        let until = duration.map(|d| now + ChronoDuration::from_std(d).unwrap_or_default());
         self.pause.set(r, until);
+        // 0.4.2 item 7.4: the timeline marks the gap an MCP client leaves.
+        if r == "mcp"
+            && let Some(st) = self.store()
+            && let Err(e) = st.add_pause_span(
+                now,
+                until.unwrap_or(now + ChronoDuration::minutes(60)),
+                reason.strip_prefix("mcp:").unwrap_or_default(),
+            )
+        {
+            AgentLog::warn(&format!("pause span not recorded: {e}"));
+        }
         self.flush_audio();
         let desc = match duration {
             None => "until resume".to_string(),
@@ -2629,6 +2641,11 @@ impl AgentControl for AgentHost {
 
     fn resume(&self, reason: &str) {
         Self::clear_for_resume(&self.pause, reason);
+        if let Some(st) = self.store()
+            && let Err(e) = st.end_pause_spans(Utc::now())
+        {
+            AgentLog::warn(&format!("pause span not ended: {e}"));
+        }
         let msg = if reason != "ipc" {
             "resumed"
         } else if self.pause.has("user") {

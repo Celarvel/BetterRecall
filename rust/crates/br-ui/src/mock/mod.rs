@@ -483,6 +483,14 @@ pub trait AgentApi: Send + Sync {
     }
     /// Dismisses a one-time notice warning (`key-protection-dpapi`).
     fn notice_dismiss(&self, _code: &str) {}
+    /// MCP capture pauses overlapping `[from, to]` (timeline gap marker, 0.4.2 item 7.4).
+    fn pauses(
+        &self,
+        _from: DateTime<Utc>,
+        _to: DateTime<Utc>,
+    ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
+        Ok(Vec::new())
+    }
     /// OS Integrity (0.4.2 item 1): last report with ignore state.
     fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         Err(AgentError::server("Not supported."))

@@ -425,6 +425,7 @@ impl EncryptedStore {
              CREATE INDEX IF NOT EXISTS ix_replay_frames_replay ON replay_frames(replay_id);",
         )?;
         Self::migrate_chats(w)?;
+        Self::migrate_pause_spans(w)?;
         Self::migrate_fts(w)?;
         Ok(())
     }
@@ -1416,6 +1417,7 @@ impl EncryptedStore {
                         &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
                     )?;
                     Self::delete_chats_in_window_locked(st.w()?, from_ms, upper)?;
+                    Self::delete_pause_spans_locked(st.w()?, from_ms, upper)?;
                 }
                 if matches!(scope.kind.as_str(), "app" | "site") {
                     delete_history_containing_locked(st.w()?, &Self::history_needles(scope))?;
@@ -2540,6 +2542,10 @@ impl EncryptedStore {
                     &[("$c", Value::Int64(cutoff))],
                 )?;
                 Self::delete_chats_older_locked(st.w()?, cutoff)?;
+                st.w()?.execute(
+                    "DELETE FROM pause_spans WHERE end < $c",
+                    &[("$c", Value::Int64(cutoff))],
+                )?;
                 Ok(())
             })?;
         }

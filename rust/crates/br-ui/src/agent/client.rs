@@ -973,6 +973,19 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
+    /// `pauses <from> <to>`: MCP capture pauses for the timeline gap marker.
+    pub fn pauses(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        ct: &CancelToken,
+    ) -> Result<Vec<c::PauseSpan>, AgentError> {
+        let line = format!("pauses {} {}", convert::iso_utc(from), convert::iso_utc(to));
+        self.client
+            .send(&line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     /// `os-integrity plan check:fp,...`.
     pub fn os_integrity_plan(
         &self,

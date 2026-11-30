@@ -8,6 +8,7 @@ pub mod chats;
 pub mod encrypted_store;
 pub mod export_journal;
 pub mod ids;
+pub mod pause_spans;
 pub mod storage;
 pub mod vector_index;
 

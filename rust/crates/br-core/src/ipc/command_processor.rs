@@ -475,7 +475,7 @@ impl CommandProcessor {
     const MCP_VERBS: [&'static str; 8] = [
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
-    const UI_ONLY_VERBS: [&'static str; 24] = [
+    const UI_ONLY_VERBS: [&'static str; 25] = [
         "unlock",
         "lock",
         "consent",
@@ -500,6 +500,7 @@ impl CommandProcessor {
         "update",
         "os-integrity",
         "mcp-approvals",
+        "pauses",
     ];
     const GUARDED_SETTING_GROUPS: [&'static str; 12] = [
         "security",
@@ -1296,6 +1297,7 @@ impl CommandProcessor {
             "bench" => self.bench(s, &args, ct),
             "settings" => self.settings_verb(s, rest),
             "timeline" => self.timeline(s, &args),
+            "pauses" => self.pauses(&args),
             "keyframe" => self.keyframe(s, &args),
             "replay" => self.replay(s, rest, ct),
             "audit" => self.audit_verb(s, &args),
@@ -2003,6 +2005,30 @@ impl CommandProcessor {
         };
         self.audit(s, "timeline", items.len() as i32, "");
         Reply::ok(CoreJson::to_string(&ItemsReply { items }).unwrap())
+    }
+
+    /// `pauses <from> <to>`: MCP capture pauses overlapping the window, for the timeline gap marker.
+    fn pauses(&self, args: &[&str]) -> Reply {
+        const USAGE: &str = "Usage: pauses <from> <to>";
+        let [a, b] = args else {
+            return Reply::err(USAGE);
+        };
+        let (Some(from), Some(to)) = (Self::try_iso(a), Self::try_iso(b)) else {
+            return Reply::err(USAGE);
+        };
+        if from >= to {
+            return Reply::err("Invalid from.");
+        }
+        if let Some(locked) = self.lock_error(PipeKind::Ui) {
+            return Reply::err(locked);
+        }
+        let Some(store) = (self.d.store)() else {
+            return Reply::err(self.not_open_error());
+        };
+        match store.pause_spans(from, to) {
+            Ok(spans) => Reply::ok(CoreJson::to_string(&spans).unwrap()),
+            Err(_) => Reply::err(Self::ERR_INTERNAL),
+        }
     }
 
     fn audit_verb(&self, s: &ClientSession, args: &[&str]) -> Reply {

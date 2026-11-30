@@ -443,6 +443,17 @@ pub struct FacetsReply {
     pub sites: Vec<FacetCount>,
 }
 
+/// A stretch when an MCP client paused capture: the timeline shows it as a marked gap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PauseSpan {
+    #[serde(with = "utc_timestamp")]
+    pub from: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub to: DateTime<Utc>,
+    pub by: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
