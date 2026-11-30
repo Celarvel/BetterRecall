@@ -11,7 +11,7 @@ use br_core::{CancelToken, CliPurge, CliPurgeOptions, PipeClient, PipeConnectRes
 use br_mcp_clients::{Change, ChangeKind, ClientEnv, ClientKind, EntryState, McpTarget};
 
 /// Usage text written to stderr when arguments do not match a known command.
-pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>\n       betterrecall --version";
+pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>\n       betterrecall os-check [--json]\n       betterrecall --version";
 
 /// `betterrecall --version` text: the version, then who signed the installed build (plan 0.4.2
 /// section 6) or that the build is unsigned (dev builds skip the integrity check).
@@ -21,6 +21,81 @@ pub fn version_text(signed_by: Option<&str>) -> String {
         None => "Unsigned build".to_string(),
     };
     format!("BetterRecall {}\n{signer}", env!("CARGO_PKG_VERSION"))
+}
+
+/// `betterrecall os-check` text and exit code: 0 nothing open, 1 open warnings only, 2 an open
+/// critical finding. Ignored findings (Settings > OS Integrity) are listed but do not count.
+pub fn os_check_text(
+    report: &br_osintegrity::Report,
+    ignore: &br_osintegrity::IgnoreList,
+) -> (String, i32) {
+    use br_osintegrity::{CHECKS, Outcome, Severity};
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let (mut crit, mut warn) = (0u32, 0u32);
+    for r in &report.results {
+        let title = CHECKS
+            .iter()
+            .find(|c| c.id == r.check)
+            .map_or("", |c| c.title);
+        match &r.outcome {
+            Outcome::Clean => {
+                let _ = writeln!(out, "ok           {:<22} {title}", r.check);
+            }
+            Outcome::NotPresent => {
+                let _ = writeln!(out, "not present  {:<22} {title}", r.check);
+            }
+            Outcome::NotChecked(why) => {
+                let _ = writeln!(out, "not checked  {:<22} {title} ({why})", r.check);
+            }
+            Outcome::Findings(v) => {
+                for f in v {
+                    let ignored = ignore.is_ignored(f);
+                    let sev = match f.severity {
+                        Severity::Critical => "CRITICAL",
+                        Severity::Warning => "warning",
+                        Severity::Info => "info",
+                    };
+                    if !ignored {
+                        match f.severity {
+                            Severity::Critical => crit += 1,
+                            Severity::Warning => warn += 1,
+                            Severity::Info => {}
+                        }
+                    }
+                    let _ = writeln!(
+                        out,
+                        "{:<12} {:<22} {}: {}{}",
+                        sev,
+                        r.check,
+                        f.title,
+                        f.detail,
+                        if ignored { " (ignored)" } else { "" }
+                    );
+                }
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{} checks in {} ms: {crit} critical, {warn} warnings open.",
+        report.results.len(),
+        report.elapsed_ms
+    );
+    if crit > 0 {
+        let _ = writeln!(
+            out,
+            "Someone may be able to open your BetterRecall data. See Settings > OS Integrity."
+        );
+    }
+    let code = if crit > 0 {
+        2
+    } else if warn > 0 {
+        1
+    } else {
+        0
+    };
+    (out, code)
 }
 
 /// Line written to stdout when the agent fails the client trust check.

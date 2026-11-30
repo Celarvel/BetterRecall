@@ -8,6 +8,7 @@
 
 pub mod checks;
 pub mod fake;
+pub mod ignore;
 pub mod model;
 pub mod provider;
 pub mod supported_builds;
@@ -15,6 +16,7 @@ pub mod win;
 
 pub use checks::{CHECKS, CheckSpec, run_all, run_check};
 pub use fake::FakeProvider;
+pub use ignore::{IgnoreEntry, IgnoreList, findings};
 pub use model::{
     CheckId, CheckResult, DateYmd, Finding, FixId, Outcome, Report, Severity, fingerprint_value,
 };

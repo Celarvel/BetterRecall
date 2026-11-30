@@ -42,10 +42,12 @@ use windows::Win32::Security::WinTrust::{
     WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 use windows::Win32::Security::{
-    AccessCheck, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DuplicateToken, GENERIC_MAPPING,
+    AccessCheck, CreateRestrictedToken, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
+    DISABLE_MAX_PRIVILEGE, DuplicateToken, GENERIC_MAPPING, SECURITY_MAX_SID_SIZE,
+    SID_AND_ATTRIBUTES,
     GROUP_SECURITY_INFORMATION, LookupAccountSidW, MapGenericMask, OWNER_SECURITY_INFORMATION,
     PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID, SID_NAME_USE, SecurityImpersonation, SidTypeUser,
-    TOKEN_DUPLICATE, TOKEN_QUERY, WinBuiltinAdministratorsSid,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, WinBuiltinAdministratorsSid,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_EXECUTE,
@@ -1549,15 +1551,46 @@ impl SystemProvider for WindowsProvider {
         unsafe {
             OpenProcessToken(
                 GetCurrentProcess(),
-                TOKEN_DUPLICATE | TOKEN_QUERY,
+                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
                 &mut raw_tok,
             )
         }
         .map_err(|e| ProviderError::Unavailable(format!("OpenProcessToken: {e}")))?;
         let _raw_guard = OwnedHandle(raw_tok);
 
+        // "User-writable" means writable by a standard user: with UAC off (or an elevated caller)
+        // the token holds Administrators, which can write System32. Make Administrators deny-only.
+        let mut admin_sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+        let mut admin_len = SECURITY_MAX_SID_SIZE;
+        unsafe {
+            CreateWellKnownSid(
+                WinBuiltinAdministratorsSid,
+                None,
+                Some(PSID(admin_sid.as_mut_ptr().cast())),
+                &mut admin_len,
+            )
+        }
+        .map_err(|e| ProviderError::Unavailable(format!("CreateWellKnownSid: {e}")))?;
+        let disable = [SID_AND_ATTRIBUTES {
+            Sid: PSID(admin_sid.as_mut_ptr().cast()),
+            Attributes: 0,
+        }];
+        let mut std_tok = HANDLE::default();
+        unsafe {
+            CreateRestrictedToken(
+                raw_tok,
+                DISABLE_MAX_PRIVILEGE,
+                Some(&disable),
+                None,
+                None,
+                &mut std_tok,
+            )
+        }
+        .map_err(|e| ProviderError::Unavailable(format!("CreateRestrictedToken: {e}")))?;
+        let _std_guard = OwnedHandle(std_tok);
+
         let mut imp_tok = HANDLE::default();
-        unsafe { DuplicateToken(raw_tok, SecurityImpersonation, &mut imp_tok) }
+        unsafe { DuplicateToken(std_tok, SecurityImpersonation, &mut imp_tok) }
             .map_err(|e| ProviderError::Unavailable(format!("DuplicateToken: {e}")))?;
         let _imp_guard = OwnedHandle(imp_tok);
 

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use br_contracts::{
-    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress, ReplayClip,
-    ThumbData, UpdateProgress, UpdateStatus,
+    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress,
+    OsIntegrityState, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
 };
 use thiserror::Error;
 
@@ -103,6 +103,31 @@ pub trait AgentControl: Send + Sync {
     }
 
     fn open_read_gate(&self) {}
+
+    /// Last OS Integrity report with ignore state (0.4.2 item 1).
+    fn os_integrity_state(&self) -> Result<OsIntegrityState, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Runs every OS Integrity check now (blocking) and returns the new state.
+    fn os_integrity_run(&self, _ct: &CancelToken) -> Result<OsIntegrityState, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Ignores (or stops ignoring) one finding value.
+    fn os_integrity_ignore(
+        &self,
+        _check: &str,
+        _fingerprint: &str,
+        _ignore: bool,
+    ) -> Result<OsIntegrityState, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Ignores every finding of the last report.
+    fn os_integrity_ignore_all(&self) -> Result<OsIntegrityState, AgentError> {
+        Err(AgentError::NotSupported)
+    }
 
     /// Called after `recovery unlock` loads the data key into RAM so the agent can reopen the store.
     fn on_key_recovered(&self) {}

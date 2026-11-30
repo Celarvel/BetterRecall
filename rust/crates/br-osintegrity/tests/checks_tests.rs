@@ -720,3 +720,29 @@ fn real_machine_read_only_smoke() {
         }
     }
 }
+
+#[test]
+fn accessibility_names_from_real_windows_pass_and_copied_programs_do_not() {
+    use br_osintegrity::checks::accessibility_name_ok;
+    // Seen on Windows 11 (version resource comes from the .mui file).
+    for (exe, orig) in [
+        ("sethc.exe", "sethc.exe.mui"),
+        ("utilman.exe", "utilman2.exe.mui"),
+        ("osk.exe", "osk.exe.mui"),
+        ("magnify.exe", "ScreenMagnifier.exe.mui"),
+        ("narrator.exe", "SR.exe.mui"),
+        ("displayswitch.exe", "DisplaySwitch.exe.mui"),
+        ("atbroker.exe", "AtBroker.exe"),
+    ] {
+        assert!(accessibility_name_ok(exe, orig), "{exe} {orig}");
+    }
+    for (exe, orig) in [
+        ("sethc.exe", "Cmd.Exe.MUI"),
+        ("utilman.exe", "cmd.exe"),
+        ("osk.exe", "explorer.exe.mui"),
+        ("narrator.exe", "powershell.exe"),
+        ("sethc.exe", "sr.exe"),
+    ] {
+        assert!(!accessibility_name_ok(exe, orig), "{exe} {orig}");
+    }
+}

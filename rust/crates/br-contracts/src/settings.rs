@@ -575,6 +575,8 @@ pub struct SecuritySettings {
     pub key_protection: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub unlock_method: String,
+    /// OS Integrity check at start, daily and on demand (0.4.2; off by default, shown as Recommended).
+    pub os_integrity: bool,
 }
 
 impl Default for SecuritySettings {
@@ -587,6 +589,7 @@ impl Default for SecuritySettings {
             lock_on_session_lock: true,
             key_protection: "auto".to_string(),
             unlock_method: "hello".to_string(),
+            os_integrity: false,
         }
     }
 }

@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureMeta, DataPaths, HotkeySettings,
-    InstallLayout, ModelsList, ModelsProgress, PipeNames, PrivacySettings, PurgeNotice, PurgeScope,
+    InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames, PrivacySettings,
+    PurgeNotice, PurgeScope,
     QueueState, ReplayClip, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_core::{
@@ -39,6 +40,7 @@ use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
 use crate::host::hotkey_parser::HotkeyParser;
 use crate::host::message_window::{MenuStateSnapshot, MessageWindow, TrayCommand};
+use crate::host::os_integrity::OsIntegrityService;
 use crate::host::panic_press::{PanicPresses, PressAction};
 use crate::host::shell::{StartupRegistration, UiLauncher};
 use crate::host::storage_guard::{StorageGuard, StorageStore};
@@ -226,6 +228,7 @@ pub struct AgentHost {
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
+    os_integrity: Arc<OsIntegrityService>,
     last_status_key: Mutex<String>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     settings_snapshot: Mutex<Settings>,
@@ -310,6 +313,7 @@ impl AgentHost {
             )
             .with_install_dir(opt.install_dir.clone()),
         );
+        let os_integrity = Arc::new(OsIntegrityService::windows(&opt.home));
 
         Arc::new(Self {
             core,
@@ -350,6 +354,7 @@ impl AgentHost {
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
             last_tpm_health_check: Mutex::new(None),
+            os_integrity,
             last_status_key: Mutex::new(String::new()),
             stats_cache: Mutex::new(None),
             settings_snapshot: Mutex::new(initial_settings),
@@ -901,6 +906,13 @@ impl AgentHost {
             Duration::from_secs(3600),
             |h| h.maintenance(),
         ));
+        // OS Integrity: 20 s after start, then hourly; runs only when enabled and 24 h are up.
+        list.push(self.spawn_timer(
+            "BetterRecall.OsIntegrityTimer",
+            Duration::from_secs(20),
+            Duration::from_secs(3600),
+            |h| h.os_integrity_tick(),
+        ));
         // Storage check: 5 s initial, 30 s period
         list.push(self.spawn_timer(
             "BetterRecall.StorageTimer",
@@ -908,6 +920,15 @@ impl AgentHost {
             Duration::from_secs(30),
             |h| h.storage_check(),
         ));
+    }
+
+    fn os_integrity_tick(self: &Arc<Self>) {
+        if !self.settings().security.os_integrity {
+            return;
+        }
+        if self.os_integrity.run_if_due() {
+            self.raise_status(true);
+        }
     }
 
     fn spawn_timer(
@@ -1516,6 +1537,19 @@ impl AgentHost {
             });
         }
 
+        if s.security.os_integrity != old.security.os_integrity {
+            if s.security.os_integrity {
+                let me = self.clone();
+                let _ = thread::Builder::new()
+                    .name("BetterRecall.OsIntegrity".to_string())
+                    .spawn(move || {
+                        me.os_integrity.run(OsIntegrityService::MANUAL_BUDGET);
+                        me.raise_status(true);
+                    });
+            } else {
+                self.raise_status(true);
+            }
+        }
         if !storage_equal(&old.storage, &s.storage) {
             let me = self.clone();
             let _ = thread::Builder::new()
@@ -2155,6 +2189,9 @@ impl AgentHost {
         if self.core.keys().dpapi_fallback_notice() {
             list.push("key-protection-dpapi".to_string());
         }
+        if self.settings().security.os_integrity && self.os_integrity.critical_open() {
+            list.push("os-integrity".to_string());
+        }
         if list.is_empty() { None } else { Some(list) }
     }
 
@@ -2636,6 +2673,44 @@ impl AgentControl for AgentHost {
 
     fn on_warnings_changed(&self) {
         self.raise_status(true);
+    }
+
+    fn os_integrity_state(&self) -> Result<OsIntegrityState, AgentError> {
+        Ok(self.os_integrity.state(self.settings().security.os_integrity))
+    }
+
+    fn os_integrity_run(&self, _ct: &CancelToken) -> Result<OsIntegrityState, AgentError> {
+        if self.os_integrity.run(OsIntegrityService::MANUAL_BUDGET) {
+            self.raise_status(true);
+        }
+        self.os_integrity_state()
+    }
+
+    fn os_integrity_ignore(
+        &self,
+        check: &str,
+        fingerprint: &str,
+        ignore: bool,
+    ) -> Result<OsIntegrityState, AgentError> {
+        let before = self.os_integrity.critical_open();
+        self.os_integrity
+            .set_ignored(check, fingerprint, ignore)
+            .map_err(AgentError::InvalidOperation)?;
+        if before != self.os_integrity.critical_open() {
+            self.raise_status(true);
+        }
+        self.os_integrity_state()
+    }
+
+    fn os_integrity_ignore_all(&self) -> Result<OsIntegrityState, AgentError> {
+        let before = self.os_integrity.critical_open();
+        self.os_integrity
+            .ignore_all()
+            .map_err(AgentError::InvalidOperation)?;
+        if before != self.os_integrity.critical_open() {
+            self.raise_status(true);
+        }
+        self.os_integrity_state()
     }
 
     fn open_read_gate(&self) {

@@ -47,6 +47,30 @@ fn main() {
         std::process::exit(0);
     }
 
+    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("os-check")) {
+        // OS Integrity (0.4.2 item 1): read-only, local, no agent or admin rights needed.
+        let json = args.len() == 2 && args[1] == "--json";
+        if args.len() > 2 || (args.len() == 2 && !json) {
+            let _ = writeln!(io::stderr(), "{}", br_cli::USAGE);
+            std::process::exit(1);
+        }
+        let report = br_osintegrity::run_all(
+            &br_osintegrity::WindowsProvider,
+            std::time::Duration::from_secs(60),
+        );
+        let ignore = br_osintegrity::IgnoreList::load(
+            &home.join("os-integrity").join("ignored.json"),
+        );
+        let (text, code) = br_cli::os_check_text(&report, &ignore);
+        let mut stdout = io::stdout().lock();
+        if json {
+            let _ = writeln!(stdout, "{}", serde_json::to_string(&report).unwrap_or_default());
+        } else {
+            let _ = write!(stdout, "{text}");
+        }
+        std::process::exit(code);
+    }
+
     if args.first().is_some_and(|a| a.eq_ignore_ascii_case("mcp")) {
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();

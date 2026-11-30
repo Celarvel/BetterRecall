@@ -414,6 +414,7 @@ impl CommandProcessor {
     pub const USAGE_RECOVERY: &'static str =
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
+    pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all";
     pub const ERR_WRONG_RECOVERY_CODE: &'static str = "Wrong recovery code.";
     pub const ERR_NO_RECOVERY_CODE: &'static str = "No recovery code is set.";
     pub const ERR_PURGE_CONFIRM_DELETE: &'static str =
@@ -441,10 +442,10 @@ impl CommandProcessor {
         "resume", "purge",
     ];
     const MCP_VERBS: [&'static str; 5] = ["ping", "version", "status", "search", "get"];
-    const UI_ONLY_VERBS: [&'static str; 22] = [
+    const UI_ONLY_VERBS: [&'static str; 23] = [
         "unlock", "lock", "consent", "settings", "timeline", "keyframe", "replay", "panic",
         "audit", "bench", "facets", "history", "password", "passphrase", "recovery", "notice",
-        "ai", "describe", "export", "chat", "models", "update",
+        "ai", "describe", "export", "chat", "models", "update", "os-integrity",
     ];
     const GUARDED_SETTING_GROUPS: [&'static str; 12] = [
         "security", "ai", "ipc", "mcp", "privacy", "ocr", "retention", "storage", "replay",
@@ -1218,6 +1219,7 @@ impl CommandProcessor {
             "chat" => self.chat_verb(s, rest, ct),
             "models" => self.models_verb(&args, ct),
             "update" => self.update_verb(&args, ct),
+            "os-integrity" => self.os_integrity_verb(s, &args, ct),
             _ => Reply::err(&format!("Unknown command '{verb_raw}'.")),
         }
     }
@@ -2805,6 +2807,39 @@ impl CommandProcessor {
                 }
             }
             _ => Reply::err(Self::USAGE_RECOVERY),
+        }
+    }
+
+    /// OS Integrity (0.4.2 item 1): read the last report, run now, ignore / stop ignoring.
+    /// Changing the ignore list needs the UI unlocked; reading and running do not (system data only).
+    fn os_integrity_verb(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
+        let sub = args.first().map(|a| a.to_ascii_lowercase()).unwrap_or_default();
+        let mutating = matches!(sub.as_str(), "ignore" | "unignore" | "ignore-all");
+        if mutating && let Some(locked) = self.lock_error(s.kind) {
+            return Reply::err(locked);
+        }
+        let agent = &self.d.agent;
+        let res = match (sub.as_str(), args.len()) {
+            ("", 0) => agent.os_integrity_state(),
+            ("run", 1) => agent.os_integrity_run(ct),
+            ("ignore", 3) => agent.os_integrity_ignore(args[1], args[2], true),
+            ("unignore", 3) => agent.os_integrity_ignore(args[1], args[2], false),
+            ("ignore-all", 1) => agent.os_integrity_ignore_all(),
+            _ => return Reply::err(Self::USAGE_OS_INTEGRITY),
+        };
+        match res {
+            Ok(st) => {
+                if mutating {
+                    self.audit(s, &format!("os-integrity {sub}"), 1, "");
+                }
+                Reply::ok(CoreJson::to_string(&st).unwrap())
+            }
+            Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+            Err(AgentError::NotSupported) => Reply::err("Not supported."),
+            Err(e) => {
+                Log::error_err("os-integrity failed", &e.to_string());
+                Reply::err(Self::ERR_INTERNAL)
+            }
         }
     }
 

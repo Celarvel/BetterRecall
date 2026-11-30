@@ -504,6 +504,61 @@ pub struct RecoveryStatus {
     pub retry_after_s: i32,
 }
 
+/// `os-integrity` UI verb reply: last OS Integrity report with ignore state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityState {
+    /// `security.osIntegrity`.
+    pub enabled: bool,
+    /// A check is running now.
+    pub running: bool,
+    /// UTC start of the last run (`YYYY-MM-DDTHH:MM:SSZ`), absent before the first run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<String>,
+    pub elapsed_ms: u64,
+    /// One row per check, in table order.
+    pub rows: Vec<OsIntegrityRow>,
+    /// Open (not ignored) findings by severity.
+    pub critical_open: u32,
+    pub warning_open: u32,
+    pub info_open: u32,
+    /// Folder name of the last fix backup (`backup-<time>`), for Undo last fix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_fix: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityRow {
+    /// Check id, e.g. `winlogon`.
+    pub check: String,
+    pub title: String,
+    /// `critical` | `warning` | `info` (the check's own severity).
+    pub severity: String,
+    /// `clean` | `findings` | `notChecked` | `notPresent`.
+    pub state: String,
+    /// Why the check did not run (`notChecked`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub findings: Vec<OsIntegrityFinding>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityFinding {
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    /// Value fingerprint used by `os-integrity ignore`.
+    pub fingerprint: String,
+    /// Automatic fix id (camelCase `FixId`), absent when only manual steps exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual: Option<String>,
+    pub ignored: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryCodeReply {

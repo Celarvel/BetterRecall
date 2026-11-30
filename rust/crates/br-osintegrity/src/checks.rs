@@ -347,7 +347,7 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
                 });
             }
             Ok(SigState::MicrosoftSigned) => match provider.original_filename(&full) {
-                Ok(Some(orig)) if !orig.trim().eq_ignore_ascii_case(exe) => {
+                Ok(Some(orig)) if !accessibility_name_ok(exe, &orig) => {
                     let orig_trim = orig.trim();
                     findings.push(Finding {
                         check: CheckId::AccessibilityBinary,
@@ -385,6 +385,25 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
     } else {
         Outcome::Clean
     }
+}
+
+/// `OriginalFilename` of a genuine accessibility tool. Windows reports it from the `.mui` resource
+/// (`sethc.exe.mui`) and some tools keep an internal name (`utilman2.exe`, `ScreenMagnifier.exe`,
+/// `SR.exe`). A copied program (`Cmd.Exe.MUI` over `sethc.exe`) matches none of these.
+pub fn accessibility_name_ok(exe: &str, original: &str) -> bool {
+    let o = original.trim().to_ascii_lowercase();
+    let o = o.strip_suffix(".mui").unwrap_or(&o);
+    let exe = exe.to_ascii_lowercase();
+    if o == exe {
+        return true;
+    }
+    let aliases: &[&str] = match exe.as_str() {
+        "utilman.exe" => &["utilman2.exe"],
+        "magnify.exe" => &["screenmagnifier.exe"],
+        "narrator.exe" => &["sr.exe"],
+        _ => &[],
+    };
+    aliases.contains(&o)
 }
 
 /// Checks IFEO `Debugger` and `SilentProcessExit\MonitorProcess` on watched executables.
