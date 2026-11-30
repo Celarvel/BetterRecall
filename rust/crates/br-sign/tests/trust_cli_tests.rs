@@ -292,6 +292,26 @@ fn run_with_pass(args: &[&str], pass: Option<&str>) -> Output {
 }
 
 #[test]
+fn key_check_reports_wrong_passphrase_without_signing() {
+    let tmp = TempDir::new("keycheck");
+    let d = &tmp.path;
+    let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+    let pass = "correct horse battery";
+    let out = run_with_pass(
+        &["keygen", "--role", "release", "--encrypt", "--private", &p("rel.pem"), "--public", &p("rel.pub")],
+        Some(pass),
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let keyid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let ok = run_with_pass(&["key-check", "--key", &p("rel.pem")], Some(pass));
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), format!("ok: {keyid}"));
+    let bad = run_with_pass(&["key-check", "--key", &p("rel.pem")], Some("wrong horse battery"));
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("wrong passphrase"));
+}
+
+#[test]
 fn encrypted_keys_need_their_passphrase_to_sign() {
     let tmp = TempDir::new("enc");
     let d = &tmp.path;

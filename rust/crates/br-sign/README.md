@@ -15,6 +15,10 @@ Offline release signing tool for BetterRecall (R8/R9/R10, not shipped). ECDSA P-
   br-sign trust sign --key <root-private.pem> <trust-N.json>      (once per root key; adds to trust-N.sig.json)
   br-sign trust verify <dir>                                       (whole chain from trust-1)
   ```
+- Check a private key before a long build: decrypts it (`BR_SIGN_PASSPHRASE`) and prints its keyid; with `--trust`, also that it is an active release key. Signs nothing:
+  ```
+  br-sign key-check --key <private.pem> [--trust <trust dir>]
+  ```
 - Sign an install layout (`integrity.json` + `integrity.sig.json`). Refuses a key that is not `active` in the newest trust file in `--trust`:
   ```
   br-sign manifest <layout-dir> --key <release-private.pem> --trust <trust dir> --version <version>

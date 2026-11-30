@@ -30,6 +30,41 @@ import release_layout  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 SETUP_EXE = "BetterRecall-Setup.exe"
 VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
+# Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
+BUILD_INPUTS = ["rust", "src", "assets", "Directory.Build.props", "Directory.Packages.props",
+                "global.json", "Scripts/build_installer.py", "Scripts/dev_build.py", "Scripts/release_layout.py"]
+BUILD_STAMP = "build-stamp.json"
+
+
+def build_inputs_id(trust_dir: Path | None) -> str | None:
+    """Hash of the committed build inputs (git tree entries) plus the embedded trust-1.json.
+
+    None when the inputs have uncommitted changes (the stamp could not describe them) or git is
+    unavailable. Same inputs and same trust root -> same id -> the built layout can be re-signed
+    without a rebuild.
+    """
+    paths = [p for p in BUILD_INPUTS if (ROOT / p).exists()]
+    try:
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", *paths], cwd=ROOT,
+                               capture_output=True, text=True, check=True).stdout.strip()
+        tree = subprocess.run(["git", "ls-tree", "-r", "HEAD", "--", *paths], cwd=ROOT,
+                              capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if dirty:
+        return None
+    h = hashlib.sha256(tree.encode("utf-8"))
+    if trust_dir is not None:
+        h.update((trust_dir / "trust-1.json").read_bytes())
+    return h.hexdigest()
+
+
+def read_build_stamp(out_dir: Path) -> dict:
+    try:
+        import json
+        return json.loads((out_dir / BUILD_STAMP).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def read_props_version(props_path: Path | None = None) -> str:
@@ -450,6 +485,7 @@ def main() -> None:
     static_mcp_exe = static_release / "betterrecall-mcp.exe"
 
     if not a.skip_build:
+        (out_dir / BUILD_STAMP).unlink(missing_ok=True)
         if layout_dir.exists():
             shutil.rmtree(layout_dir)
         dev_cmd = [sys.executable, str(ROOT / "Scripts" / "dev_build.py"), "--release", "--out", str(layout_dir)]
@@ -512,6 +548,13 @@ def main() -> None:
     assert_no_vcruntime(installer_stub)
     assert_no_vcruntime(layout_mcp)
     assert_unsigned_stub_header(installer_stub)
+
+    if not a.skip_build:
+        # The layout is complete: a later run with the same inputs may re-sign it (--skip-build),
+        # even if signing below fails (a mistyped passphrase).
+        import json
+        stamp = {"inputs": build_inputs_id(trust_dir), "version": app_version, "signedLayout": signed}
+        (out_dir / BUILD_STAMP).write_text(json.dumps(stamp, indent=1) + "\n", encoding="utf-8")
 
     signed_layout_files: list[Path] = []
     if a.sign and signtool is not None:

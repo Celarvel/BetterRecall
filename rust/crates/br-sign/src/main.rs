@@ -55,6 +55,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "pack" => cmd_pack(&args[1..]),
         "update" => cmd_update(&args[1..]),
         "trust" => cmd_trust(&args[1..]),
+        "key-check" => cmd_key_check(&args[1..]),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(())
@@ -73,7 +74,8 @@ fn usage() -> &'static str {
      br-sign trust init --root <pub.pem>... --threshold <n> --release <pub.pem> --owner \"<name (@handle)>\" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>\n  \
      br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner \"...\" [--channels dev|dev,stable]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old keyid> <new pub.pem>] [--expires <RFC3339>] --out <dir>\n  \
      br-sign trust sign --key <priv.pem> <trust-N.json>\n  \
-     br-sign trust verify <dir>"
+     br-sign trust verify <dir>
+       br-sign key-check --key <private.pem> [--trust <trust dir>]"
 }
 
 /// Environment variable holding the passphrase of encrypted private keys. A wrapper script
@@ -791,6 +793,47 @@ fn parse_trust_filename(name: &str) -> Option<u64> {
     } else {
         None
     }
+}
+
+/// `key-check`: decrypts a private key (passphrase from `BR_SIGN_PASSPHRASE`) and prints its keyid,
+/// with `--trust` also that it is an active release key. Signs nothing; `release_keys.py sign` runs it
+/// before the build so a mistyped passphrase fails in seconds, not after the whole build.
+fn cmd_key_check(args: &[String]) -> Result<(), String> {
+    let mut key: Option<PathBuf> = None;
+    let mut trust: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--key" if i + 1 < args.len() => {
+                i += 1;
+                key = Some(PathBuf::from(&args[i]));
+            }
+            "--trust" if i + 1 < args.len() => {
+                i += 1;
+                trust = Some(PathBuf::from(&args[i]));
+            }
+            other => return Err(format!("unexpected argument '{other}'")),
+        }
+        i += 1;
+    }
+    let key = key.ok_or("--key is required")?;
+    let pem = read_private_pem(&key)?;
+    match trust {
+        Some(dir) => {
+            let (id, owner) = require_active_release_key(&pem, &dir)?;
+            println!("ok: {id} active owner=\"{owner}\"");
+        }
+        None => {
+            let sk = SigningKey::from_pkcs8_pem(pem.trim())
+                .map_err(|e| format!("invalid private key PEM: {e}"))?;
+            let pub_pem = sk
+                .verifying_key()
+                .to_public_key_pem(LineEnding::LF)
+                .map_err(|e| format!("encoding public key PEM: {e}"))?;
+            println!("ok: {}", keyid(&pub_pem).map_err(|e| format!("computing key fingerprint: {e}"))?);
+        }
+    }
+    Ok(())
 }
 
 fn require_active_release_key(priv_pem: &str, trust_dir: &Path) -> Result<(String, String), String> {
