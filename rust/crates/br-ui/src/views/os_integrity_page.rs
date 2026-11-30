@@ -2,12 +2,13 @@
 // Copyright (c) BetterRecall contributors
 
 //! Settings > OS Integrity (0.4.2 item 1): the Recommended on/off switch, Check now, findings with
-//! Fix / Ignore, Fix all, Undo last fix, "not checked" rows, and the Ignored list with Stop ignoring.
+//! their manual steps and Ignore, Ignore all, "not checked" rows, and the Ignored list with Stop
+//! ignoring. Detection only (0.4.3): BetterRecall never changes Windows settings or asks for admin.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
-use br_contracts::{OsIntegrityFinding, OsIntegrityPlan, OsIntegrityRow, OsIntegrityState};
+use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -17,7 +18,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressRing, FluentToggleSwitch, InfoBarSeverity,
-    fluent_card, render_content_dialog,
+    fluent_card,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
@@ -30,14 +31,14 @@ pub const CRITICAL_TITLE: &str = "Someone may be able to open your BetterRecall 
 
 const INTRO: &str = "Looks for common Windows backdoors and weak security settings that would let another person or program read your BetterRecall data. It reads a fixed list of places; it does not scan your files. Read-only, no admin rights, no network. Runs when BetterRecall starts and once a day. A finding only warns; it never locks BetterRecall or pauses capture.";
 
+/// Shown at the top of the page: there is no Fix button any more (0.4.3, detection only).
+pub const CHECK_ONLY: &str = "BetterRecall only checks; it does not change Windows settings.";
+
 pub struct OsIntegrityView {
     agent: Arc<dyn AgentApi>,
     state: OsIntegrityState,
     busy: bool,
     banner: Option<(InfoBarSeverity, String)>,
-    /// Confirm dialog before the elevated fix: what will change, per finding.
-    confirm: Option<OsIntegrityPlan>,
-    confirm_undo: bool,
     on_settings_changed: SettingsChangedCallback,
 }
 
@@ -58,8 +59,6 @@ impl OsIntegrityView {
             state,
             busy: false,
             banner: None,
-            confirm: None,
-            confirm_undo: false,
             on_settings_changed,
         }
     }
@@ -136,59 +135,6 @@ impl OsIntegrityView {
         .detach();
     }
 
-    /// Fix one finding or all fixable open ones: get the plan, then confirm before UAC.
-    fn start_fix(&mut self, items: Vec<(String, String)>, cx: &mut Context<Self>) {
-        if self.busy || items.is_empty() {
-            return;
-        }
-        self.busy = true;
-        self.banner = None;
-        let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx.background_spawn(async move { agent.os_integrity_plan(&items) }).await;
-            let _ = weak.update(cx, |this, cx| {
-                this.busy = false;
-                match res {
-                    Ok(plan) if plan.items.is_empty() => {
-                        this.banner = Some((
-                            InfoBarSeverity::Informational,
-                            "Nothing to fix: the values changed since the last check. Check again.".to_string(),
-                        ));
-                    }
-                    Ok(plan) => this.confirm = Some(plan),
-                    Err(e) => this.banner = Some((InfoBarSeverity::Error, e.message)),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn run_fix(&mut self, cx: &mut Context<Self>) {
-        let Some(plan) = self.confirm.take() else {
-            return;
-        };
-        let items: Vec<(String, String)> = plan
-            .items
-            .iter()
-            .map(|i| (i.check.clone(), i.fingerprint.clone()))
-            .collect();
-        let restart = plan.items.iter().any(|i| i.restart_needed);
-        self.call(
-            move |a| {
-                a.os_integrity_fix(&items)?;
-                a.os_integrity_run()
-            },
-            cx,
-        );
-        if restart {
-            self.banner = Some((
-                InfoBarSeverity::Informational,
-                "Some changes take effect after you restart Windows.".to_string(),
-            ));
-        }
-    }
-
     fn open_findings(&self) -> impl Iterator<Item = (&OsIntegrityRow, &OsIntegrityFinding)> {
         self.state
             .rows
@@ -212,9 +158,6 @@ impl OsIntegrityView {
         };
         let check = row.check.clone();
         let fp = f.fingerprint.clone();
-        let check2 = row.check.clone();
-        let fp2 = f.fingerprint.clone();
-        let has_fix = f.fix.is_some();
         fluent_card(t)
             .py(px(12.0))
             .px(px(16.0))
@@ -231,33 +174,22 @@ impl OsIntegrityView {
                             .child(caption(sev_text).text_color(sev_color))
                             .child(body_strong(f.title.clone()).text_color(t.text_primary))
                             .child(caption(f.detail.clone()).text_color(t.text_secondary))
-                            .when_some(f.manual.clone().filter(|_| !has_fix), |d, m| {
-                                d.child(caption(m).text_color(t.text_secondary))
+                            .when_some(f.manual.clone(), |d, m| {
+                                d.child(
+                                    caption(format!("What you can do: {m}"))
+                                        .text_color(t.text_primary)
+                                        .mt(px(4.0)),
+                                )
                             }),
                     )
                     .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap(px(8.0))
-                            .when(has_fix, |d| {
-                                d.child(
-                                    FluentButton::new(("osi-fix", idx))
-                                        .label("Fix")
-                                        .disabled(self.busy)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.start_fix(vec![(check.clone(), fp.clone())], cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                FluentButton::new(("osi-ignore", idx))
-                                    .label("Ignore")
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let (c, f) = (check2.clone(), fp2.clone());
-                                        this.call(move |a| a.os_integrity_ignore(&c, &f, true), cx);
-                                    })),
-                            ),
+                        FluentButton::new(("osi-ignore", idx))
+                            .label("Ignore")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let (c, f) = (check.clone(), fp.clone());
+                                this.call(move |a| a.os_integrity_ignore(&c, &f, true), cx);
+                            })),
                     ),
             )
             .into_any_element()
@@ -315,6 +247,7 @@ impl Render for OsIntegrityView {
                                 ),
                         )
                         .child(caption(INTRO).text_color(t.text_secondary))
+                        .child(caption(CHECK_ONLY).text_color(t.text_primary))
                         .child(
                             FluentToggleSwitch::new("osi-toggle", st.enabled)
                                 .on_off_content("On", "Off")
@@ -333,13 +266,7 @@ impl Render for OsIntegrityView {
             (Some(when), false) => format!("Last check: {when} ({} ms)", st.elapsed_ms),
             (None, false) => "Not checked yet.".to_string(),
         };
-        let fixable: Vec<(String, String)> = self
-            .open_findings()
-            .filter(|(_, f)| f.fix.is_some())
-            .map(|(r, f)| (r.check.clone(), f.fingerprint.clone()))
-            .collect();
         let any_open = self.open_findings().next().is_some();
-        let last_fix = st.last_fix.clone();
         cards.push(
             fluent_card(&t)
                 .py(px(12.0))
@@ -359,17 +286,6 @@ impl Render for OsIntegrityView {
                                     this.call(|a| a.os_integrity_run(), cx);
                                 })),
                         )
-                        .when(!fixable.is_empty(), |d| {
-                            let items = fixable.clone();
-                            d.child(
-                                FluentButton::new("osi-fix-all")
-                                    .label("Fix all integrity problems")
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.start_fix(items.clone(), cx);
-                                    })),
-                            )
-                        })
                         .when(any_open, |d| {
                             d.child(
                                 FluentButton::new("osi-ignore-all")
@@ -377,17 +293,6 @@ impl Render for OsIntegrityView {
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.call(|a| a.os_integrity_ignore_all(), cx);
-                                    })),
-                            )
-                        })
-                        .when(last_fix.is_some(), |d| {
-                            d.child(
-                                FluentButton::new("osi-undo")
-                                    .label("Undo last fix")
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_undo = true;
-                                        cx.notify();
                                     })),
                             )
                         })
@@ -405,7 +310,7 @@ impl Render for OsIntegrityView {
                     "osi-critical",
                     InfoBarSeverity::Error,
                     CRITICAL_TITLE,
-                    "A sign of a backdoor was found below. Fix it, or ignore it if you made this change yourself.",
+                    "A sign of a backdoor was found below. Follow its steps to undo it yourself, or ignore it if you made this change.",
                 )
                 .closable(false)
                 .available_width(bar_w)
@@ -512,69 +417,6 @@ impl Render for OsIntegrityView {
             }
         }
 
-        let dialog: Option<AnyElement> = if let Some(plan) = self.confirm.clone() {
-            let mut body_col = v_flex().gap(px(8.0)).child(
-                body("BetterRecall asks for administrator rights once (UAC) and makes these changes. It creates a restore point first when System Restore is on, and saves every value it changes so Undo last fix can put them back.")
-                    .text_color(t.text_primary),
-            );
-            for item in &plan.items {
-                let mut c = v_flex().gap(px(2.0)).child(body_strong(item.title.clone()).text_color(t.text_primary));
-                for line in &item.changes {
-                    c = c.child(caption(format!("• {line}")).text_color(t.text_secondary));
-                }
-                if item.restart_needed {
-                    c = c.child(caption("Takes effect after a restart.").text_color(t.system_caution));
-                }
-                body_col = body_col.child(c);
-            }
-            Some(render_content_dialog(
-                "osi-confirm",
-                "Fix these problems?",
-                body_col.into_any_element(),
-                "Fix",
-                "Cancel",
-                false,
-                false,
-                &t,
-                cx.listener(|this, _, _, cx| this.run_fix(cx)),
-                cx.listener(|this, _, _, cx| {
-                    this.confirm = None;
-                    cx.notify();
-                }),
-            ))
-        } else if self.confirm_undo {
-            let name = st.last_fix.clone().unwrap_or_default();
-            Some(render_content_dialog(
-                "osi-undo-confirm",
-                "Undo the last fix?",
-                body(format!("BetterRecall asks for administrator rights once (UAC) and puts back every value saved in {name}."))
-                    .text_color(t.text_primary)
-                    .into_any_element(),
-                "Undo",
-                "Cancel",
-                false,
-                false,
-                &t,
-                cx.listener(move |this, _, _, cx| {
-                    this.confirm_undo = false;
-                    let n = name.clone();
-                    this.call(
-                        move |a| {
-                            a.os_integrity_undo(&n)?;
-                            a.os_integrity_run()
-                        },
-                        cx,
-                    );
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.confirm_undo = false;
-                    cx.notify();
-                }),
-            ))
-        } else {
-            None
-        };
-
         div()
             .id("os-integrity-page")
             .relative()
@@ -595,6 +437,5 @@ impl Render for OsIntegrityView {
                             .children(cards),
                     ),
             )
-            .children(dialog)
     }
 }

@@ -534,9 +534,6 @@ pub struct OsIntegrityState {
     pub critical_open: u32,
     pub warning_open: u32,
     pub info_open: u32,
-    /// Folder name of the last fix backup (`backup-<time>`), for Undo last fix.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_fix: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,30 +560,10 @@ pub struct OsIntegrityFinding {
     pub detail: String,
     /// Value fingerprint used by `os-integrity ignore`.
     pub fingerprint: String,
-    /// Automatic fix id (camelCase `FixId`), absent when only manual steps exist.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fix: Option<String>,
+    /// What the user can do themselves; BetterRecall only checks, it never changes Windows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual: Option<String>,
     pub ignored: bool,
-}
-
-/// `os-integrity plan` reply: what a fix will change, shown before UAC.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct OsIntegrityPlan {
-    pub items: Vec<OsIntegrityPlanItem>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct OsIntegrityPlanItem {
-    pub check: String,
-    pub fingerprint: String,
-    pub title: String,
-    /// One line per change, e.g. "Set HKLM\...\Winlogon Shell to explorer.exe".
-    pub changes: Vec<String>,
-    pub restart_needed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

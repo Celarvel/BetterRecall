@@ -522,21 +522,6 @@ pub trait AgentApi: Send + Sync {
     fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// What a fix of these `(check, fingerprint)` pairs would change (confirm dialog).
-    fn os_integrity_plan(
-        &self,
-        _items: &[(String, String)],
-    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
-        Err(AgentError::server("Not supported."))
-    }
-    /// Runs the elevated fix helper (one UAC prompt) and waits for it.
-    fn os_integrity_fix(&self, _items: &[(String, String)]) -> Result<(), AgentError> {
-        Err(AgentError::server("Not supported."))
-    }
-    /// Runs the elevated helper to undo the fix saved in `backup`.
-    fn os_integrity_undo(&self, _backup: &str) -> Result<(), AgentError> {
-        Err(AgentError::server("Not supported."))
-    }
     fn ai_status(&self) -> AiStatus;
     fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;

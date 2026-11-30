@@ -47,24 +47,16 @@ fn os_integrity_verb_grammar_and_lock_gate() {
     assert!(!ok);
     assert_eq!("Not supported.", err.unwrap());
 
-    // plan: check:fingerprint list, validated before the agent sees it.
-    for bad in [
-        "os-integrity plan".to_string(),
-        "os-integrity plan winlogon".to_string(),
-        "os-integrity plan winlogon:abc".to_string(),
-        format!("os-integrity plan win/logon:{fp}"),
-        format!("os-integrity plan winlogon:{fp} extra"),
+    // Detection only: there is no plan/fix/undo sub-verb.
+    for gone in [
+        format!("os-integrity plan winlogon:{fp}"),
+        format!("os-integrity fix winlogon:{fp}"),
+        "os-integrity undo".to_string(),
     ] {
-        let (ok, _, err) = f.call(&mut ui, &bad);
-        assert!(!ok, "{bad}");
-        assert_eq!(CommandProcessor::USAGE_OS_INTEGRITY, err.unwrap(), "{bad}");
+        let (ok, _, err) = f.call(&mut ui, &gone);
+        assert!(!ok, "{gone}");
+        assert_eq!(CommandProcessor::USAGE_OS_INTEGRITY, err.unwrap(), "{gone}");
     }
-    let (ok, _, err) = f.call(
-        &mut ui,
-        &format!("os-integrity plan winlogon:{fp},uac-off:{fp}"),
-    );
-    assert!(!ok);
-    assert_eq!("Not supported.", err.unwrap());
 
     // Not on the MCP pipe.
     let mut mcp = PortFixture::mcp();

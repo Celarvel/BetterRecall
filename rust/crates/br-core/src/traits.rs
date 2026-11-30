@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use br_contracts::{
     AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress, OcrRetry,
-    OsIntegrityPlan, OsIntegrityState, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
+    OsIntegrityState, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
 };
 use thiserror::Error;
 
@@ -132,11 +132,6 @@ pub trait AgentControl: Send + Sync {
 
     /// Ignores every finding of the last report.
     fn os_integrity_ignore_all(&self) -> Result<OsIntegrityState, AgentError> {
-        Err(AgentError::NotSupported)
-    }
-
-    /// What Fix would change for these `(check, fingerprint)` findings, from a fresh read-only check.
-    fn os_integrity_plan(&self, _items: &[(String, String)]) -> Result<OsIntegrityPlan, AgentError> {
         Err(AgentError::NotSupported)
     }
 

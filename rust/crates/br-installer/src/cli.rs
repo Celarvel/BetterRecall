@@ -407,7 +407,7 @@ pub fn dispatch_silent_for_exe(
             log_line(&ctx.home, &verdict.log_line(&hw));
             let build = effective_build(args.dev_windows_build);
             let fresh = read_install_marker(&ctx.install_dir).is_none()
-                && crate::edition::kept_data_edition(&ctx).is_none();
+                && crate::edition::kept_data_edition(ctx).is_none();
             let edition = match resolve_edition(build, args.edition, fresh, verdict.is_weak()) {
                 Ok(e) => e,
                 Err(e) => {

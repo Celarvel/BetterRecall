@@ -997,22 +997,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
-    /// `os-integrity plan check:fp,...`.
-    pub fn os_integrity_plan(
-        &self,
-        items: &[(String, String)],
-        ct: &CancelToken,
-    ) -> Result<c::OsIntegrityPlan, AgentError> {
-        let list = items
-            .iter()
-            .map(|(c, f)| format!("{c}:{f}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        self.client
-            .send(&format!("os-integrity plan {list}"), ct)
-            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
-    }
-
     pub fn notice_dismiss(&self, code: &str, ct: &CancelToken) -> Result<(), AgentError> {
         self.client
             .send(&format!("notice dismiss {code}"), ct)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-//! Serializable report, finding, check identifier, and fix identifier models.
+//! Serializable report, finding, and check identifier models.
 
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
@@ -136,43 +136,6 @@ impl FromStr for CheckId {
     }
 }
 
-/// Identifier of an automatic fix action executed by a later elevated helper stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FixId {
-    /// Repair a replaced accessibility binary with `sfc /scanfile=<path>`.
-    RepairAccessibilityBinary,
-    /// Remove an IFEO `Debugger` or `SilentProcessExit\MonitorProcess` value.
-    RemoveIfeoValue,
-    /// Restore Winlogon `Shell` / `Userinit` and clear `TaskMan`.
-    RestoreWinlogon,
-    /// Clear `AppInit_DLLs` and set `LoadAppInit_DLLs=0` (or clear `AppCertDlls`).
-    DisableAppInitDlls,
-    /// Remove unsigned entries from `Control\Lsa` package lists.
-    RemoveUnsignedLsaPackage,
-    /// Disable (not delete) a suspicious LocalSystem service.
-    DisableSuspiciousService,
-    /// Disable (not delete) a suspicious SYSTEM scheduled task.
-    DisableSuspiciousTask,
-    /// Kept for the wire format; no check sets it (a WMI consumer cannot be disabled without
-    /// deleting it, so `wmi-persistence` gives manual steps only).
-    DisableWmiConsumer,
-    /// Disable the built-in Administrator (RID 500) or Guest (RID 501) account.
-    DisableBuiltinAccount,
-    /// Turn UAC on (`EnableLUA=1` / prompt enabled; restart required).
-    EnableUac,
-    /// Set `WDigest\UseLogonCredential=0`.
-    DisableWdigest,
-    /// Turn Windows Firewall profiles on.
-    EnableFirewallProfile,
-    /// Require Network Level Authentication for Remote Desktop.
-    RequireRdpNla,
-    /// Disable SMB1 server/client.
-    DisableSmb1,
-    /// Remove hosts file entries for watched update/model/code hosts.
-    CleanHostsEntries,
-}
-
 /// A single OS Integrity finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,40 +147,9 @@ pub struct Finding {
     pub detail: String,
     /// Stable SHA-256 hex digest of the observed value, used later by Ignore.
     pub value_fingerprint: String,
-    /// Automatic fix action if a safe fix exists.
-    pub fix: Option<FixId>,
-    /// Instructions shown when no automatic fix exists (or alongside a fix).
+    /// What the user can do about it themselves (BetterRecall never changes Windows).
     #[serde(default, skip_deserializing)]
     pub manual_steps: Option<&'static str>,
-    /// What the automatic fix acts on (set together with `fix`); read by the elevated fix helper.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<FixTarget>,
-}
-
-/// Concrete object an automatic fix changes, filled by the check that produced the finding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum FixTarget {
-    /// One `HKLM` registry value (64-bit view).
-    RegValue { key: String, name: String },
-    /// One entry of an `HKLM` `REG_MULTI_SZ` list (as read, before trimming quotes).
-    MultiSzEntry {
-        key: String,
-        name: String,
-        entry: String,
-    },
-    /// A system file (full path).
-    File { path: String },
-    /// A service name under `SYSTEM\CurrentControlSet\Services`.
-    Service { name: String },
-    /// A Task Scheduler task path (`\Folder\Name`).
-    Task { path: String },
-    /// A local account name.
-    Account { name: String },
-    /// A firewall profile: `domain`, `private` or `public`.
-    FirewallProfile { profile: String },
-    /// One hosts-file mapping.
-    HostsEntry { host: String, ip: String },
 }
 
 /// Result status of a single check.

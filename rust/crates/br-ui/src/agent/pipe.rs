@@ -464,38 +464,6 @@ pub struct PipeAgent {
 }
 
 impl PipeAgent {
-    /// Starts `betterrecall.exe os-fix --home <data> <args>` elevated (one UAC prompt) and waits.
-    fn run_os_fix(&self, args: &[&str]) -> Result<(), AgentError> {
-        let ui_dir = PathBuf::from(
-            self.ui_exe_dir
-                .to_string_lossy()
-                .trim_end_matches(['\\', '/'])
-                .to_string(),
-        );
-        let install_dir = ui_dir.parent().unwrap_or(&ui_dir);
-        let exe =
-            br_contracts::InstallLayout::full(install_dir, br_contracts::InstallLayout::CLI_EXE);
-        let home = DataPaths::home();
-        let mut argv = vec![
-            "os-fix".to_string(),
-            "--home".to_string(),
-            home.to_string_lossy().into_owned(),
-        ];
-        argv.extend(args.iter().map(|a| a.to_string()));
-        let code =
-            crate::platform::shell::run_elevated_wait(&exe, &argv).map_err(AgentError::server)?;
-        match code {
-            0 => Ok(()),
-            1 => Err(AgentError::server(
-                "Some changes could not be made. Check again to see what is left.",
-            )),
-            3 => Err(AgentError::server("The fix needs administrator rights.")),
-            c => Err(AgentError::server(format!(
-                "The fix helper failed (exit code {c})."
-            ))),
-        }
-    }
-
     /// Creates a `PipeAgent` wired to the live UI pipe of the current user SID and `DataPaths::home()`.
     pub fn new(ui_exe_dir: PathBuf, event_tx: async_channel::Sender<PipeUiEvent>) -> Arc<Self> {
         let sid = PipeNames::user_sid().unwrap_or_default();
@@ -1569,27 +1537,6 @@ impl AgentApi for PipeAgent {
             WireAgentApi::new(&*self.main_client).os_integrity("os-integrity ignore-all", &ct);
         self.refresh_status();
         res
-    }
-
-    fn os_integrity_plan(
-        &self,
-        items: &[(String, String)],
-    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
-        let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).os_integrity_plan(items, &ct)
-    }
-
-    fn os_integrity_fix(&self, items: &[(String, String)]) -> Result<(), AgentError> {
-        let list = items
-            .iter()
-            .map(|(c, f)| format!("{c}:{f}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        self.run_os_fix(&["--items", &list])
-    }
-
-    fn os_integrity_undo(&self, backup: &str) -> Result<(), AgentError> {
-        self.run_os_fix(&["--undo", backup])
     }
 
     fn notice_dismiss(&self, code: &str) {

@@ -189,8 +189,6 @@ struct MockState {
     osi_clean: bool,
     osi_ran: bool,
     osi_ignored: HashSet<(String, String)>,
-    osi_fixed: HashSet<(String, String)>,
-    osi_last_fix: Option<String>,
     /// `--mock-ocr`: failing (cleared by Retry) | no-models (OCR model missing, Retry cannot
     /// help until it is downloaded) | ner (name detector missing).
     ocr_state: Option<String>,
@@ -733,8 +731,6 @@ impl MockAgent {
                 osi_clean: options.os_integrity.as_deref() == Some("clean"),
                 osi_ran: options.os_integrity.is_some(),
                 osi_ignored: HashSet::new(),
-                osi_fixed: HashSet::new(),
-                osi_last_fix: None,
                 ocr_state: options.ocr.clone(),
                 mcp_approvals: vec![McpStandingApproval {
                     client: "signer:Anthropic, PBC|claude.exe".to_string(),
@@ -2071,49 +2067,6 @@ impl AgentApi for MockAgent {
         Ok(mock_os_integrity(&st))
     }
 
-    fn os_integrity_plan(
-        &self,
-        items: &[(String, String)],
-    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
-        let st = self.state.lock().unwrap();
-        let state = mock_os_integrity(&st);
-        let mut plan = br_contracts::OsIntegrityPlan::default();
-        for r in &state.rows {
-            for f in &r.findings {
-                if f.fix.is_none() || !items.contains(&(r.check.clone(), f.fingerprint.clone())) {
-                    continue;
-                }
-                let (changes, restart) = match r.check.as_str() {
-                    "winlogon" => (vec![r"Set HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon Shell to explorer.exe".to_string()], false),
-                    "uac-off" => (vec![r"Set HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System EnableLUA to 1".to_string()], true),
-                    _ => (vec![format!("Fix: {}", f.title)], false),
-                };
-                plan.items.push(br_contracts::OsIntegrityPlanItem {
-                    check: r.check.clone(),
-                    fingerprint: f.fingerprint.clone(),
-                    title: f.title.clone(),
-                    changes,
-                    restart_needed: restart,
-                });
-            }
-        }
-        Ok(plan)
-    }
-
-    fn os_integrity_fix(&self, items: &[(String, String)]) -> Result<(), AgentError> {
-        let mut st = self.state.lock().unwrap();
-        st.osi_fixed.extend(items.iter().cloned());
-        st.osi_last_fix = Some("backup-20261130T120000Z".to_string());
-        Ok(())
-    }
-
-    fn os_integrity_undo(&self, _backup: &str) -> Result<(), AgentError> {
-        let mut st = self.state.lock().unwrap();
-        st.osi_fixed.clear();
-        st.osi_last_fix = None;
-        Ok(())
-    }
-
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         let mut st = self.state.lock().unwrap();
         let mut models_missing = Vec::new();
@@ -2727,14 +2680,13 @@ const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
     ("hosts-redirect", "Hosts file redirects", "warning"),
 ];
 
-/// (check, severity, title, detail, fix, manual steps).
+/// (check, severity, title, detail, manual steps).
 type MockOsiSample = (
     &'static str,
     &'static str,
     &'static str,
     &'static str,
-    Option<&'static str>,
-    Option<&'static str>,
+    &'static str,
 );
 
 /// Warning codes of `--mock-ocr`, as the agent reports them. A missing OCR model only keeps
@@ -2753,7 +2705,6 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
     use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
     let mut out = OsIntegrityState {
         enabled: st.settings.security.os_integrity,
-        last_fix: st.osi_last_fix.clone(),
         ..Default::default()
     };
     if !st.osi_ran {
@@ -2767,32 +2718,28 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
             "critical",
             "Winlogon Shell is not explorer.exe",
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell = explorer.exe, C:\Users\Public\svc.exe",
-            Some("restoreWinlogon"),
-            None,
+            r"Set HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell back to explorer.exe.",
         ),
         (
             "uac-off",
             "warning",
             "User Account Control (EnableLUA) is off",
             r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA = 0",
-            Some("enableUac"),
-            None,
+            "Enable User Account Control in Control Panel (requires a restart).",
         ),
         (
             "defender-off",
             "warning",
             "Defender real-time protection is off",
             "Real-time protection: off; tamper protection: on",
-            None,
-            Some("Turn real-time protection on in Windows Security > Virus & threat protection."),
+            "Turn real-time protection on in Windows Security > Virus & threat protection.",
         ),
         (
             "secure-boot-off",
             "info",
             "Secure Boot is off",
             r"HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled = 0",
-            None,
-            Some("Turn on Secure Boot in the PC's UEFI firmware settings."),
+            "Turn on Secure Boot in the PC's UEFI firmware settings.",
         ),
     ];
     for (i, (id, title, sev)) in MOCK_OSI_CHECKS.iter().enumerate() {
@@ -2808,9 +2755,9 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
             row.reason = Some("access denied: root\\subscription".to_string());
         }
         if !st.osi_clean {
-            for (sid, fsev, ftitle, detail, fix, manual) in samples.iter() {
+            for (sid, fsev, ftitle, detail, manual) in samples.iter() {
                 let fp = format!("{:064x}", i + 1);
-                if sid != id || st.osi_fixed.contains(&(id.to_string(), fp.clone())) {
+                if sid != id {
                     continue;
                 }
                 let ignored = st.osi_ignored.contains(&(id.to_string(), fp.clone()));
@@ -2827,8 +2774,7 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
                     title: ftitle.to_string(),
                     detail: detail.to_string(),
                     fingerprint: fp,
-                    fix: fix.map(str::to_string),
-                    manual: manual.map(str::to_string),
+                    manual: Some(manual.to_string()),
                     ignored,
                 });
             }
