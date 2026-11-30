@@ -586,11 +586,8 @@ fn edition_switch_keeps_one_embedder_until_the_other_is_complete() {
     install("embeddinggemma-2");
     install("ocr");
     install("whisper-large-v3-turbo");
-    // Full -> Lite before the Lite embedder is in: the Full embedder stays.
-    assert_eq!(
-        vec!["whisper-large-v3-turbo".to_string()],
-        stale_components(&models, &catalog, Edition::Lite)
-    );
+    // Full -> Lite before the Lite set is in (offline switch, sweep 10 N1): nothing goes.
+    assert!(stale_components(&models, &catalog, Edition::Lite).is_empty());
     assert!(stale_components(&models, &catalog, Edition::Full).is_empty());
     install("embeddinggemma-2-lite");
     assert_eq!(

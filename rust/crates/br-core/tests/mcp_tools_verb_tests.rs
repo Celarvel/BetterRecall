@@ -547,3 +547,40 @@ fn lock_voids_open_prompt_and_ends_grants() {
     assert!(!req(None).answers().contains(&McpApprovalAnswer::For15Minutes));
     assert!(req(Some("k")).answers().contains(&McpApprovalAnswer::For15Minutes));
 }
+
+/// Sweep 10 L20: image replies stop well under the MCP server's 16 MiB read limit; the rest are
+/// counted as skipped.
+#[test]
+fn image_reply_stays_under_the_budget() {
+    use common::ports::{FixedRedactor, PortFixtureOpts};
+    let f = PortFixture::with_opts(PortFixtureOpts {
+        redactor: Some(std::sync::Arc::new(FixedRedactor {
+            redacted: true,
+            bytes: vec![7u8; 1_000_000],
+        })),
+        ..Default::default()
+    });
+    let mut mcp = PortFixture::mcp();
+    let base = Utc::now() - ChronoDuration::hours(1);
+    for i in 0..20 {
+        add_ready(
+            &f.store,
+            base + ChronoDuration::seconds(i * 10),
+            &format!("page {i}"),
+            &vec_seeded(i as i32 + 1),
+            "chrome.exe",
+            true,
+        );
+    }
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let from = iso(base - ChronoDuration::minutes(1));
+    let (ok, data, err) = f.call(&mut mcp, &format!(r#"tool get_images {{"from":"{from}"}}"#));
+    assert!(ok, "{err:?}");
+    let data = data.unwrap();
+    let n = data["items"].as_array().unwrap().len();
+    let skipped = data["skipped"].as_u64().unwrap() as usize;
+    assert!((1..20).contains(&n), "some images, not all 20: {n}");
+    assert_eq!(20, n + skipped);
+    assert!(data.to_string().len() < 13 * 1024 * 1024, "reply under the budget");
+}

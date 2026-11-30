@@ -76,6 +76,10 @@ struct ServerConfig {
     cut_after: Option<usize>,
     fail_500_remaining: usize,
     fail_503_remaining: usize,
+    /// Ranged requests answered with a 206 for the wrong range (sweep 10 L12).
+    bad_range_remaining: usize,
+    /// Cuts the next good response after this many bytes, once.
+    cut_next: Option<usize>,
     requests: Vec<RecordedRequest>,
 }
 
@@ -179,8 +183,15 @@ fn handle_conn(mut stream: TcpStream, config: &Arc<Mutex<ServerConfig>>) {
         }
     }
 
-    let (redirect, fail_500, fail_503, file_data, ignore_range, cut_after) = {
+    let (redirect, fail_500, fail_503, file_data, ignore_range, cut_after, bad_range) = {
         let mut cfg = config.lock().unwrap();
+        let bad_range = if range.is_some() && cfg.bad_range_remaining > 0 {
+            cfg.bad_range_remaining -= 1;
+            true
+        } else {
+            false
+        };
+        let cut_after = if bad_range { None } else { cfg.cut_next.take().or(cfg.cut_after) };
         cfg.requests.push(RecordedRequest {
             path: path.clone(),
             range: range.clone(),
@@ -206,7 +217,8 @@ fn handle_conn(mut stream: TcpStream, config: &Arc<Mutex<ServerConfig>>) {
             fail_503,
             file_data,
             cfg.ignore_range,
-            cfg.cut_after,
+            cut_after,
+            bad_range,
         )
     };
 
@@ -241,6 +253,23 @@ fn handle_conn(mut stream: TcpStream, config: &Arc<Mutex<ServerConfig>>) {
         );
         return;
     };
+
+    if bad_range {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 206 Partial Content
+Content-Range: bytes 0-{}/{}
+Content-Length: {}
+Connection: close
+
+",
+            data.len() - 1,
+            data.len(),
+            data.len()
+        );
+        let _ = stream.write_all(&data);
+        return;
+    }
 
     let (status_line, slice, extra_header) = if !ignore_range
         && let Some(ref r) = range
@@ -1189,4 +1218,59 @@ fn remaining_bytes_counts_part_files_e3() {
     fs::write(cdir.join("w.bin"), &big).unwrap();
     assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, true), 10);
     assert_eq!(br_fetch::remaining_bytes(dir.path(), &comp, false), 10);
+}
+
+/// Sweep 10 L12: one 206 for the wrong range restarts the file but keeps resume on, so a later
+/// cut resumes with Range instead of starting over again.
+#[test]
+fn one_bad_content_range_keeps_resume_on() {
+    let dir = TestDir::new("bad-range");
+    let payload: Vec<u8> = (0..16_384).map(|i| (i % 251) as u8).collect();
+    let hash = sha256_hex(&payload);
+    let mut files = HashMap::new();
+    files.insert("/model.bin".to_string(), payload.clone());
+    let server = LocalHttpServer::start(files);
+    {
+        let mut cfg = server.config.lock().unwrap();
+        cfg.bad_range_remaining = 1;
+        cfg.cut_next = Some(5_000);
+    }
+    let dest = dir.path().join("model.bin");
+    fs::write(dir.path().join("model.bin.part"), &payload[..4_000]).unwrap();
+    let dl = Downloader::new().with_retry_delays(vec![
+        Duration::from_millis(10),
+        Duration::from_millis(10),
+        Duration::from_millis(10),
+    ]);
+    dl.download_file(
+        &server.url("/model.bin"),
+        &dest,
+        payload.len() as u64,
+        &hash,
+        &NoFetchProgress,
+        &|| false,
+    )
+    .expect("download completes");
+    assert_eq!(fs::read(&dest).unwrap(), payload);
+    let ranges: Vec<Option<String>> = server.requests().into_iter().map(|r| r.range).collect();
+    assert_eq!(Some("bytes=4000-"), ranges[0].as_deref(), "{ranges:?}");
+    assert_eq!(None, ranges[1].as_deref(), "restart after the bad range: {ranges:?}");
+    assert_eq!(Some("bytes=5000-"), ranges[2].as_deref(), "resume kept on: {ranges:?}");
+}
+
+/// Sweep 10 L11: releasing the models-folder lock keeps the lock file, so a waiter and a newcomer
+/// always lock the same file.
+#[test]
+fn models_dir_lock_file_stays_after_release_l11() {
+    let dir = TestDir::new("l11-lock");
+    let held = br_fetch::ModelsDirLock::try_acquire(dir.path())
+        .expect("lock io")
+        .expect("first lock");
+    drop(held);
+    assert!(dir.path().join(".download.lock").exists(), "lock file kept");
+    let again = br_fetch::ModelsDirLock::try_acquire(dir.path())
+        .expect("lock io")
+        .expect("lock again");
+    assert!(br_fetch::ModelsDirLock::try_acquire(dir.path()).expect("io").is_none());
+    drop(again);
 }

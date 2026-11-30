@@ -1650,7 +1650,8 @@ fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
     let ts = Utc::now() - ChronoDuration::minutes(5);
     let id = t
         .store()
-        .add_screen_capture(&screen(ts, "photos.exe", "holiday", true))
+        // Sweep 10 N2: a keyframe that would not be kept stays, so Full can embed it later.
+        .add_screen_capture(&screen(ts, "photos.exe", "holiday", false))
         .expect("add");
     let _ = t.store().take_pending_embeddings(10).expect("take");
     t.store().settle_without_vector(&id).expect("settle");

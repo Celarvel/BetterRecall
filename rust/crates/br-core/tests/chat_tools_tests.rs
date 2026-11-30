@@ -35,6 +35,16 @@ fn service(
     bypass: bool,
     responses: Vec<String>,
 ) -> (ChatService, Audit) {
+    service_ed(store, share, bypass, responses, "full")
+}
+
+fn service_ed(
+    store: Arc<br_core::EncryptedStore>,
+    share: &str,
+    bypass: bool,
+    responses: Vec<String>,
+    edition: &str,
+) -> (ChatService, Audit) {
     let responses = Arc::new(Mutex::new(responses));
     let transport = Arc::new(MockTransport::new(move |_, _, _| {
         let body = responses.lock().unwrap().remove(0);
@@ -50,6 +60,7 @@ fn service(
     s.ai.provider = AiDefaults::GEMINI.to_string();
     s.ai.share = share.to_string();
     s.ai.bypass_permissions = bypass;
+    s.inference.edition = edition.to_string();
     let audit: Audit = Arc::new(Mutex::new(Vec::new()));
     let a = audit.clone();
     let svc = ChatService::new(ChatDeps {
@@ -189,4 +200,36 @@ fn period_over_24_hours_is_refused_to_the_model() {
         None,
     );
     assert!(evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
+}
+
+/// Sweep 10 L5: Lite has no audio, so chat offers no transcript tool, and a forced call returns
+/// no lines.
+#[test]
+fn lite_chat_has_no_transcript_tool() {
+    let (_t, store, from) = transcript_store();
+    let (svc, _) = service_ed(store.clone(), AiShare::TEXT, true, vec![], "lite");
+    let mut s = Settings::default();
+    s.ai.share = AiShare::TEXT.to_string();
+    let names: Vec<String> = svc.extra_tool_specs(&s.ai).into_iter().map(|t| t.name).collect();
+    assert_eq!(vec!["app_timeline".to_string()], names);
+
+    let (svc, audit) = service_ed(
+        store,
+        AiShare::TEXT,
+        true,
+        vec![
+            call_sse("get_transcript", &format!("{{\"from\":\"{from}\"}}")),
+            answer_sse("Nothing."),
+        ],
+        "lite",
+    );
+    let mut evs = Vec::new();
+    svc.send(None, "what did they say?", &mut |e| evs.push(e), &CancelToken::none(), None);
+    assert!(evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
+    // With a Full store the same call sends one line ("chat bypass 1"); Lite sends none.
+    assert!(
+        !audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
+        "{audit:?}"
+    );
+    assert!(!format!("{evs:?}").contains("budget review"));
 }

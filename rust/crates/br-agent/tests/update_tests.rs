@@ -1845,6 +1845,32 @@ fn k3_dev_only_key_refused_for_stable() {
     host.shutdown();
 }
 
+// Sweep 10 L17: a published next trust file that has already expired is not adopted while the
+// current one is valid (adopting it would refuse every update).
+#[test]
+fn k3_expired_next_trust_is_not_adopted() {
+    let dir = TempDir::new("k3-expired-next");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let root = root_of(&chain);
+    chain.next("2026-01-01T00:00:00Z", |_| {});
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_trust(&server, &chain, 2, 2);
+    serve_release(&server, "0.3.0", &a, false);
+    let now = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", Some(now))));
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(
+        server.request_paths().iter().any(|p| p.ends_with("/trust/trust-2.json")),
+        "trust v2 was offered"
+    );
+    assert_eq!(st.trust_version, Some(1), "{st:?}");
+    assert!(st.available, "updates still accepted under v1: {st:?}");
+    assert!(!trust_dir(&dir).join("trust-2.json").exists());
+    host.shutdown();
+}
+
 // ---------------- Installer download: resume, stall detection, Range validation ----------------
 mod resume {
     use super::*;

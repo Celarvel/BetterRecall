@@ -136,14 +136,22 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     let present = |id: &str| state.get(id).is_some_and(|s| *s != ComponentState::Missing);
     let full_embedder = "embeddinggemma-2";
     match edition {
-        Edition::Lite => catalog
-            .components
-            .iter()
-            .filter(|c| !c.sets.iter().any(|s| s == ModelSet::Lite.as_str()))
-            .filter(|c| present(&c.id))
-            .filter(|c| c.id != full_embedder || complete(LITE_EMBEDDER))
-            .map(|c| c.id.clone())
-            .collect(),
+        Edition::Lite => {
+            let in_lite = |c: &&br_fetch::Component| c.sets.iter().any(|s| s == ModelSet::Lite.as_str());
+            // Sweep 10 N1: nothing goes until the whole Lite set is in (an offline switch keeps
+            // the Full models, as the confirm dialog promises).
+            if !catalog.components.iter().filter(in_lite).all(|c| complete(&c.id)) {
+                return Vec::new();
+            }
+            catalog
+                .components
+                .iter()
+                .filter(|c| !in_lite(c))
+                .filter(|c| present(&c.id))
+                .filter(|c| c.id != full_embedder || complete(LITE_EMBEDDER))
+                .map(|c| c.id.clone())
+                .collect()
+        }
         Edition::Full => {
             if present(LITE_EMBEDDER) && complete(full_embedder) {
                 vec![LITE_EMBEDDER.to_string()]

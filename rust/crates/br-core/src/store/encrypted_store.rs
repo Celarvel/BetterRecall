@@ -1168,15 +1168,14 @@ impl EncryptedStore {
     }
 
     /// Sweep 10 M2: a screen with nothing to embed (Lite, no OCR text) is kept and shown with no
-    /// vector, instead of failed. Its keyframe follows the usual keep rule; a later embedding
-    /// space change (Lite -> Full) re-queues it like any vectorless row with a keyframe.
+    /// vector, instead of failed. Its keyframe is kept (sweep 10 N2), so a later embedding space
+    /// change (Lite -> Full) re-queues it like any vectorless row with a keyframe.
     pub fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
         let mut st = self.wl.lock();
         st.check_open()?;
         let row = {
             let mut stmt = st.w()?.prepare(
-                "SELECT rid, state, kind, title, app, text, keep_keyframe, kf_month
-                 FROM captures WHERE id=$id",
+                "SELECT rid, state, title, app, text FROM captures WHERE id=$id",
             )?;
             stmt.bind_named("$id", Value::Text(id))?;
             if !stmt.step()? {
@@ -1185,15 +1184,12 @@ impl EncryptedStore {
             (
                 stmt.get_i64(0)?,
                 stmt.get_i32(1)?,
-                stmt.get_i32(2)?,
+                stmt.get_string(2)?,
                 stmt.get_string(3)?,
-                stmt.get_string(4)?,
-                stmt.get_opt_string(5)?,
-                stmt.get_i32(6)? == 1,
-                stmt.get_opt_string(7)?,
+                stmt.get_opt_string(4)?,
             )
         };
-        let (rid, state, kind, title, app, text, keep, month) = row;
+        let (rid, state, title, app, text) = row;
         st.inflight.remove(&rid);
         {
             let w = st.w()?;
@@ -1217,24 +1213,7 @@ impl EncryptedStore {
                     ],
                 )?;
             }
-            if state == STATE_PENDING && kind == KIND_SCREEN && !keep {
-                w.execute(
-                    "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
-                    &[("$rid", Value::Int64(rid))],
-                )?;
-            }
             tx.commit()?;
-        }
-        if state == STATE_PENDING
-            && kind == KIND_SCREEN
-            && !keep
-            && let Some(ref m) = month
-            && let Some(kc) = self.kf_conn(&mut st, m, false)?
-        {
-            kc.execute(
-                "DELETE FROM kf WHERE rid=$rid",
-                &[("$rid", Value::Int64(rid))],
-            )?;
         }
         Ok(())
     }

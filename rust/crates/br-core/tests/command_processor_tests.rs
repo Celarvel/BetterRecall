@@ -1052,3 +1052,19 @@ fn replay_export_marks_export_running_for_auto_update_s3_10() {
         "is_export_running must reset to false once replay export finishes"
     );
 }
+
+/// Sweep 10 L3: a patch that turns both Bypass switches on writes both audit lines.
+#[test]
+fn bypass_patch_for_both_audits_both() {
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    assert!(f.call(&mut ui_s, "unlock").0);
+    let (ok, _, err) = f.call(
+        &mut ui_s,
+        r#"settings set {"ai":{"bypassPermissions":true},"mcp":{"bypassPermissions":true}}"#,
+    );
+    assert!(ok, "{err:?}");
+    let verbs: Vec<String> = f.store.read_audit(50).unwrap().into_iter().map(|a| a.verb).collect();
+    assert!(verbs.iter().any(|v| v == "ai bypassPermissions on"), "{verbs:?}");
+    assert!(verbs.iter().any(|v| v == "mcp bypassPermissions on"), "{verbs:?}");
+}

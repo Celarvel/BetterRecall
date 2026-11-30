@@ -332,6 +332,8 @@ struct SupervisorInner {
     timer_stop: Mutex<bool>,
     timer_cv: Condvar,
     integrity_failed: AtomicBool,
+    /// Sweep 10 L10: while > 0 no worker starts (model cleanup holds the models folder).
+    holds: AtomicI32,
 }
 
 /// Owns the worker process: private pipe (DACL current user only, NETWORK denied), launch with
@@ -385,6 +387,7 @@ impl WorkerSupervisor {
             timer_stop: Mutex::new(false),
             timer_cv: Condvar::new(),
             integrity_failed: AtomicBool::new(false),
+            holds: AtomicI32::new(0),
         });
 
         let sup = Arc::new(Self {
@@ -526,6 +529,11 @@ impl WorkerSupervisor {
             }
             if self.integrity_failed() {
                 return Err(WorkerError::Transport(integrity_message()));
+            }
+            if self.inner.holds.load(Ordering::Acquire) > 0 {
+                return Err(WorkerError::Transport(
+                    "Worker paused while models are removed.".to_string(),
+                ));
             }
             if let Some(ref s) = st.in_flight {
                 s.clone()
@@ -1003,6 +1011,29 @@ impl WorkerSupervisor {
         c.dispose();
     }
 
+    /// Stops the worker and keeps it stopped until the returned guard drops (sweep 10 L10:
+    /// an edition prune deletes model folders the worker would open). Waits for a start
+    /// already under way so it cannot slip in after the stop.
+    pub fn hold_stopped(&self) -> WorkerHold<'_> {
+        self.inner.holds.fetch_add(1, Ordering::AcqRel);
+        let hold = WorkerHold { inner: &self.inner };
+        for _ in 0..300 {
+            let busy = self
+                .inner
+                .start_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .in_flight
+                .is_some();
+            if !busy {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        self.shutdown();
+        hold
+    }
+
     pub fn shutdown(&self) {
         let (c, pid) = {
             let mut st = self
@@ -1245,4 +1276,15 @@ fn wait_with_timeout<T, E>(
         let _ = h.join();
     }
     res
+}
+
+/// Keeps the worker stopped while alive (see [`WorkerSupervisor::hold_stopped`]).
+pub struct WorkerHold<'a> {
+    inner: &'a SupervisorInner,
+}
+
+impl Drop for WorkerHold<'_> {
+    fn drop(&mut self) {
+        self.inner.holds.fetch_sub(1, Ordering::AcqRel);
+    }
 }

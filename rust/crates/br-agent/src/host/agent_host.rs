@@ -2565,7 +2565,19 @@ impl AgentHost {
         if stale.is_empty() || self.models_downloading.load(Ordering::Acquire) {
             return;
         }
-        self.supervisor.shutdown();
+        // Sweep 10 L10: no worker restart and no download while the folders go.
+        let _hold = self.supervisor.hold_stopped();
+        let _lock = match br_fetch::ModelsDirLock::try_acquire(&models_dir) {
+            Ok(Some(l)) => l,
+            Ok(None) => {
+                AgentLog::info("edition prune: models folder busy, retried at next start");
+                return;
+            }
+            Err(e) => {
+                AgentLog::warn(&format!("edition prune: models folder lock failed: {e}"));
+                return;
+            }
+        };
         let ids: Vec<&str> = stale.iter().map(String::as_str).collect();
         match br_fetch::remove_components_from_catalog(&models_dir, &catalog, &ids) {
             Ok(()) => AgentLog::info(&format!(
