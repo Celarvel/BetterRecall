@@ -227,7 +227,7 @@ Keys: a random 256-bit data key encrypts `store.db`, the keyframe files (SQLite3
 
 | Mode | Wrap | Unwrap at agent start |
 |---|---|---|
-| `auto` | `tpm` when a TPM 2.0 exists, else `passphrase` when the user set one, else `dpapi`. A key that is already passphrase-wrapped stays so (decision D3); the unlock panel asks for the passphrase because status `unlockNeeds` says so | per chosen mode |
+| `auto` | `tpm` when the TPM key can be created, else `dpapi` (a one-time `key-protection-dpapi` notice says so). `auto` never picks `passphrase` on its own. A key that is already passphrase-wrapped stays so (decision D3); the unlock panel asks for the passphrase because status `unlockNeeds` says so | per chosen mode |
 | `tpm` | non-exportable RSA key, Microsoft Platform Crypto Provider | silent, so capture can write |
 | `passphrase` | Argon2id (64 MiB, 3 passes) derived key | waits for `unlock <passphrase>`. Capture stays paused with reason `keylocked` until then |
 | `dpapi` | DPAPI CurrentUser | silent |

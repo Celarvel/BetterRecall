@@ -12,8 +12,11 @@ use std::io;
 use thiserror::Error;
 
 pub use blob_cipher::{BlobCipher, BlobReader, BlobWriter};
-pub use hello_interop::HelloInterop;
-pub use key_vault::KeyVault;
+pub use hello_interop::{HelloInterop, HelloVerifyResult};
+pub use key_vault::{
+    DpapiProvider, HelloProvider, KeyVault, TpmProvider, Win32DpapiProvider, Win32HelloProvider,
+    Win32TpmProvider,
+};
 pub use secure_key::SecureKey;
 pub use unlock_password::{PasswordCheck, UnlockPassword};
 

@@ -88,7 +88,7 @@ fn legacy_initialize_negotiates() {
         assert_eq!(r["result"]["protocolVersion"].as_str(), Some(got));
         assert_eq!(
             r["result"]["capabilities"]["tools"]["listChanged"].as_bool(),
-            Some(false)
+            Some(true)
         );
         assert_eq!(
             r["result"]["serverInfo"]["name"].as_str(),
@@ -105,17 +105,23 @@ fn notifications_get_no_reply_and_parse_errors_do() {
         s.handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .is_none()
     );
-    assert_eq!(parse(s.handle("{nope"))["error"]["code"].as_i64(), Some(-32700));
+    assert_eq!(
+        parse(s.handle("{nope"))["error"]["code"].as_i64(),
+        Some(-32700)
+    );
     assert_eq!(
         parse(s.handle(r#"{"jsonrpc":"2.0","id":"a","method":"resources/list"}"#))["error"]["code"]
             .as_i64(),
         Some(-32601)
     );
-    assert_eq!(parse(s.handle("[1,2,3]"))["error"]["code"].as_i64(), Some(-32600));
+    assert_eq!(
+        parse(s.handle("[1,2,3]"))["error"]["code"].as_i64(),
+        Some(-32600)
+    );
 }
 
 #[test]
-fn tools_list_is_one_line_with_three_tools() {
+fn tools_list_is_one_line_with_the_default_tools() {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(true, r#"{"pong":true}"#, sent);
     let line = s
@@ -129,7 +135,89 @@ fn tools_list_is_one_line_with_three_tools() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(names, vec!["search_history", "get_capture", "recall_status"]);
+    // The fake agent does not answer `tools`: the catalog defaults are listed.
+    assert_eq!(
+        names,
+        vec![
+            "search_history",
+            "get_capture",
+            "recall_status",
+            "app_timeline",
+            "list_apps",
+            "get_transcript",
+            "list_replays",
+            "capture_neighbors",
+            "lock"
+        ]
+    );
+}
+
+#[test]
+fn tools_list_follows_agent_switches_and_announces_changes() {
+    let enabled = Rc::new(RefCell::new(
+        r#"["search_history","save_replay"]"#.to_string(),
+    ));
+    let sent = Rc::new(RefCell::new(Vec::<String>::new()));
+    let (en, se) = (Rc::clone(&enabled), Rc::clone(&sent));
+    let mut s = McpServer::new(move |line: &str| {
+        se.borrow_mut().push(line.to_string());
+        if line == "tools" {
+            PipeAnswer::ok(format!(
+                r#"{{"enabled":{},"fullImages":false,"bypassPermissions":false}}"#,
+                en.borrow()
+            ))
+        } else {
+            PipeAnswer::ok(r#"{"id":"r1"}"#)
+        }
+    });
+    assert!(
+        s.poll().is_none(),
+        "no list served yet: nothing to announce"
+    );
+    let _ = parse(s.handle(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Claude Desktop","version":"1"}}}"#,
+    ));
+    let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["search_history", "save_replay"]);
+
+    // New tools travel as an envelope with the handshake name; results carry the untrusted note.
+    let r = parse(s.handle(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save_replay","arguments":{}}}"#,
+    ));
+    let call: Value = serde_json::from_str(
+        sent.borrow()
+            .last()
+            .unwrap()
+            .strip_prefix("tool ")
+            .expect("tool verb"),
+    )
+    .unwrap();
+    assert_eq!(call["name"], "save_replay");
+    assert_eq!(call["client"], "Claude Desktop");
+    assert_eq!(r["result"]["isError"], false);
+    assert_eq!(
+        r["result"]["content"][1]["text"].as_str(),
+        Some(betterrecall_mcp_untrusted_note())
+    );
+
+    // Unchanged switches: no notification; a change is announced once.
+    assert!(s.poll().is_none(), "polled too soon");
+    *enabled.borrow_mut() = r#"["search_history"]"#.to_string();
+    std::thread::sleep(br_mcp::server::LIST_POLL);
+    let note: Value = serde_json::from_str(&s.poll().expect("list_changed")).unwrap();
+    assert_eq!(note["method"], "notifications/tools/list_changed");
+    std::thread::sleep(br_mcp::server::LIST_POLL);
+    assert!(s.poll().is_none());
+}
+
+fn betterrecall_mcp_untrusted_note() -> &'static str {
+    br_mcp::server::UNTRUSTED_NOTE
 }
 
 #[test]
@@ -158,7 +246,10 @@ fn tool_calls_map_to_pipe_verbs() {
     let _ = s.handle(
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_capture","arguments":{"id":"s_01ABC"}}}"#,
     );
-    assert_eq!(sent.borrow().last().map(String::as_str), Some("get s_01ABC"));
+    assert_eq!(
+        sent.borrow().last().map(String::as_str),
+        Some("get s_01ABC")
+    );
 
     let _ = s.handle(
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"recall_status"}}"#,
@@ -183,9 +274,9 @@ fn tool_calls_map_to_pipe_verbs() {
     );
 
     // Unknown tool
-    let unknown = parse(s.handle(
-        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"purge"}}"#,
-    ));
+    let unknown = parse(
+        s.handle(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"purge"}}"#),
+    );
     assert_eq!(unknown["error"]["code"].as_i64(), Some(-32602));
 }
 
@@ -328,8 +419,7 @@ fn stale_server_not_relayed_answers_updated_and_exits_75() {
 
     let pipe_ref = &pipe;
     let mut server = McpServer::new(|line| pipe_ref.call(line));
-    let line =
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"recall_status\"}}\n";
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"recall_status\"}}\n";
     let input = Cursor::new(format!("{line}{line}").into_bytes());
     let mut out = Vec::new();
     let code = McpHost::run(
@@ -440,7 +530,11 @@ fn is_server_role_detects_agent_exe() {
         .unwrap_or_else(|| {
             std::env::current_exe()
                 .ok()
-                .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.join("test-tmp")))
+                .and_then(|p| {
+                    p.parent()
+                        .and_then(|d| d.parent())
+                        .map(|d| d.join("test-tmp"))
+                })
                 .expect("unable to determine cargo target dir for test temp folder")
         });
     let dir = base.join(format!(
@@ -564,7 +658,7 @@ fn tools_list_output_schema_depends_on_protocol_version() {
         )));
         let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 9);
         for t in tools {
             assert_eq!(
                 t["outputSchema"]["type"].as_str(),
@@ -583,7 +677,7 @@ fn tools_list_output_schema_depends_on_protocol_version() {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
         ));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 9);
         for t in tools {
             assert_eq!(t["outputSchema"]["type"].as_str(), Some("object"));
         }
@@ -598,7 +692,7 @@ fn tools_list_output_schema_depends_on_protocol_version() {
         )));
         let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 9);
         for t in tools {
             assert!(
                 t.get("outputSchema").is_none(),
@@ -714,7 +808,10 @@ fn search_history_omits_limit_by_default_and_reuses_anchor_to() {
     assert_eq!(p1["result"]["isError"].as_bool(), Some(false));
     let req1: Value =
         serde_json::from_str(sent.borrow()[0].strip_prefix("search ").unwrap()).unwrap();
-    assert!(req1.get("limit").is_none(), "limit must not be defaulted: {req1}");
+    assert!(
+        req1.get("limit").is_none(),
+        "limit must not be defaulted: {req1}"
+    );
     let anchor = req1["to"].as_str().expect("anchor to").to_string();
 
     let c1 = p1["result"]["structuredContent"]["nextCursor"]
@@ -732,7 +829,9 @@ fn search_history_omits_limit_by_default_and_reuses_anchor_to() {
     assert_eq!(req2["offset"].as_u64(), Some(20));
     assert_eq!(req2["to"].as_str(), Some(anchor.as_str()));
     assert!(
-        p2["result"]["structuredContent"].get("nextCursor").is_none(),
+        p2["result"]["structuredContent"]
+            .get("nextCursor")
+            .is_none(),
         "no nextCursor when hasMore is false"
     );
 }
@@ -869,4 +968,37 @@ fn search_history_input_schema_includes_replay_kind_s6_10() {
         .filter_map(Value::as_str)
         .collect();
     assert_eq!(kinds, vec!["screen", "audio", "replay"]);
+}
+
+#[test]
+fn image_tools_return_image_content_without_bytes_in_the_text() {
+    let mut s = McpServer::new(|line: &str| {
+        if line == "tools" {
+            return PipeAnswer::ok(
+                r#"{"enabled":["get_images"],"fullImages":false,"bypassPermissions":false}"#,
+            );
+        }
+        PipeAnswer::ok(
+            r#"{"items":[{"id":"s1","ts":"2026-11-30T10:00:00Z","app":"chrome.exe","title":"Docs","image":{"id":"s1","mime":"image/jpeg","width":768,"height":432,"base64":"QUJD"}}],"skipped":0}"#,
+        )
+    });
+    let r = parse(s.handle(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_images","arguments":{"from":"2026-11-30T09:00:00Z"}}}"#,
+    ));
+    let content = r["result"]["content"].as_array().unwrap();
+    let text = content[0]["text"].as_str().unwrap();
+    assert!(!text.contains("QUJD"), "bytes stay out of the text: {text}");
+    let list: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(768, list["items"][0]["width"]);
+    assert_eq!("image", content[1]["type"]);
+    assert_eq!("QUJD", content[1]["data"]);
+    assert_eq!("image/jpeg", content[1]["mimeType"]);
+    assert_eq!(
+        Some(br_mcp::server::IMAGE_TEXT_NOTE),
+        content[2]["text"].as_str()
+    );
+    assert_eq!(
+        Some(br_mcp::server::UNTRUSTED_NOTE),
+        content[3]["text"].as_str()
+    );
 }

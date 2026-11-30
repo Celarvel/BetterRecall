@@ -34,11 +34,11 @@ impl ChatProvider for GeminiChat {
             },
             "contents": request.transcript,
             "tools": [{
-                "functionDeclarations": [{
-                    "name": request.tool.name,
-                    "description": request.tool.description,
-                    "parameters": Value::Object(request.tool.parameters.clone())
-                }]
+                "functionDeclarations": request.all_tools().map(|t| json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": Value::Object(t.parameters.clone())
+                })).collect::<Vec<_>>()
             }],
             "generationConfig": {
                 "maxOutputTokens": request.max_tokens

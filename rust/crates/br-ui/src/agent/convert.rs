@@ -152,15 +152,18 @@ pub fn passphrase_verify_line(passphrase: &str) -> String {
 
 /// Builds a partial nested JSON object for a single dotted setting key (`capture.enabled` -> `{"capture":{"enabled":true}}`).
 pub fn single_setting_json(dotted_key: &str, val: Value) -> Option<Value> {
-    let (sec, field) = dotted_key.split_once('.')?;
-    if sec.is_empty() || field.is_empty() {
+    let parts: Vec<&str> = dotted_key.split('.').collect();
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
         return None;
     }
-    let mut inner = Map::new();
-    inner.insert(field.to_string(), val);
-    let mut outer = Map::new();
-    outer.insert(sec.to_string(), Value::Object(inner));
-    Some(Value::Object(outer))
+    // `mcp.tools.get_images` nests one level deeper than `section.field`.
+    let mut v = val;
+    for p in parts.iter().rev() {
+        let mut m = Map::new();
+        m.insert((*p).to_string(), v);
+        v = Value::Object(m);
+    }
+    Some(v)
 }
 
 /// Computes the partial JSON diff from `original` to `edited` matching `SettingsDiff.Diff`.
@@ -278,6 +281,8 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         warnings: s.warnings.unwrap_or_default(),
         user_paused: s.user_paused,
         unlock_needs: s.unlock_needs.unwrap_or_else(|| "none".to_string()),
+        pause_detail: s.pause_detail,
+        wrong_account: s.wrong_account,
     }
 }
 
@@ -649,6 +654,7 @@ pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
             .collect(),
         full_bytes: m.full_bytes.min(i64::MAX as u64) as i64,
         minimal_bytes: m.minimal_bytes.min(i64::MAX as u64) as i64,
+        lite_bytes: m.lite_bytes.min(i64::MAX as u64) as i64,
         free_bytes: m.free_bytes.min(i64::MAX as u64) as i64,
         downloading: m.downloading,
     }
@@ -669,5 +675,10 @@ pub fn to_ui_update_status(u: c::UpdateStatus) -> ui::UpdateStatus {
         last_check: u.last_check,
         auto: u.auto,
         error: u.error,
+        trust_version: u.trust_version,
+        trust_expires: u.trust_expires,
+        trust_expiring_soon: u.trust_expiring_soon,
+        installed_signed_by: u.installed_signed_by,
+        latest_signed_by: u.latest_signed_by,
     }
 }

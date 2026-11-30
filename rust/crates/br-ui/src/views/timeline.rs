@@ -35,14 +35,12 @@ use crate::mock::{
     AgentApi, AgentErrorKind, CaptureItem, DescribePreview, PurgeScope, app_name,
     format_hour_label, format_int_commas, format_short_naive_date, provider_display_name,
 };
+use crate::platform::clipboard;
+use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::templates::{
     CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, capture_png_bytes,
     decode_wire_image, flush_retired_images_later, render_capture_tile, spawn_live_image_fetch,
     visible_tile_range, wire_image_to_png,
-};
-use crate::platform::clipboard;
-use crate::views::detail_pane::{
-    DescribeBanner, DetailCallbacks, DetailState, render_detail_pane,
 };
 
 pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
@@ -161,6 +159,8 @@ pub struct TimelineView {
     save_picker_open: bool,
     /// A5: result of the last Save as, shown in an InfoBar above the grid.
     save_result: Option<(InfoBarSeverity, String)>,
+    /// 0.4.2 item 7.4: MCP capture pauses of the day, marked above the grid.
+    pauses: Vec<br_contracts::PauseSpan>,
     focus_handle: FocusHandle,
 }
 
@@ -198,6 +198,7 @@ impl TimelineView {
             dialog: None,
             describe_seq: 0,
             last_grid_cols: 3,
+            pauses: Vec::new(),
             day_seq: 0,
             detail_seq: 0,
             grid_scroll: gpui::ScrollHandle::new(),
@@ -273,7 +274,12 @@ impl TimelineView {
             self.thumbs.invalidate_capture(id);
         }
         flush_retired_images_later(cx);
-        if self.detail.item.as_ref().is_some_and(|d| matches(&d.id, d.ts)) {
+        if self
+            .detail
+            .item
+            .as_ref()
+            .is_some_and(|d| matches(&d.id, d.ts))
+        {
             self.detail.clear();
         }
         self.all_items.retain(|it| !matches(&it.id, it.ts));
@@ -333,6 +339,7 @@ impl TimelineView {
             self.locked = true;
             self.all_items.clear();
             self.visible.clear();
+            self.pauses.clear();
             self.hour_counts = [0; 24];
             self.selected_id = None;
             self.detail.clear();
@@ -345,13 +352,19 @@ impl TimelineView {
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.timeline(from, to, MAX_TIMELINE_ITEMS) })
+                .background_spawn(async move {
+                    let items = agent.timeline(from, to, MAX_TIMELINE_ITEMS);
+                    let pauses = agent.pauses(from, to).unwrap_or_default();
+                    (items, pauses)
+                })
                 .await;
+            let (res, pauses) = res;
             let _ = weak.update(cx, |this, cx| {
                 if seq != this.day_seq {
                     return;
                 }
                 this.busy = false;
+                this.pauses = pauses;
                 match res {
                     Ok(metas) => {
                         let now = this.agent.now();
@@ -380,6 +393,13 @@ impl TimelineView {
             });
         })
         .detach();
+    }
+
+    fn pause_marker(&self) -> Option<String> {
+        if self.locked {
+            return None;
+        }
+        pause_marker_text(&self.pauses, self.day, self.selected_hour)
     }
 
     fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
@@ -467,11 +487,7 @@ impl TimelineView {
         let app = item.app.clone();
         let title = item.title.clone();
         let fallback_snippet = item.snippet.clone();
-        let cached_detail = (self
-            .detail
-            .item
-            .as_ref()
-            .is_some_and(|cur| cur.id == id)
+        let cached_detail = (self.detail.item.as_ref().is_some_and(|cur| cur.id == id)
             && !self.detail.detail_text.is_empty())
         .then(|| self.detail.detail_text.clone());
         let assets_dir = self.assets_dir.clone();
@@ -519,7 +535,8 @@ impl TimelineView {
                         let _ = clipboard::copy_png_excluded(&png);
                     }
                     Payload::Png(None) => {
-                        this.error_message = Some("No image available for this capture.".to_string());
+                        this.error_message =
+                            Some("No image available for this capture.".to_string());
                     }
                 }
                 cx.notify();
@@ -601,7 +618,10 @@ impl TimelineView {
                         InfoBarSeverity::Success,
                         format!("Saved {shown}. The file is not encrypted."),
                     ),
-                    Err(e) => (InfoBarSeverity::Error, format!("Could not save {shown}: {e}")),
+                    Err(e) => (
+                        InfoBarSeverity::Error,
+                        format!("Could not save {shown}: {e}"),
+                    ),
                 });
                 cx.notify();
             });
@@ -691,14 +711,17 @@ impl TimelineView {
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
-                    agent.describe_preview(&id).map_err(|e| (e, id)).map(|preview| {
-                        let image = preview
-                            .bytes
-                            .as_deref()
-                            .and_then(decode_wire_image)
-                            .map(|(img, _)| img);
-                        (preview, image)
-                    })
+                    agent
+                        .describe_preview(&id)
+                        .map_err(|e| (e, id))
+                        .map(|preview| {
+                            let image = preview
+                                .bytes
+                                .as_deref()
+                                .and_then(decode_wire_image)
+                                .map(|(img, _)| img);
+                            (preview, image)
+                        })
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
@@ -748,7 +771,11 @@ impl TimelineView {
                         this.detail.describe_banner = Some(DescribeBanner {
                             capture_id,
                             severity: InfoBarSeverity::Informational,
-                            title: format!("{} ({})", provider_display_name(&res.provider), res.model),
+                            title: format!(
+                                "{} ({})",
+                                provider_display_name(&res.provider),
+                                res.model
+                            ),
                             message: res.text,
                         });
                     }
@@ -980,7 +1007,13 @@ impl TimelineView {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().left(px(left_x)).top(px(top_y)).child(flyout))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(left_x))
+                        .top(px(top_y))
+                        .child(flyout),
+                )
                 .into_any_element(),
         )
     }
@@ -1040,8 +1073,7 @@ impl TimelineView {
                     );
                 }
                 info = info.child(
-                    caption(format!("Endpoint: {}", preview.endpoint))
-                        .text_color(t.text_secondary),
+                    caption(format!("Endpoint: {}", preview.endpoint)).text_color(t.text_secondary),
                 );
                 Some(render_content_dialog(
                     "tl-desc-dlg",
@@ -1085,12 +1117,7 @@ impl TimelineView {
         )
     }
 
-    fn handle_key_down(
-        &mut self,
-        ev: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control;
         let shift = ev.keystroke.modifiers.shift;
@@ -1283,7 +1310,9 @@ impl Render for TimelineView {
                                     let agent = this.agent.clone();
                                     cx.spawn(async move |weak, cx| {
                                         let res = cx
-                                            .background_spawn(async move { agent.unlock(Some("mock")) })
+                                            .background_spawn(
+                                                async move { agent.unlock(Some("mock")) },
+                                            )
                                             .await;
                                         let _ = weak.update(cx, |this, cx| {
                                             if res.is_ok() {
@@ -1309,7 +1338,7 @@ impl Render for TimelineView {
             .items_center()
             .child(
                 FluentButton::new("timeline-prev-day")
-                .accessible_name("Previous day")
+                    .accessible_name("Previous day")
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                     .content(glyph_icon(CHEVRON_LEFT, 14.0).text_color(t.text_primary))
@@ -1318,20 +1347,23 @@ impl Render for TimelineView {
                     })),
             )
             .child(
-                FluentCalendarDatePicker::new("timeline-day-picker", format_short_naive_date(self.day))
-                    .open(self.cal_open)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.cal_open = !this.cal_open;
-                        this.cal_year = this.day.year();
-                        this.cal_month = this.day.month();
-                        this.card_menu = None;
-                        cx.notify();
-                    })),
+                FluentCalendarDatePicker::new(
+                    "timeline-day-picker",
+                    format_short_naive_date(self.day),
+                )
+                .open(self.cal_open)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cal_open = !this.cal_open;
+                    this.cal_year = this.day.year();
+                    this.cal_month = this.day.month();
+                    this.card_menu = None;
+                    cx.notify();
+                })),
             )
             .child(
                 // Match WinUI TimelinePage: NextDay stays enabled on today (clicking is a safe no-op).
                 FluentButton::new("timeline-next-day")
-                .accessible_name("Next day")
+                    .accessible_name("Next day")
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                     .content(glyph_icon(CHEVRON_RIGHT, 14.0).text_color(t.text_primary))
@@ -1353,7 +1385,10 @@ impl Render for TimelineView {
                     .h(px(20.0))
                     .flex_shrink_0()
                     .when(self.busy, |d| {
-                        d.child(crate::fluent::controls::FluentProgressRing::new("timeline-busy").size(20.0))
+                        d.child(
+                            crate::fluent::controls::FluentProgressRing::new("timeline-busy")
+                                .size(20.0),
+                        )
                     }),
             )
             .child(
@@ -1440,23 +1475,18 @@ impl Render for TimelineView {
                     })
                     .child(div().flex_1().min_w_0().child({
                         let weak_sl = cx.entity().downgrade();
-                        FluentSlider::new(
-                            "timeline-hour-slider",
-                            0.0,
-                            23.0,
-                            slider_hour as f32,
-                        )
-                        .step(1.0)
-                        .ticks(24)
-                        .height(32.0)
-                        .on_change(move |val, _, cx| {
-                            let h = (val.round() as i32).clamp(0, 23) as u32;
-                            let _ = weak_sl.update(cx, |this, cx| {
-                                if this.selected_hour != Some(h) || this.slider_hour != h {
-                                    this.select_hour(Some(h), cx);
-                                }
-                            });
-                        })
+                        FluentSlider::new("timeline-hour-slider", 0.0, 23.0, slider_hour as f32)
+                            .step(1.0)
+                            .ticks(24)
+                            .height(32.0)
+                            .on_change(move |val, _, cx| {
+                                let h = (val.round() as i32).clamp(0, 23) as u32;
+                                let _ = weak_sl.update(cx, |this, cx| {
+                                    if this.selected_hour != Some(h) || this.slider_hour != h {
+                                        this.select_hour(Some(h), cx);
+                                    }
+                                });
+                            })
                     })),
             );
 
@@ -1562,6 +1592,19 @@ impl Render for TimelineView {
             )
             .child(toolbar)
             .child(scrubber)
+            .when_some(self.pause_marker(), |d, msg| {
+                d.child(
+                    div().pr(px(24.0)).child(
+                        FluentInfoBar::new(
+                            "timeline-pause-bar",
+                            InfoBarSeverity::Informational,
+                            "Capture paused",
+                            msg,
+                        )
+                        .available_width((left_w - 24.0).max(200.0)),
+                    ),
+                )
+            })
             .when_some(self.save_result.clone(), |d, (sev, msg)| {
                 d.child(
                     div().pr(px(24.0)).child(
@@ -1782,11 +1825,13 @@ impl Render for TimelineView {
                                 .pr(px(8.0))
                                 .child(
                                     FluentButton::new("timeline-close-detail")
-                .accessible_name("Close detail")
+                                        .accessible_name("Close detail")
                                         .subtle()
                                         .size(px(32.0), px(28.0))
                                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                        .content(glyph_icon(DISMISS, 12.0).text_color(t.text_primary))
+                                        .content(
+                                            glyph_icon(DISMISS, 12.0).text_color(t.text_primary),
+                                        )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.clear_selection(cx);
                                         })),
@@ -1826,5 +1871,77 @@ mod tests {
             assert_eq!(filtered.len(), c);
         }
         assert_eq!(filter_items_by_hour(&items, None).len(), items.len());
+    }
+}
+
+/// "by Claude Desktop, 14:05 to 14:35; by Cursor, 16:00 to 16:10" for the spans that overlap the
+/// shown day (and hour, when one is picked); `None` when none do.
+pub(crate) fn pause_marker_text(
+    spans: &[br_contracts::PauseSpan],
+    day: NaiveDate,
+    hour: Option<u32>,
+) -> Option<String> {
+    let (day_from, day_to) = local_day_utc_bounds(day);
+    let (from, to) = match hour {
+        Some(h) => {
+            let start = day_from + chrono::Duration::hours(i64::from(h));
+            (start, start + chrono::Duration::hours(1))
+        }
+        None => (day_from, day_to),
+    };
+    let parts: Vec<String> = spans
+        .iter()
+        .filter(|p| p.from < to && p.to > from)
+        .map(|p| {
+            let a = p.from.with_timezone(&Local).format("%H:%M");
+            let b = p.to.with_timezone(&Local).format("%H:%M");
+            let by = if p.by.is_empty() {
+                "an AI client"
+            } else {
+                p.by.as_str()
+            };
+            format!("by {by}, {a} to {b}")
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+#[cfg(test)]
+mod pause_marker_tests {
+    use super::*;
+
+    fn span(day: NaiveDate, h: u32, m: u32, mins: i64, by: &str) -> br_contracts::PauseSpan {
+        let from = Local
+            .from_local_datetime(&day.and_hms_opt(h, m, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
+        br_contracts::PauseSpan {
+            from,
+            to: from + chrono::Duration::minutes(mins),
+            by: by.to_string(),
+        }
+    }
+
+    #[test]
+    fn marker_lists_spans_of_the_day_and_hour() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let spans = vec![
+            span(day, 14, 5, 30, "Claude Desktop"),
+            span(day, 16, 0, 10, ""),
+        ];
+        assert_eq!(
+            Some("by Claude Desktop, 14:05 to 14:35; by an AI client, 16:00 to 16:10".to_string()),
+            pause_marker_text(&spans, day, None)
+        );
+        assert_eq!(
+            Some("by an AI client, 16:00 to 16:10".to_string()),
+            pause_marker_text(&spans, day, Some(16))
+        );
+        assert_eq!(None, pause_marker_text(&spans, day, Some(9)));
+        assert_eq!(
+            None,
+            pause_marker_text(&spans, day.succ_opt().unwrap(), None)
+        );
     }
 }

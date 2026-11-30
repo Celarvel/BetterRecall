@@ -269,7 +269,8 @@ impl UpdateView {
     fn finish_check(&mut self, res: Result<UpdateStatus, AgentError>, cx: &mut Context<Self>) {
         match res {
             Ok(st) => {
-                self.status = st;
+                self.set_status(st, cx);
+                return;
             }
             Err(err) => {
                 self.result_banner = Some((InfoBarSeverity::Error, err.message));
@@ -401,6 +402,34 @@ impl Render for UpdateView {
                 u.starts_with("https://github.com/Celarvel/BetterRecall/releases/")
             });
 
+        let installed_signer = st
+            .installed_signed_by
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!("Signed by {s}"));
+        let trust_row = st.trust_version.map(|ver| match st.trust_expires.as_deref() {
+            Some(exp) if !exp.trim().is_empty() => {
+                format!("Trust version {ver}, expires {}", format_trust_date(exp))
+            }
+            _ => format!("Trust version {ver}"),
+        });
+        let trust_expiry_warning = if st.trust_expiring_soon {
+            st.trust_expires
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|exp| format!("Trust list expires on {}", format_trust_date(exp)))
+        } else {
+            None
+        };
+        let offered_signer = if st.available {
+            st.latest_signed_by
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!("Signed by {s}"))
+        } else {
+            None
+        };
+
         let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
             v_flex()
                 .w_full()
@@ -409,6 +438,15 @@ impl Render for UpdateView {
                     body_strong(format!("Installed version: {}", st.current_version))
                         .text_color(t.text_primary),
                 )
+                .when_some(installed_signer, |d, line| {
+                    d.child(caption(line).text_color(t.text_secondary))
+                })
+                .when_some(trust_row, |d, line| {
+                    d.child(caption(line).text_color(t.text_secondary))
+                })
+                .when_some(trust_expiry_warning, |d, line| {
+                    d.child(caption(line).text_color(t.text_primary))
+                })
                 .child(
                     h_flex()
                         .gap(px(10.0))
@@ -428,6 +466,9 @@ impl Render for UpdateView {
                 )
                 .when(!headline.is_empty(), |d| {
                     d.child(body_strong(headline).text_color(t.text_primary))
+                })
+                .when_some(offered_signer, |d, line| {
+                    d.child(caption(line).text_color(t.text_secondary))
                 })
                 .when_some(detail, |d, det| {
                     d.child(caption(det).text_color(t.text_secondary))
@@ -530,7 +571,7 @@ impl Render for UpdateView {
                 )
                 .child(
                     caption(
-                        "When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates.",
+                        "When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
                     )
                     .text_color(t.text_secondary),
                 ),
@@ -593,4 +634,8 @@ impl Render for UpdateView {
             )
             .when_some(dialog_overlay, |d, el| d.child(el))
     }
+}
+
+fn format_trust_date(raw: &str) -> &str {
+    raw.split('T').next().unwrap_or(raw)
 }

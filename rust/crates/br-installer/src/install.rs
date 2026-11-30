@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use br_contracts::{DataPaths, InstallLayout, PipeNames, Settings, full_path, strip_jsonc};
+use br_contracts::{DataPaths, Edition, InstallLayout, PipeNames, Settings, full_path, strip_jsonc};
 use br_fetch::{
     Catalog, ComponentState, FetchError, FetchProgress, InstallOptions, ModelSet,
     install_components, remove_components_from_catalog,
@@ -29,6 +29,7 @@ use windows::core::{GUID, PCWSTR};
 
 use crate::InstallError;
 use crate::ctx::Ctx;
+use crate::edition::{installed_edition, model_set_for};
 use crate::extract::{
     available_disk_space, extract_to_staging_with_progress_and_spaces, read_install_marker,
 };
@@ -110,10 +111,13 @@ pub struct InstallOpts {
     /// When true, records `model_mode` in the registry without downloading or removing models
     /// (used by silent upgrades when `/models=` was not passed).
     pub skip_model_download: bool,
+    /// Edition to install (plan 0.4.2 item 9), written as HKCU `SetupEdition`; `None` keeps the
+    /// installed one (upgrades without `/edition=`).
+    pub edition: Option<Edition>,
     /// Optional catalog override for tests; production always leaves this `None` (uses embedded).
     pub catalog: Option<Catalog>,
-    /// Optional public key PEM override for tests; `None` uses the compile-time release key (or skips).
-    pub integrity_key: Option<String>,
+    /// Optional v1 trust root override for tests; `None` uses the compile-time embedded trust root (or skips).
+    pub trust_root: Option<br_integrity::TrustRoot>,
 }
 
 /// Options for [`modify_with_progress`].
@@ -122,16 +126,16 @@ pub struct ModifyOpts {
     pub model_mode: ModelMode,
     /// Optional catalog override for tests; production always leaves this `None` (uses embedded).
     pub catalog: Option<Catalog>,
-    /// Optional public key PEM override for tests; `None` uses the compile-time release key (or skips).
-    pub integrity_key: Option<String>,
+    /// Optional v1 trust root override for tests; `None` uses the compile-time embedded trust root (or skips).
+    pub trust_root: Option<br_integrity::TrustRoot>,
 }
 
 /// Options for [`uninstall`].
 #[derive(Debug, Clone, Default)]
 pub struct UninstallOpts {
     pub delete_data: bool,
-    /// Optional public key PEM override for tests; `None` uses the compile-time release key (or skips).
-    pub integrity_key: Option<String>,
+    /// Optional v1 trust root override for tests; `None` uses the compile-time embedded trust root (or skips).
+    pub trust_root: Option<br_integrity::TrustRoot>,
 }
 
 /// Result of an install, uninstall, or modify action.
@@ -445,12 +449,16 @@ where
     F: FnOnce(&Path) -> Result<u64, InstallError>,
     M: FnOnce(&Path) -> Result<u64, InstallError>,
 {
+    // Plan 0.4.2 item 9: the edition decides the model set (Lite takes the Lite set).
+    let edition = opts.edition.unwrap_or_else(|| installed_edition(ctx));
     log_line(
         &ctx.home,
         &format!(
-            "install start -> {} (models={})",
+            "install start -> {} (models={}, edition={}{})",
             ctx.install_dir.display(),
-            opts.model_mode.as_str()
+            opts.model_mode.as_str(),
+            edition.as_str(),
+            if opts.edition.is_some() { "" } else { " kept" }
         ),
     );
 
@@ -485,7 +493,7 @@ where
     let model_plan = if opts.skip_model_download {
         None
     } else {
-        match opts.model_mode.to_model_set() {
+        match model_set_for(opts.model_mode, edition) {
             Some(set) => {
                 let cat = resolve_catalog(opts.catalog.as_ref())?;
                 Some((cat, set))
@@ -518,15 +526,37 @@ where
         log_line(&ctx.home, &format!("install: copying {SETUP_EXE} failed: {e}"));
         return Err(e);
     }
-    if let Some(key_pem) = resolve_integrity_key(opts.integrity_key.as_deref())
-        && let Err(e) = br_integrity::check_dir(&staged.dir, key_pem)
-    {
-        let _ = fs::remove_dir_all(&staged.dir);
-        log_line(
-            &ctx.home,
-            &format!("install integrity check failed on staging: {e}"),
-        );
-        return Err(InstallError::Integrity(e.to_string()));
+    let trust_root = resolve_trust_root(opts.trust_root.as_ref());
+    let mut verified_payload_trust: Option<br_integrity::VerifiedTrust> = None;
+    if let Some(ref v1) = trust_root {
+        let now = std::time::SystemTime::now();
+        // Newest of: embedded v1, trust already stored on this PC, trust shipped in the payload
+        // (each chain-verified from v1), so an older payload cannot undo a revocation.
+        let check_res = br_integrity::load_startup_trust_with_root(v1, &ctx.home, &staged.dir, now)
+        .and_then(|trust| {
+            br_integrity::check_dir(&staged.dir, &trust, br_integrity::Purpose::Installer)
+                .map(|signed_by| (trust, signed_by))
+        });
+        match check_res {
+            Ok((trust, signed_by)) => {
+                log_line(
+                    &ctx.home,
+                    &format!(
+                        "install: payload verified under trust v{} (signed by {})",
+                        trust.trust.version, signed_by.owner
+                    ),
+                );
+                verified_payload_trust = Some(trust);
+            }
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staged.dir);
+                log_line(
+                    &ctx.home,
+                    &format!("install integrity check failed on staging: {e}"),
+                );
+                return Err(InstallError::Integrity(e.to_string()));
+            }
+        }
     }
 
     if progress.cancelled() {
@@ -571,12 +601,21 @@ where
         progress.step(Step::Swapping);
         swap_into_place(ctx, staged)?;
 
+        if let (Some(v1), Some(trust)) = (&trust_root, &verified_payload_trust)
+            && trust.trust.version > 1
+        {
+            persist_payload_trust(&ctx.home, &ctx.install_dir, v1, trust.trust.version);
+        }
+
         shims::place_relay_and_shim(ctx)?;
-        verify_relay_copy(ctx, resolve_integrity_key(opts.integrity_key.as_deref()));
+        verify_relay_copy(ctx, verified_payload_trust.as_ref());
 
         progress.step(Step::Registering);
         registry::register(ctx, &version)?;
         registry::write_model_mode(ctx, effective_mode_after)?;
+        if let Some(e) = opts.edition {
+            registry::write_setup_edition(ctx, e)?;
+        }
         shortcut::create_shortcut(ctx)?;
 
         restart_on_exit.armed = false;
@@ -604,7 +643,7 @@ where
             let _mutex = acquire_setup_mutex(&ctx.home)?;
             let closed = close_running_hooked_report(ctx)?;
             if measure {
-                check_speed(ctx, set == ModelSet::Full, progress);
+                check_speed(ctx, set, progress);
             }
             start_agent(ctx)?;
             // Sweep 9 E4: the user opened BetterRecall while the models downloaded; bring the
@@ -613,7 +652,7 @@ where
                 start_ui(ctx);
             }
         } else if measure {
-            check_speed(ctx, set == ModelSet::Full, progress);
+            check_speed(ctx, set, progress);
         }
         result
     } else {
@@ -709,13 +748,22 @@ fn uninstall_with_progress_inner(
         return Err(InstallError::Cancelled);
     }
 
-    if let Some(key_pem) = resolve_integrity_key(opts.integrity_key.as_deref())
-        && let Err(e) = br_integrity::check_dir(&ctx.install_dir, key_pem)
-    {
-        log_line(
+    if let Some(v1) = resolve_trust_root(opts.trust_root.as_ref()) {
+        let check = br_integrity::load_startup_trust_with_root(
+            &v1,
             &ctx.home,
-            &format!("uninstall: install integrity check failed ({e}); continuing removal"),
-        );
+            &ctx.install_dir,
+            std::time::SystemTime::now(),
+        )
+        .and_then(|trust| {
+            br_integrity::check_dir(&ctx.install_dir, &trust, br_integrity::Purpose::Startup)
+        });
+        if let Err(e) = check {
+            log_line(
+                &ctx.home,
+                &format!("uninstall: install integrity check failed ({e}); continuing removal"),
+            );
+        }
     }
 
     if progress.cancelled() {
@@ -881,14 +929,28 @@ fn modify_with_progress_inner(
         ),
     );
 
-    if let Some(key_pem) = resolve_integrity_key(opts.integrity_key.as_deref())
-        && let Err(e) = br_integrity::check_dir(&ctx.install_dir, key_pem)
-    {
-        log_line(
+    let mut verified_install_trust: Option<br_integrity::VerifiedTrust> = None;
+    if let Some(v1) = resolve_trust_root(opts.trust_root.as_ref()) {
+        let check = br_integrity::load_startup_trust_with_root(
+            &v1,
             &ctx.home,
-            &format!("modify refused: install integrity check failed: {e}"),
-        );
-        return Err(InstallError::Integrity(e.to_string()));
+            &ctx.install_dir,
+            std::time::SystemTime::now(),
+        )
+        .and_then(|trust| {
+            br_integrity::check_dir(&ctx.install_dir, &trust, br_integrity::Purpose::Startup)
+                .map(|_| trust)
+        });
+        match check {
+            Ok(trust) => verified_install_trust = Some(trust),
+            Err(e) => {
+                log_line(
+                    &ctx.home,
+                    &format!("modify refused: install integrity check failed: {e}"),
+                );
+                return Err(InstallError::Integrity(e.to_string()));
+            }
+        }
     }
 
     // Checkpoint 5 X2: point of no return for Modify (see install).
@@ -901,10 +963,11 @@ fn modify_with_progress_inner(
     registry::write_model_mode(ctx, opts.model_mode)?;
     if ctx.install_dir.is_dir() {
         shims::place_relay_and_shim(ctx)?;
-        verify_relay_copy(ctx, resolve_integrity_key(opts.integrity_key.as_deref()));
+        verify_relay_copy(ctx, verified_install_trust.as_ref());
     }
 
-    let models = match opts.model_mode.to_model_set() {
+    // Plan 0.4.2 item 9: Modify keeps the edition; a Lite install downloads the Lite set.
+    let models = match model_set_for(opts.model_mode, installed_edition(ctx)) {
         None => ModelsResult::Skipped,
         Some(set) => {
             let cat = resolve_catalog(opts.catalog.as_ref())?;
@@ -1008,15 +1071,21 @@ fn modify_with_progress_inner(
 /// Sweep 9 F4: the relay copy in `<home>\app\bin` sits outside the signed folder; check it
 /// against the manifest entry of the install's `betterrecall-mcp.exe` right after copying. A copy
 /// that does not match is removed (AI clients then fail to start it instead of running it).
-fn verify_relay_copy(ctx: &Ctx, key: Option<&str>) {
-    let Some(pem) = key else {
+fn verify_relay_copy(ctx: &Ctx, trust: Option<&br_integrity::VerifiedTrust>) {
+    let Some(trust) = trust else {
         return;
     };
     let relay = shims::relay_path(&ctx.home);
     if !relay.is_file() {
         return;
     }
-    if let Err(e) = br_integrity::check_copy_of(&ctx.install_dir, pem, InstallLayout::MCP_EXE, &relay) {
+    if let Err(e) = br_integrity::check_copy_of(
+        &ctx.install_dir,
+        trust,
+        br_integrity::Purpose::Startup,
+        InstallLayout::MCP_EXE,
+        &relay,
+    ) {
         log_line(
             &ctx.home,
             &format!("shims: MCP relay copy failed its integrity check ({e}); removing it"),
@@ -1025,10 +1094,50 @@ fn verify_relay_copy(ctx: &Ctx, key: Option<&str>) {
     }
 }
 
-fn resolve_integrity_key(override_key: Option<&str>) -> Option<&str> {
-    match override_key {
-        Some(k) => Some(k),
-        None => br_integrity::embedded_public_key_pem(),
+/// Copies verified trust files `trust-2..=max_ver` shipped in the payload into
+/// `<home>\cache\updates\trust\` when the stored chain is older, never downgrading stored trust.
+fn persist_payload_trust(
+    home: &Path,
+    install_dir: &Path,
+    v1: &br_integrity::TrustRoot,
+    max_ver: u64,
+) {
+    let existing_ver = br_integrity::load_startup_trust(v1, home, std::time::SystemTime::now())
+        .map(|t| t.trust.version)
+        .unwrap_or(1);
+    if max_ver <= existing_ver {
+        return;
+    }
+    let trust_dir = DataPaths::trust_dir(home);
+    if let Err(e) = fs::create_dir_all(&trust_dir) {
+        log_line(
+            home,
+            &format!("install: could not create trust cache dir: {e}"),
+        );
+        return;
+    }
+    for ver in 2..=max_ver {
+        for name in [format!("trust-{ver}.json"), format!("trust-{ver}.sig.json")] {
+            let src = install_dir.join(&name);
+            let dst = trust_dir.join(&name);
+            if src.is_file()
+                && let Err(e) = fs::copy(&src, &dst)
+            {
+                log_line(
+                    home,
+                    &format!("install: failed to store payload {name}: {e}"),
+                );
+            }
+        }
+    }
+}
+
+fn resolve_trust_root(
+    override_root: Option<&br_integrity::TrustRoot>,
+) -> Option<br_integrity::TrustRoot> {
+    match override_root {
+        Some(r) => Some(r.clone()),
+        None => br_integrity::embedded_trust_root(),
     }
 }
 
@@ -1299,8 +1408,16 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
 
 /// Hardware check stage 2: benchmark the installed models and report the verdict. Never fails the
 /// install; a missing worker or a failed run is only logged.
-fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, whisper: bool, progress: &P) {
+///
+/// Lite (plan 0.4.2 item 9) skips it: the benchmark judges the image embedder, which the Lite set
+/// does not have, and a Lite install is already the answer to a weak verdict.
+fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) {
     use crate::hwcheck::speed;
+    if set == ModelSet::Lite {
+        log_line(&ctx.home, "hwcheck stage 2 skipped: the Lite set has no image model");
+        return;
+    }
+    let whisper = set == ModelSet::Full;
     let worker = speed::worker_exe(&ctx.install_dir);
     if !worker.is_file() {
         return;

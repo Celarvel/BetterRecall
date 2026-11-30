@@ -19,10 +19,11 @@ pub struct AboutView {
     no_shell: bool,
     windows_build: String,
     status_message: Option<(bool, String)>,
+    agent: std::sync::Arc<dyn crate::mock::AgentApi>,
 }
 
 impl AboutView {
-    pub fn new(no_shell: bool) -> Self {
+    pub fn new(no_shell: bool, agent: std::sync::Arc<dyn crate::mock::AgentApi>) -> Self {
         #[cfg(windows)]
         let windows_build = platform::shell::windows_build_string();
         #[cfg(not(windows))]
@@ -32,6 +33,7 @@ impl AboutView {
             no_shell,
             windows_build,
             status_message: None,
+            agent,
         }
     }
 
@@ -150,7 +152,13 @@ impl Render for AboutView {
                             v_flex()
                                 .gap(px(4.0))
                                 .child(
-                                    body_strong(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                                    // Plan 0.4.2 item 9: the edition next to the version.
+                                    body_strong(format!(
+                                        "Version {} \u{b7} {}",
+                                        env!("CARGO_PKG_VERSION"),
+                                        crate::views::edition::edition(&self.agent.settings())
+                                            .product_name()
+                                    ))
                                         .text_color(t.text_primary),
                                 )
                                 .child(

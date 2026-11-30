@@ -28,6 +28,7 @@ fn sample_models_list() -> ModelsList {
         }],
         full_bytes: 6_555_959_572,
         minimal_bytes: 3_476_218_217,
+        lite_bytes: 0,
         free_bytes: 50_000_000_000,
         downloading: false,
     }

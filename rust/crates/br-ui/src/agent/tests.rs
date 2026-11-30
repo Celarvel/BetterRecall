@@ -268,3 +268,18 @@ fn removed_match_covers_ids_and_the_purged_window() {
     assert!(m("b", t(10)));
     assert!(!m("b", t(11)));
 }
+
+#[test]
+fn single_setting_json_nests_tool_switches() {
+    assert_eq!(
+        serde_json::json!({"mcp": {"tools": {"get_images": true}}}),
+        crate::agent::convert::single_setting_json("mcp.tools.get_images", serde_json::json!(true))
+            .unwrap()
+    );
+    assert_eq!(
+        serde_json::json!({"ai": {"bypassPermissions": false}}),
+        crate::agent::convert::single_setting_json("ai.bypassPermissions", serde_json::json!(false))
+            .unwrap()
+    );
+    assert!(crate::agent::convert::single_setting_json("mcp..x", serde_json::json!(1)).is_none());
+}

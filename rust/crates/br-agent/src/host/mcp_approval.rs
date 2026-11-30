@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! MCP client identity and approval prompts (plan 0.4.2 item 7.3).
+//!
+//! Identity: the agent walks MCP server -> relay (`<data>\app\bin\betterrecall-mcp.exe`) -> client
+//! itself, from the server PID the pipe reported, without trusting what the relay or server say.
+//! Each parent must have started before its child; otherwise the PID was reused and the client is
+//! unknown. A signed client is keyed by its signer and file name (so an update in a new folder keeps
+//! its approvals); an unsigned one by its file SHA-256.
+//!
+//! Prompt: a topmost task dialog, one at a time, denied after 60 s without an answer.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use br_core::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalRequest, McpClientInfo};
+use br_osintegrity::{SigState, SystemProvider, WindowsProvider};
+use sha2::{Digest, Sha256};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, S_OK, WPARAM};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::Controls::{
+    TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TD_WARNING_ICON,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDM_CLICK_BUTTON, TDN_CREATED, TDN_TIMER,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowPos,
+};
+use windows::core::{HRESULT, PCWSTR};
+
+use crate::native::get_process_image_path_and_creation;
+use crate::util::AgentLog;
+
+/// Seconds before an unanswered prompt counts as Deny.
+pub const PROMPT_TIMEOUT_MS: usize = 60_000;
+
+/// Largest unsigned client file hashed for its identity; bigger ones stay unknown.
+const MAX_HASH_BYTES: u64 = 512 * 1024 * 1024;
+
+/// One process in the snapshot: parent PID and image file name.
+fn parent_map() -> HashMap<u32, u32> {
+    let mut map = HashMap::new();
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return map;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+        loop {
+            map.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    map
+}
+
+/// `(image path, creation time)` of a live process.
+type ProcFacts = (String, u64);
+
+fn facts(pid: u32) -> Option<ProcFacts> {
+    let (path, created) = get_process_image_path_and_creation(pid)?;
+    Some((path, created?))
+}
+
+/// The verified parent of `child`: alive, and started no later than the child.
+fn verified_parent(
+    parents: &HashMap<u32, u32>,
+    child: u32,
+    child_created: u64,
+) -> Option<(u32, ProcFacts)> {
+    let ppid = *parents.get(&child)?;
+    if ppid == 0 || ppid == child {
+        return None;
+    }
+    let f = facts(ppid)?;
+    (f.1 <= child_created).then_some((ppid, f))
+}
+
+fn same_file(a: &str, b: &Path) -> bool {
+    a.eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+fn file_sha256(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_HASH_BYTES {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// Resolves and caches MCP client identities by `(client pid, creation time)`.
+pub struct McpIdentity {
+    relay: PathBuf,
+    cache: Mutex<HashMap<(u32, u64), McpClientInfo>>,
+}
+
+impl McpIdentity {
+    pub fn new(relay: PathBuf) -> Self {
+        Self {
+            relay,
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Walks server -> (relay ->) client. Unknown when any link fails the checks.
+    pub fn resolve(&self, server_pid: i32) -> McpClientInfo {
+        let Ok(server_pid) = u32::try_from(server_pid) else {
+            return McpClientInfo::unknown();
+        };
+        let Some((_, server_created)) = facts(server_pid) else {
+            return McpClientInfo::unknown();
+        };
+        let parents = parent_map();
+        let Some((mut pid, mut f)) = verified_parent(&parents, server_pid, server_created) else {
+            return McpClientInfo::unknown();
+        };
+        if same_file(&f.0, &self.relay) {
+            match verified_parent(&parents, pid, f.1) {
+                Some(next) => (pid, f) = next,
+                None => return McpClientInfo::unknown(),
+            }
+        }
+        let key = (pid, f.1);
+        if let Some(hit) = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return hit.clone();
+        }
+        let info = describe(Path::new(&f.0));
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(key, info.clone());
+        info
+    }
+}
+
+/// Identity and display text for a client image.
+fn describe(path: &Path) -> McpClientInfo {
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.clone());
+    let shown = path.display().to_string();
+    match WindowsProvider.is_microsoft_signed(path) {
+        Ok(SigState::MicrosoftSigned) => McpClientInfo {
+            key: Some(format!(
+                "signer:Microsoft Corporation|{}",
+                file.to_lowercase()
+            )),
+            display: format!("{name} ({shown}, signed by Microsoft Corporation)"),
+            claim: None,
+        },
+        Ok(SigState::OtherSigned(signer)) => McpClientInfo {
+            key: Some(format!("signer:{signer}|{}", file.to_lowercase())),
+            display: format!("{name} ({shown}, signed by {signer})"),
+            claim: None,
+        },
+        Ok(SigState::Unsigned) => match file_sha256(path) {
+            Some(hash) => McpClientInfo {
+                key: Some(format!("sha256:{hash}")),
+                display: format!("{name} ({shown}, not signed)"),
+                claim: None,
+            },
+            None => McpClientInfo {
+                key: None,
+                display: format!("{name} ({shown}, not signed)"),
+                claim: None,
+            },
+        },
+        _ => McpClientInfo {
+            key: None,
+            display: format!("{name} ({shown})"),
+            claim: None,
+        },
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+const ID_ONCE: i32 = 100;
+const ID_ALWAYS: i32 = 101;
+const ID_15MIN: i32 = 102;
+const ID_DENY: i32 = 103;
+
+unsafe extern "system" fn prompt_callback(
+    hwnd: HWND,
+    msg: TASKDIALOG_NOTIFICATIONS,
+    wparam: WPARAM,
+    _lparam: LPARAM,
+    _data: isize,
+) -> HRESULT {
+    unsafe {
+        if msg == TDN_CREATED {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+            let _ = SetForegroundWindow(hwnd);
+        } else if msg == TDN_TIMER && wparam.0 >= PROMPT_TIMEOUT_MS {
+            SendMessageW(
+                hwnd,
+                TDM_CLICK_BUTTON.0 as u32,
+                Some(WPARAM(ID_DENY as usize)),
+                Some(LPARAM(0)),
+            );
+        }
+    }
+    S_OK
+}
+
+/// Main line and body of the prompt (also used by tests).
+pub fn prompt_text(req: &McpApprovalRequest) -> (String, String) {
+    let main = format!("{} wants to {}", req.client.label(), req.action);
+    let mut body = format!("Program: {}", req.client.display);
+    if let Some(claim) = &req.client.claim {
+        body.push_str(&format!(
+            "\nIt says it is \"{claim}\". Only the program above is verified."
+        ));
+    }
+    if req.client.key.is_none() {
+        body.push_str("\nBetterRecall could not verify this program, so it asks every time.");
+    }
+    match req.approval {
+        br_contracts::mcp_tools::McpApproval::AskImages => body.push_str(
+            "\n\nScreenshots can show anything that was on your screen. Private details are blurred, but the AI and any service it uses will see the rest.",
+        ),
+        br_contracts::mcp_tools::McpApproval::AskEveryCall => {
+            body.push_str("\n\nBetterRecall asks every time for this, even with Bypass Permissions on.")
+        }
+        _ => {}
+    }
+    (main, body)
+}
+
+type TaskDialogIndirectFn = unsafe extern "system" fn(
+    *const TASKDIALOGCONFIG,
+    *mut i32,
+    *mut i32,
+    *mut windows::core::BOOL,
+) -> HRESULT;
+
+/// `TaskDialogIndirect` exists only in Common Controls 6 (the agent's manifest asks for it); it is
+/// looked up at run time so a process without that manifest (tests) still loads.
+fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
+    unsafe {
+        let module = LoadLibraryW(windows::core::w!("comctl32.dll")).ok()?;
+        let proc = GetProcAddress(module, windows::core::s!("TaskDialogIndirect"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            TaskDialogIndirectFn,
+        >(proc))
+    }
+}
+
+/// Shows one prompt at a time and waits for the answer (Deny after 60 s or on close).
+pub struct McpPrompter {
+    one_at_a_time: Mutex<()>,
+}
+
+impl Default for McpPrompter {
+    fn default() -> Self {
+        Self {
+            one_at_a_time: Mutex::new(()),
+        }
+    }
+}
+
+impl McpPrompter {
+    pub fn ask(&self, req: &McpApprovalRequest) -> McpApprovalAnswer {
+        let _one = self.one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
+        let (main, body) = prompt_text(req);
+        let labels: Vec<(i32, McpApprovalAnswer, Vec<u16>)> = req
+            .answers()
+            .into_iter()
+            .map(|a| {
+                let (id, text) = match a {
+                    McpApprovalAnswer::Once => (ID_ONCE, "Allow once"),
+                    McpApprovalAnswer::Always => (ID_ALWAYS, "Always for this program"),
+                    McpApprovalAnswer::For15Minutes => (ID_15MIN, "Allow for 15 minutes"),
+                    McpApprovalAnswer::Deny => (ID_DENY, "Deny"),
+                };
+                (id, a, wide(text))
+            })
+            .collect();
+        let buttons: Vec<TASKDIALOG_BUTTON> = labels
+            .iter()
+            .map(|(id, _, text)| TASKDIALOG_BUTTON {
+                nButtonID: *id,
+                pszButtonText: PCWSTR(text.as_ptr()),
+            })
+            .collect();
+        let title = wide("BetterRecall");
+        let main_w = wide(&main);
+        let body_w = wide(&body);
+        let footer = wide("Denied automatically after 60 seconds.");
+        let mut cfg = TASKDIALOGCONFIG {
+            cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+            dwFlags: TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION,
+            pszWindowTitle: PCWSTR(title.as_ptr()),
+            pszMainInstruction: PCWSTR(main_w.as_ptr()),
+            pszContent: PCWSTR(body_w.as_ptr()),
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            nDefaultButton: ID_DENY,
+            pszFooter: PCWSTR(footer.as_ptr()),
+            pfCallback: Some(prompt_callback),
+            ..Default::default()
+        };
+        cfg.Anonymous1.pszMainIcon = TD_WARNING_ICON;
+        let mut pressed = 0i32;
+        let hr = match task_dialog_indirect() {
+            Some(f) => unsafe {
+                f(
+                    &cfg,
+                    &mut pressed,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            None => HRESULT(-1),
+        };
+        if hr.is_err() {
+            AgentLog::warn(&format!("MCP approval prompt failed: {hr:?}"));
+            return McpApprovalAnswer::Deny;
+        }
+        labels
+            .iter()
+            .find(|(id, _, _)| *id == pressed)
+            .map_or(McpApprovalAnswer::Deny, |(_, a, _)| *a)
+    }
+}

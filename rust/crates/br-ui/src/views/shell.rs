@@ -15,11 +15,14 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
 use crate::agent::AgentStart;
 use crate::args::{LaunchArgs, Page};
-use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card};
+use crate::fluent::controls::{
+    FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
+};
 use crate::fluent::icons::{
     CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING,
 };
@@ -40,7 +43,8 @@ use crate::views::bench::BenchView;
 use crate::views::chat::ChatPageView;
 use crate::views::consent::ConsentView;
 use crate::views::danger::DangerZoneView;
-use crate::views::first_run::{FirstRunEvent, FirstRunView};
+use crate::views::consent::ConsentEvent;
+use crate::views::onboarding::{OnboardingEvent, OnboardingMode, OnboardingView};
 use crate::views::help::{HelpEvent, HelpView};
 use crate::views::home::{HomeAgentCall, HomeCallbacks, render_home_page};
 use crate::views::templates::{flush_retired_images, flush_retired_images_later};
@@ -95,6 +99,12 @@ pub struct MainShell {
     home_error: Option<String>,
     start_busy: bool,
     reset_confirm_open: bool,
+    /// Hello fix 3: "Use a recovery code" dialog on the keylost bar.
+    recovery_open: bool,
+    recovery_input: Entity<InputState>,
+    recovery_error: Option<String>,
+    /// Whether a recovery code exists, asked once each time the keylost bar appears.
+    recovery_set: Option<bool>,
     player_full_window: bool,
     /// B5: a Pause/Resume/Lock/feature call is running off the GPUI thread; its buttons stay disabled.
     agent_call_busy: bool,
@@ -116,7 +126,9 @@ pub struct MainShell {
     mcp_view: Entity<McpView>,
     about_view: Entity<AboutView>,
     help_view: Entity<HelpView>,
-    first_run_view: Entity<FirstRunView>,
+    onboarding_view: Entity<OnboardingView>,
+    /// "What's new" was checked once this session (plan 0.4.2 item 4).
+    whats_new_checked: bool,
     /// Keeps the window's focus path inside Root, so Tab / Shift+Tab reach the first tab stop.
     focus_handle: FocusHandle,
     /// Focus handle for the NavigationView hamburger toggle button (initial keyboard focus on launch).
@@ -283,27 +295,33 @@ impl MainShell {
 
         let mcp_home = args.mock_mcp_home.clone();
         let show_tips = args.mock_tips;
-        let mcp_view = cx.new(|cx| McpView::new(mcp_home.as_deref(), show_tips, cx));
+        let mcp_agent = agent.clone();
+        let mcp_view =
+            cx.new(|cx| McpView::new(mcp_agent, mcp_home.as_deref(), show_tips, window, cx));
         let no_shell = args.mock_no_shell;
-        let about_view = cx.new(|_| AboutView::new(no_shell));
+        let about_agent = agent.clone();
+        let about_view = cx.new(|_| AboutView::new(no_shell, about_agent));
         let help_view = cx.new(|_| HelpView::new(no_shell));
-        let first_run_view = cx.new(|cx| FirstRunView::new(assets_dir, window, cx));
+        let _ = assets_dir;
+        let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(
-            &first_run_view,
+            &onboarding_view,
             window,
-            |this, _, _ev: &FirstRunEvent, window, cx| {
+            |this, _, ev: &OnboardingEvent, window, cx| {
+                let OnboardingEvent::Done(page, param) = ev;
                 this.show_intro_wizard = false;
-                // B5: the consent round trip runs off the GPUI thread.
-                let agent = this.agent.clone();
-                cx.background_spawn(async move {
-                    let _ = agent.consent();
-                })
-                .detach();
-                this.active_page = Page::Home;
+                this.navigate(*page, param.clone(), window, cx);
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &consent_view,
+            window,
+            |this, _, _ev: &ConsentEvent, window, cx| {
+                this.start_onboarding(OnboardingMode::Full, 0, window, cx);
             },
         ));
         subscriptions.push(cx.subscribe_in(
@@ -314,11 +332,7 @@ impl MainShell {
                     if this.active_page == Page::Player {
                         this.player_view.update(cx, |p, cx| p.on_leave(cx));
                     }
-                    this.first_run_view.update(cx, |v, cx| v.reset(window, cx));
-                    this.show_intro_wizard = true;
-                    let h = this.first_run_view.read(cx).focus_handle();
-                    window.focus(&h, cx);
-                    cx.notify();
+                    this.start_onboarding(OnboardingMode::Full, 0, window, cx);
                 }
             },
         ));
@@ -352,6 +366,15 @@ impl MainShell {
 
         let initial_pane_open = initial_page != Page::Settings;
 
+        let mock_onboarding_page = args
+            .mock_onboarding
+            .as_deref()
+            .and_then(|v| v.parse::<usize>().ok());
+        cx.defer_in(window, move |this: &mut Self, window, cx| match mock_onboarding_page {
+            Some(n) => this.start_onboarding(OnboardingMode::Full, n - 1, window, cx),
+            None => this.maybe_show_whats_new(window, cx),
+        });
+
         Self {
             hide_main_hook,
             agent,
@@ -368,6 +391,12 @@ impl MainShell {
             home_error: None,
             start_busy: false,
             reset_confirm_open: false,
+            recovery_open: false,
+            recovery_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX")
+            }),
+            recovery_error: None,
+            recovery_set: None,
             player_full_window: false,
             agent_call_busy: false,
             on_show_launcher,
@@ -387,7 +416,8 @@ impl MainShell {
             mcp_view,
             about_view,
             help_view,
-            first_run_view,
+            onboarding_view,
+            whats_new_checked: false,
             focus_handle,
             nav_toggle_focus,
             _subscriptions: subscriptions,
@@ -603,7 +633,41 @@ impl MainShell {
         );
     }
 
+    /// Shows onboarding (or "What's new") over the shell.
+    pub fn start_onboarding(
+        &mut self,
+        mode: OnboardingMode,
+        page: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.onboarding_view.update(cx, |v, cx| v.start(mode, page, cx));
+        self.show_intro_wizard = true;
+        let h = self.onboarding_view.read(cx).focus_handle();
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    /// Once per session, after settings load: an upgraded install shows the options added since
+    /// the version it last onboarded with.
+    pub fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.whats_new_checked || self.show_intro_wizard {
+            return;
+        }
+        let s = self.agent.settings();
+        if !s.capture.consented {
+            return;
+        }
+        self.whats_new_checked = true;
+        if let Some(mode) =
+            crate::views::onboarding::start_mode(&s.ui.onboarded, env!("CARGO_PKG_VERSION"))
+        {
+            self.start_onboarding(mode, 0, window, cx);
+        }
+    }
+
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.maybe_show_whats_new(window, cx);
         if self.active_page == Page::Settings {
             self.settings_view
                 .update(cx, |v, cx| v.on_settings_loaded(window, cx));
@@ -629,6 +693,16 @@ impl MainShell {
         if self.show_intro_wizard {
             return;
         }
+        // A replay link or hotkey in BetterRecall Lite lands on Home (no Replays page).
+        let page = if page == Page::Replays
+            && !crate::views::edition::is_on(
+                br_contracts::Feature::InstantReplay,
+                &self.agent.settings(),
+            ) {
+            Page::Home
+        } else {
+            page
+        };
         let prev = self.active_page;
         if prev == Page::Player && page != Page::Player {
             self.player_view.update(cx, |p, cx| {
@@ -889,8 +963,14 @@ impl Render for MainShell {
         };
         let content_width = (viewport_w - inline_pane_w - 1.0).max(0.0);
 
+        // BetterRecall Lite has no Instant replay, so no Replays page (plan 0.4.2 item 9).
+        let replays_on = crate::views::edition::is_on(
+            br_contracts::Feature::InstantReplay,
+            &self.agent.settings(),
+        );
         let nav_items: Vec<NavItemSpec> = NAV_MENU
             .iter()
+            .filter(|(page, ..)| *page != Page::Replays || replays_on)
             .map(|(page, id, label, glyph)| NavItemSpec {
                 id,
                 label,
@@ -922,6 +1002,25 @@ impl Render for MainShell {
             .as_deref()
             .filter(|r| matches!(*r, "keylost" | "storeerror") && show_banners && !is_offline)
             .map(str::to_string);
+        let key_detail = st.pause_detail.clone();
+        let wrong_account = st.wrong_account;
+        if store_reason.as_deref() == Some("keylost") {
+            if self.recovery_set.is_none() {
+                self.recovery_set = Some(false);
+                let agent = self.agent.clone();
+                cx.spawn(async move |weak, cx| {
+                    let r = cx.background_spawn(async move { agent.recovery_status() }).await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.recovery_set = Some(r.set);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        } else {
+            self.recovery_set = None;
+        }
+        let recovery_set = self.recovery_set == Some(true);
         if st.warnings != self.last_warning_codes {
             self.last_warning_codes = st.warnings.clone();
             self.closed_warnings.clear();
@@ -945,7 +1044,7 @@ impl Render for MainShell {
                 || (is_data_page(self.active_page) && !self.danger_wipe_mode));
 
         let page_body: gpui::AnyElement = if self.show_intro_wizard {
-            self.first_run_view.clone().into_any_element()
+            self.onboarding_view.clone().into_any_element()
         } else if show_unlock {
             self.unlock_view.clone().into_any_element()
         } else {
@@ -1061,23 +1160,28 @@ impl Render for MainShell {
             })
             .when_some(store_reason, |d, reason| {
                 let lost = reason == "keylost";
+                let (title, message) = key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set);
                 let mut bar = FluentInfoBar::new(
                     "main-store-bar",
                     if lost { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
-                    if lost {
-                        "Your history cannot be opened: the data key is missing or damaged"
-                    } else {
-                        "Storage could not be opened"
-                    },
-                    if lost {
-                        "Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone."
-                    } else {
-                        "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder."
-                    },
+                    title,
+                    message,
                 )
                 .closable(false)
                 .available_width(bar_avail_w);
-                if lost {
+                if lost && recovery_set {
+                    bar = bar.action(
+                        "Use a recovery code",
+                        cx.listener(|this, _, window, cx| {
+                            this.recovery_error = None;
+                            this.recovery_input
+                                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            this.recovery_open = true;
+                            cx.notify();
+                        }),
+                    );
+                } else if lost && !wrong_account {
+                    // Hello fix 7: data of another Windows account gets no wipe action here.
                     bar = bar.action(
                         "Open Danger zone",
                         cx.listener(|this, _, window, cx| {
@@ -1099,9 +1203,49 @@ impl Render for MainShell {
                     .closable(!w.error)
                     .available_width(bar_avail_w)
                     .on_close(cx.listener(move |this, _, _window, cx| {
+                        if code == "key-protection-dpapi" {
+                            // One-time notice: tell the agent so it stays gone after a restart.
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
+                                .detach();
+                        }
                         this.closed_warnings.push(code.clone());
                         cx.notify();
                     }));
+                    if w.code == "os-integrity" {
+                        bar = bar
+                            .action(
+                                "Open OS Integrity",
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(
+                                        Page::Settings,
+                                        Some("osIntegrity".to_string()),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .secondary_action(
+                                "Ignore all",
+                                cx.listener(|this, _, _window, cx| {
+                                    let agent = this.agent.clone();
+                                    cx.background_spawn(async move {
+                                        let _ = agent.os_integrity_ignore_all();
+                                    })
+                                    .detach();
+                                }),
+                            );
+                    }
+                    if w.code == "tpm-key-at-risk" {
+                        bar = bar.action(
+                            "Protect with a passphrase now",
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, Some("security".to_string()), window, cx);
+                                this.settings_view
+                                    .update(cx, |v, cx| v.open_passphrase_rescue(window, cx));
+                            }),
+                        );
+                    }
                     if w.can_reset {
                         bar = bar.action(
                             "Reset settings",
@@ -1203,6 +1347,9 @@ impl Render for MainShell {
             .when(show_status_bar, |d| {
                 d.child(self.render_status_bar(viewport_w, &t, cx))
             })
+            .when(self.recovery_open, |d| {
+                d.child(self.render_recovery_dialog(&t, window, cx))
+            })
             .when(self.reset_confirm_open, |d| {
                 d.child(
                     div()
@@ -1276,6 +1423,143 @@ impl Render for MainShell {
     }
 }
 
+impl MainShell {
+    /// Hello fix 3: unlock with the recovery code from the keylost bar.
+    fn render_recovery_dialog(
+        &self,
+        t: &FluentTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .id("shell-recovery-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(t.smoke_fill_default)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                fluent_card(t).w(px(460.0)).p(px(20.0)).child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(subtitle("Use a recovery code").text_color(t.text_primary))
+                        .child(
+                            body("Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC.")
+                                .text_color(t.text_secondary),
+                        )
+                        .child(render_fluent_text_box(
+                            "shell-recovery-box",
+                            &self.recovery_input,
+                            self.agent_call_busy,
+                            false,
+                            None,
+                            window,
+                            cx,
+                        ))
+                        .when_some(self.recovery_error.clone(), |col, e| {
+                            col.child(caption(e).text_color(t.system_critical))
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    FluentButton::new("recovery-cancel-btn")
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.recovery_input.update(cx, |i, cx| {
+                                                i.set_value(String::new(), window, cx)
+                                            });
+                                            this.recovery_open = false;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new("recovery-unlock-btn")
+                                        .accent()
+                                        .label("Open history")
+                                        .disabled(self.agent_call_busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let code = this.recovery_input.read(cx).value().to_string();
+                                            if code.trim().is_empty() || this.agent_call_busy {
+                                                return;
+                                            }
+                                            this.agent_call_busy = true;
+                                            let agent = this.agent.clone();
+                                            cx.spawn_in(window, async move |weak, cx| {
+                                                let res = cx
+                                                    .background_spawn(async move {
+                                                        agent.recovery_unlock(&code)
+                                                    })
+                                                    .await;
+                                                let _ = weak.update_in(cx, |this, window, cx| {
+                                                    this.agent_call_busy = false;
+                                                    match res {
+                                                        Ok(()) => {
+                                                            this.recovery_input.update(cx, |i, cx| {
+                                                                i.set_value(String::new(), window, cx)
+                                                            });
+                                                            this.recovery_open = false;
+                                                            this.recovery_set = None;
+                                                            this.action_bar = Some((
+                                                                InfoBarSeverity::Success,
+                                                                "Your history is open again.".to_string(),
+                                                            ));
+                                                        }
+                                                        Err(e) => {
+                                                            this.recovery_error = Some(e.message);
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        })),
+                                ),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Title and text of the keylost / storage bar (Hello fix 7: the agent's reason, another account).
+fn key_lost_texts(
+    lost: bool,
+    wrong_account: bool,
+    detail: Option<&str>,
+    recovery_set: bool,
+) -> (String, String) {
+    if !lost {
+        return (
+            "Storage could not be opened".to_string(),
+            "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.".to_string(),
+        );
+    }
+    if wrong_account {
+        return (
+            "This history belongs to another Windows account".to_string(),
+            "This BetterRecall data belongs to another Windows account. Sign in to that account to open it.".to_string(),
+        );
+    }
+    let mut msg = detail
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| format!("{} ", d.trim()))
+        .unwrap_or_default();
+    msg.push_str(if recovery_set {
+        "Use your recovery code to open it, or delete everything in Danger zone to start over."
+    } else {
+        "Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone."
+    });
+    (
+        "Your history cannot be opened: the data key is missing or damaged".to_string(),
+        msg,
+    )
+}
+
 /// One banner per status warning code (WinUI `WarningBanners.For`): settings.json unreadable (with Reset),
 /// names and addresses not redacted, OCR failing, VC++ runtime missing, replay text unchecked. Unknown codes get a
 /// generic banner that names the code, so a warning added later is never silent.
@@ -1318,6 +1602,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "release-key-revoked" => (
+                "Signing key withdrawn".to_string(),
+                "BetterRecall's installed files are signed with a key that has been withdrawn. Update BetterRecall.".to_string(),
+                true,
+                false,
+            ),
             "ocr-failing" => (
                 "Text recognition is failing".to_string(),
                 "Screens are stored without their text, or not at all, so text search and on-screen redaction miss them. The log has details.".to_string(),
@@ -1327,6 +1617,24 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             "vc-runtime-missing" => (
                 "Visual C++ runtime missing".to_string(),
                 "Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.".to_string(),
+                false,
+                false,
+            ),
+            "os-integrity" => (
+                crate::views::os_integrity_page::CRITICAL_TITLE.to_string(),
+                "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and fix it, or ignore it if you made this change yourself.".to_string(),
+                true,
+                false,
+            ),
+            "tpm-key-at-risk" => (
+                "The TPM can no longer unlock your data key".to_string(),
+                "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.".to_string(),
+                true,
+                false,
+            ),
+            "key-protection-dpapi" => (
+                "No TPM: no security guarantee".to_string(),
+                "The TPM could not be used, so Windows (DPAPI) protects the key: anyone signed in to your Windows account could open the history. A passphrase (Settings > Security) closes that gap. The key cannot be opened on another PC or after Windows is reinstalled; a passphrase or a recovery code can.".to_string(),
                 false,
                 false,
             ),

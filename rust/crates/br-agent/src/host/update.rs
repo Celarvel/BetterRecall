@@ -12,12 +12,16 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use br_contracts::{DataPaths, UpdateProgress, UpdateStatus};
 use br_core::{AgentError, CancelToken, CommandProcessor, win32};
 use br_fetch::{Downloader, FetchError, FetchProgress};
-use br_integrity::{UPDATE_JSON, UPDATE_SIG, UpdateManifest, verify_update_manifest};
+use br_integrity::{
+    TrustRoot, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, VerifiedTrust,
+    verify_update_manifest,
+};
+use br_trust::{SigFile, parse_rfc3339_utc, verify_next};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -40,7 +44,10 @@ pub const PROD_ALLOWED_PREFIX: &str = "https://github.com/Celarvel/BetterRecall/
 pub const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_SIG_BYTES: usize = 64 * 1024;
+pub const MAX_TRUST_BYTES: usize = 256 * 1024;
 pub const MAX_INSTALLER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const TRUST_EXPIRY_WARN_DAYS: u64 = 30;
+const MAX_TRUST_STEPS_PER_CHECK: u64 = 64;
 
 pub const NO_KEY_REASON: &str =
     "This build cannot verify updates (it was built without the release key).";
@@ -73,16 +80,17 @@ impl Drop for ProcessHandle {
     }
 }
 
-/// Test-only seam configuring feed URL, allowed prefix, verifying key, version, retries, and launcher.
+/// Test-only seam configuring feed URL, allowed prefix, trust root, version, retries, launcher, and clock.
 /// Production never reads any of these from settings, environment, or files.
 #[derive(Clone)]
 pub struct UpdateTestConfig {
     pub feed_url: String,
     pub allowed_prefix: String,
-    pub public_key_pem: Option<String>,
+    pub trust_root: Option<TrustRoot>,
     pub current_version: Option<String>,
     pub fast_retries: bool,
     pub launcher: Option<InstallerLauncher>,
+    pub now_override: Option<DateTime<Utc>>,
 }
 
 /// Outcome of one scheduler evaluation step (`UpdateManager::auto_step`).
@@ -157,6 +165,8 @@ struct PersistedLatest {
     published_at: Option<DateTime<Utc>>,
     #[serde(default)]
     installer_bytes: Option<u64>,
+    #[serde(default)]
+    signed_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,6 +203,7 @@ struct VerifiedRelease {
     manifest_bytes: Vec<u8>,
     sig_bytes: Vec<u8>,
     installer_url: String,
+    signed_by: String,
 }
 
 enum CheckOutcome {
@@ -211,10 +222,11 @@ enum CheckOutcome {
 struct EffectiveConfig {
     feed_url: String,
     allowed_prefix: String,
-    public_key_pem: Option<String>,
+    trust_root: Option<TrustRoot>,
     current_version: String,
     fast_retries: bool,
     launcher: Option<InstallerLauncher>,
+    now_override: Option<DateTime<Utc>>,
 }
 
 struct RuntimeState {
@@ -237,10 +249,12 @@ impl RuntimeState {
 /// Manages release checking, verified downloading, applying, and auto-update scheduling.
 pub struct UpdateManager {
     home: PathBuf,
+    install_dir: Option<PathBuf>,
     test_config: Mutex<Option<UpdateTestConfig>>,
     runtime: Arc<Mutex<RuntimeState>>,
     update_downloading: Arc<AtomicBool>,
     models_downloading: Arc<AtomicBool>,
+    installed_key_revoked: Arc<AtomicBool>,
 }
 
 impl UpdateManager {
@@ -317,6 +331,7 @@ impl UpdateManager {
 
         Self {
             home,
+            install_dir: None,
             test_config: Mutex::new(None),
             runtime: Arc::new(Mutex::new(RuntimeState {
                 state: initial_state,
@@ -326,15 +341,25 @@ impl UpdateManager {
             })),
             update_downloading,
             models_downloading,
+            installed_key_revoked: Arc::new(AtomicBool::new(br_integrity::startup_key_revoked())),
         }
+    }
+
+    pub fn with_install_dir(mut self, dir: PathBuf) -> Self {
+        self.install_dir = Some(dir);
+        self
+    }
+
+    pub fn installed_key_revoked(&self) -> bool {
+        self.installed_key_revoked.load(Ordering::Acquire)
     }
 
     pub fn set_test_config(&self, cfg: Option<UpdateTestConfig>) {
         *self.test_config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
     }
 
-    pub fn has_public_key(&self) -> bool {
-        self.effective_config().public_key_pem.is_some()
+    pub fn has_trust_root(&self) -> bool {
+        self.effective_config().trust_root.is_some()
     }
 
     /// Removes any downloaded update folder whose version is not strictly newer than the running version.
@@ -405,14 +430,19 @@ impl UpdateManager {
 
     pub fn status(&self, auto_enabled: bool) -> UpdateStatus {
         let cfg = self.effective_config();
+        let now = cfg.now_override.unwrap_or_else(Utc::now);
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        self.build_status(&cfg, &rt, auto_enabled)
+        self.build_status(&cfg, &rt, auto_enabled, now)
     }
 
-    /// Queries the release feed, verifies signature/manifest when a key is present, updates `state.json`,
-    /// and returns the resulting [`UpdateStatus`].
+    /// Queries the trust chain and release feed, verifies signature/manifest when a trust root is
+    /// present, updates `state.json`, and returns the resulting [`UpdateStatus`].
     pub fn check(&self, auto_enabled: bool, ct: &CancelToken) -> Result<UpdateStatus, AgentError> {
-        self.check_at(Utc::now(), auto_enabled, ct)
+        let now = self
+            .effective_config()
+            .now_override
+            .unwrap_or_else(Utc::now);
+        self.check_at(now, auto_enabled, ct)
     }
 
     pub fn check_at(
@@ -425,7 +455,7 @@ impl UpdateManager {
             return Err(AgentError::Cancelled);
         }
         let cfg = self.effective_config();
-        let outcome = self.run_feed_check(&cfg, ct);
+        let outcome = self.run_feed_check(&cfg, now, ct);
 
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(outcome, CheckOutcome::Cancelled) {
@@ -488,6 +518,7 @@ impl UpdateManager {
                     notes_url,
                     published_at,
                     installer_bytes: None,
+                    signed_by: None,
                 });
                 // D3: Keep `applying` and keep an install-failure error while latest is still the failed version.
                 if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
@@ -507,6 +538,7 @@ impl UpdateManager {
                     notes_url: rel.notes_url,
                     published_at: rel.published_at,
                     installer_bytes: Some(rel.manifest.size),
+                    signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
                 });
                 // D3: Keep `applying` and keep an install-failure error while latest is still the failed version.
                 if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
@@ -532,7 +564,7 @@ impl UpdateManager {
                 }
             }
         }
-        Ok(self.build_status(&cfg, &rt, auto_enabled))
+        Ok(self.build_status(&cfg, &rt, auto_enabled, now))
     }
 
     /// Re-checks the feed, downloads and verifies the installer into `<home>\cache\updates\<version>\`,
@@ -542,7 +574,11 @@ impl UpdateManager {
         emit: &mut dyn FnMut(UpdateProgress),
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
-        self.download_at(Utc::now(), emit, ct)
+        let now = self
+            .effective_config()
+            .now_override
+            .unwrap_or_else(Utc::now);
+        self.download_at(now, emit, ct)
     }
 
     pub fn download_at(
@@ -552,7 +588,7 @@ impl UpdateManager {
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
         let cfg = self.effective_config();
-        if cfg.public_key_pem.is_none() {
+        if cfg.trust_root.is_none() {
             return Err(AgentError::InvalidOperation(NO_KEY_REASON.to_string()));
         }
         if self.models_downloading.load(Ordering::Acquire) {
@@ -602,7 +638,7 @@ impl UpdateManager {
             AgentError::Other(format!("invalid running version '{}': {e}", cfg.current_version))
         })?;
 
-        let rel = match self.run_feed_check(&cfg, ct) {
+        let rel = match self.run_feed_check(&cfg, now, ct) {
             CheckOutcome::Cancelled => {
                 AgentLog::info("update download cancelled during check");
                 self.set_state("idle", None);
@@ -675,6 +711,7 @@ impl UpdateManager {
                     notes_url: rel.notes_url,
                     published_at: rel.published_at,
                     installer_bytes: Some(rel.manifest.size),
+                    signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
                 });
                 rt.settle("idle", None);
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
@@ -721,7 +758,7 @@ impl UpdateManager {
         }
 
         if let Err(e) = fs::write(ver_dir.join(UPDATE_JSON), &rel.manifest_bytes)
-            .and_then(|()| fs::write(ver_dir.join(UPDATE_SIG), &rel.sig_bytes))
+            .and_then(|()| fs::write(ver_dir.join(UPDATE_SIG_JSON), &rel.sig_bytes))
         {
             let msg = format!("Could not write update manifest: {e}");
             AgentLog::warn(&format!("update download failed: {msg}"));
@@ -778,6 +815,7 @@ impl UpdateManager {
                         notes_url: rel.notes_url,
                         published_at: rel.published_at,
                         installer_bytes: Some(rel.manifest.size),
+                        signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
                     });
                     rt.persisted.downloaded = Some(ver_str.clone());
                     rt.settle("ready", None);
@@ -834,8 +872,20 @@ impl UpdateManager {
     /// Re-verifies the downloaded manifest, signature, and installer through a share-locked handle,
     /// then launches the installer with `/S`.
     pub fn apply(&self, auto_enabled: bool) -> Result<UpdateStatus, AgentError> {
+        let now = self
+            .effective_config()
+            .now_override
+            .unwrap_or_else(Utc::now);
+        self.apply_at(now, auto_enabled)
+    }
+
+    pub fn apply_at(
+        &self,
+        now: DateTime<Utc>,
+        auto_enabled: bool,
+    ) -> Result<UpdateStatus, AgentError> {
         let cfg = self.effective_config();
-        let Some(ref pub_pem) = cfg.public_key_pem else {
+        let Some(ref v1) = cfg.trust_root else {
             return Err(AgentError::InvalidOperation(NO_KEY_REASON.to_string()));
         };
         // C7: apply must refuse while a model download is running
@@ -897,7 +947,7 @@ impl UpdateManager {
         let manifest_bytes = fs::read(ver_dir.join(UPDATE_JSON)).map_err(|_| {
             AgentError::InvalidOperation("Downloaded update manifest is missing.".to_string())
         })?;
-        let sig_bytes = fs::read(ver_dir.join(UPDATE_SIG)).map_err(|_| {
+        let sig_bytes = fs::read(ver_dir.join(UPDATE_SIG_JSON)).map_err(|_| {
             AgentError::InvalidOperation("Downloaded update signature is missing.".to_string())
         })?;
         if manifest_bytes.len() > MAX_MANIFEST_BYTES || sig_bytes.len() > MAX_SIG_BYTES {
@@ -906,8 +956,14 @@ impl UpdateManager {
             ));
         }
 
-        let manifest = verify_update_manifest(&manifest_bytes, &sig_bytes, pub_pem)
+        let trust = self
+            .load_current_trust(v1, system_time_from_utc(now))
             .map_err(|e| AgentError::InvalidOperation(format!("Update verification failed: {e}")))?;
+        let channel = release_channel(&target_ver);
+        let (manifest, _signed_by) =
+            verify_update_manifest(&manifest_bytes, &sig_bytes, &trust, channel).map_err(|e| {
+                AgentError::InvalidOperation(format!("Update verification failed: {e}"))
+            })?;
 
         let manifest_ver = Version::parse(&manifest.version).map_err(|_| {
             AgentError::InvalidOperation("Update manifest version is invalid.".to_string())
@@ -1049,7 +1105,7 @@ impl UpdateManager {
         }
 
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(self.build_status(&cfg, &rt, auto_enabled))
+        Ok(self.build_status(&cfg, &rt, auto_enabled, now))
     }
 
     /// One evaluation step of the auto-update scheduler (injectable time, idle, busy, and setting for tests).
@@ -1061,7 +1117,7 @@ impl UpdateManager {
         auto_enabled: bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
-        if !auto_enabled || !self.has_public_key() || ct.is_cancelled() {
+        if !auto_enabled || !self.has_trust_root() || ct.is_cancelled() {
             return AutoStepOutcome::Disabled;
         }
 
@@ -1129,7 +1185,7 @@ impl UpdateManager {
             };
         }
 
-        match self.apply(auto_enabled) {
+        match self.apply_at(now, auto_enabled) {
             Ok(_) => AutoStepOutcome::Applied,
             Err(e) => {
                 AgentLog::warn(&format!("auto-update apply failed: {e}"));
@@ -1148,21 +1204,23 @@ impl UpdateManager {
             return EffectiveConfig {
                 feed_url: tc.feed_url,
                 allowed_prefix: tc.allowed_prefix,
-                public_key_pem: tc.public_key_pem,
+                trust_root: tc.trust_root,
                 current_version: tc
                     .current_version
                     .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
                 fast_retries: tc.fast_retries,
                 launcher: tc.launcher,
+                now_override: tc.now_override,
             };
         }
         EffectiveConfig {
             feed_url: PROD_FEED_URL.to_string(),
             allowed_prefix: PROD_ALLOWED_PREFIX.to_string(),
-            public_key_pem: br_integrity::embedded_public_key_pem().map(str::to_string),
+            trust_root: br_integrity::embedded_trust_root(),
             current_version: env!("CARGO_PKG_VERSION").to_string(),
             fast_retries: false,
             launcher: None,
+            now_override: None,
         }
     }
 
@@ -1173,13 +1231,65 @@ impl UpdateManager {
             .settle(state, error);
     }
 
+    fn load_current_trust(
+        &self,
+        v1: &TrustRoot,
+        now: SystemTime,
+    ) -> Result<VerifiedTrust, br_integrity::IntegrityError> {
+        let trust_dir = DataPaths::trust_dir(&self.home);
+        let from_home = br_integrity::load_trust_from_dir(
+            v1,
+            Some(&trust_dir),
+            now,
+            &mut |ver, reason| {
+                AgentLog::warn(&format!("ignored stored trust v{ver}: {reason}"));
+            },
+        )?;
+        let effective = match &self.install_dir {
+            Some(dir) if dir.is_dir() => {
+                let from_install = br_integrity::load_trust_from_dir(
+                    v1,
+                    Some(dir),
+                    now,
+                    &mut |ver, reason| {
+                        AgentLog::warn(&format!("ignored install-dir trust v{ver}: {reason}"));
+                    },
+                )?;
+                br_trust::newer_of(Some(from_home), from_install)
+            }
+            _ => from_home,
+        };
+        self.refresh_installed_key_revoked(&effective);
+        Ok(effective)
+    }
+
+    fn refresh_installed_key_revoked(&self, trust: &VerifiedTrust) {
+        if let Some(ref dir) = self.install_dir
+            && let Ok(signed_by) = br_integrity::read_install_signer(dir, trust)
+        {
+            self.installed_key_revoked
+                .store(signed_by.revoked_warning, Ordering::Release);
+        }
+    }
+
+    fn installed_signer_owner(&self, trust: &VerifiedTrust) -> Option<String> {
+        if let Some(ref dir) = self.install_dir
+            && let Ok(signed_by) = br_integrity::read_install_signer(dir, trust)
+            && !signed_by.owner.is_empty()
+        {
+            return Some(signed_by.owner);
+        }
+        br_integrity::startup_signed_by()
+    }
+
     fn build_status(
         &self,
         cfg: &EffectiveConfig,
         rt: &RuntimeState,
         auto_enabled: bool,
+        now: DateTime<Utc>,
     ) -> UpdateStatus {
-        let can_install = cfg.public_key_pem.is_some();
+        let can_install = cfg.trust_root.is_some();
         let reason = if can_install {
             None
         } else {
@@ -1195,6 +1305,29 @@ impl UpdateManager {
             (Some(cur), Some(dl)) if Version::parse(dl).is_ok_and(|v| v > *cur) => Some(dl.clone()),
             _ => None,
         };
+
+        let now_sys = system_time_from_utc(now);
+        let (trust_version, trust_expires, trust_expiring_soon, installed_signed_by) =
+            match cfg.trust_root.as_ref().and_then(|v1| self.load_current_trust(v1, now_sys).ok()) {
+                Some(vt) => {
+                    let expiring_soon = is_trust_expiring_soon(&vt.trust.expires, now_sys);
+                    let owner = self.installed_signer_owner(&vt);
+                    (
+                        Some(vt.trust.version),
+                        Some(vt.trust.expires),
+                        expiring_soon,
+                        owner,
+                    )
+                }
+                None => (None, None, false, br_integrity::startup_signed_by()),
+            };
+
+        let latest_signed_by = rt
+            .persisted
+            .latest
+            .as_ref()
+            .and_then(|l| l.signed_by.clone());
+
         UpdateStatus {
             current_version: cfg.current_version.clone(),
             latest_version,
@@ -1213,10 +1346,139 @@ impl UpdateManager {
             last_check: rt.persisted.last_check,
             auto: auto_enabled,
             error: rt.error.clone(),
+            trust_version,
+            trust_expires,
+            trust_expiring_soon,
+            installed_signed_by,
+            latest_signed_by,
         }
     }
 
-    fn run_feed_check(&self, cfg: &EffectiveConfig, ct: &CancelToken) -> CheckOutcome {
+    /// Walks `<allowed_prefix>download/trust/trust-{N}.json` + `.sig.json` from (highest verified + 1)
+    /// until 404, verifying each step and storing new trust files under `<home>\cache\updates\trust\`.
+    /// Fetch or verification errors are logged and the check continues with the trust already held.
+    fn fetch_trust_chain(
+        &self,
+        cfg: &EffectiveConfig,
+        v1: &TrustRoot,
+        dl: &Downloader,
+        asset_headers: &[(&str, &str)],
+        now_sys: SystemTime,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<VerifiedTrust, TrustFetchErr> {
+        let initial = self
+            .load_current_trust(v1, now_sys)
+            .map_err(|e| TrustFetchErr::InvalidRoot(e.to_string()))?;
+        let mut current = initial.trust;
+        let trust_dir = DataPaths::trust_dir(&self.home);
+        let trust_prefix = format!("{}download/trust/", cfg.allowed_prefix);
+
+        for _ in 0..MAX_TRUST_STEPS_PER_CHECK {
+            let Some(next_ver) = current.version.checked_add(1) else {
+                break;
+            };
+            let json_url = format!("{trust_prefix}trust-{next_ver}.json");
+            let sig_url = format!("{trust_prefix}trust-{next_ver}.sig.json");
+            if !json_url.starts_with(&cfg.allowed_prefix)
+                || !sig_url.starts_with(&cfg.allowed_prefix)
+            {
+                AgentLog::warn(&format!(
+                    "trust fetch v{next_ver} skipped: URL outside allowed release host"
+                ));
+                break;
+            }
+
+            let trust_bytes = match dl.get_bytes_cancellable(
+                &json_url,
+                MAX_TRUST_BYTES,
+                asset_headers,
+                cancel,
+            ) {
+                Ok(b) => b,
+                Err(FetchError::Http { status: 404, .. }) => break,
+                Err(FetchError::Cancelled) => return Err(TrustFetchErr::Cancelled),
+                Err(e) => {
+                    AgentLog::warn(&format!(
+                        "trust fetch v{next_ver} failed: {}",
+                        sanitize_fetch_error(&e)
+                    ));
+                    break;
+                }
+            };
+
+            let sig_bytes = match dl.get_bytes_cancellable(
+                &sig_url,
+                MAX_SIG_BYTES,
+                asset_headers,
+                cancel,
+            ) {
+                Ok(b) => b,
+                Err(FetchError::Http { status: 404, .. }) => {
+                    AgentLog::warn(&format!(
+                        "trust fetch v{next_ver} failed: missing trust-{next_ver}.sig.json"
+                    ));
+                    break;
+                }
+                Err(FetchError::Cancelled) => return Err(TrustFetchErr::Cancelled),
+                Err(e) => {
+                    AgentLog::warn(&format!(
+                        "trust fetch v{next_ver} signature failed: {}",
+                        sanitize_fetch_error(&e)
+                    ));
+                    break;
+                }
+            };
+
+            let sig_file = match SigFile::from_bytes(&sig_bytes) {
+                Ok(s) => s,
+                Err(e) => {
+                    AgentLog::warn(&format!("trust v{next_ver} signature rejected: {e}"));
+                    break;
+                }
+            };
+
+            match verify_next(&current, &trust_bytes, &sig_file) {
+                Ok(next_trust) => {
+                    let json_path = trust_dir.join(format!("trust-{next_ver}.json"));
+                    let sig_path = trust_dir.join(format!("trust-{next_ver}.sig.json"));
+                    if let Err(e) = save_bytes_atomic(&json_path, &trust_bytes)
+                        .and_then(|()| save_bytes_atomic(&sig_path, &sig_bytes))
+                    {
+                        AgentLog::warn(&format!(
+                            "trust v{next_ver} verified but could not be stored: {e}"
+                        ));
+                    } else {
+                        AgentLog::info(&format!(
+                            "trust updated to v{next_ver} (expires {})",
+                            next_trust.expires
+                        ));
+                    }
+                    current = next_trust;
+                }
+                Err(e) => {
+                    AgentLog::warn(&format!("trust v{next_ver} rejected: {e}"));
+                    break;
+                }
+            }
+        }
+
+        let expired = parse_rfc3339_utc(&current.expires)
+            .map(|exp| now_sys >= exp)
+            .unwrap_or(true);
+        let verified = VerifiedTrust {
+            trust: current,
+            expired,
+        };
+        self.refresh_installed_key_revoked(&verified);
+        Ok(verified)
+    }
+
+    fn run_feed_check(
+        &self,
+        cfg: &EffectiveConfig,
+        now: DateTime<Utc>,
+        ct: &CancelToken,
+    ) -> CheckOutcome {
         let Ok(running) = Version::parse(&cfg.current_version) else {
             return CheckOutcome::Rejected("Invalid installed version.".to_string());
         };
@@ -1227,9 +1489,24 @@ impl UpdateManager {
             ("X-GitHub-Api-Version", "2022-11-28"),
             ("User-Agent", ua.as_str()),
         ];
+        let asset_headers = [("User-Agent", ua.as_str())];
 
         let cancel = || ct.is_cancelled();
         let dl = make_downloader(cfg.fast_retries);
+
+        // K3: Fetch the trust chain before checking the release feed.
+        let now_sys = system_time_from_utc(now);
+        let verified_trust = match cfg.trust_root.as_ref() {
+            Some(v1) => match self.fetch_trust_chain(cfg, v1, &dl, &asset_headers, now_sys, &cancel) {
+                Ok(t) => Some(t),
+                Err(TrustFetchErr::Cancelled) => return CheckOutcome::Cancelled,
+                Err(TrustFetchErr::InvalidRoot(reason)) => {
+                    return CheckOutcome::Rejected(format!("Trust root verification failed: {reason}"));
+                }
+            },
+            None => None,
+        };
+
         let feed_bytes = match dl.get_bytes_cancellable(
             &cfg.feed_url,
             MAX_FEED_BYTES,
@@ -1271,7 +1548,7 @@ impl UpdateManager {
                 continue;
             }
             let has_manifest = rel.assets.iter().any(|a| a.name == UPDATE_JSON);
-            let has_sig = rel.assets.iter().any(|a| a.name == UPDATE_SIG);
+            let has_sig = rel.assets.iter().any(|a| a.name == UPDATE_SIG_JSON);
             if !has_manifest || !has_sig {
                 continue;
             }
@@ -1295,7 +1572,7 @@ impl UpdateManager {
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.with_timezone(&Utc));
 
-        let Some(ref pub_pem) = cfg.public_key_pem else {
+        let Some(ref trust) = verified_trust else {
             return CheckOutcome::Unverifiable {
                 version: tag_ver,
                 notes_url,
@@ -1306,8 +1583,8 @@ impl UpdateManager {
         let Some(manifest_asset) = rel.assets.iter().find(|a| a.name == UPDATE_JSON) else {
             return CheckOutcome::Rejected("Release is missing update.json.".to_string());
         };
-        let Some(sig_asset) = rel.assets.iter().find(|a| a.name == UPDATE_SIG) else {
-            return CheckOutcome::Rejected("Release is missing update.sig.".to_string());
+        let Some(sig_asset) = rel.assets.iter().find(|a| a.name == UPDATE_SIG_JSON) else {
+            return CheckOutcome::Rejected("Release is missing update.sig.json.".to_string());
         };
 
         if !manifest_asset
@@ -1322,7 +1599,6 @@ impl UpdateManager {
             );
         }
 
-        let asset_headers = [("User-Agent", ua.as_str())];
         let manifest_bytes = match dl.get_bytes_cancellable(
             &manifest_asset.browser_download_url,
             MAX_MANIFEST_BYTES,
@@ -1352,12 +1628,14 @@ impl UpdateManager {
             Err(e) => return CheckOutcome::Rejected(sanitize_fetch_error(&e)),
         };
 
-        let manifest = match verify_update_manifest(&manifest_bytes, &sig_bytes, pub_pem) {
-            Ok(m) => m,
-            Err(e) => {
-                return CheckOutcome::Rejected(format!("Update signature check failed: {e}"));
-            }
-        };
+        let channel = release_channel(&tag_ver);
+        let (manifest, signed_by) =
+            match verify_update_manifest(&manifest_bytes, &sig_bytes, trust, channel) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    return CheckOutcome::Rejected(format!("Update signature check failed: {e}"));
+                }
+            };
 
         let Ok(manifest_ver) = Version::parse(&manifest.version) else {
             return CheckOutcome::Rejected("Update manifest version is not valid semver.".to_string());
@@ -1405,8 +1683,37 @@ impl UpdateManager {
             manifest_bytes,
             sig_bytes,
             installer_url: installer_asset.browser_download_url.clone(),
+            signed_by: signed_by.owner,
         }))
     }
+}
+
+enum TrustFetchErr {
+    Cancelled,
+    InvalidRoot(String),
+}
+
+fn system_time_from_utc(dt: DateTime<Utc>) -> SystemTime {
+    let secs = dt.timestamp();
+    if secs >= 0 {
+        UNIX_EPOCH + Duration::from_secs(secs as u64)
+    } else {
+        UNIX_EPOCH
+    }
+}
+
+fn release_channel(ver: &Version) -> &'static str {
+    if !ver.pre.is_empty() { "dev" } else { "stable" }
+}
+
+fn is_trust_expiring_soon(expires_rfc3339: &str, now: SystemTime) -> bool {
+    let Ok(exp) = parse_rfc3339_utc(expires_rfc3339) else {
+        return false;
+    };
+    now >= exp
+        || exp
+            .duration_since(now)
+            .is_ok_and(|rem| rem <= Duration::from_secs(TRUST_EXPIRY_WARN_DAYS * 86_400))
 }
 
 // D3: Restores runtime state if `apply` fails before the installer starts.
@@ -1520,17 +1827,21 @@ fn load_state(path: &Path) -> PersistedState {
 }
 
 fn save_state(path: &Path, state: &PersistedState) -> io::Result<()> {
+    let bytes = serde_json::to_vec(state)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    save_bytes_atomic(path, &bytes)
+}
+
+fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let bytes = serde_json::to_vec(state)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let mut tmp_os = path.as_os_str().to_os_string();
     tmp_os.push(".tmp");
     let tmp = PathBuf::from(tmp_os);
     {
         let mut f = File::create(&tmp)?;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
     }
     if path.exists() {
@@ -1552,7 +1863,8 @@ fn clean_other_version_dirs(updates_root: &Path, keep_version: &str) {
             continue;
         }
         let name = entry.file_name();
-        if name.to_string_lossy().eq_ignore_ascii_case(keep_version) {
+        let name_str = name.to_string_lossy();
+        if name_str.eq_ignore_ascii_case(keep_version) || name_str.eq_ignore_ascii_case("trust") {
             continue;
         }
         let _ = fs::remove_dir_all(entry.path());

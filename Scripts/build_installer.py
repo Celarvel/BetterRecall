@@ -3,10 +3,12 @@
 r"""Build and pack the BetterRecall per-user offline installer (R6/R8/R9).
 
 Usage:
-  python Scripts/build_installer.py [--pubkey public.pem --key private.pem] [--sign] [--sign-no-timestamp] [--payload-version V] [--out DIR] [--skip-build]
+  python Scripts/build_installer.py [--trust DIR --key private.pem] [--sign] [--sign-no-timestamp] [--payload-version V] [--out DIR] [--skip-build]
   python Scripts/build_installer.py --self-test
 
-Without --pubkey and --key, builds an unsigned dev installer (no integrity.json, no update.json).
+Without --trust and --key, builds an unsigned dev installer (no integrity.json, no update.json).
+With --trust and --key, embeds trust-1.json + trust-1.sig.json via BR_TRUST_ROOT, signs the layout
+and update manifest with --key, and ships the trust chain in the installer payload.
 With --sign, Authenticode-signs BetterRecall's own binaries in the layout and the packed installer
 using signtool.exe and certificate settings from the environment (BR_SIGN_THUMBPRINT or
 BR_SIGN_DLIB + BR_SIGN_METADATA).
@@ -180,28 +182,22 @@ KEYED_LAYOUT_EXES = (
 )
 
 
-def pem_body_lines(pem: bytes) -> list[bytes]:
-    """Base64 body lines of a PEM file (header and footer dropped)."""
-    lines = [ln.strip() for ln in pem.splitlines()]
-    return [ln for ln in lines if ln and not ln.startswith(b"-----")]
+def embeds_trust(data: bytes, trust_v1_bytes: bytes) -> bool:
+    """True when the exact trust-1.json bytes occur in `data` (br-integrity embeds them verbatim)."""
+    return bool(trust_v1_bytes) and trust_v1_bytes in data
 
 
-def embeds_key(data: bytes, pem: bytes) -> bool:
-    """True when every body line of the public key PEM occurs in `data` (br-integrity embeds the file bytes)."""
-    body = pem_body_lines(pem)
-    return bool(body) and all(ln in data for ln in body)
-
-
-def assert_exes_embed_key(paths: list[Path], pubkey_path: Path) -> None:
-    """Sweep 9 F5: a signed build (also with --skip-build) refuses to pack programs built without the key,
-    which would skip every integrity and update check."""
-    pem = pubkey_path.read_bytes()
-    if not pem_body_lines(pem):
-        raise SystemExit(f"build_installer: {pubkey_path} has no PEM body")
-    missing = [str(p) for p in paths if not p.is_file() or not embeds_key(p.read_bytes(), pem)]
+def assert_exes_embed_trust(paths: list[Path], trust_dir: Path) -> None:
+    """Sweep 9 F5 / K2: a signed build (also with --skip-build) refuses to pack programs built without
+    the embedded trust-1.json root, which would skip every integrity and update check."""
+    trust_v1 = trust_dir / "trust-1.json"
+    trust_bytes = trust_v1.read_bytes()
+    if not trust_bytes:
+        raise SystemExit(f"build_installer: {trust_v1} is empty")
+    missing = [str(p) for p in paths if not p.is_file() or not embeds_trust(p.read_bytes(), trust_bytes)]
     if missing:
         raise SystemExit(
-            "build_installer: these programs do not embed the --pubkey release key (rebuild without --skip-build):\n  "
+            "build_installer: these programs do not embed --trust trust-1.json (rebuild without --skip-build):\n  "
             + "\n  ".join(missing)
         )
 
@@ -373,33 +369,33 @@ def _self_test() -> None:
     assert pe_checksum_and_security_dir(pe_ok)[0] == 0
     assert pe_checksum_and_security_dir(b"not a pe") is None
 
-    # 5. Unsigned builds strip ambient release pubkey vars (S7-12).
-    cleaned = _strip_release_pubkey_env({
+    # 5. Unsigned builds strip ambient trust/release-key vars (S7-12).
+    cleaned = _strip_trust_root_env({
         "PATH": "x",
+        "BR_TRUST_ROOT": "trust-dir",
         "BR_RELEASE_PUBKEY": "a.pem",
         "BETTERRECALLRELEASEPUBKEY": "a.pem",
         "BetterRecallReleasePubKey": "a.pem",
     })
     assert list(cleaned.keys()) == ["PATH"]
 
-    # 6. Sweep 9 F5: embedded key detection.
-    pem = b"-----BEGIN PUBLIC KEY-----\r\nAAAA1111\r\nBBBB22\r\n-----END PUBLIC KEY-----\r\n"
-    assert pem_body_lines(pem) == [b"AAAA1111", b"BBBB22"]
-    assert embeds_key(b"MZ..-----BEGIN PUBLIC KEY-----\nAAAA1111\nBBBB22\n..", pem)
-    assert not embeds_key(b"MZ..AAAA1111..", pem)
-    assert not embeds_key(b"anything", b"no pem here")
+    # 6. Sweep 9 F5 / K2: embedded trust-1.json detection.
+    trust_v1 = b'{"expires":"2030-01-01T00:00:00Z","format":1,"version":1}\n'
+    assert embeds_trust(b"MZ.." + trust_v1 + b"..tail", trust_v1)
+    assert not embeds_trust(b"MZ..no-trust..", trust_v1)
+    assert not embeds_trust(b"anything", b"")
     print("build_installer self-test ok")
 
 
-def _strip_release_pubkey_env(env: dict[str, str]) -> dict[str, str]:
-    targets = {"BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY"}
+def _strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
+    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY"}
     return {k: v for k, v in env.items() if k.upper() not in targets}
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build and pack the BetterRecall offline installer.")
-    ap.add_argument("--pubkey", default="", help="ECDSA P-256 public key PEM (requires --key)")
-    ap.add_argument("--key", default="", help="ECDSA P-256 private key PEM (requires --pubkey)")
+    ap.add_argument("--trust", default="", help="trust chain folder holding trust-1.json and trust-1.sig.json (requires --key)")
+    ap.add_argument("--key", default="", help="ECDSA P-256 release private key PEM (requires --trust)")
     ap.add_argument("--sign", action="store_true", help="Authenticode-sign binaries and packed installer via signtool")
     ap.add_argument(
         "--sign-no-timestamp",
@@ -416,20 +412,22 @@ def main() -> None:
         _self_test()
         return
 
-    if bool(a.pubkey) != bool(a.key):
-        raise SystemExit("build_installer: --pubkey and --key must be provided together")
+    if bool(a.trust) != bool(a.key):
+        raise SystemExit("build_installer: --trust and --key must be provided together")
 
-    signed = bool(a.pubkey)
-    pubkey_path = Path(a.pubkey).resolve() if signed else None
+    signed = bool(a.trust)
+    trust_dir = Path(a.trust).resolve() if signed else None
     key_path = Path(a.key).resolve() if signed else None
     if signed:
-        assert pubkey_path is not None and key_path is not None
-        if not pubkey_path.is_file():
-            raise SystemExit(f"build_installer: --pubkey not found: {pubkey_path}")
+        assert trust_dir is not None and key_path is not None
+        if not (trust_dir / "trust-1.json").is_file() or not (trust_dir / "trust-1.sig.json").is_file():
+            raise SystemExit(
+                f"build_installer: --trust must contain trust-1.json and trust-1.sig.json: {trust_dir}"
+            )
         if not key_path.is_file():
             raise SystemExit(f"build_installer: --key not found: {key_path}")
     else:
-        print("build_installer: building UNSIGNED dev installer (no --pubkey/--key supplied)", flush=True)
+        print("build_installer: building UNSIGNED dev installer (no --trust/--key supplied)", flush=True)
 
     app_version = check_versions(read_props_version(), read_cargo_version())
     payload_version = a.payload_version.strip() or app_version
@@ -438,9 +436,7 @@ def main() -> None:
     layout_dir = out_dir / "layout"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    env = os.environ.copy()
-    if not signed:
-        env = _strip_release_pubkey_env(env)
+    env = _strip_trust_root_env(os.environ.copy())
     signtool: Path | None = None
     sign_args: list[str] = []
     if a.sign:
@@ -457,19 +453,17 @@ def main() -> None:
         if layout_dir.exists():
             shutil.rmtree(layout_dir)
         dev_cmd = [sys.executable, str(ROOT / "Scripts" / "dev_build.py"), "--release", "--out", str(layout_dir)]
-        if signed and pubkey_path is not None:
-            dev_cmd += ["--release-pubkey", str(pubkey_path)]
+        if signed and trust_dir is not None:
+            dev_cmd += ["--trust-root", str(trust_dir)]
         run(dev_cmd, env)
 
         if not shutil.which("cargo"):
             raise SystemExit("build_installer: cargo not found on PATH")
-        static_env = env.copy()
+        static_env = _strip_trust_root_env(env.copy())
         existing_flags = static_env.get("RUSTFLAGS", "").strip()
         static_env["RUSTFLAGS"] = (existing_flags + " -C target-feature=+crt-static").strip()
-        if signed and pubkey_path is not None:
-            static_env["BR_RELEASE_PUBKEY"] = str(pubkey_path)
-        else:
-            static_env = _strip_release_pubkey_env(static_env)
+        if signed and trust_dir is not None:
+            static_env["BR_TRUST_ROOT"] = str(trust_dir)
         run(
             [
                 "cargo",
@@ -499,9 +493,20 @@ def main() -> None:
     layout_mcp = layout_dir / "betterrecall-mcp.exe"
     shutil.copy2(static_mcp_exe, layout_mcp)
 
-    if signed and pubkey_path is not None:
-        assert_exes_embed_key(
-            [layout_dir / rel for rel in KEYED_LAYOUT_EXES] + [installer_stub], pubkey_path
+    # Plan 0.4.2 item 3: the installer's feature tour (tour.json + GIFs) ships in the payload.
+    tour_src = ROOT / "assets" / "tour"
+    if tour_src.is_dir():
+        tour_dst = layout_dir / "tour"
+        if tour_dst.exists():
+            shutil.rmtree(tour_dst)
+        shutil.copytree(tour_src, tour_dst, ignore=shutil.ignore_patterns("README.md"))
+        tour_bytes = sum(p.stat().st_size for p in tour_dst.rglob("*") if p.is_file())
+        if tour_bytes > 6 * 1024 * 1024:
+            raise SystemExit(f"build_installer: tour assets are {tour_bytes} bytes (limit 6 MB)")
+
+    if signed and trust_dir is not None:
+        assert_exes_embed_trust(
+            [layout_dir / rel for rel in KEYED_LAYOUT_EXES] + [installer_stub], trust_dir
         )
 
     assert_no_vcruntime(installer_stub)
@@ -516,39 +521,56 @@ def main() -> None:
             print(f"  signed: {rel.as_posix()}", flush=True)
 
     layout_setup = layout_dir / SETUP_EXE
-    if signed and pubkey_path is not None and key_path is not None:
+    if signed and trust_dir is not None and key_path is not None:
         # Include BetterRecall-Setup.exe in the layout before signing so integrity.json hashes it;
         # br-sign pack skips it when zipping because br-installer copies it from its own stub bytes.
         shutil.copy2(installer_stub, layout_setup)
         run(
-            [str(sign_exe), "manifest", str(layout_dir), "--key", str(key_path), "--version", app_version],
+            [
+                str(sign_exe),
+                "manifest",
+                str(layout_dir),
+                "--key",
+                str(key_path),
+                "--trust",
+                str(trust_dir),
+                "--version",
+                app_version,
+            ],
             env,
         )
         run(
-            [str(sign_exe), "verify", str(layout_dir), "--public", str(pubkey_path)],
+            [str(sign_exe), "verify", str(layout_dir), "--trust", str(trust_dir)],
             env,
         )
     else:
-        for stale in (layout_dir / "integrity.json", layout_dir / "integrity.sig", layout_setup):
+        for stale in (
+            layout_dir / "integrity.json",
+            layout_dir / "integrity.sig.json",
+            layout_dir / "integrity.sig",
+            layout_setup,
+        ):
             if stale.exists():
                 stale.unlink()
+        for stale_trust in layout_dir.glob("trust-*.json"):
+            stale_trust.unlink()
 
     setup_out = out_dir / f"BetterRecall-Setup-{payload_version}.exe"
-    run(
-        [
-            str(sign_exe),
-            "pack",
-            "--stub",
-            str(installer_stub),
-            "--layout",
-            str(layout_dir),
-            "--version",
-            payload_version,
-            "--out",
-            str(setup_out),
-        ],
-        env,
-    )
+    pack_cmd = [
+        str(sign_exe),
+        "pack",
+        "--stub",
+        str(installer_stub),
+        "--layout",
+        str(layout_dir),
+        "--version",
+        payload_version,
+        "--out",
+        str(setup_out),
+    ]
+    if signed and trust_dir is not None:
+        pack_cmd += ["--trust", str(trust_dir)]
+    run(pack_cmd, env)
 
     if a.sign and signtool is not None:
         run([str(signtool), *sign_args, str(setup_out)], env)
@@ -557,7 +579,7 @@ def main() -> None:
     notices_out = out_dir / f"BetterRecall-Setup-{payload_version}.notices.txt"
     release_layout.write_installer_notices(notices_out)
 
-    if signed and key_path is not None:
+    if signed and trust_dir is not None and key_path is not None:
         run(
             [
                 str(sign_exe),
@@ -568,6 +590,8 @@ def main() -> None:
                 payload_version,
                 "--key",
                 str(key_path),
+                "--trust",
+                str(trust_dir),
                 "--out",
                 str(out_dir),
             ],

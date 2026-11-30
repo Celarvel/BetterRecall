@@ -18,6 +18,8 @@ br-contracts = { path = "../br-contracts" }
 br-core = { path = "../br-core" }
 br-integrity = { path = "../br-integrity" }
 br-mcp-clients = { path = "../br-mcp-clients" }
+br-osintegrity = { path = "../br-osintegrity" }
+serde_json = "1.0"
 
 [dependencies.windows]
 version = "0.62"

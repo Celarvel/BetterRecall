@@ -47,8 +47,7 @@ impl AgentErrors {
     pub const NO_PASSWORD: &'static str = "No unlock password is set.";
     pub const HELLO_MISSING: &'static str =
         "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
-    pub const PURGED_DURING: &'static str =
-        "A purge ran during the export; nothing was written.";
+    pub const PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
     pub const SETTINGS_UNREADABLE: &'static str =
         "settings.json could not be read. Reset the settings or fix the file first.";
     pub const PASSWORD_RULE: &'static str = "Password must be 6 to 256 characters.";
@@ -70,11 +69,7 @@ impl AgentErrors {
     pub fn invalid_key(error: Option<&str>) -> Option<&str> {
         let e = error?;
         let key = e.strip_prefix("Invalid ")?.strip_suffix('.')?;
-        if key.is_empty()
-            || key.contains(' ')
-            || key == "JSON"
-            || key == "or expired token"
-        {
+        if key.is_empty() || key.contains(' ') || key == "JSON" || key == "or expired token" {
             None
         } else {
             Some(key)
@@ -467,6 +462,77 @@ pub trait AgentApi: Send + Sync {
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;
     fn password_clear(&self, current: &str) -> Result<(), AgentError>;
     fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
+    /// Recovery code state (Settings > Security, keylost screen).
+    fn recovery_status(&self) -> RecoveryStatus {
+        RecoveryStatus::default()
+    }
+    /// Creates or replaces the recovery code; the code is returned once.
+    fn recovery_create(&self) -> Result<String, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn recovery_remove(&self) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Unlocks the data key with the recovery code (keylost screen).
+    fn recovery_unlock(&self, _code: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Re-wraps the in-RAM data key to a new passphrase (TPM key at risk).
+    fn passphrase_rescue(&self, _pass: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Dismisses a one-time notice warning (`key-protection-dpapi`).
+    fn notice_dismiss(&self, _code: &str) {}
+    /// Programs with stored MCP "Always" approvals.
+    fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
+        Ok(Vec::new())
+    }
+    /// Removes every stored approval of one program; returns the rest.
+    fn mcp_approval_remove(&self, _client: &str) -> Result<Vec<McpStandingApproval>, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// MCP capture pauses overlapping `[from, to]` (timeline gap marker, 0.4.2 item 7.4).
+    fn pauses(
+        &self,
+        _from: DateTime<Utc>,
+        _to: DateTime<Utc>,
+    ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
+        Ok(Vec::new())
+    }
+    /// OS Integrity (0.4.2 item 1): last report with ignore state.
+    fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Runs every check now (can take seconds).
+    fn os_integrity_run(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn os_integrity_ignore(
+        &self,
+        _check: &str,
+        _fingerprint: &str,
+        _ignore: bool,
+    ) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// What a fix of these `(check, fingerprint)` pairs would change (confirm dialog).
+    fn os_integrity_plan(
+        &self,
+        _items: &[(String, String)],
+    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Runs the elevated fix helper (one UAC prompt) and waits for it.
+    fn os_integrity_fix(&self, _items: &[(String, String)]) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Runs the elevated helper to undo the fix saved in `backup`.
+    fn os_integrity_undo(&self, _backup: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn ai_status(&self) -> AiStatus;
     fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;

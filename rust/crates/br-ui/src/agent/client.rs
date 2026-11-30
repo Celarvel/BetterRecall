@@ -137,9 +137,8 @@ impl RawAgentResult {
         if !self.ok {
             return Err(AgentError::from_wire(self.kind, self.error.as_deref()));
         }
-        map(&self.data).map_err(|()| {
-            AgentError::from_wire(AgentErrorKind::Protocol, Some("Bad response."))
-        })
+        map(&self.data)
+            .map_err(|()| AgentError::from_wire(AgentErrorKind::Protocol, Some("Bad response.")))
     }
 
     pub fn into_unit(self) -> Result<(), AgentError> {
@@ -240,7 +239,10 @@ impl AgentClient {
         ct: &CancelToken,
     ) -> (RawAgentResult, bool) {
         if guard.is_none() {
-            match self.trust.connect(&self.pipe_name, self.connect_timeout_ms, ct) {
+            match self
+                .trust
+                .connect(&self.pipe_name, self.connect_timeout_ms, ct)
+            {
                 Ok(c) => {
                     self.server_pid.store(c.server_pid(), Ordering::Release);
                     *guard = Some(c);
@@ -250,13 +252,19 @@ impl AgentClient {
         }
 
         let Some(conn) = guard.as_mut() else {
-            return (RawAgentResult::fail(AgentErrorKind::NotRunning, None), false);
+            return (
+                RawAgentResult::fail(AgentErrorKind::NotRunning, None),
+                false,
+            );
         };
 
         if let Err(err) = conn.write_line(line, ct) {
             Self::drop_conn(guard);
             if ct.is_cancelled() {
-                return (RawAgentResult::fail(AgentErrorKind::NotRunning, None), false);
+                return (
+                    RawAgentResult::fail(AgentErrorKind::NotRunning, None),
+                    false,
+                );
             }
             return match err {
                 LineError::TooLong(_) => (
@@ -286,7 +294,10 @@ impl AgentClient {
                 // On cancellation or I/O failure, drop the connection so a late reply cannot desync it.
                 Self::drop_conn(guard);
                 if ct.is_cancelled() {
-                    return (RawAgentResult::fail(AgentErrorKind::NotRunning, None), false);
+                    return (
+                        RawAgentResult::fail(AgentErrorKind::NotRunning, None),
+                        false,
+                    );
                 }
                 (
                     RawAgentResult::fail(AgentErrorKind::NotRunning, None),
@@ -319,7 +330,10 @@ impl AgentClient {
             let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let reused = guard.is_some();
             if guard.is_none() {
-                match self.trust.connect(&self.pipe_name, self.connect_timeout_ms, ct) {
+                match self
+                    .trust
+                    .connect(&self.pipe_name, self.connect_timeout_ms, ct)
+                {
                     Ok(c) => {
                         self.server_pid.store(c.server_pid(), Ordering::Release);
                         *guard = Some(c);
@@ -341,7 +355,10 @@ impl AgentClient {
                 && !ct.is_cancelled()
             {
                 Self::drop_conn(&mut guard);
-                match self.trust.connect(&self.pipe_name, self.connect_timeout_ms, ct) {
+                match self
+                    .trust
+                    .connect(&self.pipe_name, self.connect_timeout_ms, ct)
+                {
                     Ok(c) => {
                         self.server_pid.store(c.server_pid(), Ordering::Release);
                         *guard = Some(c);
@@ -551,7 +568,11 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         limit: Option<usize>,
         ct: &CancelToken,
     ) -> Result<Vec<ui::CaptureMeta>, AgentError> {
-        let mut line = format!("timeline {} {}", convert::iso_utc(from), convert::iso_utc(to));
+        let mut line = format!(
+            "timeline {} {}",
+            convert::iso_utc(from),
+            convert::iso_utc(to)
+        );
         if let Some(l) = limit {
             line.push(' ');
             line.push_str(&l.clamp(1, 5000).to_string());
@@ -562,7 +583,10 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             }
             let r: c::ItemsReply<c::CaptureMeta> =
                 serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(r.items.into_iter().map(convert::to_ui_capture_meta).collect())
+            Ok(r.items
+                .into_iter()
+                .map(convert::to_ui_capture_meta)
+                .collect())
         })
     }
 
@@ -627,7 +651,10 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         partial: &Value,
         ct: &CancelToken,
     ) -> Result<ui::Settings, AgentError> {
-        let line = format!("settings set {}", serde_json::to_string(partial).unwrap_or_default());
+        let line = format!(
+            "settings set {}",
+            serde_json::to_string(partial).unwrap_or_default()
+        );
         self.client.send(&line, ct).into_typed(|d| {
             if !d.is_object() {
                 return Err(());
@@ -669,10 +696,7 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         req: &c::ExportRequest,
         ct: &CancelToken,
     ) -> Result<ui::ExportResult, AgentError> {
-        let line = format!(
-            "export {}",
-            serde_json::to_string(req).unwrap_or_default()
-        );
+        let line = format!("export {}", serde_json::to_string(req).unwrap_or_default());
         self.client.send(&line, ct).into_typed(|d| {
             let res: c::ExportResult = serde_json::from_value(d.clone()).map_err(|_| ())?;
             Ok(convert::to_ui_export_result(res))
@@ -714,7 +738,11 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
-    pub fn purge_id(&self, id: &str, ct: &CancelToken) -> Result<ui::PurgeConfirmReply, AgentError> {
+    pub fn purge_id(
+        &self,
+        id: &str,
+        ct: &CancelToken,
+    ) -> Result<ui::PurgeConfirmReply, AgentError> {
         let line = format!("purge id {}", id.trim());
         self.client.send(&line, ct).into_typed(|d| {
             let r: c::PurgeConfirmReply = serde_json::from_value(d.clone()).map_err(|_| ())?;
@@ -741,7 +769,21 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
     }
 
     pub fn purge_all(&self, ct: &CancelToken) -> Result<ui::PurgeConfirmReply, AgentError> {
-        self.client.send("purge all", ct).into_typed(|d| {
+        self.purge_all_line("purge all", ct)
+    }
+
+    /// No Windows Hello and no unlock password: the typed confirmation (the Danger page's
+    /// "delete everything" box) is sent as `DELETE` (Hello fix 8).
+    pub fn purge_all_typed(&self, ct: &CancelToken) -> Result<ui::PurgeConfirmReply, AgentError> {
+        self.purge_all_line("purge all DELETE", ct)
+    }
+
+    fn purge_all_line(
+        &self,
+        line: &str,
+        ct: &CancelToken,
+    ) -> Result<ui::PurgeConfirmReply, AgentError> {
+        self.client.send(line, ct).into_typed(|d| {
             let r: c::PurgeConfirmReply = serde_json::from_value(d.clone()).map_err(|_| ())?;
             if r.confirm.is_empty() {
                 return Err(());
@@ -866,18 +908,115 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         next: &str,
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
-        let line = format!("password set {}", convert::password_json(current, Some(next)));
+        let line = format!(
+            "password set {}",
+            convert::password_json(current, Some(next))
+        );
         self.client.send(&line, ct).into_unit()
     }
 
     pub fn password_clear(&self, current: &str, ct: &CancelToken) -> Result<(), AgentError> {
-        let line = format!("password clear {}", convert::password_json(Some(current), None));
+        let line = format!(
+            "password clear {}",
+            convert::password_json(Some(current), None)
+        );
         self.client.send(&line, ct).into_unit()
     }
 
     pub fn verify_passphrase(&self, passphrase: &str, ct: &CancelToken) -> Result<(), AgentError> {
         let line = convert::passphrase_verify_line(passphrase);
         self.client.send(&line, ct).into_unit()
+    }
+
+    pub fn passphrase_rescue(&self, passphrase: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        let line = format!(
+            "passphrase rescue {}",
+            serde_json::json!({ "passphrase": passphrase })
+        );
+        self.client.send(&line, ct).into_unit()
+    }
+
+    pub fn recovery_status(&self, ct: &CancelToken) -> Result<ui::RecoveryStatus, AgentError> {
+        self.client.send("recovery", ct).into_typed(|d| {
+            let r: c::RecoveryStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(ui::RecoveryStatus {
+                set: r.set,
+                retry_after_s: r.retry_after_s,
+            })
+        })
+    }
+
+    pub fn recovery_create(&self, ct: &CancelToken) -> Result<String, AgentError> {
+        self.client.send("recovery create", ct).into_typed(|d| {
+            let r: c::RecoveryCodeReply = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(r.code)
+        })
+    }
+
+    pub fn recovery_remove(&self, ct: &CancelToken) -> Result<(), AgentError> {
+        self.client.send("recovery remove", ct).into_unit()
+    }
+
+    pub fn recovery_unlock(&self, code: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        let line = format!("recovery unlock {}", serde_json::json!({ "code": code }));
+        self.client.send(&line, ct).into_unit()
+    }
+
+    /// `os-integrity [run | ignore <c> <fp> | unignore <c> <fp> | ignore-all]`.
+    pub fn os_integrity(
+        &self,
+        line: &str,
+        ct: &CancelToken,
+    ) -> Result<c::OsIntegrityState, AgentError> {
+        self.client
+            .send(line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    /// `mcp-approvals [remove <client>]`.
+    pub fn mcp_approvals(
+        &self,
+        line: &str,
+        ct: &CancelToken,
+    ) -> Result<Vec<crate::mock::types::McpStandingApproval>, AgentError> {
+        self.client.send(line, ct).into_typed(|d| {
+            serde_json::from_value(d.get("items").cloned().unwrap_or_default()).map_err(|_| ())
+        })
+    }
+
+    /// `pauses <from> <to>`: MCP capture pauses for the timeline gap marker.
+    pub fn pauses(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        ct: &CancelToken,
+    ) -> Result<Vec<c::PauseSpan>, AgentError> {
+        let line = format!("pauses {} {}", convert::iso_utc(from), convert::iso_utc(to));
+        self.client
+            .send(&line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    /// `os-integrity plan check:fp,...`.
+    pub fn os_integrity_plan(
+        &self,
+        items: &[(String, String)],
+        ct: &CancelToken,
+    ) -> Result<c::OsIntegrityPlan, AgentError> {
+        let list = items
+            .iter()
+            .map(|(c, f)| format!("{c}:{f}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.client
+            .send(&format!("os-integrity plan {list}"), ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn notice_dismiss(&self, code: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        self.client
+            .send(&format!("notice dismiss {code}"), ct)
+            .into_unit()
     }
 
     pub fn ai_status(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {
@@ -933,7 +1072,10 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             }
             let r: c::ItemsReply<c::ChatSummary> =
                 serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(r.items.into_iter().map(convert::to_ui_chat_summary).collect())
+            Ok(r.items
+                .into_iter()
+                .map(convert::to_ui_chat_summary)
+                .collect())
         })
     }
 

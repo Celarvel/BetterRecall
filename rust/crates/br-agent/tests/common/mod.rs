@@ -272,7 +272,7 @@ impl EmbeddingStore for FakeStore {
                     kind: CaptureKind::Screen,
                     image: Some(s.image.clone()),
                     image_mime: Some(s.image_mime.clone()),
-                    text: None,
+                    text: s.text.clone(),
                 });
             } else if let Some(a) = g.audio.get(&id) {
                 out.push(PendingJob {

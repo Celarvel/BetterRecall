@@ -31,6 +31,7 @@ features = [
   "Win32_Foundation",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_Imaging",
   "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
@@ -48,5 +49,6 @@ features = [
 ]
 
 [dev-dependencies]
+br-trust = { path = "../br-trust", features = ["testkit"] }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "sha256", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }

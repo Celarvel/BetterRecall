@@ -18,6 +18,8 @@ br-contracts = { path = "../br-contracts" }
 br-core = { path = "../br-core" }
 br-fetch = { path = "../br-fetch" }
 br-integrity = { path = "../br-integrity" }
+br-osintegrity = { path = "../br-osintegrity" }
+br-trust = { path = "../br-trust" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 fancy-regex = "0.14"
 libloading = "0.9"
@@ -44,6 +46,7 @@ features = [
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
+  "Win32_Storage_Xps",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Diagnostics_ToolHelp",
@@ -64,11 +67,13 @@ features = [
   "Win32_System_Variant",
   "Win32_System_WindowsProgramming",
   "Win32_UI_Accessibility",
+  "Win32_UI_Controls",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ]
 
 [dev-dependencies]
+br-trust = { path = "../br-trust", features = ["testkit"] }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "sha256", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }

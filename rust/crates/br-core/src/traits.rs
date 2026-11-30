@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use br_contracts::{
-    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress, ReplayClip,
-    ThumbData, UpdateProgress, UpdateStatus,
+    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress,
+    OsIntegrityPlan, OsIntegrityState, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
 };
 use thiserror::Error;
 
 use crate::cancel::{CancelToken, ListenerGuard};
+use crate::crypto::HelloVerifyResult;
 
 /// Errors returned by [`AgentControl`] operations.
 #[derive(Debug, Error)]
@@ -48,6 +49,13 @@ pub trait AgentControl: Send + Sync {
     fn resume(&self, reason: &str);
     fn is_unlocked(&self) -> bool;
     fn unlock(&self, ct: &CancelToken) -> bool;
+    fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
+        if self.unlock(ct) {
+            HelloVerifyResult::Verified
+        } else {
+            HelloVerifyResult::Canceled
+        }
+    }
     fn lock(&self);
     fn consent(&self);
     fn save_replay(&self, ct: &CancelToken) -> Result<ReplayClip, AgentError>;
@@ -95,6 +103,61 @@ pub trait AgentControl: Send + Sync {
     }
 
     fn open_read_gate(&self) {}
+
+    /// Last OS Integrity report with ignore state (0.4.2 item 1).
+    fn os_integrity_state(&self) -> Result<OsIntegrityState, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Runs every OS Integrity check now (blocking) and returns the new state.
+    fn os_integrity_run(&self, _ct: &CancelToken) -> Result<OsIntegrityState, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Ignores (or stops ignoring) one finding value.
+    fn os_integrity_ignore(
+        &self,
+        _check: &str,
+        _fingerprint: &str,
+        _ignore: bool,
+    ) -> Result<OsIntegrityState, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Ignores every finding of the last report.
+    fn os_integrity_ignore_all(&self) -> Result<OsIntegrityState, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// What Fix would change for these `(check, fingerprint)` findings, from a fresh read-only check.
+    fn os_integrity_plan(&self, _items: &[(String, String)]) -> Result<OsIntegrityPlan, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Verified program behind the MCP server process `server_pid` (0.4.2 item 7.3).
+    fn mcp_client(&self, _server_pid: i32) -> crate::ipc::mcp_gate::McpClientInfo {
+        crate::ipc::mcp_gate::McpClientInfo::unknown()
+    }
+
+    /// A fresh capture of `app`'s window for MCP `capture_app_now`: refused for excluded apps and
+    /// private windows. The caller redacts it.
+    fn mcp_capture_app(&self, _app: &str, _ct: &CancelToken) -> Result<ThumbData, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Shows one MCP approval prompt and waits (at most 60 s) for the answer; no UI means Deny.
+    fn mcp_approve(
+        &self,
+        _req: &crate::ipc::mcp_gate::McpApprovalRequest,
+    ) -> crate::ipc::mcp_gate::McpApprovalAnswer {
+        crate::ipc::mcp_gate::McpApprovalAnswer::Deny
+    }
+
+    /// Called after `recovery unlock` loads the data key into RAM so the agent can reopen the store.
+    fn on_key_recovered(&self) {}
+
+    /// Called after a key-protection rescue or notice dismissal changes agent warnings.
+    fn on_warnings_changed(&self) {}
 
     fn on_panicked(&self, _cb: Arc<dyn Fn() + Send + Sync>) -> ListenerGuard {
         ListenerGuard::noop()

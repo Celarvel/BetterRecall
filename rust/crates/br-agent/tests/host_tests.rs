@@ -1369,3 +1369,16 @@ fn setup_gate_only_setup_start_waits() {
         br_core::install_integrity::INTEGRITY_EXIT_CODE
     );
 }
+
+/// 0.4.2 item 7.3: an MCP client's resume lifts only its own pause, never the user's.
+#[test]
+fn mcp_resume_clears_only_the_mcp_pause() {
+    let p = PauseController::new();
+    p.set("user", None);
+    p.set("mcp", Some(Utc::now() + ChronoDuration::minutes(30)));
+    AgentHost::clear_for_resume(&p, "mcp");
+    assert!(p.has("user") && !p.has("mcp"));
+    p.set("mcp", Some(Utc::now() + ChronoDuration::minutes(30)));
+    AgentHost::clear_for_resume(&p, "user");
+    assert!(!p.has("user") && !p.has("mcp"));
+}

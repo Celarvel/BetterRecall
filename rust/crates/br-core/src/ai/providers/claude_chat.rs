@@ -31,11 +31,11 @@ impl ChatProvider for ClaudeChat {
             "stream": true,
             "system": request.system,
             "messages": request.transcript,
-            "tools": [{
-                "name": request.tool.name,
-                "description": request.tool.description,
-                "input_schema": Value::Object(request.tool.parameters.clone()),
-            }]
+            "tools": request.all_tools().map(|t| json!({
+                "name": t.name,
+                "description": t.description,
+                "input_schema": Value::Object(t.parameters.clone()),
+            })).collect::<Vec<_>>()
         });
         let mut req = HttpRequest::post_json(url, root.to_string().into_bytes());
         req.headers

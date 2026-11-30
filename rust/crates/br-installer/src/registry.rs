@@ -9,7 +9,8 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
-use br_contracts::InstallLayout;
+use br_contracts::edition::SETUP_EDITION_VALUE;
+use br_contracts::{Edition, InstallLayout};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE,
@@ -95,6 +96,24 @@ pub fn read_model_mode(ctx: &Ctx) -> Option<ModelMode> {
     ModelMode::parse(&raw)
 }
 
+/// Writes `SetupEdition` (`lite` or `full`) as `REG_SZ` under `HKCU\<reg_prefix>\Software\BetterRecall`
+/// (plan 0.4.2 item 9). The agent copies it into `inference.edition` at its next start and
+/// deletes it; Setup never edits `settings.json`.
+pub fn write_setup_edition(ctx: &Ctx, edition: Edition) -> Result<(), InstallError> {
+    write_reg_sz(&ctx.reg_key(APP_SUBKEY), SETUP_EDITION_VALUE, edition.as_str())
+}
+
+/// Reads a `SetupEdition` the agent has not picked up yet; `None` if absent or not `lite`/`full`.
+pub fn read_setup_edition(ctx: &Ctx) -> Option<Edition> {
+    let raw = read_reg_sz(&ctx.reg_key(APP_SUBKEY), SETUP_EDITION_VALUE).ok()??;
+    let raw = raw.trim();
+    if raw.eq_ignore_ascii_case("lite") || raw.eq_ignore_ascii_case("full") {
+        Some(Edition::parse(raw))
+    } else {
+        None
+    }
+}
+
 /// Writes `BetterRecallCleanup` command into `HKCU\<reg_prefix>\Software\Microsoft\Windows\CurrentVersion\RunOnce` (F4).
 pub fn write_run_once_cleanup(ctx: &Ctx, command: &str) -> Result<(), InstallError> {
     write_reg_sz(&ctx.reg_key(RUNONCE_SUBKEY), CLEANUP_VALUE_NAME, command)
@@ -134,7 +153,7 @@ pub fn delete_key_if_empty(subkey: &str) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Removes the Uninstall key, the `InstallPath` and `ModelMode` values, and the `Run` value only
+/// Removes the Uninstall key, the `InstallPath`, `ModelMode` and `SetupEdition` values, and the `Run` value only
 /// if it points into `ctx.install_dir`.
 pub fn unregister(ctx: &Ctx) -> Result<(), InstallError> {
     delete_key_tree(&ctx.reg_key(UNINSTALL_SUBKEY))?;
@@ -143,6 +162,7 @@ pub fn unregister(ctx: &Ctx) -> Result<(), InstallError> {
     if let Some(hkey) = open_key_opt(&app_key, KEY_SET_VALUE)? {
         delete_value_opt(hkey.0, "InstallPath")?;
         delete_value_opt(hkey.0, MODEL_MODE_VALUE)?;
+        delete_value_opt(hkey.0, SETUP_EDITION_VALUE)?;
     }
     // C8: delete Software\BetterRecall if it has no values and no subkeys left
     delete_key_if_empty(&app_key)?;

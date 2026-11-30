@@ -292,6 +292,18 @@ impl DataPaths {
         home.join("keys").join("datakey.bin")
     }
 
+    pub fn recovery_key_file(home: &Path) -> PathBuf {
+        home.join("keys").join("recovery.bin")
+    }
+
+    pub fn key_owner_file(home: &Path) -> PathBuf {
+        home.join("keys").join("owner.sid")
+    }
+
+    pub fn passphrase_throttle_file(home: &Path) -> PathBuf {
+        home.join("keys").join("passphrase-throttle.bin")
+    }
+
     pub fn unlock_password_file(home: &Path) -> PathBuf {
         home.join("keys").join("unlock.bin")
     }
@@ -322,6 +334,10 @@ impl DataPaths {
 
     pub fn updates_dir(home: &Path) -> PathBuf {
         home.join("cache").join("updates")
+    }
+
+    pub fn trust_dir(home: &Path) -> PathBuf {
+        Self::updates_dir(home).join("trust")
     }
 
     pub fn logs_dir(home: &Path) -> PathBuf {

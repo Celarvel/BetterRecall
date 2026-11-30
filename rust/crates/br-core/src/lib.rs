@@ -36,8 +36,9 @@ pub use core_json::{
     CaptureEvent, CoreJson, ExportEntry, HelpData, PongData, SubscribedCaptures, SubscribedStatus,
 };
 pub use crypto::{
-    BlobCipher, BlobReader, BlobWriter, CryptoError, HelloInterop, KeyVault, PasswordCheck,
-    SecureKey, UnlockPassword,
+    BlobCipher, BlobReader, BlobWriter, CryptoError, DpapiProvider, HelloInterop, HelloProvider,
+    HelloVerifyResult, KeyVault, PasswordCheck, SecureKey, TpmProvider, UnlockPassword,
+    Win32DpapiProvider, Win32HelloProvider, Win32TpmProvider,
 };
 pub use ipc::{
     AgentPresence, AuditThrottle, CliPurge, CliPurgeOptions, ClientSession, ClientsChangedFn,

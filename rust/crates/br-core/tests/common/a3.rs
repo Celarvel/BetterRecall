@@ -21,8 +21,9 @@ use br_contracts::{
 };
 use br_core::{
     AgentControl, AgentError, BlobCipher, CancelToken, ClientSession, CommandDeps,
-    CommandProcessor, EmbedError, EncryptedStore, HttpRequest, HttpResponse, HttpTransport,
-    KeyVault, ListenerGuard, PipeKind, QueryEmbedder, SettingsStore, Thumbnailer, TransportError,
+    CommandProcessor, EmbedError, EncryptedStore, HelloVerifyResult, HttpRequest, HttpResponse,
+    HttpTransport, KeyVault, ListenerGuard, PipeKind, QueryEmbedder, SettingsStore, Thumbnailer,
+    TransportError,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
@@ -291,6 +292,9 @@ impl HttpTransport for MockTransport {
 pub struct FakeAgent {
     pub unlocked: AtomicBool,
     pub unlock_result: AtomicBool,
+    pub unlock_detailed_result: Mutex<Option<HelloVerifyResult>>,
+    pub key_recovered_calls: AtomicI32,
+    pub warnings_changed_calls: AtomicI32,
     pub calls: Mutex<Vec<String>>,
     pub status: Mutex<AgentStatus>,
     pub replays: Mutex<Vec<ReplayClip>>,
@@ -306,6 +310,11 @@ pub struct FakeAgent {
     pub on_update_check: Mutex<Option<Arc<dyn Fn(&CancelToken) -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
     pub on_update_download: Mutex<Option<Arc<dyn Fn(&mut dyn FnMut(UpdateProgress), &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub on_update_apply: Mutex<Option<Arc<dyn Fn() -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
+    /// MCP approval answer (`None` = Deny) and the prompts shown, as `tool|client display`.
+    pub mcp_answer: Mutex<Option<br_core::ipc::mcp_gate::McpApprovalAnswer>>,
+    pub mcp_prompts: Mutex<Vec<String>>,
+    /// Verified MCP client key (`None` = unknown program).
+    pub mcp_client_key: Mutex<Option<String>>,
     next_id: AtomicU64,
     status_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&AgentStatus) + Send + Sync>)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&CaptureMeta) + Send + Sync>)>>>,
@@ -323,6 +332,9 @@ impl FakeAgent {
         Self {
             unlocked: AtomicBool::new(true),
             unlock_result: AtomicBool::new(true),
+            unlock_detailed_result: Mutex::new(None),
+            key_recovered_calls: AtomicI32::new(0),
+            warnings_changed_calls: AtomicI32::new(0),
             calls: Mutex::new(Vec::new()),
             status: Mutex::new(AgentStatus {
                 capturing: true,
@@ -343,12 +355,17 @@ impl FakeAgent {
                 warnings: None,
                 user_paused: false,
                 unlock_needs: None,
+                pause_detail: None,
+                wrong_account: false,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),
             block_full_bench: AtomicBool::new(false),
             full_bench_started: Arc::new((Mutex::new(false), Condvar::new())),
             full_bench_cancelled: Arc::new((Mutex::new(false), Condvar::new())),
+            mcp_answer: Mutex::new(None),
+            mcp_prompts: Mutex::new(Vec::new()),
+            mcp_client_key: Mutex::new(None),
             on_save_replay: Mutex::new(None),
             on_export_replay: Mutex::new(None),
             models_list_reply: Mutex::new(None),
@@ -427,6 +444,59 @@ impl AgentControl for FakeAgent {
             self.unlocked.store(true, Ordering::Release);
         }
         ok
+    }
+
+    fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
+        if let Some(res) = *self.unlock_detailed_result.lock().unwrap() {
+            self.calls.lock().unwrap().push("unlock".to_string());
+            if res.is_verified() {
+                self.unlocked.store(true, Ordering::Release);
+            }
+            return res;
+        }
+        if self.unlock(ct) {
+            HelloVerifyResult::Verified
+        } else {
+            HelloVerifyResult::Canceled
+        }
+    }
+
+    fn on_key_recovered(&self) {
+        self.key_recovered_calls.fetch_add(1, Ordering::AcqRel);
+        self.calls.lock().unwrap().push("key_recovered".to_string());
+    }
+
+    fn on_warnings_changed(&self) {
+        self.warnings_changed_calls.fetch_add(1, Ordering::AcqRel);
+        self.calls
+            .lock()
+            .unwrap()
+            .push("warnings_changed".to_string());
+    }
+
+    fn mcp_client(&self, _server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
+        let key = self.mcp_client_key.lock().unwrap().clone();
+        br_core::ipc::mcp_gate::McpClientInfo {
+            display: if key.is_some() { "Claude (Claude.exe, signed by Anthropic, PBC)".to_string() } else { "An unknown program".to_string() },
+            key,
+            claim: None,
+        }
+    }
+
+    fn mcp_approve(
+        &self,
+        req: &br_core::ipc::mcp_gate::McpApprovalRequest,
+    ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
+        self.mcp_prompts.lock().unwrap().push(format!(
+            "{}|{}|{}",
+            req.tool,
+            req.client.display,
+            req.client.claim.clone().unwrap_or_default()
+        ));
+        self.mcp_answer
+            .lock()
+            .unwrap()
+            .unwrap_or(br_core::ipc::mcp_gate::McpApprovalAnswer::Deny)
     }
 
     fn lock(&self) {

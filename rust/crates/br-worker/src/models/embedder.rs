@@ -19,13 +19,14 @@ use crate::vectors::VectorMath;
 
 /// Manifest-driven image/text embedder. Vision graphs run on `device`; text graphs (and the image's second pass)
 /// on `text_device`, which equals `device` unless the benchmark chose a split (vision on NPU, text on CPU).
+/// A manifest without vision graphs (BetterRecall Lite) gives a text-only embedder: `embed_image` refuses.
 pub struct Embedder {
     backend: Arc<dyn IInferenceBackend>,
     cache_dir: Option<PathBuf>,
     tokenizer: GemmaTokenizer,
     table: Option<EmbeddingTable>,
     text: Vec<TextGraph>,
-    vision: VisionGraph,
+    vision: Option<VisionGraph>,
     sessions: HashMap<String, Box<dyn IInferenceSession>>,
     pub manifest: ModelManifest,
     pub device: DeviceInfo,
@@ -46,13 +47,13 @@ impl Embedder {
         let text_device = text_device.unwrap_or_else(|| device.clone());
         let tok_spec = manifest.tokenizer.clone().ok_or_else(|| {
             WorkerError::Internal(format!(
-                "manifest {} lacks tokenizer, text or vision graphs",
+                "manifest {} lacks tokenizer or text graphs",
                 manifest.name
             ))
         })?;
-        if manifest.text.is_empty() || manifest.vision.is_empty() {
+        if manifest.text.is_empty() {
             return Err(WorkerError::Internal(format!(
-                "manifest {} lacks tokenizer, text or vision graphs",
+                "manifest {} lacks tokenizer or text graphs",
                 manifest.name
             )));
         }
@@ -60,11 +61,15 @@ impl Embedder {
             .map_err(WorkerError::Internal)?;
         let mut text = manifest.text.clone();
         text.sort_by_key(|t| t.seq);
-        let vision = Self::pick_vision(&manifest.vision, image_tokens).clone();
+        let vision = if manifest.vision.is_empty() {
+            None
+        } else {
+            Some(Self::pick_vision(&manifest.vision, image_tokens).clone())
+        };
         let need_table = text.iter().any(|t| t.inputs_embeds.is_some())
             || vision
-                .fusion
                 .as_ref()
+                .and_then(|v| v.fusion.as_ref())
                 .is_some_and(|f| f.inputs_embeds.is_some());
         let table = if need_table {
             let spec = manifest
@@ -91,11 +96,17 @@ impl Embedder {
         })
     }
 
+    /// Configured image token budget; 0 for a text-only embedder.
     pub fn image_tokens(&self) -> i32 {
-        self.vision.tokens
+        self.vision.as_ref().map_or(0, |v| v.tokens)
     }
 
-    /// Token budgets this model offers (vision graphs), ascending.
+    /// False for a text-only (Lite) embedder.
+    pub fn has_vision(&self) -> bool {
+        self.vision.is_some()
+    }
+
+    /// Token budgets this model offers (vision graphs), ascending; empty for a text-only embedder.
     pub fn budgets(&self) -> Vec<i32> {
         let mut b: Vec<i32> = self
             .manifest
@@ -142,7 +153,10 @@ impl Embedder {
             .file_for(file, self.backend.is_onnx_backend())
             .to_string();
         let mut raw_key = format!("{}|{}", device.id, file);
-        if let Some(sh) = shapes {
+        // ONNX Runtime ignores static shapes (dynamic graphs), so one session serves every text length
+        // instead of one copy of the weights per length.
+        let shapes_in_key = !self.backend.is_onnx_backend();
+        if shapes_in_key && let Some(sh) = shapes {
             raw_key.push('|');
             for (idx, (k, dims)) in sh.iter().enumerate() {
                 if idx > 0 {
@@ -226,9 +240,9 @@ impl Embedder {
     pub fn load_all(&mut self, text: bool, vision: bool) -> Result<(), WorkerError> {
         let dev = self.device.clone();
         let text_dev = self.text_device.clone();
-        if vision {
-            let v_file = self.vision.file.clone();
-            self.session(&v_file, None, &dev)?;
+        let vision_graph = if vision { self.vision.clone() } else { None };
+        if let Some(ref v) = vision_graph {
+            self.session(&v.file, None, &dev)?;
         }
         if text {
             let snapshot = self.text.clone();
@@ -253,8 +267,10 @@ impl Embedder {
                 }
             }
         }
-        if vision && let Some(ref f) = self.vision.fusion.clone() {
-            let seq = self.fusion_seq(f, Self::max_soft_tokens(&self.vision));
+        if let Some(ref v) = vision_graph
+            && let Some(ref f) = v.fusion
+        {
+            let seq = self.fusion_seq(f, Self::max_soft_tokens(v));
             let dim = self.table.as_ref().map(|t| t.dim).unwrap_or(0);
             let shapes = Self::embed_shapes(
                 f.inputs_embeds.as_deref(),
@@ -334,14 +350,18 @@ impl Embedder {
     }
 
     /// Embeds an image at the configured token budget, or at `tokens` (bench) when given.
+    /// A text-only embedder answers `Bad request.`: the agent sets that capture aside and goes on.
     pub fn embed_image(
         &mut self,
         image: &RgbImage,
         tokens: Option<i32>,
     ) -> Result<Vec<f32>, WorkerError> {
+        let Some(configured) = self.vision.as_ref() else {
+            return Err(Self::no_image_model());
+        };
         let v = match tokens {
             Some(t) => Self::pick_vision(&self.manifest.vision, t).clone(),
-            None => self.vision.clone(),
+            None => configured.clone(),
         };
         let dev = self.device.clone();
         let (vout, n) = if let Some(ref pos_name) = v.positions_input {
@@ -475,6 +495,11 @@ impl Embedder {
             let out = self.session(&f.file, None, &text_dev)?.run(&feed)?;
             self.take(&out, &f.output)
         }
+    }
+
+    /// Error of `embed_image` on a text-only embedder.
+    pub fn no_image_model() -> WorkerError {
+        WorkerError::bad_request("this embedder has no image model")
     }
 
     fn take(

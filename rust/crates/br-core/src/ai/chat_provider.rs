@@ -29,7 +29,16 @@ pub struct ChatRequest {
     pub system: String,
     pub transcript: Vec<Value>,
     pub tool: ToolSpec,
+    /// More local tools after `tool` (0.4.2 item 7.3: app_timeline, get_transcript, get_images).
+    pub extra_tools: Vec<ToolSpec>,
     pub max_tokens: i32,
+}
+
+impl ChatRequest {
+    /// `tool` followed by `extra_tools`.
+    pub fn all_tools(&self) -> impl Iterator<Item = &ToolSpec> {
+        std::iter::once(&self.tool).chain(self.extra_tools.iter())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

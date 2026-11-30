@@ -14,9 +14,10 @@ use crate::json::{dotnet_base64, dotnet_float, utc_timestamp};
 
 // ---- UI, public IPC, and Core domain models (src/BetterRecall.Contracts/Models.cs) ----
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CaptureKind {
+    #[default]
     Screen,
     Audio,
     Replay,
@@ -219,7 +220,7 @@ pub struct SearchRequest {
     pub site: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub id: String,
@@ -371,6 +372,10 @@ pub struct AgentStatus {
     pub user_paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_needs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wrong_account: bool,
 }
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.
@@ -438,6 +443,17 @@ pub struct FacetsReply {
     pub sites: Vec<FacetCount>,
 }
 
+/// A stretch when an MCP client paused capture: the timeline shows it as a marked gap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PauseSpan {
+    #[serde(with = "utc_timestamp")]
+    pub from: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub to: DateTime<Utc>,
+    pub by: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
@@ -491,6 +507,92 @@ pub struct PasswordStatus {
     pub set: bool,
     pub hello_available: bool,
     pub retry_after_s: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryStatus {
+    pub set: bool,
+    pub retry_after_s: i32,
+}
+
+/// `os-integrity` UI verb reply: last OS Integrity report with ignore state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityState {
+    /// `security.osIntegrity`.
+    pub enabled: bool,
+    /// A check is running now.
+    pub running: bool,
+    /// UTC start of the last run (`YYYY-MM-DDTHH:MM:SSZ`), absent before the first run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<String>,
+    pub elapsed_ms: u64,
+    /// One row per check, in table order.
+    pub rows: Vec<OsIntegrityRow>,
+    /// Open (not ignored) findings by severity.
+    pub critical_open: u32,
+    pub warning_open: u32,
+    pub info_open: u32,
+    /// Folder name of the last fix backup (`backup-<time>`), for Undo last fix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_fix: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityRow {
+    /// Check id, e.g. `winlogon`.
+    pub check: String,
+    pub title: String,
+    /// `critical` | `warning` | `info` (the check's own severity).
+    pub severity: String,
+    /// `clean` | `findings` | `notChecked` | `notPresent`.
+    pub state: String,
+    /// Why the check did not run (`notChecked`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub findings: Vec<OsIntegrityFinding>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityFinding {
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    /// Value fingerprint used by `os-integrity ignore`.
+    pub fingerprint: String,
+    /// Automatic fix id (camelCase `FixId`), absent when only manual steps exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual: Option<String>,
+    pub ignored: bool,
+}
+
+/// `os-integrity plan` reply: what a fix will change, shown before UAC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityPlan {
+    pub items: Vec<OsIntegrityPlanItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsIntegrityPlanItem {
+    pub check: String,
+    pub fingerprint: String,
+    pub title: String,
+    /// One line per change, e.g. "Set HKLM\...\Winlogon Shell to explorer.exe".
+    pub changes: Vec<String>,
+    pub restart_needed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryCodeReply {
+    pub code: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1316,6 +1418,9 @@ pub struct ModelsList {
     pub components: Vec<ModelComponent>,
     pub full_bytes: u64,
     pub minimal_bytes: u64,
+    /// Bytes still to download for BetterRecall Lite's set (plan 0.4.2 item 9).
+    #[serde(default)]
+    pub lite_bytes: u64,
     pub free_bytes: u64,
     pub downloading: bool,
 }
@@ -1369,6 +1474,16 @@ pub struct UpdateStatus {
     pub auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_expires: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trust_expiring_soon: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_signed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_signed_by: Option<String>,
 }
 
 /// One streamed line of `update download`.

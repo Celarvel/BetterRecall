@@ -82,6 +82,19 @@ pub struct ChatPageView {
 }
 
 impl ChatPageView {
+    fn turn_off_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let _ = cx
+                .background_spawn(async move {
+                    agent.set_bool_setting(crate::views::bypass::AI_KEY, false)
+                })
+                .await;
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
     pub fn new(
         agent: Arc<dyn AgentApi>,
         assets_dir: Option<PathBuf>,
@@ -882,6 +895,19 @@ impl Render for ChatPageView {
         });
 
         let dialog_overlay = self.render_dialog(&t, window, cx);
+        // 0.4.2 item 7.2: red border and banner while chat Bypass Permissions is on.
+        let bypass_on = self.agent.settings().ai.bypass_permissions;
+        let bypass_banner = bypass_on.then(|| {
+            let weak = cx.entity().downgrade();
+            div().px(px(16.0)).pt(px(12.0)).child(crate::views::bypass::banner(
+                "chat-bypass-banner",
+                crate::views::bypass::AI_KEY,
+                (viewport_w - 120.0).max(300.0),
+                move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.turn_off_bypass(window, cx));
+                },
+            ))
+        });
 
         div()
             .id("chat-page-root")
@@ -921,15 +947,20 @@ impl Render for ChatPageView {
                     _ => {}
                 }
             }))
-            .child(
-                h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(sidebar)
-                    .child(middle)
-                    .when_some(detail_pane, |row, pane| row.child(pane)),
-            )
+            .child(crate::views::bypass::page_frame(
+                &t,
+                bypass_on,
+                v_flex().size_full().min_h_0().children(bypass_banner).child(
+                    h_flex()
+                        .flex_1()
+                        .w_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(sidebar)
+                        .child(middle)
+                        .when_some(detail_pane, |row, pane| row.child(pane)),
+                ),
+            ))
             .when_some(ctx_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
     }

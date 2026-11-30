@@ -20,8 +20,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    SetEvent,
-    WaitForMultipleObjects, WaitForSingleObject,
+    SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::PCWSTR;
@@ -295,7 +294,12 @@ impl AgentExitWatch {
                 true
             }
         };
-        if should_fire && let Some(cb) = self.on_exit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        if should_fire
+            && let Some(cb) = self
+                .on_exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
         {
             cb();
         }
@@ -383,6 +387,8 @@ impl Default for CachedState {
                 warnings: Vec::new(),
                 user_paused: false,
                 unlock_needs: "none".to_string(),
+                pause_detail: None,
+                wrong_account: false,
             },
             has_status: false,
             settings: ui::Settings::default(),
@@ -408,6 +414,7 @@ impl Default for CachedState {
                 components: Vec::new(),
                 full_bytes: 0,
                 minimal_bytes: 0,
+                lite_bytes: 0,
                 free_bytes: 0,
                 downloading: false,
             },
@@ -425,6 +432,11 @@ impl Default for CachedState {
                 last_check: None,
                 auto: false,
                 error: None,
+                trust_version: None,
+                trust_expires: None,
+                trust_expiring_soon: false,
+                installed_signed_by: None,
+                latest_signed_by: None,
             },
             connection: AgentErrorKind::None,
             agent_exited: false,
@@ -452,6 +464,38 @@ pub struct PipeAgent {
 }
 
 impl PipeAgent {
+    /// Starts `betterrecall.exe os-fix --home <data> <args>` elevated (one UAC prompt) and waits.
+    fn run_os_fix(&self, args: &[&str]) -> Result<(), AgentError> {
+        let ui_dir = PathBuf::from(
+            self.ui_exe_dir
+                .to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .to_string(),
+        );
+        let install_dir = ui_dir.parent().unwrap_or(&ui_dir);
+        let exe =
+            br_contracts::InstallLayout::full(install_dir, br_contracts::InstallLayout::CLI_EXE);
+        let home = DataPaths::home();
+        let mut argv = vec![
+            "os-fix".to_string(),
+            "--home".to_string(),
+            home.to_string_lossy().into_owned(),
+        ];
+        argv.extend(args.iter().map(|a| a.to_string()));
+        let code =
+            crate::platform::shell::run_elevated_wait(&exe, &argv).map_err(AgentError::server)?;
+        match code {
+            0 => Ok(()),
+            1 => Err(AgentError::server(
+                "Some changes could not be made. Check again to see what is left.",
+            )),
+            3 => Err(AgentError::server("The fix needs administrator rights.")),
+            c => Err(AgentError::server(format!(
+                "The fix helper failed (exit code {c})."
+            ))),
+        }
+    }
+
     /// Creates a `PipeAgent` wired to the live UI pipe of the current user SID and `DataPaths::home()`.
     pub fn new(ui_exe_dir: PathBuf, event_tx: async_channel::Sender<PipeUiEvent>) -> Arc<Self> {
         let sid = PipeNames::user_sid().unwrap_or_default();
@@ -711,7 +755,11 @@ impl PipeAgent {
         }
     }
 
-    fn send_settings_line(&self, line: &str, check_consent: bool) -> Result<ui::Settings, AgentError> {
+    fn send_settings_line(
+        &self,
+        line: &str,
+        check_consent: bool,
+    ) -> Result<ui::Settings, AgentError> {
         let updated = self.send_main_raw(line).into_typed(|d| {
             if !d.is_object() {
                 return Err(());
@@ -724,8 +772,10 @@ impl PipeAgent {
 
     fn settings_diff_and_send(&self, next: ui::Settings) -> Result<ui::Settings, AgentError> {
         let orig = self.state.read().unwrap().settings.clone();
-        let orig_val = serde_json::to_value(&orig).map_err(|e| AgentError::server(e.to_string()))?;
-        let next_val = serde_json::to_value(&next).map_err(|e| AgentError::server(e.to_string()))?;
+        let orig_val =
+            serde_json::to_value(&orig).map_err(|e| AgentError::server(e.to_string()))?;
+        let next_val =
+            serde_json::to_value(&next).map_err(|e| AgentError::server(e.to_string()))?;
         let diff = convert::settings_diff_value(&orig_val, &next_val);
         let line = match convert::settings_diff_request_line(&diff) {
             Ok(Some(l)) => l,
@@ -1024,9 +1074,11 @@ impl AgentApi for PipeAgent {
         limit: usize,
     ) -> Result<Vec<ui::CaptureMeta>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).timeline(from, to, Some(limit), &ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .timeline(from, to, Some(limit), &ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn facets(
@@ -1035,16 +1087,20 @@ impl AgentApi for PipeAgent {
         to: Option<DateTime<Utc>>,
     ) -> Result<ui::FacetsReply, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).facets(from, to, &ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .facets(from, to, &ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn history(&self) -> Result<Vec<ui::HistoryEntry>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).history(&ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .history(&ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn history_add(&self, q: &str) -> Result<(), AgentError> {
@@ -1168,17 +1224,23 @@ impl AgentApi for PipeAgent {
             _ => "unlock".to_string(),
         };
         let u_raw = self.send_main_raw(&u_line);
-        if !u_raw.ok
-            && !(secret.is_none_or(str::is_empty)
-                && matches!(
-                    u_raw.error.as_deref(),
-                    Some(AgentErrors::NO_PASSWORD) | Some(AgentErrors::HELLO_MISSING)
-                ))
-        {
+        let no_hello_no_password = !u_raw.ok
+            && secret.is_none_or(str::is_empty)
+            && matches!(
+                u_raw.error.as_deref(),
+                Some(AgentErrors::NO_PASSWORD) | Some(AgentErrors::HELLO_MISSING)
+            );
+        if !u_raw.ok && !no_hello_no_password {
             return Err(AgentError::from_wire(u_raw.kind, u_raw.error.as_deref()));
         }
 
-        let p = WireAgentApi::new(&*self.main_client).purge_all(&ct)?;
+        let api = WireAgentApi::new(&*self.main_client);
+        let p = if no_hello_no_password && !self.password_status().set {
+            // The page already made the user type the confirmation phrase.
+            api.purge_all_typed(&ct)?
+        } else {
+            api.purge_all(&ct)?
+        };
         let res = WireAgentApi::new(&*self.main_client).purge_confirm_result(&p.confirm, &ct)?;
         self.state.write().unwrap().password_fallback = false;
         self.refresh_status();
@@ -1255,9 +1317,11 @@ impl AgentApi for PipeAgent {
 
     fn replays(&self) -> Result<Vec<ui::ReplayClip>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).replay_list(&ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .replay_list(&ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn save_replay(&self) -> Result<ui::ReplayClip, AgentError> {
@@ -1298,16 +1362,21 @@ impl AgentApi for PipeAgent {
 
     fn audit(&self, limit: usize) -> Result<Vec<ui::AuditEntry>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).audit(Some(limit), &ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .audit(Some(limit), &ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn bench_last(&self) -> Result<Option<ui::BenchReport>, AgentError> {
         let ct = self.ct();
         match WireAgentApi::new(&*self.main_client).bench_last(&ct) {
             Ok(rep) => Ok(Some(rep)),
-            Err(e) if e.kind == AgentErrorKind::Server && e.message == "That item no longer exists." => {
+            Err(e)
+                if e.kind == AgentErrorKind::Server
+                    && e.message == "That item no longer exists." =>
+            {
                 Ok(None)
             }
             Err(e) => Err(e),
@@ -1413,6 +1482,120 @@ impl AgentApi for PipeAgent {
     fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).verify_passphrase(pass, &ct)
+    }
+
+    fn recovery_status(&self) -> ui::RecoveryStatus {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client)
+            .recovery_status(&ct)
+            .unwrap_or_default()
+    }
+
+    fn recovery_create(&self) -> Result<String, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).recovery_create(&ct)
+    }
+
+    fn recovery_remove(&self) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).recovery_remove(&ct)
+    }
+
+    fn recovery_unlock(&self, code: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).recovery_unlock(code, &ct)?;
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn passphrase_rescue(&self, pass: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).passphrase_rescue(pass, &ct)?;
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn mcp_approvals(&self) -> Result<Vec<ui::McpStandingApproval>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).mcp_approvals("mcp-approvals", &ct)
+    }
+
+    fn mcp_approval_remove(&self, client: &str) -> Result<Vec<ui::McpStandingApproval>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client)
+            .mcp_approvals(&format!("mcp-approvals remove {client}"), &ct)
+    }
+
+    fn pauses(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).pauses(from, to, &ct)
+    }
+
+    fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).os_integrity("os-integrity", &ct)
+    }
+
+    fn os_integrity_run(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).os_integrity("os-integrity run", &ct);
+        run.close();
+        self.refresh_status();
+        res
+    }
+
+    fn os_integrity_ignore(
+        &self,
+        check: &str,
+        fingerprint: &str,
+        ignore: bool,
+    ) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let ct = self.ct();
+        let verb = if ignore { "ignore" } else { "unignore" };
+        let res = WireAgentApi::new(&*self.main_client)
+            .os_integrity(&format!("os-integrity {verb} {check} {fingerprint}"), &ct);
+        self.refresh_status();
+        res
+    }
+
+    fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let ct = self.ct();
+        let res =
+            WireAgentApi::new(&*self.main_client).os_integrity("os-integrity ignore-all", &ct);
+        self.refresh_status();
+        res
+    }
+
+    fn os_integrity_plan(
+        &self,
+        items: &[(String, String)],
+    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).os_integrity_plan(items, &ct)
+    }
+
+    fn os_integrity_fix(&self, items: &[(String, String)]) -> Result<(), AgentError> {
+        let list = items
+            .iter()
+            .map(|(c, f)| format!("{c}:{f}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.run_os_fix(&["--items", &list])
+    }
+
+    fn os_integrity_undo(&self, backup: &str) -> Result<(), AgentError> {
+        self.run_os_fix(&["--undo", backup])
+    }
+
+    fn notice_dismiss(&self, code: &str) {
+        let ct = self.ct();
+        let _ = WireAgentApi::new(&*self.main_client).notice_dismiss(code, &ct);
+        self.refresh_status();
     }
 
     fn ai_status(&self) -> ui::AiStatus {

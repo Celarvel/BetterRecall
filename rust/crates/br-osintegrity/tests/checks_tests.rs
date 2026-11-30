@@ -1,0 +1,749 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! Unit tests for all 22 OS Integrity checks using `FakeProvider`, plus an ignored smoke test
+//! against the real machine via `WindowsProvider`.
+
+use std::time::Duration;
+
+use br_osintegrity::{
+    CHECKS, CheckId, DateYmd, DefenderStatus, FakeProvider, FirewallProfiles, FirmwareKind, FixId,
+    LocalAccount, OsVersionInfo, Outcome, ProviderError, Report, ScheduledTaskEntry, ServiceEntry,
+    Severity, SigState, WindowsProvider, WmiConsumer, run_all, run_check,
+};
+
+fn findings_of(outcome: Outcome) -> Vec<br_osintegrity::Finding> {
+    match outcome {
+        Outcome::Findings(f) => f,
+        other => panic!("expected Findings, got {other:?}"),
+    }
+}
+
+#[test]
+fn clean_system_gives_no_findings() {
+    let provider = FakeProvider::clean();
+    let report = run_all(&provider, Duration::from_secs(10));
+
+    assert_eq!(report.results.len(), CHECKS.len());
+    assert!(!report.started.is_empty());
+    for res in &report.results {
+        assert!(
+            matches!(res.outcome, Outcome::Clean | Outcome::NotPresent),
+            "expected Clean/NotPresent for {:?}, got {:?}",
+            res.check,
+            res.outcome
+        );
+    }
+}
+
+#[test]
+fn check_table_has_22_unique_ids_matching_wire_names() {
+    assert_eq!(CHECKS.len(), 22);
+    let expected = [
+        "accessibility-binary",
+        "ifeo-debugger",
+        "winlogon",
+        "appinit-dlls",
+        "lsa-packages",
+        "system-shell-service",
+        "system-shell-task",
+        "wmi-persistence",
+        "netsh-helper",
+        "port-monitor",
+        "builtin-admin",
+        "admin-no-password",
+        "uac-off",
+        "wdigest",
+        "lsa-protection",
+        "defender-off",
+        "firewall-off",
+        "rdp-no-nla",
+        "smb1",
+        "secure-boot-off",
+        "os-out-of-support",
+        "hosts-redirect",
+    ];
+    let actual: Vec<&str> = CHECKS.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(actual, expected);
+}
+
+// ---- Critical backdoor checks ----
+
+#[test]
+fn accessibility_binary_catches_cmd_copied_over_sethc() {
+    let provider = FakeProvider::clean().with_file(
+        r"C:\Windows\System32\sethc.exe",
+        SigState::MicrosoftSigned,
+        Some("Cmd.Exe"),
+    );
+
+    let res = run_check(CheckId::AccessibilityBinary, &provider);
+    let findings = findings_of(res.outcome);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Critical);
+    assert_eq!(findings[0].fix, Some(FixId::RepairAccessibilityBinary));
+    assert!(findings[0].detail.contains("Cmd.Exe"));
+}
+
+#[test]
+fn accessibility_binary_catches_unsigned_replacement() {
+    let provider = FakeProvider::clean().with_file(
+        r"C:\Windows\System32\utilman.exe",
+        SigState::Unsigned,
+        Some("utilman.exe"),
+    );
+
+    let findings = findings_of(run_check(CheckId::AccessibilityBinary, &provider).outcome);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Critical);
+    assert_eq!(findings[0].fix, Some(FixId::RepairAccessibilityBinary));
+}
+
+#[test]
+fn lite_build_missing_magnify_gives_info() {
+    let provider = FakeProvider::clean().without_file(r"C:\Windows\System32\magnify.exe");
+
+    let findings = findings_of(run_check(CheckId::AccessibilityBinary, &provider).outcome);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Info);
+    assert_eq!(findings[0].fix, None);
+    assert!(findings[0].manual_steps.is_some());
+    assert!(findings[0].detail.contains("magnify.exe"));
+}
+
+#[test]
+fn ifeo_debugger_on_sethc_and_silent_process_exit_on_agent() {
+    let provider = FakeProvider::clean()
+        .with_reg_string(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe",
+            "Debugger",
+            r"C:\Windows\System32\cmd.exe",
+        )
+        .with_reg_string(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\BetterRecall.Agent.exe",
+            "MonitorProcess",
+            r"C:\Temp\evil.exe",
+        );
+
+    let findings = findings_of(run_check(CheckId::IfeoDebugger, &provider).outcome);
+    assert_eq!(findings.len(), 2);
+    assert!(findings.iter().all(|f| f.severity == Severity::Critical));
+    assert!(findings.iter().all(|f| f.fix == Some(FixId::RemoveIfeoValue)));
+}
+
+#[test]
+fn winlogon_shell_userinit_taskman_detected() {
+    let bad_shell = FakeProvider::clean().with_reg_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+        "Shell",
+        "explorer.exe, C:\\Temp\\backdoor.exe",
+    );
+    let f1 = findings_of(run_check(CheckId::Winlogon, &bad_shell).outcome);
+    assert_eq!(f1.len(), 1);
+    assert_eq!(f1[0].severity, Severity::Critical);
+    assert_eq!(f1[0].fix, Some(FixId::RestoreWinlogon));
+
+    let bad_userinit = FakeProvider::clean().with_reg_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+        "Userinit",
+        r"C:\Windows\system32\userinit.exe,C:\Temp\evil.exe,",
+    );
+    let f2 = findings_of(run_check(CheckId::Winlogon, &bad_userinit).outcome);
+    assert_eq!(f2.len(), 1);
+    assert_eq!(f2[0].severity, Severity::Critical);
+
+    let bad_taskman = FakeProvider::clean().with_reg_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+        "TaskMan",
+        r"C:\Temp\hook.exe",
+    );
+    let f3 = findings_of(run_check(CheckId::Winlogon, &bad_taskman).outcome);
+    assert_eq!(f3.len(), 1);
+    assert_eq!(f3[0].severity, Severity::Critical);
+}
+
+#[test]
+fn appinit_dlls_fires_only_when_set_and_enabled() {
+    let disabled = FakeProvider::clean()
+        .with_reg_string(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows",
+            "AppInit_DLLs",
+            r"C:\Temp\hook.dll",
+        )
+        .with_reg_dword(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows",
+            "LoadAppInit_DLLs",
+            0,
+        );
+    assert_eq!(
+        run_check(CheckId::AppInitDlls, &disabled).outcome,
+        Outcome::Clean
+    );
+
+    let enabled = disabled.with_reg_dword(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows",
+        "LoadAppInit_DLLs",
+        1,
+    );
+    let findings = findings_of(run_check(CheckId::AppInitDlls, &enabled).outcome);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Critical);
+    assert_eq!(findings[0].fix, Some(FixId::DisableAppInitDlls));
+
+    let appcert = FakeProvider::clean().with_reg_string(
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls",
+        "EvilHook",
+        r"C:\Temp\appcert.dll",
+    );
+    let f_cert = findings_of(run_check(CheckId::AppInitDlls, &appcert).outcome);
+    assert_eq!(f_cert.len(), 1);
+    assert_eq!(f_cert[0].severity, Severity::Critical);
+}
+
+#[test]
+fn lsa_packages_catches_unsigned_package() {
+    let provider = FakeProvider::clean()
+        .with_reg_multi_string(
+            r"SYSTEM\CurrentControlSet\Control\Lsa",
+            "Security Packages",
+            &["kerberos", "evilssp"],
+        )
+        .with_file(
+            r"C:\Windows\System32\evilssp.dll",
+            SigState::Unsigned,
+            Some("evilssp.dll"),
+        );
+
+    let findings = findings_of(run_check(CheckId::LsaPackages, &provider).outcome);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Critical);
+    assert_eq!(findings[0].fix, Some(FixId::RemoveUnsignedLsaPackage));
+    assert!(findings[0].detail.contains("evilssp"));
+}
+
+#[test]
+fn system_shell_service_catches_powershell_enc_from_user_writable_folder() {
+    let provider = FakeProvider::clean().with_services(Ok(vec![
+        ServiceEntry {
+            name: "CleanSvc".to_string(),
+            image_path: r"C:\Windows\System32\svchost.exe -k netsvcs".to_string(),
+            account: "LocalSystem".to_string(),
+            start_type: Some(2),
+            service_type: Some(0x20),
+        },
+        ServiceEntry {
+            name: "EvilSvc".to_string(),
+            image_path: r"C:\Users\Public\powershell.exe -enc SQBFAFgA".to_string(),
+            account: "LocalSystem".to_string(),
+            start_type: Some(2),
+            service_type: Some(0x10),
+        },
+        ServiceEntry {
+            name: "DisabledEvilSvc".to_string(),
+            image_path: r"C:\Users\Public\powershell.exe -enc SQBFAFgA".to_string(),
+            account: "LocalSystem".to_string(),
+            start_type: Some(4), // SERVICE_DISABLED
+            service_type: Some(0x10),
+        },
+    ]));
+
+    let findings = findings_of(run_check(CheckId::SystemShellService, &provider).outcome);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Critical);
+    assert_eq!(findings[0].fix, Some(FixId::DisableSuspiciousService));
+    assert!(findings[0].detail.contains("EvilSvc"));
+}
+
+#[test]
+fn wmi_persistence_fires_on_consumer_and_skips_on_access_denied() {
+    let present = FakeProvider::clean().with_wmi_consumers(Ok(vec![WmiConsumer {
+        name: "BackdoorConsumer".to_string(),
+        executable_path: r"C:\Windows\System32\cmd.exe".to_string(),
+        command_line_template: r"cmd.exe /c C:\Users\Public\run.bat".to_string(),
+    }]));
+    let findings = findings_of(run_check(CheckId::WmiPersistence, &present).outcome);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Critical);
+    assert_eq!(findings[0].fix, None, "no automatic fix for WMI consumers");
+    assert!(findings[0].manual_steps.is_some());
+
+    let denied = FakeProvider::clean().with_wmi_consumers(Err(ProviderError::AccessDenied(
+        "root\\subscription".to_string(),
+    )));
+    assert!(matches!(
+        run_check(CheckId::WmiPersistence, &denied).outcome,
+        Outcome::NotChecked(_)
+    ));
+}
+
+// ---- Warning and Info checks (weak vs good value) ----
+
+#[test]
+fn system_shell_task_fires_on_encoded_or_writable_and_clean_on_good() {
+    let clean = FakeProvider::clean();
+    assert_eq!(
+        run_check(CheckId::SystemShellTask, &clean).outcome,
+        Outcome::Clean
+    );
+
+    let bad = FakeProvider::clean().with_tasks(Ok(vec![
+        ScheduledTaskEntry {
+            path: r"\EvilTask".to_string(),
+            principal: r"NT AUTHORITY\SYSTEM".to_string(),
+            command: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string(),
+            arguments: "-NoP -enc AAAA".to_string(),
+            enabled: true,
+        },
+        ScheduledTaskEntry {
+            path: r"\EvilCmdTask".to_string(),
+            principal: "SYSTEM".to_string(),
+            command: r"C:\Windows\System32\cmd.exe".to_string(),
+            arguments: r"/c C:\Users\Public\payload.bat".to_string(),
+            enabled: true,
+        },
+    ]));
+    let findings = findings_of(run_check(CheckId::SystemShellTask, &bad).outcome);
+    assert_eq!(findings.len(), 2);
+    assert!(findings.iter().all(|f| f.severity == Severity::Warning));
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.fix == Some(FixId::DisableSuspiciousTask))
+    );
+}
+
+#[test]
+fn netsh_helper_and_port_monitor_fire_on_unsigned_and_clean_on_ms_signed() {
+    let clean = FakeProvider::clean();
+    assert_eq!(
+        run_check(CheckId::NetshHelper, &clean).outcome,
+        Outcome::Clean
+    );
+    assert_eq!(
+        run_check(CheckId::PortMonitor, &clean).outcome,
+        Outcome::Clean
+    );
+
+    let bad = FakeProvider::clean()
+        .with_reg_string(r"SOFTWARE\Microsoft\NetSh", "evil", r"C:\Temp\evil_netsh.dll")
+        .with_file(r"C:\Temp\evil_netsh.dll", SigState::Unsigned, None)
+        .with_reg_string(
+            r"SYSTEM\CurrentControlSet\Control\Print\Monitors\EvilMon",
+            "Driver",
+            "evilmon.dll",
+        )
+        .with_file(
+            r"C:\Windows\System32\evilmon.dll",
+            SigState::OtherSigned("Unknown Vendor".to_string()),
+            None,
+        );
+
+    let f_netsh = findings_of(run_check(CheckId::NetshHelper, &bad).outcome);
+    assert_eq!(f_netsh.len(), 1);
+    assert_eq!(f_netsh[0].severity, Severity::Warning);
+
+    let f_mon = findings_of(run_check(CheckId::PortMonitor, &bad).outcome);
+    assert_eq!(f_mon.len(), 1);
+    assert_eq!(f_mon[0].severity, Severity::Warning);
+}
+
+#[test]
+fn builtin_admin_and_admin_no_password_checks() {
+    let clean = FakeProvider::clean();
+    assert_eq!(
+        run_check(CheckId::BuiltinAdmin, &clean).outcome,
+        Outcome::Clean
+    );
+    assert_eq!(
+        run_check(CheckId::AdminNoPassword, &clean).outcome,
+        Outcome::Clean
+    );
+
+    let weak = FakeProvider::clean().with_accounts(Ok(vec![
+        LocalAccount {
+            name: "Administrator".to_string(),
+            rid: 500,
+            enabled: true,
+            password_not_required: false,
+            is_admin: true,
+        },
+        LocalAccount {
+            name: "Guest".to_string(),
+            rid: 501,
+            enabled: true,
+            password_not_required: true,
+            is_admin: false,
+        },
+        LocalAccount {
+            name: "Bob".to_string(),
+            rid: 1002,
+            enabled: true,
+            password_not_required: true,
+            is_admin: true,
+        },
+    ]));
+
+    let f_builtin = findings_of(run_check(CheckId::BuiltinAdmin, &weak).outcome);
+    assert_eq!(f_builtin.len(), 2);
+    assert!(f_builtin.iter().all(|f| f.severity == Severity::Warning));
+    assert!(
+        f_builtin
+            .iter()
+            .all(|f| f.fix == Some(FixId::DisableBuiltinAccount))
+    );
+
+    let f_nopw = findings_of(run_check(CheckId::AdminNoPassword, &weak).outcome);
+    assert_eq!(f_nopw.len(), 1);
+    assert_eq!(f_nopw[0].severity, Severity::Warning);
+    assert!(f_nopw[0].detail.contains("Bob"));
+}
+
+#[test]
+fn uac_wdigest_lsa_protection_checks() {
+    let weak = FakeProvider::clean()
+        .with_reg_dword(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+            "EnableLUA",
+            0,
+        )
+        .with_reg_dword(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+            "ConsentPromptBehaviorAdmin",
+            0,
+        )
+        .with_reg_dword(
+            r"SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest",
+            "UseLogonCredential",
+            1,
+        )
+        .with_reg_dword(r"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL", 0);
+
+    let f_uac = findings_of(run_check(CheckId::UacOff, &weak).outcome);
+    assert_eq!(f_uac.len(), 2);
+    assert!(f_uac.iter().all(|f| f.severity == Severity::Warning));
+
+    let f_wd = findings_of(run_check(CheckId::Wdigest, &weak).outcome);
+    assert_eq!(f_wd.len(), 1);
+    assert_eq!(f_wd[0].severity, Severity::Warning);
+    assert_eq!(f_wd[0].fix, Some(FixId::DisableWdigest));
+
+    let f_ppl = findings_of(run_check(CheckId::LsaProtection, &weak).outcome);
+    assert_eq!(f_ppl.len(), 1);
+    assert_eq!(f_ppl[0].severity, Severity::Info);
+    assert_eq!(f_ppl[0].fix, None);
+
+    // RunAsPPL = 2 (Windows 11 UEFI-unlocked PPL) is also clean.
+    let ppl2 = FakeProvider::clean().with_reg_dword(
+        r"SYSTEM\CurrentControlSet\Control\Lsa",
+        "RunAsPPL",
+        2,
+    );
+    assert_eq!(
+        run_check(CheckId::LsaProtection, &ppl2).outcome,
+        Outcome::Clean
+    );
+}
+
+#[test]
+fn defender_and_firewall_checks() {
+    let weak_def = FakeProvider::clean().with_defender(Ok(Some(DefenderStatus {
+        is_active_av: true,
+        real_time_protection_enabled: Some(false),
+        tamper_protection_enabled: Some(false),
+    })));
+    let f_def = findings_of(run_check(CheckId::DefenderOff, &weak_def).outcome);
+    assert_eq!(f_def.len(), 2);
+    assert!(f_def.iter().all(|f| f.severity == Severity::Warning));
+    assert!(f_def.iter().all(|f| f.fix.is_none()));
+
+    // When third-party AV is active, Defender off is not a finding.
+    let third_party = FakeProvider::clean().with_defender(Ok(Some(DefenderStatus {
+        is_active_av: false,
+        real_time_protection_enabled: Some(false),
+        tamper_protection_enabled: Some(false),
+    })));
+    assert_eq!(
+        run_check(CheckId::DefenderOff, &third_party).outcome,
+        Outcome::Clean
+    );
+
+    let weak_fw = FakeProvider::clean().with_firewall(Ok(FirewallProfiles {
+        domain: true,
+        private: false,
+        public: false,
+    }));
+    let f_fw = findings_of(run_check(CheckId::FirewallOff, &weak_fw).outcome);
+    assert_eq!(f_fw.len(), 2);
+    assert!(f_fw.iter().all(|f| f.severity == Severity::Warning));
+    assert!(
+        f_fw.iter()
+            .all(|f| f.fix == Some(FixId::EnableFirewallProfile))
+    );
+}
+
+#[test]
+fn rdp_smb1_and_secure_boot_checks() {
+    // RDP enabled without NLA -> Warning.
+    let rdp_weak = FakeProvider::clean()
+        .with_reg_dword(
+            r"SYSTEM\CurrentControlSet\Control\Terminal Server",
+            "fDenyTSConnections",
+            0,
+        )
+        .with_reg_dword(
+            r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp",
+            "UserAuthentication",
+            0,
+        );
+    let f_rdp = findings_of(run_check(CheckId::RdpNoNla, &rdp_weak).outcome);
+    assert_eq!(f_rdp.len(), 1);
+    assert_eq!(f_rdp[0].severity, Severity::Warning);
+    assert_eq!(f_rdp[0].fix, Some(FixId::RequireRdpNla));
+
+    // RDP enabled WITH NLA -> Clean.
+    let rdp_good = rdp_weak.with_reg_dword(
+        r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp",
+        "UserAuthentication",
+        1,
+    );
+    assert_eq!(run_check(CheckId::RdpNoNla, &rdp_good).outcome, Outcome::Clean);
+
+    // SMB1 enabled -> Warning.
+    let smb_weak = FakeProvider::clean().with_reg_dword(
+        r"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters",
+        "SMB1",
+        1,
+    );
+    let f_smb = findings_of(run_check(CheckId::Smb1, &smb_weak).outcome);
+    assert_eq!(f_smb.len(), 1);
+    assert_eq!(f_smb[0].severity, Severity::Warning);
+    assert_eq!(f_smb[0].fix, Some(FixId::DisableSmb1));
+
+    // Secure Boot off on UEFI -> Info.
+    let sb_off = FakeProvider::clean()
+        .with_firmware(Ok(FirmwareKind::Uefi))
+        .with_reg_dword(
+            r"SYSTEM\CurrentControlSet\Control\SecureBoot\State",
+            "UEFISecureBootEnabled",
+            0,
+        );
+    let f_sb = findings_of(run_check(CheckId::SecureBootOff, &sb_off).outcome);
+    assert_eq!(f_sb.len(), 1);
+    assert_eq!(f_sb[0].severity, Severity::Info);
+    assert_eq!(f_sb[0].fix, None);
+
+    // Secure Boot off on BIOS -> NotPresent (only UEFI PCs).
+    let sb_bios = sb_off.with_firmware(Ok(FirmwareKind::Bios));
+    assert_eq!(
+        run_check(CheckId::SecureBootOff, &sb_bios).outcome,
+        Outcome::NotPresent
+    );
+}
+
+#[test]
+fn os_out_of_support_and_60_day_update_rule() {
+    // Win10 22H2 (19045) consumer is past 2025-10-14 EOS on 2026-06-15.
+    let eos = FakeProvider::clean()
+        .with_today(DateYmd::new(2026, 6, 15))
+        .with_os_version(Ok(OsVersionInfo {
+            build: 19045,
+            ubr: Some(5000),
+            edition_id: "Professional".to_string(),
+            display_version: "22H2".to_string(),
+            product_name: "Windows 10 Pro".to_string(),
+            is_server: false,
+        }));
+    let f_eos = findings_of(run_check(CheckId::OsOutOfSupport, &eos).outcome);
+    assert_eq!(f_eos.len(), 1);
+    assert_eq!(f_eos[0].severity, Severity::Warning);
+    assert!(f_eos[0].detail.contains("19045"));
+
+    // Win10 LTSC 2021 (19044 EnterpriseS) is supported until 2027-01-12.
+    let ltsc = FakeProvider::clean()
+        .with_today(DateYmd::new(2026, 6, 15))
+        .with_os_version(Ok(OsVersionInfo {
+            build: 19044,
+            ubr: Some(5000),
+            edition_id: "EnterpriseS".to_string(),
+            display_version: "21H2".to_string(),
+            product_name: "Windows 10 Enterprise LTSC 2021".to_string(),
+            is_server: false,
+        }));
+    assert_eq!(
+        run_check(CheckId::OsOutOfSupport, &ltsc).outcome,
+        Outcome::Clean
+    );
+
+    // Supported build, but last update > 60 days ago -> Warning.
+    let stale = FakeProvider::clean()
+        .with_today(DateYmd::new(2026, 6, 15))
+        .with_last_update(Ok(Some(DateYmd::new(2026, 4, 1))));
+    let f_stale = findings_of(run_check(CheckId::OsOutOfSupport, &stale).outcome);
+    assert_eq!(f_stale.len(), 1);
+    assert_eq!(f_stale[0].severity, Severity::Warning);
+    assert!(f_stale[0].detail.contains("2026-04-01"));
+}
+
+#[test]
+fn hosts_redirect_matches_only_watched_domains() {
+    let benign = FakeProvider::clean().with_hosts(Ok(Some(
+        "# 0.0.0.0 github.com\n127.0.0.1 localhost\n10.0.0.5 intranet.example.com\n".to_string(),
+    )));
+    assert_eq!(
+        run_check(CheckId::HostsRedirect, &benign).outcome,
+        Outcome::Clean
+    );
+
+    let redirected = FakeProvider::clean().with_hosts(Ok(Some(
+        "0.0.0.0 update.microsoft.com\n127.0.0.1 huggingface.co\n127.0.0.1 api.github.com\n"
+            .to_string(),
+    )));
+    let findings = findings_of(run_check(CheckId::HostsRedirect, &redirected).outcome);
+    assert_eq!(findings.len(), 3);
+    assert!(findings.iter().all(|f| f.severity == Severity::Warning));
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.fix == Some(FixId::CleanHostsEntries))
+    );
+}
+
+// ---- Error handling, budget, fingerprints, serialization ----
+
+#[test]
+fn read_error_gives_not_checked() {
+    let reg_err = FakeProvider::clean().with_reg_error(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+        ProviderError::AccessDenied("denied".to_string()),
+    );
+    assert!(matches!(
+        run_check(CheckId::UacOff, &reg_err).outcome,
+        Outcome::NotChecked(_)
+    ));
+
+    let fw_err = FakeProvider::clean().with_firewall(Err(ProviderError::Unavailable(
+        "COM unavailable".to_string(),
+    )));
+    assert!(matches!(
+        run_check(CheckId::FirewallOff, &fw_err).outcome,
+        Outcome::NotChecked(_)
+    ));
+}
+
+#[test]
+fn budget_exhaustion_marks_remaining_not_checked() {
+    // Zero budget immediately marks every check NotChecked("time budget").
+    let provider = FakeProvider::clean();
+    let zero_report = run_all(&provider, Duration::ZERO);
+    assert_eq!(zero_report.results.len(), CHECKS.len());
+    assert!(zero_report
+        .results
+        .iter()
+        .all(|r| r.outcome == Outcome::NotChecked("time budget".to_string())));
+
+    // Small budget with per-read delay runs at least one check and exhausts before the end.
+    let slow = FakeProvider::clean().with_per_read_delay(Duration::from_millis(5));
+    let partial = run_all(&slow, Duration::from_millis(30));
+    assert_eq!(partial.results.len(), CHECKS.len());
+    assert!(matches!(partial.results[0].outcome, Outcome::Clean));
+    assert!(
+        partial
+            .results
+            .iter()
+            .any(|r| r.outcome == Outcome::NotChecked("time budget".to_string()))
+    );
+}
+
+#[test]
+fn value_fingerprint_is_stable_and_changes_on_value_change() {
+    let p1 = FakeProvider::clean().with_reg_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe",
+        "Debugger",
+        r"C:\Windows\System32\cmd.exe",
+    );
+    let p2 = FakeProvider::clean().with_reg_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe",
+        "Debugger",
+        r"C:\Windows\System32\cmd.exe",
+    );
+    let p3 = FakeProvider::clean().with_reg_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe",
+        "Debugger",
+        r"C:\Windows\System32\powershell.exe",
+    );
+
+    let fp1 = findings_of(run_check(CheckId::IfeoDebugger, &p1).outcome)[0]
+        .value_fingerprint
+        .clone();
+    let fp2 = findings_of(run_check(CheckId::IfeoDebugger, &p2).outcome)[0]
+        .value_fingerprint
+        .clone();
+    let fp3 = findings_of(run_check(CheckId::IfeoDebugger, &p3).outcome)[0]
+        .value_fingerprint
+        .clone();
+
+    assert_eq!(fp1.len(), 64);
+    assert_eq!(fp1, fp2);
+    assert_ne!(fp1, fp3);
+}
+
+#[test]
+fn report_serializes_to_camel_case_json() {
+    let provider = FakeProvider::clean().with_reg_dword(
+        r"SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest",
+        "UseLogonCredential",
+        1,
+    );
+    let report = run_all(&provider, Duration::from_secs(10));
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(json.contains("\"elapsedMs\""));
+    assert!(json.contains("\"valueFingerprint\""));
+    assert!(json.contains("\"manualSteps\""));
+    assert!(json.contains("\"accessibility-binary\""));
+    assert!(json.contains("\"wdigest\""));
+
+    let roundtrip: Report = serde_json::from_str(&json).expect("deserialize report");
+    assert_eq!(roundtrip.results.len(), CHECKS.len());
+}
+
+#[test]
+#[ignore = "runs read-only against the live Windows machine"]
+fn real_machine_read_only_smoke() {
+    let provider = WindowsProvider::new();
+    let report = run_all(&provider, Duration::from_secs(15));
+    assert_eq!(report.results.len(), CHECKS.len());
+    for res in &report.results {
+        match &res.outcome {
+            Outcome::Clean
+            | Outcome::NotPresent
+            | Outcome::Findings(_)
+            | Outcome::NotChecked(_) => {}
+        }
+    }
+}
+
+#[test]
+fn accessibility_names_from_real_windows_pass_and_copied_programs_do_not() {
+    use br_osintegrity::checks::accessibility_name_ok;
+    // Seen on Windows 11 (version resource comes from the .mui file).
+    for (exe, orig) in [
+        ("sethc.exe", "sethc.exe.mui"),
+        ("utilman.exe", "utilman2.exe.mui"),
+        ("osk.exe", "osk.exe.mui"),
+        ("magnify.exe", "ScreenMagnifier.exe.mui"),
+        ("narrator.exe", "SR.exe.mui"),
+        ("displayswitch.exe", "DisplaySwitch.exe.mui"),
+        ("atbroker.exe", "AtBroker.exe"),
+    ] {
+        assert!(accessibility_name_ok(exe, orig), "{exe} {orig}");
+    }
+    for (exe, orig) in [
+        ("sethc.exe", "Cmd.Exe.MUI"),
+        ("utilman.exe", "cmd.exe"),
+        ("osk.exe", "explorer.exe.mui"),
+        ("narrator.exe", "powershell.exe"),
+        ("sethc.exe", "sr.exe"),
+    ] {
+        assert!(!accessibility_name_ok(exe, orig), "{exe} {orig}");
+    }
+}

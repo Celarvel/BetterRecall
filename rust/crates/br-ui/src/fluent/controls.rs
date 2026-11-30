@@ -766,6 +766,8 @@ pub struct FluentInfoBar {
     available_width_px: Option<f32>,
     action_label: Option<SharedString>,
     on_action: Option<ClickHandler>,
+    action2_label: Option<SharedString>,
+    on_action2: Option<ClickHandler>,
     on_close: Option<ClickHandler>,
 }
 
@@ -784,6 +786,8 @@ impl FluentInfoBar {
             closable: true,
             available_width_px: None,
             action_label: None,
+            action2_label: None,
+            on_action2: None,
             on_action: None,
             on_close: None,
         }
@@ -806,6 +810,17 @@ impl FluentInfoBar {
     ) -> Self {
         self.action_label = Some(label.into());
         self.on_action = Some(Rc::new(on_click));
+        self
+    }
+
+    /// Second button after the action (WinUI InfoBar custom content), e.g. "Ignore all".
+    pub fn secondary_action(
+        mut self,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action2_label = Some(label.into());
+        self.on_action2 = Some(Rc::new(on_click));
         self
     }
 
@@ -860,17 +875,22 @@ impl RenderOnce for FluentInfoBar {
 
         let has_title = !self.title.is_empty();
         let has_msg = !self.message.is_empty();
-        let has_action = self.action_label.is_some();
+        let has_action = self.action_label.is_some() || self.action2_label.is_some();
 
         // Measure actual shaped widths (DirectWrite) and compare against available InfoBar width,
         // matching WinUI InfoBar's single-row vs stacked transition rule.
         let title_w = measure_text_px(&self.title, FontWeight::SEMIBOLD, window);
         let msg_w = measure_text_px(&self.message, FontWeight::NORMAL, window);
-        let action_w = self
-            .action_label
-            .as_ref()
+        let action_w = [self.action_label.as_ref(), self.action2_label.as_ref()]
+            .into_iter()
+            .flatten()
             .map(|lbl| measure_text_px(lbl, FontWeight::NORMAL, window) + 24.0)
-            .unwrap_or(0.0);
+            .sum::<f32>()
+            + if self.action_label.is_some() && self.action2_label.is_some() {
+                8.0
+            } else {
+                0.0
+            };
 
         let chrome_w = 2.0 // 1px left + 1px right border
             + 16.0 // left padding
@@ -906,13 +926,27 @@ impl RenderOnce for FluentInfoBar {
             _ => self.message.clone(),
         };
 
-        let action_btn = self.action_label.map(|label| {
+        let first_btn = self.action_label.map(|label| {
             let on_action = self.on_action;
             let mut btn = FluentButton::new((self.id.clone(), "action")).label(label);
             if let Some(cb) = on_action {
                 btn = btn.on_click(move |ev, window, cx| cb(ev, window, cx));
             }
             btn
+        });
+        let second_btn = self.action2_label.map(|label| {
+            let on_action = self.on_action2;
+            let mut btn = FluentButton::new((self.id.clone(), "action2")).label(label);
+            if let Some(cb) = on_action {
+                btn = btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+            }
+            btn
+        });
+        let action_btn = has_action.then(|| {
+            h_flex()
+                .gap(px(8.0))
+                .children(first_btn)
+                .children(second_btn)
         });
 
         let content_el: AnyElement = if single_row {

@@ -11,7 +11,295 @@ use br_core::{CancelToken, CliPurge, CliPurgeOptions, PipeClient, PipeConnectRes
 use br_mcp_clients::{Change, ChangeKind, ClientEnv, ClientKind, EntryState, McpTarget};
 
 /// Usage text written to stderr when arguments do not match a known command.
-pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>";
+pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>\n       betterrecall os-check [--json]\n       betterrecall os-fix --home <data folder> --items <check>:<fingerprint>[,<check>:<fingerprint>...]\n       betterrecall os-fix --home <data folder> --undo <backup-YYYYMMDDTHHMMSSZ>\n       betterrecall --version";
+
+/// What `betterrecall os-fix` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OsFixAction {
+    /// Fix these findings (check id and value fingerprint, lowercase hex).
+    Fix(Vec<(br_osintegrity::CheckId, String)>),
+    /// Undo the backup folder with this name under `<home>\os-integrity`.
+    Undo(String),
+}
+
+/// Parsed `betterrecall os-fix` arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsFixArgs {
+    pub home: std::path::PathBuf,
+    pub action: OsFixAction,
+}
+
+fn parse_fix_item(item: &str) -> Result<(br_osintegrity::CheckId, String), String> {
+    let (check, fp) = item
+        .split_once(':')
+        .ok_or_else(|| format!("item '{item}' is not <check>:<fingerprint>"))?;
+    let check: br_osintegrity::CheckId = check.trim().parse()?;
+    let fp = fp.trim();
+    if fp.len() != 64 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("fingerprint for {check} must be 64 hex characters"));
+    }
+    Ok((check, fp.to_ascii_lowercase()))
+}
+
+/// Parses the arguments after `os-fix`. `--home` must be an existing folder; exactly one of
+/// `--items` and `--undo` is required.
+pub fn parse_os_fix_args(args: &[String]) -> Result<OsFixArgs, String> {
+    let (mut home, mut items, mut undo) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let slot = match flag.to_ascii_lowercase().as_str() {
+            "--home" => &mut home,
+            "--items" => &mut items,
+            "--undo" => &mut undo,
+            _ => return Err(format!("unknown argument '{flag}'")),
+        };
+        let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        if slot.replace(value.clone()).is_some() {
+            return Err(format!("{flag} given twice"));
+        }
+    }
+    let home = std::path::PathBuf::from(home.ok_or("--home is required")?);
+    if !home.is_dir() {
+        return Err(format!(
+            "--home {} is not an existing folder",
+            home.display()
+        ));
+    }
+    let action = match (items, undo) {
+        (Some(list), None) => {
+            let mut wanted = Vec::new();
+            for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let pair = parse_fix_item(item)?;
+                if !wanted.contains(&pair) {
+                    wanted.push(pair);
+                }
+            }
+            if wanted.is_empty() {
+                return Err("--items lists no findings".to_string());
+            }
+            OsFixAction::Fix(wanted)
+        }
+        (None, Some(name)) => {
+            if !br_osintegrity::fix::is_backup_folder_name(&name) {
+                return Err(format!(
+                    "'{name}' is not a backup folder name (backup-YYYYMMDDTHHMMSSZ)"
+                ));
+            }
+            OsFixAction::Undo(name)
+        }
+        _ => return Err("give exactly one of --items and --undo".to_string()),
+    };
+    Ok(OsFixArgs { home, action })
+}
+
+/// Dependencies for [`run_os_fix`]: the real helper passes `WindowsProvider`, `WindowsWriter`
+/// and the token elevation; tests pass fakes.
+pub struct OsFixEnv<'a> {
+    pub provider: &'a dyn br_osintegrity::SystemProvider,
+    pub writer: &'a dyn br_osintegrity::SystemWriter,
+    pub elevated: bool,
+    pub now: std::time::SystemTime,
+    pub stdout: &'a mut dyn Write,
+    pub stderr: &'a mut dyn Write,
+}
+
+/// `betterrecall os-fix`: exit 0 everything applied (or undone), 1 something failed or was not
+/// fixed, 2 bad arguments, 3 not elevated.
+pub fn run_os_fix(args: &[String], env: OsFixEnv<'_>) -> i32 {
+    let parsed = match parse_os_fix_args(args) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = writeln!(env.stderr, "os-fix: {e}\n{USAGE}");
+            return 2;
+        }
+    };
+    if !env.elevated {
+        let _ = writeln!(
+            env.stderr,
+            "os-fix: needs administrator rights; start it from BetterRecall's Fix button (UAC prompt) or an elevated prompt. Nothing changed."
+        );
+        return 3;
+    }
+    match parsed.action {
+        OsFixAction::Fix(wanted) => os_fix_items(&parsed.home, &wanted, env),
+        OsFixAction::Undo(name) => os_fix_undo(&parsed.home, &name, env),
+    }
+}
+
+fn os_fix_items(
+    home: &std::path::Path,
+    wanted: &[(br_osintegrity::CheckId, String)],
+    env: OsFixEnv<'_>,
+) -> i32 {
+    let plans = br_osintegrity::plan(env.provider, wanted);
+    let mut code = 0;
+    for (check, fp) in wanted {
+        if !plans
+            .iter()
+            .any(|p| p.check == *check && p.fingerprint == *fp)
+        {
+            code = 1;
+            let _ = writeln!(
+                env.stdout,
+                "skipped  {check}:{fp} (value changed, already fixed, or no automatic fix)"
+            );
+        }
+    }
+    if plans.is_empty() {
+        let _ = writeln!(env.stdout, "Nothing changed.");
+        return 1;
+    }
+    let dir = match br_osintegrity::fix::create_backup_folder(home, env.now) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = writeln!(
+                env.stderr,
+                "os-fix: backup folder could not be created: {e}. Nothing changed."
+            );
+            return 1;
+        }
+    };
+    let report = br_osintegrity::apply(env.writer, &plans, &dir);
+    for r in &report.plans {
+        let summary = r.summary.join("; ");
+        if r.applied {
+            let _ = writeln!(env.stdout, "fixed    {:<22} {summary}", r.check);
+        } else {
+            code = 1;
+            let _ = writeln!(
+                env.stdout,
+                "FAILED   {:<22} {summary}: {}",
+                r.check,
+                r.message.as_deref().unwrap_or("unknown error")
+            );
+        }
+    }
+    let _ = writeln!(env.stdout, "Restore point: {}", report.restore_point);
+    let _ = writeln!(env.stdout, "Backup: {}", dir.display());
+    if report.restart_needed() {
+        let _ = writeln!(env.stdout, "Restart Windows to finish.");
+    }
+    code
+}
+
+fn os_fix_undo(home: &std::path::Path, name: &str, env: OsFixEnv<'_>) -> i32 {
+    let dir = home.join("os-integrity").join(name);
+    if !dir.join(br_osintegrity::fix::UNDO_FILE).is_file() {
+        let _ = writeln!(
+            env.stderr,
+            "os-fix: no undo log in {}\n{USAGE}",
+            dir.display()
+        );
+        return 2;
+    }
+    let report = br_osintegrity::undo(env.writer, &dir);
+    for s in &report.steps {
+        match &s.message {
+            None => {
+                let _ = writeln!(env.stdout, "restored {:<22} {}", s.check, s.what);
+            }
+            Some(m) => {
+                let _ = writeln!(env.stdout, "FAILED   {:<22} {}: {m}", s.check, s.what);
+            }
+        }
+    }
+    if let Some(e) = &report.error {
+        let _ = writeln!(env.stdout, "Undo not finished: {e}");
+    }
+    if let Some(to) = &report.renamed_to {
+        let _ = writeln!(
+            env.stdout,
+            "Undone. Backup folder renamed to {}",
+            to.display()
+        );
+    }
+    if report.ok() { 0 } else { 1 }
+}
+
+/// `betterrecall --version` text: the version, then who signed the installed build (plan 0.4.2
+/// section 6) or that the build is unsigned (dev builds skip the integrity check).
+pub fn version_text(signed_by: Option<&str>) -> String {
+    let signer = match signed_by.filter(|s| !s.trim().is_empty()) {
+        Some(s) => format!("Signed by {s}"),
+        None => "Unsigned build".to_string(),
+    };
+    format!("BetterRecall {}\n{signer}", env!("CARGO_PKG_VERSION"))
+}
+
+/// `betterrecall os-check` text and exit code: 0 nothing open, 1 open warnings only, 2 an open
+/// critical finding. Ignored findings (Settings > OS Integrity) are listed but do not count.
+pub fn os_check_text(
+    report: &br_osintegrity::Report,
+    ignore: &br_osintegrity::IgnoreList,
+) -> (String, i32) {
+    use br_osintegrity::{CHECKS, Outcome, Severity};
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let (mut crit, mut warn) = (0u32, 0u32);
+    for r in &report.results {
+        let title = CHECKS
+            .iter()
+            .find(|c| c.id == r.check)
+            .map_or("", |c| c.title);
+        match &r.outcome {
+            Outcome::Clean => {
+                let _ = writeln!(out, "ok           {:<22} {title}", r.check);
+            }
+            Outcome::NotPresent => {
+                let _ = writeln!(out, "not present  {:<22} {title}", r.check);
+            }
+            Outcome::NotChecked(why) => {
+                let _ = writeln!(out, "not checked  {:<22} {title} ({why})", r.check);
+            }
+            Outcome::Findings(v) => {
+                for f in v {
+                    let ignored = ignore.is_ignored(f);
+                    let sev = match f.severity {
+                        Severity::Critical => "CRITICAL",
+                        Severity::Warning => "warning",
+                        Severity::Info => "info",
+                    };
+                    if !ignored {
+                        match f.severity {
+                            Severity::Critical => crit += 1,
+                            Severity::Warning => warn += 1,
+                            Severity::Info => {}
+                        }
+                    }
+                    let _ = writeln!(
+                        out,
+                        "{:<12} {:<22} {}: {}{}",
+                        sev,
+                        r.check,
+                        f.title,
+                        f.detail,
+                        if ignored { " (ignored)" } else { "" }
+                    );
+                }
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{} checks in {} ms: {crit} critical, {warn} warnings open.",
+        report.results.len(),
+        report.elapsed_ms
+    );
+    if crit > 0 {
+        let _ = writeln!(
+            out,
+            "Someone may be able to open your BetterRecall data. See Settings > OS Integrity."
+        );
+    }
+    let code = if crit > 0 {
+        2
+    } else if warn > 0 {
+        1
+    } else {
+        0
+    };
+    (out, code)
+}
 
 /// Line written to stdout when the agent fails the client trust check.
 pub const ERR_NOT_TRUSTED: &str = "err BetterRecall not trusted";
@@ -254,4 +542,17 @@ where
 
     let _ = writeln!(stderr, "{USAGE}");
     1
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_text;
+
+    #[test]
+    fn version_names_the_signer() {
+        let t = version_text(Some("Jane Doe (@jdoe)"));
+        assert!(t.starts_with("BetterRecall "));
+        assert!(t.ends_with("\nSigned by Jane Doe (@jdoe)"));
+        assert!(version_text(None).ends_with("\nUnsigned build"));
+    }
 }

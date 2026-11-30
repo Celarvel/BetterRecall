@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! BetterRecall Lite and Windows build floors in the UI (plan 0.4.2 item 9): which settings,
+//! groups and pages are greyed or hidden, and why.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use br_contracts::edition::{Availability, Edition, Feature, availability};
+
+use crate::mock::Settings;
+
+/// `--mock-build <n>`: pretend to run on that Windows build (screenshots of the red banners).
+static BUILD_OVERRIDE: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_build_override(build: u32) {
+    BUILD_OVERRIDE.store(build, Ordering::Relaxed);
+}
+
+/// The Windows build the floors are checked against (0 = unknown, passes every floor).
+pub fn build() -> u32 {
+    match BUILD_OVERRIDE.load(Ordering::Relaxed) {
+        0 => br_core::win32::windows_build(),
+        b => b,
+    }
+}
+
+pub fn edition(s: &Settings) -> Edition {
+    Edition::parse(&s.inference.edition)
+}
+
+pub fn feature(f: Feature, s: &Settings) -> Availability {
+    availability(f, edition(s), build())
+}
+
+pub fn is_on(f: Feature, s: &Settings) -> bool {
+    feature(f, s).is_on()
+}
+
+/// The feature a setting belongs to, for settings the edition or OS can turn off.
+pub fn key_feature(key: &str) -> Option<Feature> {
+    Some(match key {
+        k if k.starts_with("replay.") => Feature::InstantReplay,
+        k if k.starts_with("audio.") => Feature::Audio,
+        k if k.starts_with("privacy.nsfw") => Feature::NsfwFilter,
+        "privacy.redactNames" | "privacy.redactAddresses" => Feature::NameRedaction,
+        "inference.imageTokens" => Feature::ImageSearch,
+        "ai.fullImages" | "mcp.fullImages" => Feature::ImageTools,
+        "security.excludeOwnWindows" => Feature::ExcludeOwnWindows,
+        k if k.starts_with("capture.") && k != "capture.consented" => Feature::ScreenCapture,
+        _ => return None,
+    })
+}
+
+/// The feature a whole Settings group belongs to (banner at the top of the group).
+pub fn group_feature(group: &str) -> Option<Feature> {
+    match group {
+        "replay" => Some(Feature::InstantReplay),
+        "audio" => Some(Feature::Audio),
+        "capture" => Some(Feature::ScreenCapture),
+        _ => None,
+    }
+}
+
+/// Why a setting is greyed, or `None` when the edition and OS allow it.
+pub fn key_reason(key: &str, s: &Settings) -> Option<String> {
+    key_feature(key).and_then(|f| feature(f, s).reason())
+}
+
+/// Banner text for a group the edition or OS turns off: (red?, title, message).
+pub fn group_banner(group: &str, s: &Settings) -> Option<(bool, String, String)> {
+    let f = group_feature(group)?;
+    match feature(f, s) {
+        Availability::On => None,
+        Availability::NotInLite => Some((
+            false,
+            "Not in BetterRecall Lite".to_string(),
+            format!(
+                "{} is part of the full edition. Switch to it on the Models page; your history and settings stay.",
+                f.label()
+            ),
+        )),
+        a @ Availability::OsTooOld { .. } => Some((
+            true,
+            format!("{} doesn't work on this Windows version", f.label()),
+            a.reason().unwrap_or_default(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lite_greys_the_full_only_settings_and_keeps_the_rest() {
+        let mut s = Settings::default();
+        s.inference.edition = "lite".to_string();
+        assert_eq!(
+            Some("Not in BetterRecall Lite".to_string()),
+            key_reason("replay.seconds", &s)
+        );
+        assert!(key_reason("audio.mic", &s).is_some());
+        assert!(key_reason("privacy.nsfwFilter", &s).is_some());
+        assert!(key_reason("privacy.redactNames", &s).is_some());
+        assert!(key_reason("mcp.fullImages", &s).is_some());
+        assert!(key_reason("privacy.redactCards", &s).is_none());
+        assert!(key_reason("ocr.engine", &s).is_none());
+        assert!(key_reason("capture.intervalMs", &s).is_none());
+        let (red, title, _) = group_banner("replay", &s).unwrap();
+        assert!(!red && title.contains("Lite"));
+        assert!(group_banner("security", &s).is_none());
+        s.inference.edition = "full".to_string();
+        assert!(key_reason("replay.seconds", &s).is_none());
+    }
+}

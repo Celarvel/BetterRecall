@@ -16,7 +16,7 @@ use crate::fluent::icons::{
 };
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
-/// Navigation entry in `SettingsShellPage` (16 schema groups + `models` + `update`).
+/// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsNavGroup {
     pub id: &'static str,
@@ -36,6 +36,7 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "inference", label: "Inference", glyph: LIGHTNING },
     SettingsNavGroup { id: "governance", label: "Performance", glyph: STOPWATCH },
     SettingsNavGroup { id: "security", label: "Security", glyph: LOCK },
+    SettingsNavGroup { id: "osIntegrity", label: "OS Integrity", glyph: SHIELD },
     SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
     SettingsNavGroup { id: "storage", label: "Storage", glyph: STORAGE },
     SettingsNavGroup { id: "retention", label: "Retention", glyph: CLOCK },
@@ -94,6 +95,10 @@ impl SettingDescriptor {
     }
 
     pub fn is_enabled(&self, s: &Settings) -> bool {
+        // BetterRecall Lite and Windows build floors grey a setting first (plan 0.4.2 item 9).
+        if crate::views::edition::key_reason(self.key, s).is_some() {
+            return false;
+        }
         let Some((gate_key, gate_val)) = self.enabled_when else {
             return true;
         };
@@ -835,7 +840,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.keyProtection", group: "security", kind: SettingKind::Choice,
         label: "Key protection",
-        description: Some("How the encryption key is protected. Automatic picks the TPM when there is one."),
+        description: Some("How the encryption key is protected. Automatic picks the TPM when there is one. Without a TPM there is no security guarantee; a passphrase is the strongest choice then."),
         min: None, max: None, choices: CHOICES_KEY_PROT, warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1064,6 +1069,20 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.enabled", "true")),
     },
+    SettingDescriptor {
+        key: "ai.fullImages", group: "ai", kind: SettingKind::Bool,
+        label: "Full-size images",
+        description: Some("Send the stored screenshot, up to 2048 px, instead of a 768 px one. It may show more of the screen and costs more tokens; the daily token limit still applies. Redaction still applies."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "ai.bypassPermissions", group: "ai", kind: SettingKind::Bool,
+        label: "Bypass Permissions",
+        description: Some("BetterRecall will not ask before sharing your history with the AI in chat. Images still ask. Turning it on needs Windows Hello or your unlock password."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ai.enabled", "true")),
+    },
 ];
 
 pub fn find_descriptor(key: &str) -> Option<&'static SettingDescriptor> {
@@ -1143,6 +1162,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "security.excludeOwnWindows" => s.security.exclude_own_windows = v,
         "security.requireUnlock" => s.security.require_unlock = v,
         "security.lockOnSessionLock" => s.security.lock_on_session_lock = v,
+        "security.osIntegrity" => s.security.os_integrity = v,
         "security.memoryIsolation" => s.security.memory_isolation = v,
         "ipc.enabled" => s.ipc.enabled = v,
         "mcp.enabled" => s.mcp.enabled = v,
@@ -1155,6 +1175,13 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "ui.startMinimized" => s.ui.start_minimized = v,
         "ai.enabled" => s.ai.enabled = v,
         "ai.chatHistory" => s.ai.chat_history = v,
+        "ai.fullImages" => s.ai.full_images = v,
+        "ai.bypassPermissions" => s.ai.bypass_permissions = v,
+        "mcp.fullImages" => s.mcp.full_images = v,
+        "mcp.bypassPermissions" => s.mcp.bypass_permissions = v,
+        k if k.starts_with("mcp.tools.") => {
+            s.mcp.tools.insert(k["mcp.tools.".len()..].to_string(), v);
+        }
         "update.auto" => s.update.auto = v,
         _ => {}
     }
@@ -1281,6 +1308,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "inference.device" => s.inference.device.clone(),
         "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
         "inference.modelDir" => s.inference.model_dir.clone(),
+        "inference.edition" => s.inference.edition.clone(),
         "security.keyProtection" => s.security.key_protection.clone(),
         "security.unlockMethod" => s.security.unlock_method.clone(),
         "ipc.pipeName" => s.ipc.pipe_name.clone(),
@@ -1312,6 +1340,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.device" => s.inference.device = v,
         "inference.gpuAdapter" => s.inference.gpu_adapter = v,
         "inference.modelDir" => s.inference.model_dir = v,
+        "inference.edition" => s.inference.edition = v,
         "security.keyProtection" => s.security.key_protection = v,
         "security.unlockMethod" => s.security.unlock_method = v,
         "ipc.pipeName" => s.ipc.pipe_name = v,
@@ -1986,6 +2015,8 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
         list.full_bytes
     } else if target.eq_ignore_ascii_case("minimal") {
         list.minimal_bytes
+    } else if target.eq_ignore_ascii_case("lite") {
+        list.lite_bytes
     } else {
         list.components
             .iter()
@@ -2001,7 +2032,10 @@ mod tests {
 
     #[test]
     fn all_sixteen_schema_groups_have_descriptors() {
-        for g in &SETTINGS_NAV_GROUPS[..16] {
+        for g in SETTINGS_NAV_GROUPS
+            .iter()
+            .filter(|g| !matches!(g.id, "osIntegrity" | "models" | "update"))
+        {
             assert!(
                 descriptors_in_group(g.id).next().is_some(),
                 "group {} should have descriptors",

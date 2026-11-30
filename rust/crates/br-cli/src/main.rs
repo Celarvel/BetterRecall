@@ -41,6 +41,55 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let home = DataPaths::home();
 
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        let mut stdout = io::stdout().lock();
+        let _ = writeln!(stdout, "{}", br_cli::version_text(br_integrity::startup_signed_by().as_deref()));
+        std::process::exit(0);
+    }
+
+    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("os-check")) {
+        // OS Integrity (0.4.2 item 1): read-only, local, no agent or admin rights needed.
+        let json = args.len() == 2 && args[1] == "--json";
+        if args.len() > 2 || (args.len() == 2 && !json) {
+            let _ = writeln!(io::stderr(), "{}", br_cli::USAGE);
+            std::process::exit(1);
+        }
+        let report = br_osintegrity::run_all(
+            &br_osintegrity::WindowsProvider,
+            std::time::Duration::from_secs(60),
+        );
+        let ignore = br_osintegrity::IgnoreList::load(
+            &home.join("os-integrity").join("ignored.json"),
+        );
+        let (text, code) = br_cli::os_check_text(&report, &ignore);
+        let mut stdout = io::stdout().lock();
+        if json {
+            let _ = writeln!(stdout, "{}", serde_json::to_string(&report).unwrap_or_default());
+        } else {
+            let _ = write!(stdout, "{text}");
+        }
+        std::process::exit(code);
+    }
+
+    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("os-fix")) {
+        // OS Integrity fix helper (0.4.2 item 1): started elevated by the UI through UAC, after the
+        // install integrity check above; changes only what --items names, or replays one undo log.
+        let mut stdout = io::stdout().lock();
+        let mut stderr = io::stderr().lock();
+        let code = br_cli::run_os_fix(
+            &args[1..],
+            br_cli::OsFixEnv {
+                provider: &br_osintegrity::WindowsProvider,
+                writer: &br_osintegrity::WindowsWriter,
+                elevated: br_osintegrity::fix::process_is_elevated(),
+                now: std::time::SystemTime::now(),
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+            },
+        );
+        std::process::exit(code);
+    }
+
     if args.first().is_some_and(|a| a.eq_ignore_ascii_case("mcp")) {
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();

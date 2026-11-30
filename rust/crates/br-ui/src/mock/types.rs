@@ -547,6 +547,17 @@ pub struct AgentStatus {
     pub warnings: Vec<String>,
     pub user_paused: bool,
     pub unlock_needs: String,
+    /// Agent's reason text when the data key could not be loaded (`keylost`).
+    pub pause_detail: Option<String>,
+    /// The data belongs to another Windows account: no wipe action is offered.
+    pub wrong_account: bool,
+}
+
+/// Recovery code state (`recovery` verb).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecoveryStatus {
+    pub set: bool,
+    pub retry_after_s: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -774,6 +785,7 @@ pub struct ModelsList {
     pub components: Vec<ModelComponent>,
     pub full_bytes: i64,
     pub minimal_bytes: i64,
+    pub lite_bytes: i64,
     pub free_bytes: i64,
     pub downloading: bool,
 }
@@ -793,6 +805,11 @@ pub struct UpdateStatus {
     pub last_check: Option<DateTime<Utc>>,
     pub auto: bool,
     pub error: Option<String>,
+    pub trust_version: Option<u64>,
+    pub trust_expires: Option<String>,
+    pub trust_expiring_soon: bool,
+    pub installed_signed_by: Option<String>,
+    pub latest_signed_by: Option<String>,
 }
 
 // ---- Settings (ported from BetterRecall.Contracts/Settings.cs) ----
@@ -1062,6 +1079,8 @@ pub struct InferenceSettings {
     pub image_tokens: i32,
     pub idle_exit_s: i32,
     pub fake: bool,
+    /// `full` or `lite` (plan 0.4.2 item 9).
+    pub edition: String,
 }
 
 impl Default for InferenceSettings {
@@ -1073,6 +1092,7 @@ impl Default for InferenceSettings {
             image_tokens: 140,
             idle_exit_s: 120,
             fake: false,
+            edition: "full".to_string(),
         }
     }
 }
@@ -1107,6 +1127,7 @@ pub struct SecuritySettings {
     pub lock_on_session_lock: bool,
     pub key_protection: String,
     pub unlock_method: String,
+    pub os_integrity: bool,
 }
 
 impl Default for SecuritySettings {
@@ -1119,6 +1140,7 @@ impl Default for SecuritySettings {
             lock_on_session_lock: true,
             key_protection: "auto".to_string(),
             unlock_method: "hello".to_string(),
+            os_integrity: false,
         }
     }
 }
@@ -1202,10 +1224,34 @@ impl Default for IpcSettings {
     }
 }
 
+/// One program with stored "Always" approvals (MCP page, 0.4.2 item 7.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpStandingApproval {
+    /// `signer:<subject>|<file>` or `sha256:<hex>`.
+    pub client: String,
+    /// The verified program as the prompt showed it.
+    pub display: String,
+    pub tools: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     pub enabled: bool,
+    /// 0.4.2 item 7.1: send the stored keyframe (longest side 2048) instead of a 768 px thumb.
+    pub full_images: bool,
+    /// 0.4.2 item 7.2: skip approval prompts (image tools, pause and settings still ask).
+    pub bypass_permissions: bool,
+    /// 0.4.2 item 7.3: per-tool switches; a missing entry means the catalog default.
+    pub tools: std::collections::BTreeMap<String, bool>,
+}
+
+impl McpSettings {
+    pub fn tool_on(&self, name: &str) -> bool {
+        br_contracts::mcp_tools::mcp_tool(name)
+            .is_some_and(|d| self.tools.get(d.name).copied().unwrap_or(d.default_on))
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1229,6 +1275,8 @@ pub struct UiSettings {
     pub catppuccin_accent: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
+    /// Version whose onboarding or "What's new" was last finished or skipped.
+    pub onboarded: String,
 }
 
 impl Default for UiSettings {
@@ -1238,6 +1286,7 @@ impl Default for UiSettings {
             catppuccin_accent: "mauve".to_string(),
             search_always_on_top: true,
             start_minimized: true,
+            onboarded: String::new(),
         }
     }
 }
@@ -1275,6 +1324,8 @@ pub struct AiSettings {
     pub daily_requests: i32,
     pub daily_tokens: i64,
     pub chat_history: bool,
+    pub full_images: bool,
+    pub bypass_permissions: bool,
 }
 
 impl Default for AiSettings {
@@ -1290,6 +1341,8 @@ impl Default for AiSettings {
             daily_requests: 200,
             daily_tokens: 500_000,
             chat_history: true,
+            full_images: false,
+            bypass_permissions: false,
         }
     }
 }
@@ -1389,12 +1442,18 @@ impl Settings {
             "security.requireUnlock" => self.security.require_unlock,
             "security.memoryIsolation" => self.security.memory_isolation,
             "security.lockOnSessionLock" => self.security.lock_on_session_lock,
+            "security.osIntegrity" => self.security.os_integrity,
             "ipc.enabled" => self.ipc.enabled,
             "ipc.allowControl" => self.ipc.allow_control,
             "ipc.allowPurge" => self.ipc.allow_purge,
             "ipc.allowThumbnails" => self.ipc.allow_thumbnails,
             "ipc.requireUnlocked" => self.ipc.require_unlocked,
             "mcp.enabled" => self.mcp.enabled,
+            "mcp.fullImages" => self.mcp.full_images,
+            "mcp.bypassPermissions" => self.mcp.bypass_permissions,
+            "ai.fullImages" => self.ai.full_images,
+            "ai.bypassPermissions" => self.ai.bypass_permissions,
+            k if k.starts_with("mcp.tools.") => self.mcp.tool_on(&k["mcp.tools.".len()..]),
             "ui.searchAlwaysOnTop" => self.ui.search_always_on_top,
             "ui.startMinimized" => self.ui.start_minimized,
             "ocr.enabled" => self.ocr.enabled,
@@ -1533,6 +1592,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "denylist" => "private window",
         "fullscreen" => "full-screen app",
         "ipc" => "by a script",
+        "mcp" => "by an AI app",
         "keylocked" => "waiting for passphrase",
         "storeerror" => "storage could not be opened, retrying",
         "keylost" => "data key missing, purge all in Danger zone to start over",
@@ -1552,7 +1612,7 @@ pub fn device_display_text(device: &str) -> &str {
 
 pub fn is_user_paused(st: &AgentStatus) -> bool {
     st.user_paused
-        || (st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")))
+        || (st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc" | "mcp")))
 }
 
 pub fn pause_button_label(st: &AgentStatus) -> &'static str {
@@ -1568,7 +1628,15 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     let mut parts = Vec::with_capacity(2);
     if st.paused {
         let reason = pause_reason_text(st.pause_reason.as_deref());
-        if let Some(until) = st.paused_until
+        // MCP pause: "Paused by Claude, until 3:05 PM" (plan 0.4.2 item 7.3).
+        if st.pause_reason.as_deref() == Some("mcp")
+            && let Some(by) = st.pause_detail.as_deref()
+        {
+            match st.paused_until.filter(|u| *u > now) {
+                Some(until) => parts.push(format!("{by}, until {}", format_short_time(until))),
+                None => parts.push(by.to_string()),
+            }
+        } else if let Some(until) = st.paused_until
             && until > now
         {
             parts.push(format!(

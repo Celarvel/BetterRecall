@@ -16,10 +16,8 @@ use std::time::Duration;
 use br_contracts::{DataPaths, ModelsProgress};
 use br_core::{AgentControl, AgentError, CancelSource, CancelToken, CommandProcessor};
 use br_fetch::{Catalog, CatalogFile, Component};
-use br_integrity::{UPDATE_JSON, UPDATE_SIG, UpdateManifest, sign_update_manifest};
-use p256::ecdsa::SigningKey;
-use p256::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
-use rand_core::OsRng;
+use br_integrity::{UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, sign_update_manifest};
+use br_trust::testkit::{KeyPair, TestChain};
 
 use br_agent::host::UpdateTestConfig;
 use common::{LocalHttpServer, TempDir, cancel_after, make_test_host, sha256_hex, until};
@@ -275,9 +273,11 @@ fn models_download_refuses_while_update_download_is_running() {
     let dir = TempDir::new("models-vs-upd");
     let host = make_test_host(&dir);
 
-    let sk = SigningKey::random(&mut OsRng);
-    let priv_pem = sk.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
-    let pub_pem = sk.verifying_key().to_public_key_pem(LineEnding::LF).unwrap();
+    let kp = KeyPair::generate();
+    let priv_pem = kp.priv_pem.clone();
+    let chain = TestChain::new(&[(&kp, "Jane Doe (@jdoe)")], "2099-01-01T00:00:00Z");
+    let (t, s) = chain.files(1);
+    let pub_pem = br_integrity::TrustRoot::new(t.to_vec(), s.to_vec());
 
     let payload = vec![0x5Au8; 16384];
     let manifest = UpdateManifest {
@@ -291,7 +291,7 @@ fn models_download_refuses_while_update_download_is_running() {
 
     let server = LocalHttpServer::start(HashMap::new());
     let json_path = format!("/releases/download/v0.3.0/{UPDATE_JSON}");
-    let sig_path = format!("/releases/download/v0.3.0/{UPDATE_SIG}");
+    let sig_path = format!("/releases/download/v0.3.0/{UPDATE_SIG_JSON}");
     let exe_path = "/releases/download/v0.3.0/Setup.exe";
     server.set_file(&json_path, manifest_bytes.clone());
     server.set_file(&sig_path, sig.to_vec());
@@ -306,7 +306,7 @@ fn models_download_refuses_while_update_download_is_running() {
         "published_at": "2026-11-22T10:00:00Z",
         "assets": [
             { "name": UPDATE_JSON, "size": manifest_bytes.len(), "browser_download_url": server.asset_url(&json_path) },
-            { "name": UPDATE_SIG, "size": sig.len(), "browser_download_url": server.asset_url(&sig_path) },
+            { "name": UPDATE_SIG_JSON, "size": sig.len(), "browser_download_url": server.asset_url(&sig_path) },
             { "name": "Setup.exe", "size": payload.len(), "browser_download_url": server.asset_url(exe_path) },
         ],
     })];
@@ -315,10 +315,11 @@ fn models_download_refuses_while_update_download_is_running() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
     // If the guard broke, the download must hit this local server, never the built-in catalog.
     host.set_catalog_for_test(Some(make_test_catalog(
@@ -554,4 +555,67 @@ fn models_download_restarts_worker_after_partial_failure_s2_10() {
     );
 
     host.shutdown();
+}
+
+#[test]
+fn edition_switch_keeps_one_embedder_until_the_other_is_complete() {
+    use br_agent::host::models::stale_components;
+    use br_contracts::Edition;
+    let dir = TempDir::new("edition-stale");
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let comp = |id: &str, sets: &[&str]| Component {
+        id: id.to_string(),
+        sets: sets.iter().map(|s| s.to_string()).collect(),
+        bytes: 1,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            comp("embeddinggemma-2", &["full", "minimal"]),
+            comp("ocr", &["full", "minimal", "lite"]),
+            comp("whisper-large-v3-turbo", &["full"]),
+            comp("embeddinggemma-2-lite", &["lite"]),
+        ],
+    );
+    let models = dir.path().join("models");
+    let install = |id: &str| {
+        fs::create_dir_all(models.join(id)).unwrap();
+        fs::write(models.join(id).join("manifest.json"), m(id)).unwrap();
+    };
+    install("embeddinggemma-2");
+    install("ocr");
+    install("whisper-large-v3-turbo");
+    // Full -> Lite before the Lite embedder is in: the Full embedder stays.
+    assert_eq!(
+        vec!["whisper-large-v3-turbo".to_string()],
+        stale_components(&models, &catalog, Edition::Lite)
+    );
+    assert!(stale_components(&models, &catalog, Edition::Full).is_empty());
+    install("embeddinggemma-2-lite");
+    assert_eq!(
+        vec!["embeddinggemma-2".to_string(), "whisper-large-v3-turbo".to_string()],
+        stale_components(&models, &catalog, Edition::Lite)
+    );
+    // Lite -> Full with both embedders: the Lite one goes.
+    assert_eq!(
+        vec!["embeddinggemma-2-lite".to_string()],
+        stale_components(&models, &catalog, Edition::Full)
+    );
+    fs::remove_dir_all(models.join("embeddinggemma-2")).unwrap();
+    assert!(stale_components(&models, &catalog, Edition::Full).is_empty(), "Full embedder not in yet");
+}
+
+#[test]
+fn setup_edition_becomes_the_setting_and_junk_is_ignored() {
+    let dir = TempDir::new("setup-edition");
+    let host = make_test_host(&dir);
+    let file = DataPaths::settings_file(&dir.path().join("home"));
+    host.apply_setup_edition("pro");
+    let raw = fs::read_to_string(&file).unwrap_or_default();
+    assert!(!raw.contains("\"edition\": \"pro\"") && !raw.contains("\"edition\":\"pro\""));
+    host.apply_setup_edition("lite");
+    let raw = fs::read_to_string(&file).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&br_contracts::strip_jsonc(&raw)).unwrap();
+    assert_eq!("lite", v["inference"]["edition"]);
 }

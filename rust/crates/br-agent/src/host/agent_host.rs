@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureMeta, DataPaths, HotkeySettings,
-    InstallLayout, ModelsList, ModelsProgress, PipeNames, PrivacySettings, PurgeNotice, PurgeScope,
-    QueueState, ReplayClip, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
+    InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames, PrivacySettings,
+    PurgeNotice, PurgeScope, QueueState, ReplayClip, Settings, StorageSettings, StoreStats,
+    UpdateProgress, UpdateStatus,
 };
 use br_core::{
-    AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore, KeyVault,
-    ListenerGuard, SettingsStore, StoreError, Thumbnailer,
+    AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
+    HelloVerifyResult, KeyVault, ListenerGuard, SettingsStore, StoreError, Thumbnailer,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -39,6 +40,8 @@ use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
 use crate::host::hotkey_parser::HotkeyParser;
 use crate::host::message_window::{MenuStateSnapshot, MessageWindow, TrayCommand};
+use crate::host::os_integrity::OsIntegrityService;
+use crate::host::panic_press::{PanicPresses, PressAction};
 use crate::host::shell::{StartupRegistration, UiLauncher};
 use crate::host::storage_guard::{StorageGuard, StorageStore};
 use crate::host::update::{
@@ -223,12 +226,20 @@ pub struct AgentHost {
     late_isolation_done: AtomicBool,
     retention_skip_logged: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
+    key_lost_detail: Mutex<Option<String>>,
+    last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
+    os_integrity: Arc<OsIntegrityService>,
+    mcp_identity: crate::host::mcp_approval::McpIdentity,
+    mcp_prompter: crate::host::mcp_approval::McpPrompter,
+    /// Client label of the current MCP pause ("Paused by <client>").
+    mcp_paused_by: Mutex<String>,
     last_status_key: Mutex<String>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     settings_snapshot: Mutex<Settings>,
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, CaptureListener)>>>,
     panic_listeners: Arc<Mutex<Vec<(u64, PanicListener)>>>,
+    panic_presses: Arc<Mutex<PanicPresses>>,
     next_listener_id: AtomicU64,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timers: Mutex<Vec<JoinHandle<()>>>,
@@ -251,7 +262,7 @@ impl AgentHost {
     pub const RING_SLACK_SECS: i64 = 60;
 
     pub fn new(core: Arc<CoreHost>, opt: AgentOptions) -> Arc<Self> {
-        let initial_settings = core.settings().current();
+        let initial_settings = core.settings().effective();
         let worker_exe = InstallLayout::full(&opt.install_dir, InstallLayout::WORKER_EXE);
         VcRuntime::set_worker_dir(worker_exe.parent().map(PathBuf::from));
 
@@ -262,7 +273,7 @@ impl AgentHost {
             worker_exe,
             move || settings_for_eco.current().governance.eco_qos,
             Some(Arc::new(move || {
-                WorkerSettingsDiff::json(&settings_for_json.current())
+                WorkerSettingsDiff::json(&settings_for_json.effective())
             })),
         ));
         let settings_for_idle = settings_store.clone();
@@ -278,14 +289,14 @@ impl AgentHost {
                     .store()
                     .map(|st| st as Arc<dyn KeyframeBlobStore>)
             }),
-            Arc::new(move || settings_for_thumbs.current()),
+            Arc::new(move || settings_for_thumbs.effective()),
         ));
 
         let gate = Arc::new(ReadGate::new());
         let settings_for_replays = settings_store.clone();
         let replays = Arc::new(ReplayLibrary::new(
             opt.home.clone(),
-            Arc::new(move || settings_for_replays.current()),
+            Arc::new(move || settings_for_replays.effective()),
             Some(core.blobs().clone() as Arc<dyn crate::replay::ReplayBlobCipher>),
         ));
         let core_for_purging = core.clone();
@@ -298,11 +309,18 @@ impl AgentHost {
 
         let models_downloading = Arc::new(AtomicBool::new(false));
         let update_downloading = Arc::new(AtomicBool::new(false));
-        let updater = Arc::new(UpdateManager::new(
-            opt.home.clone(),
-            update_downloading.clone(),
-            models_downloading.clone(),
-        ));
+        let updater = Arc::new(
+            UpdateManager::new(
+                opt.home.clone(),
+                update_downloading.clone(),
+                models_downloading.clone(),
+            )
+            .with_install_dir(opt.install_dir.clone()),
+        );
+        let os_integrity = Arc::new(OsIntegrityService::windows(&opt.home));
+        let mcp_identity = crate::host::mcp_approval::McpIdentity::new(
+            br_contracts::DataPaths::mcp_relay(&opt.home),
+        );
 
         Arc::new(Self {
             core,
@@ -341,12 +359,19 @@ impl AgentHost {
             late_isolation_done: AtomicBool::new(false),
             retention_skip_logged: AtomicBool::new(false),
             hotkeys_failed: Mutex::new(None),
+            key_lost_detail: Mutex::new(None),
+            last_tpm_health_check: Mutex::new(None),
+            os_integrity,
+            mcp_identity,
+            mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
+            mcp_paused_by: Mutex::new(String::new()),
             last_status_key: Mutex::new(String::new()),
             stats_cache: Mutex::new(None),
             settings_snapshot: Mutex::new(initial_settings),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             capture_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_listeners: Arc::new(Mutex::new(Vec::new())),
+            panic_presses: Arc::new(Mutex::new(PanicPresses::default())),
             next_listener_id: AtomicU64::new(1),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timers: Mutex::new(Vec::new()),
@@ -391,10 +416,7 @@ impl AgentHost {
     }
 
     pub fn guard(&self) -> Option<Arc<GuardrailService>> {
-        self.guard
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.guard.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn thumbs(&self) -> &Arc<AgentThumbnailer> {
@@ -484,6 +506,14 @@ impl AgentHost {
     pub fn run(self: &Arc<Self>) -> Result<(), String> {
         let s = self.settings();
         AgentLog::set_level(&s.log.level);
+        // Setup's edition choice becomes `inference.edition` (Setup never edits settings.json).
+        if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
+            && let Some(edition) = StartupRegistration::take_setup_edition()
+        {
+            self.apply_setup_edition(&edition);
+        }
+        // Before the worker first starts: finish an edition switch's model cleanup.
+        self.prune_stale_models();
         if s.security.memory_isolation {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
@@ -645,11 +675,7 @@ impl AgentHost {
         let me_for_kf_s = Arc::downgrade(self);
         let me_for_kf_stored = Arc::downgrade(self);
         let pipeline = KeyframePipeline::new(
-            Arc::new(move || {
-                core_for_kf
-                    .store()
-                    .map(|st| st as Arc<dyn KeyframeStore>)
-            }),
+            Arc::new(move || core_for_kf.store().map(|st| st as Arc<dyn KeyframeStore>)),
             Arc::new(move || {
                 me_for_kf_s
                     .upgrade()
@@ -832,10 +858,12 @@ impl AgentHost {
         self.spawn_periodic_timers();
         self.sync_auto_updater();
 
-        if self.opt.autostart && StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
-            && let Err(e) = StartupRegistration::register(&self.opt.install_dir) {
-                AgentLog::warn_err("startup registration", &e);
-            }
+        if self.opt.autostart
+            && StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
+            && let Err(e) = StartupRegistration::register(&self.opt.install_dir)
+        {
+            AgentLog::warn_err("startup registration", &e);
+        }
         if s.capture.consented {
             self.start_capture();
         }
@@ -862,7 +890,10 @@ impl AgentHost {
                     }
                 })
             {
-                self.timers.lock().unwrap_or_else(|e| e.into_inner()).push(h);
+                self.timers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(h);
             }
         }
 
@@ -891,6 +922,13 @@ impl AgentHost {
             Duration::from_secs(3600),
             |h| h.maintenance(),
         ));
+        // OS Integrity: 20 s after start, then hourly; runs only when enabled and 24 h are up.
+        list.push(self.spawn_timer(
+            "BetterRecall.OsIntegrityTimer",
+            Duration::from_secs(20),
+            Duration::from_secs(3600),
+            |h| h.os_integrity_tick(),
+        ));
         // Storage check: 5 s initial, 30 s period
         list.push(self.spawn_timer(
             "BetterRecall.StorageTimer",
@@ -898,6 +936,15 @@ impl AgentHost {
             Duration::from_secs(30),
             |h| h.storage_check(),
         ));
+    }
+
+    fn os_integrity_tick(self: &Arc<Self>) {
+        if !self.settings().security.os_integrity {
+            return;
+        }
+        if self.os_integrity.run_if_due() {
+            self.raise_status(true);
+        }
     }
 
     fn spawn_timer(
@@ -920,9 +967,7 @@ impl AgentHost {
                     if *g {
                         return;
                     }
-                    let (g2, _) = cv
-                        .wait_timeout(g, wait)
-                        .unwrap_or_else(|e| e.into_inner());
+                    let (g2, _) = cv.wait_timeout(g, wait).unwrap_or_else(|e| e.into_inner());
                     if *g2 {
                         return;
                     }
@@ -975,6 +1020,17 @@ impl AgentHost {
                     ));
                     self.pause.clear("keylocked");
                     self.pause.clear("storeerror");
+                    self.pause.clear("keylost");
+                    *self
+                        .key_lost_detail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
+                    // Fix 2: verify the TPM can still unwrap the key at store open.
+                    let _ = self.core.keys().check_tpm_health();
+                    *self
+                        .last_tpm_health_check
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(Utc::now());
                     // D5: prewarm worker so first search does not pay 10-15 s cold start.
                     let worker = self.worker.clone();
                     let _ = thread::Builder::new()
@@ -992,6 +1048,10 @@ impl AgentHost {
                 Err(StoreError::Cancelled) => return,
                 Err(StoreError::KeyLost(msg)) => {
                     AgentLog::error_err("store open failed", &msg);
+                    *self
+                        .key_lost_detail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(msg);
                     self.pause.set("keylost", None);
                     self.pause.clear("keylocked");
                     self.raise_status(true);
@@ -1020,10 +1080,9 @@ impl AgentHost {
         let s = self.settings();
         let lock_mem = s.security.memory_isolation;
         if lock_mem {
-            let ring = (s.replay.bitrate_kbps as i64) * 1000 / 8
-                * (s.replay.seconds as i64 + 2)
-                * 3
-                + 4 * 1024 * 1024;
+            let ring =
+                (s.replay.bitrate_kbps as i64) * 1000 / 8 * (s.replay.seconds as i64 + 2) * 3
+                    + 4 * 1024 * 1024;
             MemoryIsolation::reserve_working_set(ring);
         }
         if let Some(guard) = self.guard() {
@@ -1134,10 +1193,7 @@ impl AgentHost {
 
         let mut to_stop = Vec::new();
         let (open_system, open_mic) = {
-            let mut st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             if st.mic_audio.as_ref().is_some_and(|m| m.mic_lost()) {
                 AgentLog::info("microphone lost, reopening");
                 to_stop.extend(st.mic_audio.take());
@@ -1182,10 +1238,7 @@ impl AgentHost {
 
         if open_system {
             let res = open("system", Some(self.loopback.clone()));
-            let mut st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             match res {
                 Ok(src) => {
                     start(&src, "BetterRecall.TranscribeSystem");
@@ -1201,10 +1254,7 @@ impl AgentHost {
 
         if open_mic {
             let res = open("mic", None);
-            let mut st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             match res {
                 Ok(src) => {
                     start(&src, "BetterRecall.TranscribeMic");
@@ -1220,10 +1270,7 @@ impl AgentHost {
     }
 
     fn audio_needs_sync_now(&self, s: &Settings) -> bool {
-        let st = self
-            .audio_sources
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
         Self::audio_needs_sync(
             s.audio.system && s.capture.consented,
             st.system_audio.is_some(),
@@ -1235,10 +1282,7 @@ impl AgentHost {
 
     fn audio_state(&self) -> AudioState {
         let (system_src, mic_src, mic_lost) = {
-            let st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.system_audio.is_some(),
                 st.mic_audio.is_some(),
@@ -1265,10 +1309,7 @@ impl AgentHost {
 
     fn flush_audio(&self) {
         let (sys, mic) = {
-            let st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (st.system_audio.clone(), st.mic_audio.clone())
         };
         if let Some(s) = sys {
@@ -1281,10 +1322,7 @@ impl AgentHost {
 
     fn clear_audio(&self) {
         let (sys, mic) = {
-            let st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (st.system_audio.clone(), st.mic_audio.clone())
         };
         if let Some(s) = sys {
@@ -1308,10 +1346,7 @@ impl AgentHost {
 
     fn stop_audio(&self) {
         let (sys, mic) = {
-            let mut st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (st.system_audio.take(), st.mic_audio.take())
         };
         if let Some(s) = sys {
@@ -1451,6 +1486,8 @@ impl AgentHost {
     // ---------------- events ----------------
 
     fn on_settings_changed(self: &Arc<Self>, s: Settings) {
+        // Modules run with the edition and OS floors applied; the stored values stay as they are.
+        let s = br_contracts::edition::effective_settings(&s, br_core::win32::windows_build());
         let old = {
             let mut snap = self
                 .settings_snapshot
@@ -1491,6 +1528,19 @@ impl AgentHost {
             });
         }
 
+        if s.security.os_integrity != old.security.os_integrity {
+            if s.security.os_integrity {
+                let me = self.clone();
+                let _ = thread::Builder::new()
+                    .name("BetterRecall.OsIntegrity".to_string())
+                    .spawn(move || {
+                        me.os_integrity.run(OsIntegrityService::MANUAL_BUDGET);
+                        me.raise_status(true);
+                    });
+            } else {
+                self.raise_status(true);
+            }
+        }
         if !storage_equal(&old.storage, &s.storage) {
             let me = self.clone();
             let _ = thread::Builder::new()
@@ -1588,7 +1638,7 @@ impl AgentHost {
                 }
             }
             "replay" => self.save_replay_from_hotkey(),
-            "panic" => self.panic_off_loop(),
+            "panic" => self.panic_hotkey(),
             "timeline" => {
                 UiLauncher::start(&self.opt.install_dir, &["--page", "timeline"]);
             }
@@ -1626,6 +1676,160 @@ impl AgentHost {
             .spawn(move || me.panic());
     }
 
+    /// Panic hotkey: the first press locks at once; deleting the last minutes needs a second
+    /// press within [`PanicPresses::WINDOW`]. The tray menu item stays one click (`panic_off_loop`).
+    fn panic_hotkey(self: &Arc<Self>) {
+        let s = self.settings();
+        let minutes = s.privacy.panic_purge_minutes.max(0);
+        let now = Instant::now();
+        let action = self
+            .panic_presses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .press(now, minutes);
+        AgentLog::info(&format!("panic press: {action:?}"));
+        let me = self.clone();
+        let key = s.hotkeys.panic.clone();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.Panic".to_string())
+            .spawn(move || match action {
+                PressAction::Ignore => {}
+                PressAction::LockOnly => {
+                    me.panic_lock();
+                    me.panic_notify("BetterRecall is locked. Memory flushed.");
+                }
+                PressAction::LockAndArm => {
+                    me.panic_lock();
+                    let text = format!(
+                        "BetterRecall is locked. Press {key} again within {} seconds to delete the last {minutes} min.",
+                        PanicPresses::WINDOW.as_secs()
+                    );
+                    me.panic_notify(&text);
+                    me.panic_tip(&format!(
+                        "BetterRecall: locked. Press {key} again to delete the last {minutes} min."
+                    ));
+                    me.panic_arm_timeout(now);
+                }
+                PressAction::Purge => {
+                    let purged = me.panic_purge(minutes);
+                    me.panic_presses
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .purge_done();
+                    AgentLog::info(&format!("panic purge: {purged} rows"));
+                    me.panic_notify(&format!("Locked, last {minutes} min deleted."));
+                    me.raise_status(true);
+                    me.panic_tip_restore();
+                }
+            });
+    }
+
+    fn panic_arm_timeout(self: &Arc<Self>, armed: Instant) {
+        let me = self.clone();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.PanicWindow".to_string())
+            .spawn(move || {
+                thread::sleep(PanicPresses::WINDOW);
+                let expired = me
+                    .panic_presses
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .expire(armed);
+                if expired {
+                    me.panic_notify("Locked, nothing deleted.");
+                    me.panic_tip_restore();
+                }
+            });
+    }
+
+    fn panic_notify(&self, text: &str) {
+        if let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            win.notify("BetterRecall", text);
+        }
+    }
+
+    fn panic_tip(&self, tip: &str) {
+        if let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            let tip = tip.to_string();
+            let win_cb = win.clone();
+            win.invoke(move || win_cb.update_tip(&tip));
+        }
+    }
+
+    fn panic_tip_restore(&self) {
+        self.panic_tip(&format!("BetterRecall: {}", self.status_line()));
+    }
+
+    /// Everything a panic does except deleting: stop capture, clear memory, lock.
+    fn panic_lock(&self) {
+        let sw = Instant::now();
+        if let Some(c) = self.capture() {
+            c.panic();
+        }
+        self.sampler.clear();
+        self.replays().discard_saves_in_flight();
+        if let Some(sc) = self.scheduler() {
+            sc.clear();
+        }
+        self.thumbs.clear_cache();
+        self.clear_audio();
+        self.gate.lock_by_user();
+        // 0.4.2 item 7.2: a panic turns Bypass Permissions off until the user turns it on again.
+        let s = self.settings();
+        if s.ai.bypass_permissions || s.mcp.bypass_permissions {
+            let patch = serde_json::json!({
+                "ai": { "bypassPermissions": false },
+                "mcp": { "bypassPermissions": false },
+            });
+            if let Some(err) = self.core.settings().try_update(&patch) {
+                AgentLog::warn(&format!(
+                    "panic could not turn Bypass Permissions off: {err}"
+                ));
+            }
+        }
+        let listeners: Vec<PanicListener> = self
+            .panic_listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(_, cb)| cb.clone())
+            .collect();
+        for cb in listeners {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb())).is_err() {
+                AgentLog::warn("panic listener panicked");
+            }
+        }
+        AgentLog::info(&format!("panic lock in {} ms", sw.elapsed().as_millis()));
+        self.raise_status(true);
+    }
+
+    /// Deletes the last `minutes` minutes; 0 deletes nothing.
+    fn panic_purge(&self, minutes: i32) -> usize {
+        if minutes <= 0 {
+            return 0;
+        }
+        let Some(st) = self.store() else {
+            return 0;
+        };
+        match st.purge(&PurgeScope::last(ChronoDuration::minutes(minutes as i64))) {
+            Ok(n) => n,
+            Err(e) => {
+                AgentLog::warn_err("panic purge", &e.to_string());
+                0
+            }
+        }
+    }
+
     fn on_tray_command(self: &Arc<Self>, cmd: TrayCommand) {
         match cmd {
             TrayCommand::Search => self.on_hotkey("search"),
@@ -1661,6 +1865,13 @@ impl AgentHost {
             WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
                 self.session_locked.store(false, Ordering::Release);
                 self.pause.clear("lock");
+                // Fix 5: Hello can differ per session (remote desktop has no camera or reader).
+                let keys = self.core.keys().clone();
+                let _ = thread::Builder::new()
+                    .name("BetterRecall.HelloReprobe".to_string())
+                    .spawn(move || {
+                        let _ = keys.reprobe_hello();
+                    });
             }
             _ => {}
         }
@@ -1779,11 +1990,7 @@ impl AgentHost {
         }
     }
 
-    pub fn sync_key_lock_pause(
-        pause: &PauseController,
-        store_open: bool,
-        needs_passphrase: bool,
-    ) {
+    pub fn sync_key_lock_pause(pause: &PauseController, store_open: bool, needs_passphrase: bool) {
         if !store_open && needs_passphrase {
             pause.set("keylocked", None);
         }
@@ -1795,6 +2002,9 @@ impl AgentHost {
         let Some(reason) = reason else {
             if !self.capture_started.load(Ordering::Acquire) {
                 return "Starting".to_string();
+            }
+            if self.release_key_revoked() {
+                return "BetterRecall's installed files are signed with a key that has been withdrawn. Update BetterRecall.".to_string();
             }
             if !VcRuntime::present() {
                 return "Capturing (search off: install the Microsoft Visual C++ 2015-2022 Redistributable, x64)".to_string();
@@ -1838,6 +2048,20 @@ impl AgentHost {
             "lock" => "Paused: session locked".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "storage" => "Paused: storage limit".to_string(),
+            "mcp" => {
+                let by = self
+                    .mcp_paused_by
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                match until {
+                    Some(u) => {
+                        let local: DateTime<Local> = u.with_timezone(&Local);
+                        format!("Paused by {by} until {}", local.format("%H:%M"))
+                    }
+                    None => format!("Paused by {by}"),
+                }
+            }
             _ => match until {
                 Some(u) => {
                     let local: DateTime<Local> = u.with_timezone(&Local);
@@ -1891,7 +2115,34 @@ impl AgentHost {
         }
     }
 
+    /// Fix 2: TPM round-trip check once a day while the store is open (also at store open).
+    fn daily_tpm_check(&self) {
+        if self.store().is_none() {
+            return;
+        }
+        let due = {
+            let last = self
+                .last_tpm_health_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            last.is_none_or(|t| Utc::now().signed_duration_since(t) >= ChronoDuration::hours(24))
+        };
+        if !due {
+            return;
+        }
+        let was = self.core.keys().tpm_key_at_risk();
+        let _ = self.core.keys().check_tpm_health();
+        *self
+            .last_tpm_health_check
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Utc::now());
+        if self.core.keys().tpm_key_at_risk() != was {
+            self.raise_status(true);
+        }
+    }
+
     fn maintenance(&self) {
+        self.daily_tpm_check();
         let Some(store) = self.store() else { return };
         let sw = Instant::now();
         let mut skip_logged = self.retention_skip_logged.load(Ordering::Acquire);
@@ -1926,6 +2177,10 @@ impl AgentHost {
         ok
     }
 
+    fn release_key_revoked(&self) -> bool {
+        br_integrity::startup_key_revoked() || self.updater.installed_key_revoked()
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.core.settings().load_error().is_some() {
@@ -1938,6 +2193,9 @@ impl AgentHost {
         if self.supervisor.integrity_failed() {
             list.push("files-damaged".to_string());
         }
+        if self.release_key_revoked() {
+            list.push("release-key-revoked".to_string());
+        }
         if self.capture().is_some_and(|c| c.replay_text_unchecked()) {
             list.push("replay-text-unchecked".to_string());
         }
@@ -1948,6 +2206,15 @@ impl AgentHost {
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
+        }
+        if self.core.keys().tpm_key_at_risk() {
+            list.push("tpm-key-at-risk".to_string());
+        }
+        if self.core.keys().dpapi_fallback_notice() {
+            list.push("key-protection-dpapi".to_string());
+        }
+        if self.settings().security.os_integrity && self.os_integrity.critical_open() {
+            list.push("os-integrity".to_string());
         }
         if list.is_empty() { None } else { Some(list) }
     }
@@ -1970,11 +2237,18 @@ impl AgentHost {
         st
     }
 
+    /// The user resumes everything; a script resumes script and MCP pauses; an MCP client
+    /// resumes only MCP pauses (it never lifts a pause the user chose).
     pub fn clear_for_resume(pause: &PauseController, reason: &str) {
-        if reason != "ipc" {
-            pause.clear("user");
+        match reason {
+            "mcp" => {}
+            "ipc" => pause.clear("ipc"),
+            _ => {
+                pause.clear("user");
+                pause.clear("ipc");
+            }
         }
-        pause.clear("ipc");
+        pause.clear("mcp");
     }
 
     // ---------------- shutdown ----------------
@@ -2057,11 +2331,9 @@ impl AgentHost {
             self.end_session_writer_budget_ms_for_test
                 .load(Ordering::Acquire),
         );
-        run_bounded(
-            "end session: stop writers",
-            writer_budget,
-            move || me.stop_session_writers(),
-        );
+        run_bounded("end session: stop writers", writer_budget, move || {
+            me.stop_session_writers()
+        });
         let me = self.clone();
         run_bounded(
             "end session: held transcripts",
@@ -2136,7 +2408,7 @@ impl AgentHost {
     }
 
     fn sync_auto_updater(self: &Arc<Self>) {
-        let want = self.settings().update.auto && self.updater.has_public_key();
+        let want = self.settings().update.auto && self.updater.has_trust_root();
         let mut slot = self
             .auto_update_thread
             .lock()
@@ -2166,9 +2438,7 @@ impl AgentHost {
                     if *g || ct.is_cancelled() {
                         return;
                     }
-                    let (g2, _) = cv
-                        .wait_timeout(g, wait)
-                        .unwrap_or_else(|e| e.into_inner());
+                    let (g2, _) = cv.wait_timeout(g, wait).unwrap_or_else(|e| e.into_inner());
                     if *g2 || ct.is_cancelled() {
                         return;
                     }
@@ -2180,9 +2450,11 @@ impl AgentHost {
                     }
                     let idle_ms = crate::native::idle_milliseconds();
                     let busy = h.is_busy_for_auto_update();
-                    let _ = h
-                        .updater
-                        .auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
+                    let was_revoked = h.release_key_revoked();
+                    let _ = h.updater.auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
+                    if h.release_key_revoked() != was_revoked {
+                        let _ = h.update_status();
+                    }
                     wait = AUTO_WAKE_INTERVAL;
                 }
             })
@@ -2209,7 +2481,10 @@ impl AgentHost {
 
     #[doc(hidden)]
     pub fn set_auto_updater_handle_for_test(&self, cts: CancelSource, thread: JoinHandle<()>) {
-        let mut slot = self.auto_update_thread.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self
+            .auto_update_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *slot = Some(AutoUpdateHandle {
             stop: Arc::new((Mutex::new(false), Condvar::new())),
             cts,
@@ -2220,6 +2495,54 @@ impl AgentHost {
     #[doc(hidden)]
     pub fn stop_auto_updater_for_test(&self) {
         self.stop_auto_updater();
+    }
+
+    /// Writes the edition Setup chose into the settings and the running snapshot.
+    pub fn apply_setup_edition(&self, edition: &str) {
+        if !br_contracts::edition::EDITIONS.contains(&edition) {
+            AgentLog::warn(&format!("setup edition '{edition}' ignored"));
+            return;
+        }
+        let patch = serde_json::json!({ "inference": { "edition": edition } });
+        if let Some(err) = self.core.settings().try_update(&patch) {
+            AgentLog::warn_err("setup edition", &err);
+            return;
+        }
+        *self
+            .settings_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        AgentLog::info(&format!("edition {edition} (from Setup)"));
+    }
+
+    /// Deletes models the edition no longer uses (plan 0.4.2 item 9). The worker is stopped
+    /// first so no file is open; it starts again on the next request. A failure is retried at
+    /// the next agent start.
+    pub fn prune_stale_models(&self) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let stored = self.core.settings().current();
+        let edition = br_contracts::Edition::parse(&stored.inference.edition);
+        let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
+        let stale = crate::host::models::stale_components(&models_dir, &catalog, edition);
+        if stale.is_empty() || self.models_downloading.load(Ordering::Acquire) {
+            return;
+        }
+        self.supervisor.shutdown();
+        let ids: Vec<&str> = stale.iter().map(String::as_str).collect();
+        match br_fetch::remove_components_from_catalog(&models_dir, &catalog, &ids) {
+            Ok(()) => AgentLog::info(&format!(
+                "edition {}: removed models {}",
+                edition.as_str(),
+                stale.join(", ")
+            )),
+            Err(e) => AgentLog::warn(&format!(
+                "edition {}: removing {} failed, retried at next start: {e}",
+                edition.as_str(),
+                stale.join(", ")
+            )),
+        }
     }
 
     fn effective_catalog(&self) -> Result<(br_fetch::Catalog, bool), AgentError> {
@@ -2292,6 +2615,7 @@ impl AgentControl for AgentHost {
     fn get_status(&self) -> AgentStatus {
         let (reason, until) = self.pause.current();
         let paused = reason.is_some();
+        let mcp_paused = reason.as_deref() == Some("mcp");
         let s = self.settings();
         let stats = self.store_stats();
         let device = if self.supervisor.is_running() {
@@ -2303,9 +2627,7 @@ impl AgentControl for AgentHost {
             "none".to_string()
         };
         AgentStatus {
-            capturing: self.capture_started.load(Ordering::Acquire)
-                && !paused
-                && s.capture.enabled,
+            capturing: self.capture_started.load(Ordering::Acquire) && !paused && s.capture.enabled,
             paused,
             paused_until: until,
             pause_reason: reason,
@@ -2324,15 +2646,48 @@ impl AgentControl for AgentHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             warnings: self.warnings(),
-            user_paused: self.pause.has("user") || self.pause.has("ipc"),
+            user_paused: self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp"),
             unlock_needs: None, // filled in by CommandProcessor for UI pipe
+            pause_detail: if self.pause.has("keylost") {
+                self.key_lost_detail
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            } else if mcp_paused {
+                Some(format!(
+                    "Paused by {}",
+                    self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner())
+                ))
+            } else {
+                None
+            },
+            wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
         }
     }
 
     fn pause(&self, duration: Option<Duration>, reason: &str) {
-        let r = if reason == "ipc" { "ipc" } else { "user" };
-        let until = duration.map(|d| Utc::now() + ChronoDuration::from_std(d).unwrap_or_default());
+        let r = if reason == "ipc" {
+            "ipc"
+        } else if let Some(label) = reason.strip_prefix("mcp:") {
+            *self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner()) = label.to_string();
+            "mcp"
+        } else {
+            "user"
+        };
+        let now = Utc::now();
+        let until = duration.map(|d| now + ChronoDuration::from_std(d).unwrap_or_default());
         self.pause.set(r, until);
+        // 0.4.2 item 7.4: the timeline marks the gap an MCP client leaves.
+        if r == "mcp"
+            && let Some(st) = self.store()
+            && let Err(e) = st.add_pause_span(
+                now,
+                until.unwrap_or(now + ChronoDuration::minutes(60)),
+                reason.strip_prefix("mcp:").unwrap_or_default(),
+            )
+        {
+            AgentLog::warn(&format!("pause span not recorded: {e}"));
+        }
         self.flush_audio();
         let desc = match duration {
             None => "until resume".to_string(),
@@ -2344,6 +2699,11 @@ impl AgentControl for AgentHost {
 
     fn resume(&self, reason: &str) {
         Self::clear_for_resume(&self.pause, reason);
+        if let Some(st) = self.store()
+            && let Err(e) = st.end_pause_spans(Utc::now())
+        {
+            AgentLog::warn(&format!("pause span not ended: {e}"));
+        }
         let msg = if reason != "ipc" {
             "resumed"
         } else if self.pause.has("user") {
@@ -2360,11 +2720,15 @@ impl AgentControl for AgentHost {
     }
 
     fn unlock(&self, ct: &CancelToken) -> bool {
+        self.unlock_detailed(ct).is_verified()
+    }
+
+    fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
         if !s.security.require_unlock {
             self.gate.release_user_lock();
             self.raise_status(true);
-            return true;
+            return HelloVerifyResult::Verified;
         }
         let hwnd = self
             .window
@@ -2376,16 +2740,126 @@ impl AgentControl for AgentHost {
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
-        let ok = self.core.keys().verify_user(
+        let res = self.core.keys().verify_user_detailed(
             hwnd,
             "Unlock BetterRecall to view your history",
             Some(&cancel_flag),
         );
-        if ok && !self.core.keys().needs_passphrase() {
+        if res.is_verified() && !self.core.keys().needs_passphrase() {
             self.gate.open(s.security.unlock_timeout_min);
         }
         self.raise_status(true);
-        ok
+        res
+    }
+
+    fn on_key_recovered(&self) {
+        // The recovery code loaded the data key into RAM; open the store with it.
+        match self.core.open_store_if_loaded(&self.cts.token()) {
+            Ok(true) => {
+                self.pause.clear("keylost");
+                self.pause.clear("keylocked");
+                self.pause.clear("storeerror");
+                *self
+                    .key_lost_detail
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                AgentLog::info("store open after recovery code");
+                self.maintenance();
+                if let Some(sc) = self.scheduler() {
+                    sc.signal();
+                }
+            }
+            Ok(false) => {}
+            Err(e) => AgentLog::warn_err("store open after recovery code failed", &e.to_string()),
+        }
+        self.raise_status(true);
+    }
+
+    fn on_warnings_changed(&self) {
+        self.raise_status(true);
+    }
+
+    fn mcp_client(&self, server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
+        self.mcp_identity.resolve(server_pid)
+    }
+
+    fn mcp_capture_app(
+        &self,
+        app: &str,
+        _ct: &CancelToken,
+    ) -> Result<br_contracts::ThumbData, AgentError> {
+        let s = self.settings();
+        if !s.capture.consented || !s.capture.enabled {
+            return Err(AgentError::InvalidOperation("Capture is off.".to_string()));
+        }
+        if self.get_status().paused {
+            return Err(AgentError::InvalidOperation(
+                "Capture is paused.".to_string(),
+            ));
+        }
+        crate::host::capture_app::capture_app(app, &s.privacy).map_err(AgentError::InvalidOperation)
+    }
+
+    fn mcp_approve(
+        &self,
+        req: &br_core::ipc::mcp_gate::McpApprovalRequest,
+    ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
+        let answer = self.mcp_prompter.ask(req);
+        AgentLog::info(&format!(
+            "mcp: {} by {}: {answer:?}",
+            req.tool,
+            req.client.label()
+        ));
+        answer
+    }
+
+    fn os_integrity_state(&self) -> Result<OsIntegrityState, AgentError> {
+        Ok(self
+            .os_integrity
+            .state(self.settings().security.os_integrity))
+    }
+
+    fn os_integrity_run(&self, _ct: &CancelToken) -> Result<OsIntegrityState, AgentError> {
+        if self.os_integrity.run(OsIntegrityService::MANUAL_BUDGET) {
+            self.raise_status(true);
+        }
+        self.os_integrity_state()
+    }
+
+    fn os_integrity_ignore(
+        &self,
+        check: &str,
+        fingerprint: &str,
+        ignore: bool,
+    ) -> Result<OsIntegrityState, AgentError> {
+        let before = self.os_integrity.critical_open();
+        self.os_integrity
+            .set_ignored(check, fingerprint, ignore)
+            .map_err(AgentError::InvalidOperation)?;
+        if before != self.os_integrity.critical_open() {
+            self.raise_status(true);
+        }
+        self.os_integrity_state()
+    }
+
+    fn os_integrity_plan(
+        &self,
+        items: &[(String, String)],
+    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
+        self.os_integrity
+            .plan(items)
+            .map_err(AgentError::InvalidOperation)
+    }
+
+    fn os_integrity_ignore_all(&self) -> Result<OsIntegrityState, AgentError> {
+        let before = self.os_integrity.critical_open();
+        self.os_integrity
+            .ignore_all()
+            .map_err(AgentError::InvalidOperation)?;
+        if before != self.os_integrity.critical_open() {
+            self.raise_status(true);
+        }
+        self.os_integrity_state()
     }
 
     fn open_read_gate(&self) {
@@ -2409,7 +2883,7 @@ impl AgentControl for AgentHost {
         *self
             .settings_snapshot
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().current();
+            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
         self.pause.clear("consent");
         self.raise_status(true);
     }
@@ -2421,9 +2895,9 @@ impl AgentControl for AgentHost {
                 "Instant replay is off.".to_string(),
             ));
         }
-        let capture = self.capture().ok_or_else(|| {
-            AgentError::InvalidOperation("Replay is not running.".to_string())
-        })?;
+        let capture = self
+            .capture()
+            .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
         let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let replays = self.replays();
         let ts = Utc::now();
@@ -2435,14 +2909,20 @@ impl AgentControl for AgentHost {
         let sw = Instant::now();
         let duration_ms =
             replays.write_clip(&path, encrypted, |out| capture.save_replay(out), ct)?;
-        let bytes = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        let bytes = std::fs::metadata(&path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
         AgentLog::info(&format!(
             "replay saved: {duration_ms} ms, {} KiB, encrypted={encrypted}, {} ms",
             bytes / 1024,
             sw.elapsed().as_millis()
         ));
         if self.settings().replay.notify
-            && let Some(win) = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            && let Some(win) = self
+                .window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
         {
             win.notify(
                 "Replay saved",
@@ -2481,56 +2961,22 @@ impl AgentControl for AgentHost {
         Ok(())
     }
 
+    /// Tray menu Panic (one click): lock and delete the last `panicPurgeMinutes` at once.
     fn panic(&self) {
         let sw = Instant::now();
-        if let Some(c) = self.capture() {
-            c.panic();
-        }
-        self.sampler.clear();
-        self.replays().discard_saves_in_flight();
-        if let Some(sc) = self.scheduler() {
-            sc.clear();
-        }
-        self.thumbs.clear_cache();
-        self.clear_audio();
-        self.gate.lock_by_user();
+        self.panic_lock();
         let minutes = self.settings().privacy.panic_purge_minutes.max(0);
-        let mut purged = 0usize;
-        if let Some(st) = self.store() {
-            match st.purge(&PurgeScope::last(ChronoDuration::minutes(minutes as i64))) {
-                Ok(n) => purged = n,
-                Err(e) => AgentLog::warn_err("panic purge", &e.to_string()),
-            }
-        }
-        let listeners: Vec<PanicListener> = self
-            .panic_listeners
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(_, cb)| cb.clone())
-            .collect();
-        for cb in listeners {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb())).is_err() {
-                AgentLog::warn("panic listener panicked");
-            }
-        }
+        let purged = self.panic_purge(minutes);
         AgentLog::info(&format!(
             "panic flush in {} ms, purged {purged} rows",
             sw.elapsed().as_millis()
         ));
-        if let Some(win) = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            let text = if minutes > 0 {
-                format!("Memory flushed, last {minutes} min deleted.")
-            } else {
-                "Memory flushed.".to_string()
-            };
-            win.notify("BetterRecall", &text);
-        }
+        let text = if minutes > 0 {
+            format!("Memory flushed, last {minutes} min deleted.")
+        } else {
+            "Memory flushed.".to_string()
+        };
+        self.panic_notify(&text);
         self.raise_status(true);
     }
 
@@ -2542,9 +2988,9 @@ impl AgentControl for AgentHost {
     }
 
     fn bench_full(&self, ct: &CancelToken) -> Result<BenchReport, AgentError> {
-        let capture = self.capture().ok_or_else(|| {
-            AgentError::InvalidOperation("Capture is not running.".to_string())
-        })?;
+        let capture = self
+            .capture()
+            .ok_or_else(|| AgentError::InvalidOperation("Capture is not running.".to_string()))?;
         // D1: recover poisoned bench_lock instead of rejecting every future benchmark as busy.
         let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
         else {
@@ -2562,7 +3008,7 @@ impl AgentControl for AgentHost {
                 Err(WorkerError::Cancelled) => Err(BenchError::Cancelled),
                 Err(e) => Err(BenchError::Failed(e.message().to_string())),
             }),
-            Arc::new(move || settings_store.current()),
+            Arc::new(move || settings_store.effective()),
             devices,
         )
         .map_err(|e| match e {
@@ -2591,7 +3037,11 @@ impl AgentControl for AgentHost {
         // Sweep 9 E1: also busy while Setup downloads into the same folder.
         let downloading = self.models_downloading.load(Ordering::Acquire)
             || br_fetch::models_download_running(&models_dir);
-        Ok(crate::host::models::list_models(&models_dir, &catalog, downloading))
+        Ok(crate::host::models::list_models(
+            &models_dir,
+            &catalog,
+            downloading,
+        ))
     }
 
     fn models_download(
@@ -2630,16 +3080,29 @@ impl AgentControl for AgentHost {
                 hook("models");
             }
             self.supervisor.request_restart("models");
-        })
+        })?;
+        // An edition switch deletes the other edition's models once its own set is in.
+        if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
+            self.prune_stale_models();
+        }
+        Ok(())
     }
 
     fn update_status(&self) -> Result<UpdateStatus, AgentError> {
-        Ok(self.updater.status(self.core.settings().current().update.auto))
+        Ok(self
+            .updater
+            .status(self.core.settings().current().update.auto))
     }
 
     fn update_check(&self, ct: &CancelToken) -> Result<UpdateStatus, AgentError> {
-        self.updater
-            .check(self.core.settings().current().update.auto, ct)
+        let was_revoked = self.release_key_revoked();
+        let res = self
+            .updater
+            .check(self.core.settings().current().update.auto, ct);
+        if self.release_key_revoked() != was_revoked {
+            let _ = self.update_status();
+        }
+        res
     }
 
     fn update_download(
@@ -2651,13 +3114,16 @@ impl AgentControl for AgentHost {
     }
 
     fn update_apply(&self) -> Result<UpdateStatus, AgentError> {
-        self.updater.apply(self.core.settings().current().update.auto)
+        self.updater
+            .apply(self.core.settings().current().update.auto)
     }
 
     fn on_panicked(&self, cb: Arc<dyn Fn() + Send + Sync>) -> ListenerGuard {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         let list = self.panic_listeners.clone();
-        list.lock().unwrap_or_else(|e| e.into_inner()).push((id, cb));
+        list.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cb));
         ListenerGuard::new(move || {
             list.lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2668,7 +3134,9 @@ impl AgentControl for AgentHost {
     fn on_status_changed(&self, cb: Arc<dyn Fn(&AgentStatus) + Send + Sync>) -> ListenerGuard {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         let list = self.status_listeners.clone();
-        list.lock().unwrap_or_else(|e| e.into_inner()).push((id, cb));
+        list.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cb));
         ListenerGuard::new(move || {
             list.lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2679,7 +3147,9 @@ impl AgentControl for AgentHost {
     fn on_capture_stored(&self, cb: Arc<dyn Fn(&CaptureMeta) + Send + Sync>) -> ListenerGuard {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         let list = self.capture_listeners.clone();
-        list.lock().unwrap_or_else(|e| e.into_inner()).push((id, cb));
+        list.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cb));
         ListenerGuard::new(move || {
             list.lock()
                 .unwrap_or_else(|e| e.into_inner())

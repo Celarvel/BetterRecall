@@ -149,9 +149,15 @@ impl SettingsStore {
         Settings::default()
     }
 
-    /// Current settings snapshot.
+    /// Current settings snapshot, as stored (what the Settings page shows and edits).
     pub fn current(&self) -> Settings {
         self.gate.lock().expect("settings gate").current.clone()
+    }
+
+    /// The settings modules run with: features the edition (`inference.edition`) or this
+    /// Windows build turn off are off here, while `current()` keeps their stored values.
+    pub fn effective(&self) -> Settings {
+        br_contracts::edition::effective_settings(&self.current(), win32::windows_build())
     }
 
     pub fn file_path(&self) -> &Path {

@@ -53,6 +53,7 @@ fn build_request_gemini() {
         system: "You are helpful.".to_string(),
         transcript: transcript.clone(),
         tool: tool.clone(),
+        extra_tools: Vec::new(),
         max_tokens: 2048,
     };
     let http_req = provider.build_request(&req);
@@ -105,6 +106,7 @@ fn build_request_open_ai() {
         system: "You are helpful.".to_string(),
         transcript,
         tool,
+        extra_tools: Vec::new(),
         max_tokens: 2048,
     };
     let http_req = provider.build_request(&req);
@@ -158,6 +160,7 @@ fn build_request_claude() {
         system: "You are helpful.".to_string(),
         transcript,
         tool,
+        extra_tools: Vec::new(),
         max_tokens: 1500,
     };
     let http_req = provider.build_request(&req);
@@ -806,6 +809,7 @@ fn build_request_gemini_does_not_double_models_prefix_s4_8() {
         system: "sys".to_string(),
         transcript: vec![json!({ "role": "user", "parts": [{ "text": "hi" }] })],
         tool: history_tool(),
+        extra_tools: Vec::new(),
         max_tokens: 128,
     };
     let http_req = provider.build_request(&req);

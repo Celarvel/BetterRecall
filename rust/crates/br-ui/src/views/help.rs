@@ -96,7 +96,7 @@ impl Render for HelpView {
                                 .child(
                                     FluentButton::new("help-show-intro")
                                         .accent()
-                                        .label("Show the introduction again")
+                                        .label("Set up BetterRecall again")
                                         .on_click(cx.listener(|_this, _, _, cx| {
                                             cx.emit(HelpEvent::ShowIntroduction);
                                         })),

@@ -207,6 +207,11 @@ impl McpHost {
                     if stale.relayed() && stale.is_stale_now() {
                         return InstallLayout::MCP_RESTART_EXIT_CODE;
                     }
+                    if let Ok(Some(note)) = catch_unwind(AssertUnwindSafe(|| server.poll()))
+                        && (writeln!(output, "{note}").is_err() || output.flush().is_err())
+                    {
+                        return 0;
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => return 0,
                 Ok(raw_line) => {

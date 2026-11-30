@@ -4,26 +4,35 @@
 //! Offline release signing tool (`br-sign`, not shipped).
 //!
 //! Subcommands:
-//! - `br-sign keygen --private <path> --public <path>`
-//! - `br-sign manifest <layout dir> --key <private.pem> --version <v>`
-//! - `br-sign verify <layout dir> --public <public.pem>`
-//! - `br-sign pack --stub <br-installer.exe> --layout <dir> --version <v> --out <file>`
-//! - `br-sign update --installer <path> --version <v> --key <private.pem> --out <dir>`
+//! - `br-sign keygen [--role root|release] --private <path> --public <path>`
+//! - `br-sign manifest <layout dir> --key <private.pem> --trust <trust dir> --version <v>`
+//! - `br-sign verify <layout dir> --trust <trust dir>`
+//! - `br-sign pack --stub <br-installer.exe> --layout <dir> [--trust <trust dir>] --version <v> --out <file>`
+//! - `br-sign update --installer <path> --version <v> --key <private.pem> --trust <trust dir> --out <dir>`
+//! - `br-sign trust init --root <pub.pem>... --threshold <n> --release <pub.pem> --owner "<name>" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>`
+//! - `br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner "..." [--channels ...]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old> <new pub.pem>] [--expires <RFC3339>] --out <dir>`
+//! - `br-sign trust sign --key <priv.pem> <trust-N.json>`
+//! - `br-sign trust verify <dir>`
 
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use br_installer::{SETUP_EXE, SETUP_JSON, SetupManifest, append_payload};
 use br_integrity::{
-    INTEGRITY_JSON, INTEGRITY_SIG, UPDATE_JSON, UPDATE_SIG, UpdateManifest, build_manifest,
-    check_dir, sign_manifest, sign_update_manifest,
+    INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest,
+    build_manifest, check_dir, is_trust_file_name, load_trust_dir, sign_manifest,
+    sign_update_manifest,
+};
+use br_trust::{
+    KeyEntry, KeyStatus, RELEASE_THRESHOLD_V1, ReleasePolicy, RevokeReason, Role, RootSet, SigFile,
+    TRUST_FORMAT, TrustFile, add_signature, keyid, sign_bytes, verify_chain,
 };
 use p256::ecdsa::SigningKey;
-use p256::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use rand_core::OsRng;
-use sha2::{Digest, Sha256};
 use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
@@ -45,6 +54,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "verify" => cmd_verify(&args[1..]),
         "pack" => cmd_pack(&args[1..]),
         "update" => cmd_update(&args[1..]),
+        "trust" => cmd_trust(&args[1..]),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(())
@@ -55,20 +65,58 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn usage() -> &'static str {
     "Usage:\n  \
-     br-sign keygen --private <path> --public <path>\n  \
-     br-sign manifest <layout dir> --key <private.pem> --version <v>\n  \
-     br-sign verify <layout dir> --public <public.pem>\n  \
-     br-sign pack --stub <br-installer.exe> --layout <dir> --version <v> --out <file>\n  \
-     br-sign update --installer <path> --version <v> --key <private.pem> --out <dir>"
+     br-sign keygen [--role root|release] [--encrypt] --private <path> --public <path>\n  \
+     br-sign manifest <layout dir> --key <private.pem> --trust <trust dir> --version <v>\n  \
+     br-sign verify <layout dir> --trust <trust dir>\n  \
+     br-sign pack --stub <br-installer.exe> --layout <dir> [--trust <trust dir>] --version <v> --out <file>\n  \
+     br-sign update --installer <path> --version <v> --key <private.pem> --trust <trust dir> --out <dir>\n  \
+     br-sign trust init --root <pub.pem>... --threshold <n> --release <pub.pem> --owner \"<name (@handle)>\" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>\n  \
+     br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner \"...\" [--channels dev|dev,stable]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old keyid> <new pub.pem>] [--expires <RFC3339>] --out <dir>\n  \
+     br-sign trust sign --key <priv.pem> <trust-N.json>\n  \
+     br-sign trust verify <dir>"
+}
+
+/// Environment variable holding the passphrase of encrypted private keys. A wrapper script
+/// asks for it once and passes it down; it is never a command-line argument (process lists).
+const PASSPHRASE_ENV: &str = "BR_SIGN_PASSPHRASE";
+const MIN_PASSPHRASE: usize = 12;
+
+fn passphrase_from_env(new_key: bool) -> Result<p256::elliptic_curve::zeroize::Zeroizing<String>, String> {
+    let pw = std::env::var(PASSPHRASE_ENV)
+        .map_err(|_| format!("set {PASSPHRASE_ENV} to the key passphrase"))?;
+    if new_key && pw.chars().count() < MIN_PASSPHRASE {
+        return Err(format!("the passphrase needs at least {MIN_PASSPHRASE} characters"));
+    }
+    Ok(p256::elliptic_curve::zeroize::Zeroizing::new(pw))
+}
+
+/// A private key PEM as plain PKCS#8, decrypting an `ENCRYPTED PRIVATE KEY` with the passphrase
+/// from `BR_SIGN_PASSPHRASE`.
+fn read_private_pem(path: &Path) -> Result<p256::elliptic_curve::zeroize::Zeroizing<String>, String> {
+    let raw = p256::elliptic_curve::zeroize::Zeroizing::new(
+        fs::read_to_string(path)
+            .map_err(|e| format!("reading private key '{}': {e}", path.display()))?,
+    );
+    if !raw.contains("ENCRYPTED PRIVATE KEY") {
+        return Ok(raw);
+    }
+    let pw = passphrase_from_env(false)?;
+    let sk = SigningKey::from_pkcs8_encrypted_pem(raw.trim(), pw.as_bytes())
+        .map_err(|_| format!("wrong passphrase or damaged key '{}'", path.display()))?;
+    sk.to_pkcs8_pem(LineEnding::LF)
+        .map_err(|e| format!("encoding private key PEM: {e}"))
 }
 
 fn cmd_keygen(args: &[String]) -> Result<(), String> {
     let mut private_path: Option<PathBuf> = None;
     let mut public_path: Option<PathBuf> = None;
+    let mut role = Role::Release;
+    let mut encrypt = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--encrypt" => encrypt = true,
             "--private" if i + 1 < args.len() => {
                 i += 1;
                 private_path = Some(PathBuf::from(&args[i]));
@@ -77,11 +125,24 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
                 i += 1;
                 public_path = Some(PathBuf::from(&args[i]));
             }
+            "--role" if i + 1 < args.len() => {
+                i += 1;
+                role = match args[i].as_str() {
+                    "root" => Role::Root,
+                    "release" => Role::Release,
+                    other => {
+                        return Err(format!(
+                            "invalid --role '{other}' (expected 'root' or 'release')"
+                        ));
+                    }
+                };
+            }
             other => return Err(format!("unexpected argument '{other}'")),
         }
         i += 1;
     }
 
+    let _ = role;
     let priv_p = private_path.ok_or("keygen requires --private <path>")?;
     let pub_p = public_path.ok_or("keygen requires --public <path>")?;
 
@@ -98,34 +159,702 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
         ));
     }
 
+    // Checked before the key exists, so a bad passphrase never leaves a plain key behind.
+    let passphrase = if encrypt {
+        Some(passphrase_from_env(true)?)
+    } else {
+        None
+    };
     let signing_key = SigningKey::random(&mut OsRng);
     let verifying_key = signing_key.verifying_key();
 
-    let priv_pem = signing_key
-        .to_pkcs8_pem(LineEnding::LF)
-        .map_err(|e| format!("encoding private key PEM: {e}"))?;
+    let priv_pem = match passphrase {
+        Some(ref pw) => signing_key
+            .to_pkcs8_encrypted_pem(&mut OsRng, pw.as_bytes(), LineEnding::LF)
+            .map_err(|e| format!("encrypting private key PEM: {e}"))?,
+        None => signing_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .map_err(|e| format!("encoding private key PEM: {e}"))?,
+    };
     let pub_pem = verifying_key
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| format!("encoding public key PEM: {e}"))?;
-    let spki_der = verifying_key
-        .to_public_key_der()
-        .map_err(|e| format!("encoding public key DER: {e}"))?;
+    let fp = keyid(&pub_pem).map_err(|e| format!("computing key fingerprint: {e}"))?;
 
     write_new_file(&priv_p, priv_pem.as_bytes())?;
     write_new_file(&pub_p, pub_pem.as_bytes())?;
 
-    let digest = Sha256::digest(spki_der.as_bytes());
-    let mut fp = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(fp, "{b:02x}");
-    }
     println!("{fp}");
     Ok(())
+}
+
+fn cmd_trust(args: &[String]) -> Result<(), String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(format!("trust requires a subcommand\n\n{}", usage()));
+    };
+    match sub {
+        "init" => cmd_trust_init(&args[1..]),
+        "next" => cmd_trust_next(&args[1..]),
+        "sign" => cmd_trust_sign(&args[1..]),
+        "verify" => cmd_trust_verify(&args[1..]),
+        "-h" | "--help" | "help" => {
+            println!("{}", usage());
+            Ok(())
+        }
+        other => Err(format!(
+            "unknown trust subcommand '{other}'\n\n{}",
+            usage()
+        )),
+    }
+}
+
+fn cmd_trust_init(args: &[String]) -> Result<(), String> {
+    let mut root_paths: Vec<PathBuf> = Vec::new();
+    let mut threshold: Option<u32> = None;
+    let mut release_path: Option<PathBuf> = None;
+    let mut owner: Option<String> = None;
+    let mut channels: Option<Vec<String>> = None;
+    let mut expires: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_paths.push(PathBuf::from(&args[i]));
+            }
+            "--threshold" if i + 1 < args.len() => {
+                i += 1;
+                let n: u32 = args[i]
+                    .parse()
+                    .map_err(|_| format!("invalid --threshold '{}'", args[i]))?;
+                threshold = Some(n);
+            }
+            "--release" if i + 1 < args.len() => {
+                i += 1;
+                release_path = Some(PathBuf::from(&args[i]));
+            }
+            "--owner" if i + 1 < args.len() => {
+                i += 1;
+                owner = Some(args[i].clone());
+            }
+            "--channels" if i + 1 < args.len() => {
+                i += 1;
+                channels = Some(parse_channels_arg(&args[i])?);
+            }
+            "--expires" if i + 1 < args.len() => {
+                i += 1;
+                expires = Some(args[i].clone());
+            }
+            "--out" if i + 1 < args.len() => {
+                i += 1;
+                out_dir = Some(PathBuf::from(&args[i]));
+            }
+            other => return Err(format!("unexpected argument '{other}'")),
+        }
+        i += 1;
+    }
+
+    if root_paths.is_empty() {
+        return Err("trust init requires at least one --root <pub.pem>".to_string());
+    }
+    let threshold = threshold.ok_or("trust init requires --threshold <n>")?;
+    let rel_p = release_path.ok_or("trust init requires --release <pub.pem>")?;
+    let owner = owner.ok_or("trust init requires --owner \"<name (@handle)>\"")?;
+    let expires = expires.ok_or("trust init requires --expires <RFC3339>")?;
+    let out = out_dir.ok_or("trust init requires --out <dir>")?;
+
+    let mut keys = BTreeMap::new();
+    let mut root_ids = Vec::with_capacity(root_paths.len());
+    for rp in &root_paths {
+        let pem = read_pub_pem(rp)?;
+        let id = keyid(&pem).map_err(|e| format!("reading root key '{}': {e}", rp.display()))?;
+        if keys.contains_key(&id) {
+            return Err(format!("duplicate root key '{}'", rp.display()));
+        }
+        root_ids.push(id.clone());
+        keys.insert(id, root_key_entry(pem));
+    }
+
+    let rel_pem = read_pub_pem(&rel_p)?;
+    let rel_id =
+        keyid(&rel_pem).map_err(|e| format!("reading release key '{}': {e}", rel_p.display()))?;
+    if keys.contains_key(&rel_id) {
+        return Err("release key must not reuse a root key".to_string());
+    }
+    keys.insert(
+        rel_id,
+        KeyEntry {
+            role: Role::Release,
+            public: rel_pem,
+            status: Some(KeyStatus::Active),
+            since: Some(1),
+            retired: None,
+            revoked: None,
+            reason: None,
+            owner: Some(owner),
+            added: Some(1),
+            channels,
+        },
+    );
+
+    let trust = TrustFile {
+        format: TRUST_FORMAT,
+        version: 1,
+        expires,
+        root: RootSet {
+            threshold,
+            keys: root_ids,
+        },
+        release: ReleasePolicy {
+            threshold: RELEASE_THRESHOLD_V1,
+        },
+        keys,
+    };
+
+    let trust_bytes = trust
+        .to_canonical_bytes()
+        .map_err(|e| format!("invalid trust-1.json: {e}"))?;
+    let trust_path = out.join("trust-1.json");
+    let sig_path = out.join("trust-1.sig.json");
+
+    write_new_file(&trust_path, &trust_bytes)?;
+    if !sig_path.exists() {
+        let empty_sig = SigFile::default()
+            .to_canonical_bytes()
+            .map_err(|e| format!("serializing empty signature file: {e}"))?;
+        write_new_file(&sig_path, &empty_sig)?;
+    }
+
+    println!("wrote {}", trust_path.display());
+    Ok(())
+}
+
+struct PendingAddRelease {
+    pub_path: PathBuf,
+    owner: Option<String>,
+    channels: Option<Vec<String>>,
+}
+
+struct PendingRevoke {
+    keyid: String,
+    reason: Option<RevokeReason>,
+}
+
+fn cmd_trust_next(args: &[String]) -> Result<(), String> {
+    let mut prev_path: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut expires: Option<String> = None;
+    let mut adds: Vec<PendingAddRelease> = Vec::new();
+    let mut pending_owner: Option<String> = None;
+    let mut pending_channels: Option<Vec<String>> = None;
+    let mut retires: Vec<String> = Vec::new();
+    let mut revokes: Vec<PendingRevoke> = Vec::new();
+    let mut pending_reason: Option<RevokeReason> = None;
+    let mut replace_roots: Vec<(String, PathBuf)> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--prev" if i + 1 < args.len() => {
+                i += 1;
+                prev_path = Some(PathBuf::from(&args[i]));
+            }
+            "--add-release" if i + 1 < args.len() => {
+                i += 1;
+                adds.push(PendingAddRelease {
+                    pub_path: PathBuf::from(&args[i]),
+                    owner: pending_owner.take(),
+                    channels: pending_channels.take(),
+                });
+            }
+            "--owner" if i + 1 < args.len() => {
+                i += 1;
+                if let Some(last) = adds.last_mut()
+                    && last.owner.is_none()
+                {
+                    last.owner = Some(args[i].clone());
+                } else if pending_owner.is_none() {
+                    pending_owner = Some(args[i].clone());
+                } else {
+                    return Err("--owner specified without a matching --add-release".to_string());
+                }
+            }
+            "--channels" if i + 1 < args.len() => {
+                i += 1;
+                let parsed = parse_channels_arg(&args[i])?;
+                if let Some(last) = adds.last_mut()
+                    && last.channels.is_none()
+                {
+                    last.channels = Some(parsed);
+                } else if pending_channels.is_none() {
+                    pending_channels = Some(parsed);
+                } else {
+                    return Err("--channels specified without a matching --add-release".to_string());
+                }
+            }
+            "--retire" if i + 1 < args.len() => {
+                i += 1;
+                retires.push(args[i].clone());
+            }
+            "--revoke" if i + 1 < args.len() => {
+                i += 1;
+                revokes.push(PendingRevoke {
+                    keyid: args[i].clone(),
+                    reason: pending_reason.take(),
+                });
+            }
+            "--reason" if i + 1 < args.len() => {
+                i += 1;
+                let parsed = parse_revoke_reason(&args[i])?;
+                if let Some(last) = revokes.last_mut()
+                    && last.reason.is_none()
+                {
+                    last.reason = Some(parsed);
+                } else if pending_reason.is_none() {
+                    pending_reason = Some(parsed);
+                } else {
+                    return Err("--reason specified without a matching --revoke".to_string());
+                }
+            }
+            "--replace-root" if i + 2 < args.len() => {
+                let old_id = args[i + 1].clone();
+                let new_pub = PathBuf::from(&args[i + 2]);
+                replace_roots.push((old_id, new_pub));
+                i += 2;
+            }
+            "--expires" if i + 1 < args.len() => {
+                i += 1;
+                expires = Some(args[i].clone());
+            }
+            "--out" if i + 1 < args.len() => {
+                i += 1;
+                out_dir = Some(PathBuf::from(&args[i]));
+            }
+            other => return Err(format!("unexpected argument '{other}'")),
+        }
+        i += 1;
+    }
+
+    if pending_owner.is_some() {
+        return Err("--owner requires --add-release <pub.pem>".to_string());
+    }
+    if pending_channels.is_some() {
+        return Err("--channels requires --add-release <pub.pem>".to_string());
+    }
+    if pending_reason.is_some() {
+        return Err("--reason requires --revoke <keyid>".to_string());
+    }
+
+    let prev_p = prev_path.ok_or("trust next requires --prev <trust-N.json>")?;
+    let out = out_dir.ok_or("trust next requires --out <dir>")?;
+
+    let prev_bytes = fs::read(&prev_p)
+        .map_err(|e| format!("reading '{}': {e}", prev_p.display()))?;
+    let prev = TrustFile::from_bytes(&prev_bytes)
+        .map_err(|e| format!("parsing '{}': {e}", prev_p.display()))?;
+
+    let mut next = prev.clone();
+    next.version = prev
+        .version
+        .checked_add(1)
+        .ok_or("trust version overflow")?;
+    if let Some(exp) = expires {
+        next.expires = exp;
+    }
+
+    for (old_id, new_pub_p) in replace_roots {
+        let Some(pos) = next.root.keys.iter().position(|k| k == &old_id) else {
+            return Err(format!("root keyid '{old_id}' is not in the current root set"));
+        };
+        let new_pem = read_pub_pem(&new_pub_p)?;
+        let new_id = keyid(&new_pem)
+            .map_err(|e| format!("reading new root key '{}': {e}", new_pub_p.display()))?;
+        if new_id == old_id || next.keys.contains_key(&new_id) {
+            return Err(format!("new root key '{new_id}' already exists in trust file"));
+        }
+        next.root.keys[pos] = new_id.clone();
+        next.keys.remove(&old_id);
+        next.keys.insert(new_id, root_key_entry(new_pem));
+    }
+
+    for add in adds {
+        let owner = add
+            .owner
+            .ok_or_else(|| format!("--add-release '{}' requires --owner", add.pub_path.display()))?;
+        let pem = read_pub_pem(&add.pub_path)?;
+        let id = keyid(&pem)
+            .map_err(|e| format!("reading release key '{}': {e}", add.pub_path.display()))?;
+        if next.keys.contains_key(&id) {
+            return Err(format!("key '{id}' already exists in trust file"));
+        }
+        next.keys.insert(
+            id,
+            KeyEntry {
+                role: Role::Release,
+                public: pem,
+                status: Some(KeyStatus::Active),
+                since: Some(next.version),
+                retired: None,
+                revoked: None,
+                reason: None,
+                owner: Some(owner),
+                added: Some(next.version),
+                channels: add.channels,
+            },
+        );
+    }
+
+    for key_id in retires {
+        let entry = next
+            .keys
+            .get_mut(&key_id)
+            .ok_or_else(|| format!("unknown keyid '{key_id}' for --retire"))?;
+        if entry.role != Role::Release {
+            return Err(format!("key '{key_id}' is not a release key"));
+        }
+        if entry.status == Some(KeyStatus::Revoked) {
+            return Err(format!("cannot retire already revoked key '{key_id}'"));
+        }
+        entry.status = Some(KeyStatus::Retired);
+        entry.retired = Some(next.version);
+    }
+
+    for rev in revokes {
+        let reason = rev
+            .reason
+            .ok_or_else(|| format!("--revoke '{}' requires --reason", rev.keyid))?;
+        let entry = next
+            .keys
+            .get_mut(&rev.keyid)
+            .ok_or_else(|| format!("unknown keyid '{}' for --revoke", rev.keyid))?;
+        if entry.role != Role::Release {
+            return Err(format!("key '{}' is not a release key", rev.keyid));
+        }
+        entry.status = Some(KeyStatus::Revoked);
+        entry.revoked = Some(next.version);
+        entry.reason = Some(reason);
+    }
+
+    let next_bytes = next
+        .to_canonical_bytes()
+        .map_err(|e| format!("invalid trust-{}.json: {e}", next.version))?;
+    let next_path = out.join(format!("trust-{}.json", next.version));
+    write_new_file(&next_path, &next_bytes)?;
+
+    println!("wrote {} (version {})", next_path.display(), next.version);
+    Ok(())
+}
+
+fn cmd_trust_sign(args: &[String]) -> Result<(), String> {
+    let mut key_path: Option<PathBuf> = None;
+    let mut trust_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--key" if i + 1 < args.len() => {
+                i += 1;
+                key_path = Some(PathBuf::from(&args[i]));
+            }
+            other if !other.starts_with('-') && trust_path.is_none() => {
+                trust_path = Some(PathBuf::from(other));
+            }
+            other => return Err(format!("unexpected argument '{other}'")),
+        }
+        i += 1;
+    }
+
+    let key_p = key_path.ok_or("trust sign requires --key <priv.pem>")?;
+    let trust_p = trust_path.ok_or("trust sign requires <trust-N.json>")?;
+
+    let trust_bytes = fs::read(&trust_p)
+        .map_err(|e| format!("reading '{}': {e}", trust_p.display()))?;
+    let trust = TrustFile::from_bytes(&trust_bytes)
+        .map_err(|e| format!("validating '{}': {e}", trust_p.display()))?;
+    let priv_pem = read_private_pem(&key_p)?;
+
+    let entry = sign_bytes(&trust_bytes, &priv_pem)
+        .map_err(|e| format!("signing '{}': {e}", trust_p.display()))?;
+    let signer_id = entry.keyid.clone();
+
+    let sig_path = sig_path_for(&trust_p)?;
+    let mut sig_file = if sig_path.exists() {
+        let existing = fs::read(&sig_path)
+            .map_err(|e| format!("reading '{}': {e}", sig_path.display()))?;
+        SigFile::from_bytes(&existing)
+            .map_err(|e| format!("parsing '{}': {e}", sig_path.display()))?
+    } else {
+        SigFile::default()
+    };
+
+    add_signature(&mut sig_file, entry);
+    let sig_bytes = sig_file
+        .to_canonical_bytes()
+        .map_err(|e| format!("serializing '{}': {e}", sig_path.display()))?;
+    fs::write(&sig_path, &sig_bytes)
+        .map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
+
+    println!(
+        "signed trust v{} with {} ({} signature(s)) -> {}",
+        trust.version,
+        signer_id,
+        sig_file.signatures.len(),
+        sig_path.display()
+    );
+    Ok(())
+}
+
+fn cmd_trust_verify(args: &[String]) -> Result<(), String> {
+    let mut dir: Option<PathBuf> = None;
+    for arg in args {
+        if !arg.starts_with('-') && dir.is_none() {
+            dir = Some(PathBuf::from(arg));
+        } else {
+            return Err(format!("unexpected argument '{arg}'"));
+        }
+    }
+    let dir = dir.ok_or("trust verify requires <dir>")?;
+    if !dir.is_dir() {
+        return Err(format!("trust directory not found: '{}'", dir.display()));
+    }
+
+    let mut versions: Vec<(u64, PathBuf)> = Vec::new();
+    let entries = fs::read_dir(&dir)
+        .map_err(|e| format!("reading directory '{}': {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("reading entry in '{}': {e}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(v) = parse_trust_filename(&name) {
+            versions.push((v, entry.path()));
+        }
+    }
+    versions.sort_by_key(|(v, _)| *v);
+
+    if versions.is_empty() {
+        return Err(format!("no trust-<N>.json files found in '{}'", dir.display()));
+    }
+    if versions[0].0 != 1 {
+        return Err(format!(
+            "missing trust-1.json in '{}' (lowest version found is {})",
+            dir.display(),
+            versions[0].0
+        ));
+    }
+
+    let mut loaded: Vec<(u64, Vec<u8>, SigFile)> = Vec::with_capacity(versions.len());
+    for (v, trust_p) in &versions {
+        let trust_bytes = fs::read(trust_p)
+            .map_err(|e| format!("reading '{}': {e}", trust_p.display()))?;
+        let sig_p = dir.join(format!("trust-{v}.sig.json"));
+        let sig_bytes = fs::read(&sig_p)
+            .map_err(|e| format!("reading '{}': {e}", sig_p.display()))?;
+        let sig = SigFile::from_bytes(&sig_bytes)
+            .map_err(|e| format!("parsing '{}': {e}", sig_p.display()))?;
+        loaded.push((*v, trust_bytes, sig));
+    }
+
+    let steps: Vec<(&[u8], &SigFile)> = loaded[1..]
+        .iter()
+        .map(|(_, bytes, sig)| (bytes.as_slice(), sig))
+        .collect();
+    let verified = verify_chain(&loaded[0].1, &loaded[0].2, &steps, SystemTime::now())
+        .map_err(|e| format!("trust chain verification failed: {e}"))?;
+
+    let latest_version = verified.trust.version;
+    for (_, bytes, _) in &loaded {
+        let tf = TrustFile::from_bytes(bytes)
+            .map_err(|e| format!("parsing verified trust file: {e}"))?;
+        let expired_note = if tf.version == latest_version && verified.expired {
+            " [EXPIRED]"
+        } else {
+            ""
+        };
+        println!(
+            "trust v{} (expires {}, root {}/{}, release threshold {}){expired_note}:",
+            tf.version,
+            tf.expires,
+            tf.root.threshold,
+            tf.root.keys.len(),
+            tf.release.threshold
+        );
+        for (id, entry) in &tf.keys {
+            match entry.role {
+                Role::Root => {
+                    println!("  {id} role=root");
+                }
+                Role::Release => {
+                    let status = entry
+                        .status
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    let owner = entry.owner.as_deref().unwrap_or("");
+                    let channels = match &entry.channels {
+                        None => "dev,stable".to_string(),
+                        Some(list) => list.join(","),
+                    };
+                    if let Some(reason) = entry.reason {
+                        println!(
+                            "  {id} role=release status={status} reason={reason} owner=\"{owner}\" channels={channels}"
+                        );
+                    } else {
+                        println!(
+                            "  {id} role=release status={status} owner=\"{owner}\" channels={channels}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn root_key_entry(public: String) -> KeyEntry {
+    KeyEntry {
+        role: Role::Root,
+        public,
+        status: None,
+        since: None,
+        retired: None,
+        revoked: None,
+        reason: None,
+        owner: None,
+        added: None,
+        channels: None,
+    }
+}
+
+fn read_pub_pem(path: &Path) -> Result<String, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("reading public key '{}': {e}", path.display()))?;
+    let mut normalized = raw.replace("\r\n", "\n");
+    if !normalized.ends_with('\n') {
+        normalized.push('\n');
+    }
+    Ok(normalized)
+}
+
+fn parse_channels_arg(raw: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let ch = part.trim();
+        if ch != "dev" && ch != "stable" {
+            return Err(format!(
+                "invalid channel '{ch}' in --channels '{raw}' (expected 'dev' or 'stable')"
+            ));
+        }
+        if out.iter().any(|existing| existing == ch) {
+            return Err(format!("duplicate channel '{ch}' in --channels '{raw}'"));
+        }
+        out.push(ch.to_string());
+    }
+    if out.is_empty() {
+        return Err("--channels must not be empty".to_string());
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn parse_revoke_reason(raw: &str) -> Result<RevokeReason, String> {
+    match raw {
+        "compromised" => Ok(RevokeReason::Compromised),
+        "lost-possibly-stolen" => Ok(RevokeReason::LostPossiblyStolen),
+        other => Err(format!(
+            "invalid --reason '{other}' (expected 'compromised' or 'lost-possibly-stolen')"
+        )),
+    }
+}
+
+fn sig_path_for(trust_path: &Path) -> Result<PathBuf, String> {
+    let name = trust_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid trust path '{}'", trust_path.display()))?;
+    let sig_name = if let Some(stem) = name.strip_suffix(".json") {
+        format!("{stem}.sig.json")
+    } else {
+        format!("{name}.sig.json")
+    };
+    Ok(trust_path.with_file_name(sig_name))
+}
+
+fn parse_trust_filename(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix("trust-")?.strip_suffix(".json")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let v: u64 = rest.parse().ok()?;
+    if v >= 1 && v.to_string() == rest {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+fn require_active_release_key(priv_pem: &str, trust_dir: &Path) -> Result<(String, String), String> {
+    let verified = load_trust_dir(trust_dir, SystemTime::now())
+        .map_err(|e| format!("verifying trust dir '{}': {e}", trust_dir.display()))?;
+    let sk = SigningKey::from_pkcs8_pem(priv_pem.trim())
+        .map_err(|e| format!("invalid private key PEM: {e}"))?;
+    let pub_pem = sk
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .map_err(|e| format!("encoding public key PEM: {e}"))?;
+    let id = keyid(&pub_pem).map_err(|e| format!("computing key fingerprint: {e}"))?;
+    let ver = verified.trust.version;
+    match verified.release_key_status(&id) {
+        Some((KeyStatus::Active, entry)) => Ok((id, entry.owner.clone().unwrap_or_default())),
+        Some((status, _)) => Err(format!(
+            "refusing to sign: release key {id} is {status} (must be active) in trust v{ver}"
+        )),
+        None => Err(format!(
+            "refusing to sign: key {id} is not an active release key in trust v{ver}"
+        )),
+    }
+}
+
+fn copy_trust_files_into_layout(trust_dir: &Path, layout: &Path) -> Result<u64, String> {
+    let verified = load_trust_dir(trust_dir, SystemTime::now())
+        .map_err(|e| format!("verifying trust dir '{}': {e}", trust_dir.display()))?;
+    let max_ver = verified.trust.version;
+
+    // Remove any stale trust-*.json / trust-*.sig.json from layout before copying.
+    let entries = fs::read_dir(layout)
+        .map_err(|e| format!("reading layout directory '{}': {e}", layout.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("reading layout entry: {e}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_trust_file_name(&name) {
+            let p = entry.path();
+            if p.is_file() {
+                fs::remove_file(&p)
+                    .map_err(|e| format!("removing stale '{}': {e}", p.display()))?;
+            }
+        }
+    }
+
+    for ver in 1..=max_ver {
+        for name in [format!("trust-{ver}.json"), format!("trust-{ver}.sig.json")] {
+            let src = trust_dir.join(&name);
+            let dst = layout.join(&name);
+            fs::copy(&src, &dst).map_err(|e| {
+                format!(
+                    "copying '{}' to '{}': {e}",
+                    src.display(),
+                    dst.display()
+                )
+            })?;
+        }
+    }
+    Ok(max_ver)
 }
 
 fn cmd_manifest(args: &[String]) -> Result<(), String> {
     let mut layout_dir: Option<PathBuf> = None;
     let mut key_path: Option<PathBuf> = None;
+    let mut trust_dir: Option<PathBuf> = None;
     let mut version: Option<String> = None;
 
     let mut i = 0;
@@ -134,6 +863,10 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
             "--key" if i + 1 < args.len() => {
                 i += 1;
                 key_path = Some(PathBuf::from(&args[i]));
+            }
+            "--trust" if i + 1 < args.len() => {
+                i += 1;
+                trust_dir = Some(PathBuf::from(&args[i]));
             }
             "--version" if i + 1 < args.len() => {
                 i += 1;
@@ -149,10 +882,12 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
 
     let dir = layout_dir.ok_or("manifest requires <layout dir>")?;
     let key_p = key_path.ok_or("manifest requires --key <private.pem>")?;
+    let trust_p = trust_dir.ok_or("manifest requires --trust <trust dir>")?;
     let ver = version.ok_or("manifest requires --version <v>")?;
 
-    let priv_pem = fs::read_to_string(&key_p)
-        .map_err(|e| format!("reading private key '{}': {e}", key_p.display()))?;
+    let priv_pem = read_private_pem(&key_p)?;
+    let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p)?;
+
     let manifest = build_manifest(&dir, &ver).map_err(|e| format!("building manifest: {e}"))?;
     let manifest_bytes = manifest
         .to_bytes()
@@ -161,15 +896,16 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("signing manifest: {e}"))?;
 
     let json_path = dir.join(INTEGRITY_JSON);
-    let sig_path = dir.join(INTEGRITY_SIG);
+    let sig_path = dir.join(INTEGRITY_SIG_JSON);
     fs::write(&json_path, &manifest_bytes)
         .map_err(|e| format!("writing '{}': {e}", json_path.display()))?;
-    fs::write(&sig_path, sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
+    fs::write(&sig_path, &sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
 
     println!(
-        "signed {} files (version {}) -> {}, {}",
+        "signed {} files (version {}, signer \"{}\") -> {}, {}",
         manifest.files.len(),
         manifest.version,
+        owner,
         json_path.display(),
         sig_path.display()
     );
@@ -178,14 +914,14 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
 
 fn cmd_verify(args: &[String]) -> Result<(), String> {
     let mut layout_dir: Option<PathBuf> = None;
-    let mut pub_path: Option<PathBuf> = None;
+    let mut trust_dir: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--public" if i + 1 < args.len() => {
+            "--trust" if i + 1 < args.len() => {
                 i += 1;
-                pub_path = Some(PathBuf::from(&args[i]));
+                trust_dir = Some(PathBuf::from(&args[i]));
             }
             other if !other.starts_with('-') && layout_dir.is_none() => {
                 layout_dir = Some(PathBuf::from(other));
@@ -196,18 +932,26 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     }
 
     let dir = layout_dir.ok_or("verify requires <layout dir>")?;
-    let pub_p = pub_path.ok_or("verify requires --public <public.pem>")?;
+    let trust_p = trust_dir.ok_or("verify requires --trust <trust dir>")?;
 
-    let pub_pem = fs::read_to_string(&pub_p)
-        .map_err(|e| format!("reading public key '{}': {e}", pub_p.display()))?;
-    check_dir(&dir, &pub_pem).map_err(|e| format!("integrity check failed: {e}"))?;
-    println!("ok: {}", dir.display());
+    let trust = load_trust_dir(&trust_p, SystemTime::now())
+        .map_err(|e| format!("verifying trust dir '{}': {e}", trust_p.display()))?;
+    let signed_by = check_dir(&dir, &trust, Purpose::Startup)
+        .map_err(|e| format!("integrity check failed: {e}"))?;
+    println!(
+        "ok: {} (signed by {}, status={}, keyid={})",
+        dir.display(),
+        signed_by.owner,
+        signed_by.status,
+        signed_by.keyid
+    );
     Ok(())
 }
 
 fn cmd_pack(args: &[String]) -> Result<(), String> {
     let mut stub_path: Option<PathBuf> = None;
     let mut layout_dir: Option<PathBuf> = None;
+    let mut trust_dir: Option<PathBuf> = None;
     let mut version: Option<String> = None;
     let mut out_file: Option<PathBuf> = None;
 
@@ -221,6 +965,10 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
             "--layout" if i + 1 < args.len() => {
                 i += 1;
                 layout_dir = Some(PathBuf::from(&args[i]));
+            }
+            "--trust" if i + 1 < args.len() => {
+                i += 1;
+                trust_dir = Some(PathBuf::from(&args[i]));
             }
             "--version" if i + 1 < args.len() => {
                 i += 1;
@@ -248,6 +996,12 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     }
     if ver.trim().is_empty() {
         return Err("version must not be empty".to_string());
+    }
+
+    if let Some(ref trust_p) = trust_dir {
+        copy_trust_files_into_layout(trust_p, &layout)?;
+    } else if layout.join(INTEGRITY_JSON).exists() || layout.join(INTEGRITY_SIG_JSON).exists() {
+        return Err("pack requires --trust <dir> when packing a signed layout".to_string());
     }
 
     if let Some(parent) = out.parent()
@@ -358,6 +1112,7 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let mut installer_path: Option<PathBuf> = None;
     let mut version: Option<String> = None;
     let mut key_path: Option<PathBuf> = None;
+    let mut trust_dir: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -375,6 +1130,10 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
                 i += 1;
                 key_path = Some(PathBuf::from(&args[i]));
             }
+            "--trust" if i + 1 < args.len() => {
+                i += 1;
+                trust_dir = Some(PathBuf::from(&args[i]));
+            }
             "--out" if i + 1 < args.len() => {
                 i += 1;
                 out_dir = Some(PathBuf::from(&args[i]));
@@ -387,10 +1146,12 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let inst = installer_path.ok_or("update requires --installer <path>")?;
     let ver = version.ok_or("update requires --version <v>")?;
     let key_p = key_path.ok_or("update requires --key <private.pem>")?;
+    let trust_p = trust_dir.ok_or("update requires --trust <trust dir>")?;
     let out = out_dir.ok_or("update requires --out <dir>")?;
 
-    let priv_pem = fs::read_to_string(&key_p)
-        .map_err(|e| format!("reading private key '{}': {e}", key_p.display()))?;
+    let priv_pem = read_private_pem(&key_p)?;
+    let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p)?;
+
     let manifest = UpdateManifest::from_installer(&inst, &ver)
         .map_err(|e| format!("building update manifest: {e}"))?;
     let (bytes, sig) = sign_update_manifest(&manifest, &priv_pem)
@@ -398,15 +1159,16 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
 
     fs::create_dir_all(&out).map_err(|e| format!("creating '{}': {e}", out.display()))?;
     let json_path = out.join(UPDATE_JSON);
-    let sig_path = out.join(UPDATE_SIG);
+    let sig_path = out.join(UPDATE_SIG_JSON);
     fs::write(&json_path, &bytes).map_err(|e| format!("writing '{}': {e}", json_path.display()))?;
-    fs::write(&sig_path, sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
+    fs::write(&sig_path, &sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
 
     println!(
-        "signed update {} ({}, {} bytes) -> {}, {}",
+        "signed update {} ({}, {} bytes, signer \"{}\") -> {}, {}",
         manifest.version,
         manifest.installer,
         manifest.size,
+        owner,
         json_path.display(),
         sig_path.display()
     );

@@ -84,6 +84,18 @@ pub struct LaunchArgs {
     pub mock_passphrase: bool,
     pub mock_firstrun: bool,
     pub mock_storage: bool,
+    /// `--mock-key-state <at-risk|dpapi|keylost|wrong-account|recovery-set>`: key protection states
+    /// for screenshots (Hello/TPM fixes, 0.4.2).
+    pub mock_key_state: Option<String>,
+    /// `--mock-os-integrity <on|clean>`: OS Integrity switched on with sample findings / nothing found.
+    pub mock_os_integrity: Option<String>,
+    /// `--mock-onboarding <1-8|new>`: open onboarding at that page, or "What's new" after an
+    /// upgrade from 0.4.1 (plan 0.4.2 item 4 screenshots).
+    pub mock_onboarding: Option<String>,
+    /// `--mock-edition lite|full` and `--mock-build <n>`: BetterRecall Lite and the Windows build
+    /// floors (plan 0.4.2 item 9 screenshots).
+    pub mock_edition: Option<String>,
+    pub mock_build: Option<u32>,
     pub mock_query: Option<String>,
     pub mock_menu: bool,
     pub mock_now: Option<DateTime<Utc>>,
@@ -117,6 +129,11 @@ impl Default for LaunchArgs {
             mock_passphrase: false,
             mock_firstrun: false,
             mock_storage: false,
+            mock_key_state: None,
+            mock_os_integrity: None,
+            mock_onboarding: None,
+            mock_edition: None,
+            mock_build: None,
             mock_query: None,
             mock_menu: false,
             mock_now: None,
@@ -150,13 +167,17 @@ impl LaunchArgs {
             seed: 42,
             password_unlock: self.mock_password,
             storage_paused: self.mock_storage,
+            key_state: self.mock_key_state.clone(),
+            os_integrity: self.mock_os_integrity.clone(),
+            onboarded: (self.mock_onboarding.as_deref() == Some("new")).then(|| "0.4.1".to_string()),
+            edition: self.mock_edition.clone(),
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
 
@@ -221,6 +242,56 @@ impl LaunchArgs {
                 "--mock-storage" => {
                     args.mock = true;
                     args.mock_storage = true;
+                }
+                "--mock-onboarding" => {
+                    args.mock = true;
+                    let val = next_value("--mock-onboarding", &mut it)?;
+                    let page_ok = val.parse::<usize>().is_ok_and(|n| (1..=8).contains(&n));
+                    if !page_ok && val != "new" {
+                        return Err(format!("--mock-onboarding expects 1-8 or new (got '{val}')"));
+                    }
+                    args.mock_onboarding = Some(val);
+                }
+                "--mock-edition" => {
+                    args.mock = true;
+                    let val = next_value("--mock-edition", &mut it)?;
+                    if !matches!(val.as_str(), "lite" | "full") {
+                        return Err(format!("--mock-edition expects lite or full (got '{val}')"));
+                    }
+                    args.mock_edition = Some(val);
+                }
+                "--mock-build" => {
+                    args.mock = true;
+                    let val = next_value("--mock-build", &mut it)?;
+                    let build = val
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|b| (10240..100_000).contains(b))
+                        .ok_or_else(|| format!("--mock-build expects a Windows build number (got '{val}')"))?;
+                    args.mock_build = Some(build);
+                }
+                "--mock-os-integrity" => {
+                    args.mock = true;
+                    let val = next_value("--mock-os-integrity", &mut it)?;
+                    if !matches!(val.as_str(), "on" | "clean") {
+                        return Err(format!(
+                            "--mock-os-integrity expects on or clean (got '{val}')"
+                        ));
+                    }
+                    args.mock_os_integrity = Some(val);
+                }
+                "--mock-key-state" => {
+                    args.mock = true;
+                    let val = next_value("--mock-key-state", &mut it)?;
+                    if !matches!(
+                        val.as_str(),
+                        "at-risk" | "dpapi" | "keylost" | "wrong-account" | "recovery-set"
+                    ) {
+                        return Err(format!(
+                            "--mock-key-state expects at-risk, dpapi, keylost, wrong-account or recovery-set (got '{val}')"
+                        ));
+                    }
+                    args.mock_key_state = Some(val);
                 }
                 "--mock-menu" => {
                     args.mock = true;

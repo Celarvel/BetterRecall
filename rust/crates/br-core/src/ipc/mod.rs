@@ -7,6 +7,7 @@ pub mod agent_presence;
 pub mod audit_throttle;
 pub mod cli_purge;
 pub mod command_processor;
+pub mod mcp_gate;
 pub mod pipe_client;
 pub mod pipe_manager;
 pub mod pipe_server;

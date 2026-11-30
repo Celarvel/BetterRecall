@@ -7,7 +7,7 @@ pub mod catalog;
 pub mod download;
 pub mod error;
 
-pub use catalog::{Catalog, CatalogFile, Component, ModelSet};
+pub use catalog::{Catalog, CatalogFile, Component, LITE_EMBEDDER, ModelSet};
 pub use download::{
     ComponentState, DOWNLOAD_LOCK_FILE, Downloader, FetchProgress, FreeSpaceFn, InstallOptions,
     InstallReport, ModelsDirLock, NoFetchProgress, available_disk_space, install_components,

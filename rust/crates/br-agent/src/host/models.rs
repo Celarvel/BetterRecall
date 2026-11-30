@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{ModelComponent, ModelsList, ModelsProgress};
 use br_core::{AgentError, CancelToken, CommandProcessor};
+use br_contracts::Edition;
 use br_fetch::{
     Catalog, Component, ComponentState, Downloader, FetchError, FetchProgress, InstallOptions,
-    ModelSet, available_disk_space, install_components, installed_state, remaining_bytes,
+    LITE_EMBEDDER, ModelSet, available_disk_space, install_components, installed_state,
+    remaining_bytes,
 };
 
 use crate::util::AgentLog;
@@ -105,20 +107,50 @@ pub fn list_models(models_dir: &Path, catalog: &Catalog, downloading: bool) -> M
         components,
         full_bytes: needed_bytes(ModelSet::Full),
         minimal_bytes: needed_bytes(ModelSet::Minimal),
+        lite_bytes: needed_bytes(ModelSet::Lite),
         free_bytes: available_disk_space(models_dir).unwrap_or(0),
         downloading,
     }
 }
 
-/// Resolves `"full"`, `"minimal"`, or a single component id against `catalog`.
+/// Resolves `"full"`, `"minimal"`, `"lite"`, or a single component id against `catalog`.
 fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Component>> {
-    if target.eq_ignore_ascii_case("full") {
-        return Some(catalog.components_for(ModelSet::Full));
-    }
-    if target.eq_ignore_ascii_case("minimal") {
-        return Some(catalog.components_for(ModelSet::Minimal));
+    for set in [ModelSet::Full, ModelSet::Minimal, ModelSet::Lite] {
+        if target.eq_ignore_ascii_case(set.as_str()) {
+            return Some(catalog.components_for(set));
+        }
     }
     catalog.component(target).map(|c| vec![c])
+}
+
+/// Installed components the edition no longer uses (plan 0.4.2 item 9).
+///
+/// Lite: every component outside the Lite set, except that the Full embedder stays until the
+/// Lite one is complete (search keeps working in between). Full: the Lite embedder, once the
+/// Full one is complete.
+pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) -> Vec<String> {
+    let state: HashMap<String, ComponentState> =
+        installed_state(models_dir, catalog).into_iter().collect();
+    let complete = |id: &str| state.get(id) == Some(&ComponentState::Complete);
+    let present = |id: &str| state.get(id).is_some_and(|s| *s != ComponentState::Missing);
+    let full_embedder = "embeddinggemma-2";
+    match edition {
+        Edition::Lite => catalog
+            .components
+            .iter()
+            .filter(|c| !c.sets.iter().any(|s| s == ModelSet::Lite.as_str()))
+            .filter(|c| present(&c.id))
+            .filter(|c| c.id != full_embedder || complete(LITE_EMBEDDER))
+            .map(|c| c.id.clone())
+            .collect(),
+        Edition::Full => {
+            if present(LITE_EMBEDDER) && complete(full_embedder) {
+                vec![LITE_EMBEDDER.to_string()]
+            } else {
+                Vec::new()
+            }
+        }
+    }
 }
 
 struct DownloadFlagGuard<'a> {

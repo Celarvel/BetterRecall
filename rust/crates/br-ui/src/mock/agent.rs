@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Local, Timelike, Utc};
+use chrono::{DateTime, Duration, Local, TimeZone as _, Timelike, Utc};
 
 use super::types::*;
-use super::{AgentApi, AgentError};
+use super::{AgentApi, AgentError, AgentErrors};
 
 pub const WRONG_PASSPHRASE: &str = "wrong";
 
@@ -23,6 +23,14 @@ pub struct MockOptions {
     pub seed: i32,
     pub password_unlock: bool,
     pub storage_paused: bool,
+    /// `--mock-key-state`: at-risk | dpapi | keylost | wrong-account | recovery-set.
+    pub key_state: Option<String>,
+    /// `--mock-os-integrity`: on (switch on, sample findings) | clean (switch on, nothing found).
+    pub os_integrity: Option<String>,
+    /// `ui.onboarded` override (`--mock-onboarding new` -> an older version, so "What's new" shows).
+    pub onboarded: Option<String>,
+    /// `--mock-edition lite|full` (plan 0.4.2 item 9 screenshots).
+    pub edition: Option<String>,
 }
 
 impl Default for MockOptions {
@@ -35,9 +43,17 @@ impl Default for MockOptions {
             seed: 42,
             password_unlock: false,
             storage_paused: false,
+            key_state: None,
+            os_integrity: None,
+            onboarded: None,
+            edition: None,
         }
     }
 }
+
+/// Sample recovery code the mock shows once (`--mock-key-state`).
+pub const MOCK_RECOVERY_CODE: &str = "K7QX2-MZ4PA-9TRWE-HB3NC-YD6FV-LS8GJ";
+const MOCK_WRONG_ACCOUNT: &str = "This BetterRecall data belongs to another Windows account.";
 
 /// Exact port of .NET `System.Random(int seed)` (`Net5CompatSeedImpl`, Knuth subtractive
 /// generator) so `MockAgent::with_now` generates the exact same capture stream, replay sizes,
@@ -159,11 +175,19 @@ struct MockState {
     password_blocked_until: Option<DateTime<Utc>>,
     ai_key_set: bool,
     last_unlock: Option<DateTime<Utc>>,
+    mcp_approvals: Vec<McpStandingApproval>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
     describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
     models_downloaded: HashSet<String>,
     update_last_check: Option<DateTime<Utc>>,
     token_seq: u64,
+    key_state: Option<String>,
+    recovery_set: bool,
+    osi_clean: bool,
+    osi_ran: bool,
+    osi_ignored: HashSet<(String, String)>,
+    osi_fixed: HashSet<(String, String)>,
+    osi_last_fix: Option<String>,
 }
 
 pub struct MockAgent {
@@ -409,12 +433,27 @@ impl MockAgent {
         if options.password_unlock {
             settings.security.unlock_method = "password".to_string();
         }
+        settings.security.os_integrity = options.os_integrity.is_some();
+        if let Some(ref e) = options.edition {
+            settings.inference.edition = e.clone();
+        }
+        // A consented mock install has finished onboarding for this build (no "What's new").
+        settings.ui.onboarded = options.onboarded.clone().unwrap_or_else(|| {
+            if options.first_run {
+                String::new()
+            } else {
+                env!("CARGO_PKG_VERSION").to_string()
+            }
+        });
         // Matches MockAgent.cs line 83: demo shows cloud describe on
         settings.ai.enabled = true;
 
         let locked = options.start_locked;
+        let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));
         let (paused, pause_reason) = if options.storage_paused {
             (true, Some("storage".to_string()))
+        } else if key_lost {
+            (true, Some("keylost".to_string()))
         } else {
             (false, None)
         };
@@ -676,6 +715,21 @@ impl MockAgent {
                 models_downloaded: ["embedder", "ocr"].into_iter().map(String::from).collect(),
                 update_last_check: Some(now - Duration::hours(3)),
                 token_seq: 1,
+                recovery_set: matches!(
+                    options.key_state.as_deref(),
+                    Some("recovery-set" | "keylost" | "wrong-account")
+                ),
+                key_state: options.key_state.clone(),
+                osi_clean: options.os_integrity.as_deref() == Some("clean"),
+                osi_ran: options.os_integrity.is_some(),
+                osi_ignored: HashSet::new(),
+                osi_fixed: HashSet::new(),
+                osi_last_fix: None,
+                mcp_approvals: vec![McpStandingApproval {
+                    client: "signer:Anthropic, PBC|claude.exe".to_string(),
+                    display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
+                    tools: vec!["save_replay".to_string()],
+                }],
             }),
         }
     }
@@ -843,9 +897,31 @@ impl AgentApi for MockAgent {
             },
             retention_days: st.settings.retention.days,
             hotkeys_failed: Vec::new(),
-            warnings: Vec::new(),
+            warnings: {
+                let mut w = match st.key_state.as_deref() {
+                    Some("at-risk") => vec!["tpm-key-at-risk".to_string()],
+                    Some("dpapi") => vec!["key-protection-dpapi".to_string()],
+                    _ => Vec::new(),
+                };
+                if st.settings.security.os_integrity && mock_os_integrity(&st).critical_open > 0 {
+                    w.push("os-integrity".to_string());
+                }
+                w
+            },
             user_paused: st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")),
             unlock_needs: unlock_needs.to_string(),
+            pause_detail: match (st.pause_reason.as_deref(), st.key_state.as_deref()) {
+                (Some("keylost"), Some("wrong-account")) => {
+                    Some(MOCK_WRONG_ACCOUNT.to_string())
+                }
+                (Some("keylost"), _) => Some(
+                    "The TPM no longer has the key that protects your data (code 0x8028400F)."
+                        .to_string(),
+                ),
+                _ => None,
+            },
+            wrong_account: st.pause_reason.as_deref() == Some("keylost")
+                && st.key_state.as_deref() == Some("wrong-account"),
         }
     }
 
@@ -888,6 +964,23 @@ impl AgentApi for MockAgent {
 
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
+        if matches!(key, "ai.bypassPermissions" | "mcp.bypassPermissions") {
+            // Same rule as the agent: turning Bypass on needs an unlock in the last 60 s.
+            let now = st.now();
+            if value
+                && st
+                    .last_unlock
+                    .is_none_or(|t| now - t > chrono::Duration::seconds(60))
+            {
+                return Err(AgentError::server(AgentErrors::UNLOCK_REQUIRED));
+            }
+            if key == "ai.bypassPermissions" {
+                st.settings.ai.bypass_permissions = value;
+            } else {
+                st.settings.mcp.bypass_permissions = value;
+            }
+            return Ok(st.settings.clone());
+        }
         let s = &mut st.settings;
         match key {
             "capture.enabled" => s.capture.enabled = value,
@@ -930,6 +1023,7 @@ impl AgentApi for MockAgent {
             "security.requireUnlock" => s.security.require_unlock = value,
             "security.memoryIsolation" => s.security.memory_isolation = value,
             "security.lockOnSessionLock" => s.security.lock_on_session_lock = value,
+            "security.osIntegrity" => s.security.os_integrity = value,
             "ipc.enabled" => s.ipc.enabled = value,
             "ipc.allowControl" => s.ipc.allow_control = value,
             "ipc.allowPurge" => s.ipc.allow_purge = value,
@@ -941,6 +1035,11 @@ impl AgentApi for MockAgent {
             "ocr.enabled" => s.ocr.enabled = value,
             "ai.enabled" => s.ai.enabled = value,
             "ai.chatHistory" => s.ai.chat_history = value,
+            "ai.fullImages" => s.ai.full_images = value,
+            "mcp.fullImages" => s.mcp.full_images = value,
+            k if k.starts_with("mcp.tools.") => {
+                s.mcp.tools.insert(k["mcp.tools.".len()..].to_string(), value);
+            }
             "update.auto" => s.update.auto = value,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
@@ -954,6 +1053,10 @@ impl AgentApi for MockAgent {
         match key {
             "ui.theme" => s.ui.theme = value,
             "ui.catppuccinAccent" => s.ui.catppuccin_accent = value,
+            "ui.onboarded" => s.ui.onboarded = value,
+            "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
+                s.inference.edition = value
+            }
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
             "hotkeys.replay" => s.hotkeys.replay = value,
@@ -989,6 +1092,43 @@ impl AgentApi for MockAgent {
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
         Ok(st.settings.clone())
+    }
+
+    fn pauses(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
+        // Demo: an MCP client paused capture for 30 minutes at 14:05 today.
+        let st = self.state.lock().unwrap();
+        let day = st.now().with_timezone(&Local).date_naive();
+        let start = Local
+            .from_local_datetime(&day.and_hms_opt(14, 5, 0).unwrap())
+            .earliest()
+            .map(|t| t.with_timezone(&Utc));
+        Ok(start
+            .map(|s| br_contracts::PauseSpan {
+                from: s,
+                to: s + Duration::minutes(30),
+                by: "Claude Desktop".to_string(),
+            })
+            .filter(|p| p.from < to && p.to > from)
+            .into_iter()
+            .collect())
+    }
+
+    fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
+        Ok(self.state.lock().unwrap().mcp_approvals.clone())
+    }
+
+    fn mcp_approval_remove(&self, client: &str) -> Result<Vec<McpStandingApproval>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.mcp_approvals.len();
+        st.mcp_approvals.retain(|a| a.client != client);
+        if st.mcp_approvals.len() == before {
+            return Err(AgentError::server("No stored approvals for that program."));
+        }
+        Ok(st.mcp_approvals.clone())
     }
 
     fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError> {
@@ -1836,6 +1976,139 @@ impl AgentApi for MockAgent {
         Ok(())
     }
 
+    fn recovery_status(&self) -> RecoveryStatus {
+        RecoveryStatus {
+            set: self.state.lock().unwrap().recovery_set,
+            retry_after_s: 0,
+        }
+    }
+
+    fn recovery_create(&self) -> Result<String, AgentError> {
+        self.state.lock().unwrap().recovery_set = true;
+        Ok(MOCK_RECOVERY_CODE.to_string())
+    }
+
+    fn recovery_remove(&self) -> Result<(), AgentError> {
+        self.state.lock().unwrap().recovery_set = false;
+        Ok(())
+    }
+
+    fn recovery_unlock(&self, code: &str) -> Result<(), AgentError> {
+        let norm: String = code
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if norm != MOCK_RECOVERY_CODE.replace('-', "") {
+            return Err(AgentError::server("Wrong recovery code."));
+        }
+        let mut st = self.state.lock().unwrap();
+        st.key_state = None;
+        if st.pause_reason.as_deref() == Some("keylost") {
+            st.paused = false;
+            st.pause_reason = None;
+        }
+        st.locked = false;
+        Ok(())
+    }
+
+    fn passphrase_rescue(&self, pass: &str) -> Result<(), AgentError> {
+        if pass.chars().count() < 8 {
+            return Err(AgentError::server("A new passphrase must be 8 to 1024 characters."));
+        }
+        let mut st = self.state.lock().unwrap();
+        st.key_state = None;
+        st.settings.security.key_protection = "passphrase".to_string();
+        Ok(())
+    }
+
+    fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        Ok(mock_os_integrity(&self.state.lock().unwrap()))
+    }
+
+    fn os_integrity_run(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.osi_ran = true;
+        Ok(mock_os_integrity(&st))
+    }
+
+    fn os_integrity_ignore(
+        &self,
+        check: &str,
+        fingerprint: &str,
+        ignore: bool,
+    ) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let key = (check.to_string(), fingerprint.to_string());
+        if ignore {
+            st.osi_ignored.insert(key);
+        } else {
+            st.osi_ignored.remove(&key);
+        }
+        Ok(mock_os_integrity(&st))
+    }
+
+    fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let all: Vec<(String, String)> = mock_os_integrity(&st)
+            .rows
+            .iter()
+            .flat_map(|r| r.findings.iter().map(move |f| (r.check.clone(), f.fingerprint.clone())))
+            .collect();
+        st.osi_ignored.extend(all);
+        Ok(mock_os_integrity(&st))
+    }
+
+    fn os_integrity_plan(
+        &self,
+        items: &[(String, String)],
+    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
+        let st = self.state.lock().unwrap();
+        let state = mock_os_integrity(&st);
+        let mut plan = br_contracts::OsIntegrityPlan::default();
+        for r in &state.rows {
+            for f in &r.findings {
+                if f.fix.is_none() || !items.contains(&(r.check.clone(), f.fingerprint.clone())) {
+                    continue;
+                }
+                let (changes, restart) = match r.check.as_str() {
+                    "winlogon" => (vec![r"Set HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon Shell to explorer.exe".to_string()], false),
+                    "uac-off" => (vec![r"Set HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System EnableLUA to 1".to_string()], true),
+                    _ => (vec![format!("Fix: {}", f.title)], false),
+                };
+                plan.items.push(br_contracts::OsIntegrityPlanItem {
+                    check: r.check.clone(),
+                    fingerprint: f.fingerprint.clone(),
+                    title: f.title.clone(),
+                    changes,
+                    restart_needed: restart,
+                });
+            }
+        }
+        Ok(plan)
+    }
+
+    fn os_integrity_fix(&self, items: &[(String, String)]) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.osi_fixed.extend(items.iter().cloned());
+        st.osi_last_fix = Some("backup-20261130T120000Z".to_string());
+        Ok(())
+    }
+
+    fn os_integrity_undo(&self, _backup: &str) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.osi_fixed.clear();
+        st.osi_last_fix = None;
+        Ok(())
+    }
+
+    fn notice_dismiss(&self, code: &str) {
+        let mut st = self.state.lock().unwrap();
+        if code == "key-protection-dpapi" && st.key_state.as_deref() == Some("dpapi") {
+            st.key_state = None;
+        }
+    }
+
     fn ai_status(&self) -> AiStatus {
         let st = self.state.lock().unwrap();
         build_ai_status(&st)
@@ -1874,6 +2147,12 @@ impl AgentApi for MockAgent {
                 st.models_downloaded.insert("embedder".to_string());
                 st.models_downloaded.insert("ocr".to_string());
                 st.models_downloaded.insert("whisper".to_string());
+            }
+            // Lite: OCR only in the mock list; the Full models go (plan 0.4.2 item 9).
+            "lite" => {
+                st.models_downloaded.insert("ocr".to_string());
+                st.models_downloaded.remove("whisper");
+                st.models_downloaded.remove("embedder");
             }
             id => {
                 st.models_downloaded.insert(id.to_string());
@@ -1963,6 +2242,7 @@ fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
         ],
         full_bytes: 995_000_000,
         minimal_bytes: 515_000_000,
+        lite_bytes: 450_000_000,
         free_bytes: 128_000_000_000,
         downloading: false,
     }
@@ -1983,6 +2263,11 @@ fn build_update_status(st: &MockState) -> UpdateStatus {
         last_check: st.update_last_check,
         auto: st.settings.update.auto,
         error: None,
+        trust_version: Some(3),
+        trust_expires: Some("2027-11-30T00:00:00Z".to_string()),
+        trust_expiring_soon: false,
+        installed_signed_by: Some("Jane Doe (@jdoe)".to_string()),
+        latest_signed_by: Some("Jane Doe (@jdoe)".to_string()),
     }
 }
 
@@ -2388,10 +2673,156 @@ pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
     EffectiveUnlockMode::Hello
 }
 
+/// The 22 OS Integrity checks (id, title, severity) for the mock report.
+const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
+    ("accessibility-binary", "Accessibility binary integrity", "critical"),
+    ("ifeo-debugger", "Image File Execution Options debugger", "critical"),
+    ("winlogon", "Winlogon shell and logon hooks", "critical"),
+    ("appinit-dlls", "AppInit_DLLs and AppCertDlls", "critical"),
+    ("lsa-packages", "LSA authentication and security packages", "critical"),
+    ("system-shell-service", "LocalSystem services running shells", "critical"),
+    ("system-shell-task", "SYSTEM scheduled tasks running shells", "warning"),
+    ("wmi-persistence", "WMI event consumers", "critical"),
+    ("netsh-helper", "Netsh helper DLLs", "warning"),
+    ("port-monitor", "Print port monitors", "warning"),
+    ("builtin-admin", "Built-in Administrator and Guest", "warning"),
+    ("admin-no-password", "Administrators without a password", "warning"),
+    ("uac-off", "User Account Control", "warning"),
+    ("wdigest", "WDigest plaintext credential caching", "warning"),
+    ("lsa-protection", "LSA protection", "info"),
+    ("defender-off", "Microsoft Defender protection", "warning"),
+    ("firewall-off", "Windows Firewall profiles", "warning"),
+    ("rdp-no-nla", "Remote Desktop without NLA", "warning"),
+    ("smb1", "SMBv1 protocol enabled", "warning"),
+    ("secure-boot-off", "Secure Boot", "info"),
+    ("os-out-of-support", "Windows support and updates", "warning"),
+    ("hosts-redirect", "Hosts file redirects", "warning"),
+];
+
+/// (check, severity, title, detail, fix, manual steps).
+type MockOsiSample = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
+    use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
+    let mut out = OsIntegrityState {
+        enabled: st.settings.security.os_integrity,
+        last_fix: st.osi_last_fix.clone(),
+        ..Default::default()
+    };
+    if !st.osi_ran {
+        return out;
+    }
+    out.last_run = Some("2026-11-30T09:15:02Z".to_string());
+    out.elapsed_ms = 1620;
+    let samples: [MockOsiSample; 4] = [
+        (
+            "winlogon",
+            "critical",
+            "Winlogon Shell is not explorer.exe",
+            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell = explorer.exe, C:\Users\Public\svc.exe",
+            Some("restoreWinlogon"),
+            None,
+        ),
+        (
+            "uac-off",
+            "warning",
+            "User Account Control (EnableLUA) is off",
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA = 0",
+            Some("enableUac"),
+            None,
+        ),
+        (
+            "defender-off",
+            "warning",
+            "Defender real-time protection is off",
+            "Real-time protection: off; tamper protection: on",
+            None,
+            Some("Turn real-time protection on in Windows Security > Virus & threat protection."),
+        ),
+        (
+            "secure-boot-off",
+            "info",
+            "Secure Boot is off",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled = 0",
+            None,
+            Some("Turn on Secure Boot in the PC's UEFI firmware settings."),
+        ),
+    ];
+    for (i, (id, title, sev)) in MOCK_OSI_CHECKS.iter().enumerate() {
+        let mut row = OsIntegrityRow {
+            check: id.to_string(),
+            title: title.to_string(),
+            severity: sev.to_string(),
+            state: "clean".to_string(),
+            ..Default::default()
+        };
+        if *id == "wmi-persistence" {
+            row.state = "notChecked".to_string();
+            row.reason = Some("access denied: root\\subscription".to_string());
+        }
+        if !st.osi_clean {
+            for (sid, fsev, ftitle, detail, fix, manual) in samples.iter() {
+                let fp = format!("{:064x}", i + 1);
+                if sid != id || st.osi_fixed.contains(&(id.to_string(), fp.clone())) {
+                    continue;
+                }
+                let ignored = st.osi_ignored.contains(&(id.to_string(), fp.clone()));
+                if !ignored {
+                    match *fsev {
+                        "critical" => out.critical_open += 1,
+                        "warning" => out.warning_open += 1,
+                        _ => out.info_open += 1,
+                    }
+                }
+                row.state = "findings".to_string();
+                row.findings.push(OsIntegrityFinding {
+                    severity: fsev.to_string(),
+                    title: ftitle.to_string(),
+                    detail: detail.to_string(),
+                    fingerprint: fp,
+                    fix: fix.map(str::to_string),
+                    manual: manual.map(str::to_string),
+                    ignored,
+                });
+            }
+        }
+        out.rows.push(row);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mock::AgentErrorKind;
+
+    #[test]
+    fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {
+        let agent = MockAgent::new(MockOptions::default());
+        let err = agent.set_bool_setting("mcp.bypassPermissions", true).unwrap_err();
+        assert_eq!(AgentErrors::UNLOCK_REQUIRED, err.message);
+        agent.unlock(None).unwrap();
+        assert!(agent.set_bool_setting("mcp.bypassPermissions", true).unwrap().mcp.bypass_permissions);
+        // Turning it off needs nothing.
+        assert!(!agent.set_bool_setting("ai.bypassPermissions", false).unwrap().ai.bypass_permissions);
+
+        let s = agent.set_bool_setting("mcp.tools.get_images", true).unwrap();
+        assert!(s.mcp.tool_on("get_images"));
+        assert!(s.get_bool("mcp.tools.get_images").unwrap());
+        assert!(s.mcp.tool_on("search_history"), "catalog default");
+
+        let list = agent.mcp_approvals().unwrap();
+        assert_eq!(1, list.len());
+        assert!(agent.mcp_approval_remove(&list[0].client).unwrap().is_empty());
+        assert!(agent.mcp_approval_remove("nobody").is_err());
+    }
 
     #[test]
     fn default_mock_agent_generates_captures_and_unlocked_status() {
@@ -2669,3 +3100,4 @@ mod tests {
         assert_eq!(format_bytes(replays[2].bytes), "64.5 MB");
     }
 }
+

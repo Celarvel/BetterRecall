@@ -1,14 +1,25 @@
 # BetterRecall user guide
 
-For BetterRecall 0.4.1-dev on Windows 11. Checkpoint 4b of the 0.4 plan extends this guide with the first-start tutorial.
+For BetterRecall 0.4.2-dev on Windows 11 (BetterRecall Lite also on Windows 10 2004 or later). Checkpoint 4b of the 0.4 plan extends this guide with the first-start tutorial.
 
 ## Install
 
 1. Download `BetterRecall-Setup-<version>.exe` from [GitHub Releases](https://github.com/Celarvel/BetterRecall/releases) and run it. It installs for your user only; no admin rights are needed.
-2. Choose how to get the models: all of them now, the minimum set, or later from Settings > Models. Downloads resume where they stopped.
-3. BetterRecall starts after install and every time you sign in; turn that off in Task Manager > Startup apps. Its icon sits in the notification area.
+2. On the System check page, choose the edition: BetterRecall or BetterRecall Lite (see below). Setup preselects Lite when your PC is below its recommendations.
+3. Choose how to get the models: all of them now, the minimum set, or later from Settings > Models. Downloads resume where they stopped.
+4. BetterRecall starts after install and every time you sign in; turn that off in Task Manager > Startup apps. Its icon sits in the notification area.
 
 On first start BetterRecall asks for consent before it captures anything, then runs a short benchmark to pick settings for your PC.
+
+## BetterRecall Lite
+
+Lite does what Windows Recall does: it takes screen snapshots, reads the text on them on this PC, and lets you search that text, with the same encryption, Windows Hello lock and privacy controls. Its models are about 0.5 GB instead of 4 to 6 GB, and it runs on Windows 10 2004 or later and on PCs without an AI accelerator.
+
+Lite leaves out instant replay and the Replays page, mic and PC sound transcription, search by what a screen looked like (a screen is found by its text, app, site or time), the explicit-content filter, name and address redaction, and the screenshot tools for AI clients and chat. Their settings stay visible, greyed, with the reason "Not in BetterRecall Lite".
+
+To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models once the Lite ones are in; switching to Full downloads the full models. The full edition needs Windows 11.
+
+On a PC without a TPM both editions run, but BetterRecall says there is no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. Set a passphrase in Settings > Security to close that gap.
 
 ## Everyday use
 
@@ -17,7 +28,7 @@ On first start BetterRecall asks for consent before it captures anything, then r
 | `Ctrl+Alt+Space` | Open search |
 | `Ctrl+Alt+P` | Pause or resume capture |
 | `Ctrl+Alt+R` | Save the instant replay (the last minutes of your screen) as a video |
-| `Ctrl+Alt+Shift+X` | Panic: stop capture, clear memory, lock the history and, if set, delete the last few minutes |
+| `Ctrl+Alt+Shift+X` | Panic: stop capture, clear memory and lock the history at once. If panic purge minutes is set, press it again within 10 seconds to also delete the last few minutes |
 
 Change them on the Shortcuts page. A key that another app already holds shows a warning there.
 
@@ -31,6 +42,7 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 - **Pause:** from the tray, Home or `Ctrl+Alt+P`. Pauses can end on their own after a set time.
 - **Exclusions:** Settings > Privacy lists apps, folders and window titles that are never captured. Private browser windows are always skipped.
 - **Lock:** lock the history from Home or with a lock hotkey you assign on the Shortcuts page, or let it lock with Windows (Settings > Security). Panic locks it too. Reading it again needs Windows Hello or your unlock password.
+- **Key protection:** a TPM key, a passphrase or Windows (DPAPI) protects the key that encrypts your history. Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. Create a recovery code in Settings > Security and keep it outside this PC; the locked screen then offers "Use a recovery code". If the TPM stops working while BetterRecall runs, a banner offers to protect the key with a passphrase at once.
 - **Delete:** the Danger zone page deletes a time range, one app or everything. A result's menu in search deletes that capture, or everything from its app or website.
 - **Cloud AI:** off by default. BetterRecall makes no network connections of its own except the ones you start: update checks (automatic checks are off by default) and model downloads.
 

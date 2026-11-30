@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 
@@ -115,6 +115,10 @@ pub struct AiSettings {
     pub daily_requests: i32,
     pub daily_tokens: i64,
     pub chat_history: bool,
+    /// Send the full redacted keyframe instead of the 768 px thumbnail (0.4.2 item 7.1).
+    pub full_images: bool,
+    /// Do not ask before sharing captures with the AI (7.2). Turning it on needs a fresh unlock.
+    pub bypass_permissions: bool,
 }
 
 impl Default for AiSettings {
@@ -130,6 +134,8 @@ impl Default for AiSettings {
             daily_requests: 200,
             daily_tokens: 500_000,
             chat_history: true,
+            full_images: false,
+            bypass_permissions: false,
         }
     }
 }
@@ -207,6 +213,10 @@ pub struct UiSettings {
     pub catppuccin_accent: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
+    /// Plan 0.4.2 item 4: the version whose onboarding (or "What's new") the user last finished
+    /// or skipped; empty until the first onboarding.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub onboarded: String,
 }
 
 impl Default for UiSettings {
@@ -216,6 +226,7 @@ impl Default for UiSettings {
             catppuccin_accent: "mauve".to_string(),
             search_always_on_top: true,
             start_minimized: true,
+            onboarded: String::new(),
         }
     }
 }
@@ -528,6 +539,10 @@ pub struct InferenceSettings {
     pub image_tokens: i32,
     pub idle_exit_s: i32,
     pub fake: bool,
+    /// Plan 0.4.2 item 9: `full` or `lite`; one value gates every module (see `edition`).
+    /// Settings of features Lite drops keep their values and are gated at runtime.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub edition: String,
 }
 
 impl Default for InferenceSettings {
@@ -539,6 +554,7 @@ impl Default for InferenceSettings {
             image_tokens: 140,
             idle_exit_s: 120,
             fake: false,
+            edition: "full".to_string(),
         }
     }
 }
@@ -575,6 +591,8 @@ pub struct SecuritySettings {
     pub key_protection: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub unlock_method: String,
+    /// OS Integrity check at start, daily and on demand (0.4.2; off by default, shown as Recommended).
+    pub os_integrity: bool,
 }
 
 impl Default for SecuritySettings {
@@ -587,6 +605,7 @@ impl Default for SecuritySettings {
             lock_on_session_lock: true,
             key_protection: "auto".to_string(),
             unlock_method: "hello".to_string(),
+            os_integrity: false,
         }
     }
 }
@@ -668,6 +687,20 @@ impl Default for IpcSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     pub enabled: bool,
+    /// Image tools return the full redacted keyframe instead of the thumbnail (7.1).
+    pub full_images: bool,
+    /// Skip prompts for tools whose approval allows it (7.2). Turning it on needs a fresh unlock.
+    pub bypass_permissions: bool,
+    /// Per-tool switches by tool name; a missing name uses the catalog default (7.3).
+    pub tools: BTreeMap<String, bool>,
+}
+
+impl McpSettings {
+    /// The tool is known and switched on.
+    pub fn tool_on(&self, name: &str) -> bool {
+        crate::mcp_tools::mcp_tool(name)
+            .is_some_and(|d| self.tools.get(d.name).copied().unwrap_or(d.default_on))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -948,7 +981,12 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 74] = [
+    let rules: [(&'static str, bool); 77] = [
+        (
+            "mcp.tools",
+            s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
+                && s.mcp.tools.keys().all(|k| crate::mcp_tools::mcp_tool(k).is_some()),
+        ),
         ("capture.intervalMs", range_i32(s.capture.interval_ms, 500, 60_000)),
         (
             "capture.monitors",
@@ -1027,6 +1065,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("inference.modelDir", abs_or_empty(&s.inference.model_dir)),
         ("inference.imageTokens", matches!(s.inference.image_tokens, 70 | 140 | 280)),
         ("inference.idleExitS", range_i32(s.inference.idle_exit_s, 10, 3600)),
+        (
+            "inference.edition",
+            crate::edition::EDITIONS.contains(&s.inference.edition.as_str()),
+        ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
         ("security.unlockTimeoutMin", range_i32(s.security.unlock_timeout_min, 1, 1440)),
@@ -1059,6 +1101,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ),
         ("ui.theme", UI_THEMES.contains(&s.ui.theme.as_str())),
         ("ui.catppuccinAccent", CATPPUCCIN_ACCENTS.contains(&s.ui.catppuccin_accent.as_str())),
+        (
+            "ui.onboarded",
+            s.ui.onboarded.len() <= 32
+                && s.ui.onboarded.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+        ),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),
         (
