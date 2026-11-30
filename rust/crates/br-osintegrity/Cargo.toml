@@ -1,0 +1,43 @@
+[package]
+name = "br-osintegrity"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license = "AGPL-3.0-only"
+
+[lib]
+name = "br_osintegrity"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.11"
+thiserror = "2.0"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_NetManagement",
+  "Win32_NetworkManagement_WindowsFirewall",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog",
+  "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_System_Rpc",
+  "Win32_System_SystemInformation",
+  "Win32_System_TaskScheduler",
+  "Win32_System_Threading",
+  "Win32_System_UpdateAgent",
+  "Win32_System_Variant",
+  "Win32_System_Wmi",
+]
+
+[dev-dependencies]
+serde_json = "1.0"

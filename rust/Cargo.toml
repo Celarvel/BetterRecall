@@ -7,6 +7,7 @@ members = [
     "crates/br-fetch",
     "crates/br-integrity",
     "crates/br-trust",
+    "crates/br-osintegrity",
     "crates/br-installer",
     "crates/br-sign",
     "crates/br-cli",
