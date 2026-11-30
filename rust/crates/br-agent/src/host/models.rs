@@ -169,6 +169,8 @@ struct ThrottledSink<'a> {
     done: RefCell<u64>,
     total: RefCell<u64>,
     file: RefCell<Option<String>>,
+    /// Bytes done when the current file started (sweep 10 L12: `position` restarts count from it).
+    file_base: RefCell<u64>,
     last_emit: RefCell<Option<Instant>>,
 }
 
@@ -179,6 +181,7 @@ impl<'a> ThrottledSink<'a> {
             done: RefCell::new(0),
             total: RefCell::new(0),
             file: RefCell::new(None),
+            file_base: RefCell::new(0),
             last_emit: RefCell::new(None),
         }
     }
@@ -213,6 +216,14 @@ impl FetchProgress for ThrottledSink<'_> {
 
     fn file(&self, rel_path: &str) {
         *self.file.borrow_mut() = Some(rel_path.to_string());
+        *self.file_base.borrow_mut() = *self.done.borrow();
+    }
+
+    /// A connection restarts the current file at `offset` (0 after a bad resume): bytes counted
+    /// past it would be counted twice, so the total never overshoots.
+    fn position(&self, offset: u64) {
+        let base = *self.file_base.borrow();
+        *self.done.borrow_mut() = base.saturating_add(offset);
     }
 
     fn bytes(&self, delta: u64) {

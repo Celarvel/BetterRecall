@@ -73,6 +73,8 @@ struct StallWatch {
     last_data: Instant,
     window_start: Instant,
     window_bytes: u64,
+    /// A window has met the full floor: the link can do better, so crawling below it is a stall.
+    met_floor: bool,
 }
 
 impl StallWatch {
@@ -82,6 +84,7 @@ impl StallWatch {
             last_data: now,
             window_start: now,
             window_bytes: 0,
+            met_floor: false,
         }
     }
 
@@ -99,7 +102,14 @@ impl StallWatch {
         if let Some((rate, window)) = self.policy.min_rate
             && now.saturating_duration_since(self.window_start) >= window
         {
-            let floor = (rate as f64 * window.as_secs_f64()) as u64;
+            // Sweep 10 L14: a link that never reached the floor is just slow, not stalled; it
+            // gets a floor 16 times lower (still catches a near-zero trickle) so it is not cut
+            // every window and does not run out of connections.
+            let full = (rate as f64 * window.as_secs_f64()) as u64;
+            let floor = if self.met_floor { full } else { full / 16 };
+            if self.window_bytes >= full {
+                self.met_floor = true;
+            }
             if self.window_bytes < floor {
                 return Some(format!(
                     "{} bytes in {} s, below {rate} B/s",
@@ -369,6 +379,9 @@ impl Downloader {
         // Cleared after a 206 whose Content-Range does not match the request: the rest of this
         // call downloads from the start.
         let mut send_range = true;
+        // Sweep 10 L12: one bad Content-Range (a proxy hiccup) does not turn resume off for the
+        // rest of the call; the second does.
+        let mut bad_ranges = 0u32;
         // Longest `.part` seen in this call; growing it restarts the retry schedule when the stall
         // policy asks for that.
         let mut best_len = existing_part_len(&part)?.min(expected_size);
@@ -484,7 +497,10 @@ impl Downloader {
                             url: url.to_string(),
                         });
                     }
-                    send_range = false;
+                    bad_ranges += 1;
+                    if bad_ranges >= 2 {
+                        send_range = false;
+                    }
                     remove_file_if_exists(&part)?;
                     continue;
                 }
@@ -1437,6 +1453,28 @@ mod tests {
             }
         }
         assert!(w.check(t0 + Duration::from_secs(20)).is_some());
+    }
+
+    #[test]
+    fn stall_watch_slow_link_is_not_a_stall() {
+        let t0 = Instant::now();
+        let policy = StallPolicy {
+            idle_timeout: Duration::from_secs(20),
+            min_rate: Some((1600, Duration::from_secs(10))),
+            ..StallPolicy::default()
+        };
+        let mut w = StallWatch::new(policy, t0);
+        // 500 B/s from the start: under the floor, above a sixteenth of it, for a minute.
+        for s in 1..=60 {
+            w.on_data(500, t0 + Duration::from_secs(s));
+            assert!(w.check(t0 + Duration::from_secs(s)).is_none(), "s={s}");
+        }
+        // A near-zero trickle is still cut.
+        let mut w = StallWatch::new(policy, t0);
+        for s in 1..=10 {
+            w.on_data(10, t0 + Duration::from_secs(s));
+        }
+        assert!(w.check(t0 + Duration::from_secs(10)).is_some());
     }
 
     #[test]
