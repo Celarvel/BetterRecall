@@ -34,6 +34,8 @@ use br_installer::{
     read_trailer, register, remove_shortcut, resolve_models_dir, schedule_old_folder_cleanup, shortcut_path, stub_len,
     swap_into_place, sweep_stale_uninstall_temp, uninstall, uninstall_with_progress, unregister, validate_delete_data_home, verify, write_reg_sz,
 };
+use br_integrity::{KeyStatus, TrustRoot};
+use br_trust::testkit::{KeyPair, TestChain, set_status};
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyW};
@@ -1404,7 +1406,7 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("install minimal");
@@ -1428,7 +1430,7 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
         &ModifyOpts {
             model_mode: ModelMode::Full,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
         &br_installer::NoProgress,
     )
@@ -1449,7 +1451,7 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
         &ModifyOpts {
             model_mode: ModelMode::Minimal,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
         &br_installer::NoProgress,
     )
@@ -1470,7 +1472,7 @@ fn i3_install_minimal_and_modify_full_to_minimal_removes_full_only() {
         &ModifyOpts {
             model_mode: ModelMode::Later,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         &br_installer::NoProgress,
     )
@@ -1508,7 +1510,7 @@ fn i3_offline_returns_offline() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(offline_cat),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("offline install must succeed");
@@ -1588,7 +1590,7 @@ fn i3_install_space_check_includes_model_bytes() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(cat),
-            integrity_key: None,
+            trust_root: None,
         },
         |_| Ok(50_000),
     )
@@ -1598,18 +1600,16 @@ fn i3_install_space_check_includes_model_bytes() {
 
 // --- I7 integrity verification tests ---
 
-fn gen_test_keypair() -> (String, String) {
-    use p256::ecdsa::SigningKey;
-    use p256::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
-    use rand_core::OsRng;
+const FAR: &str = "2099-01-01T00:00:00Z";
 
-    let sk = SigningKey::random(&mut OsRng);
-    let vk = sk.verifying_key();
-    let priv_pem = sk.to_pkcs8_pem(LineEnding::LF).expect("priv pem").to_string();
-    let pub_pem = vk.to_public_key_pem(LineEnding::LF).expect("pub pem");
-    (priv_pem, pub_pem)
+fn root_of(chain: &TestChain) -> TrustRoot {
+    let (t, sig) = chain.files(1);
+    TrustRoot::new(t.to_vec(), sig.to_vec())
 }
 
+/// Installer whose payload is signed by `key`; `trust_versions` (from, to) of `chain` ship at the
+/// payload root like `br-sign pack --trust` puts them there.
+#[allow(clippy::too_many_arguments)]
 fn build_signed_installer(
     env: &TestEnv,
     name: &str,
@@ -1617,8 +1617,9 @@ fn build_signed_installer(
     version: &str,
     files: &[(&str, &[u8])],
     tamper_agent_after_sign: bool,
-) -> (PathBuf, String) {
-    let (priv_pem, pub_pem) = gen_test_keypair();
+    key: &KeyPair,
+    ship: Option<(&TestChain, u64, u64)>,
+) -> PathBuf {
     let layout_dir = env.root.join(format!("{name}-layout"));
     fs::create_dir_all(&layout_dir).expect("create layout");
 
@@ -1634,7 +1635,7 @@ fn build_signed_installer(
 
     let manifest = br_integrity::build_manifest(&layout_dir, version).expect("build_manifest");
     let manifest_bytes = manifest.to_bytes().expect("manifest to_bytes");
-    let sig_bytes = br_integrity::sign_manifest(&manifest_bytes, &priv_pem).expect("sign");
+    let sig_bytes = br_integrity::sign_manifest(&manifest_bytes, &key.priv_pem).expect("sign");
 
     let mut payload_entries: Vec<(String, Vec<u8>)> = files
         .iter()
@@ -1648,15 +1649,126 @@ fn build_signed_installer(
         data[0] ^= 0xFF;
     }
     payload_entries.push((br_integrity::INTEGRITY_JSON.to_string(), manifest_bytes));
-    payload_entries.push((br_integrity::INTEGRITY_SIG.to_string(), sig_bytes.to_vec()));
+    payload_entries.push((br_integrity::INTEGRITY_SIG_JSON.to_string(), sig_bytes));
+    if let Some((chain, from, to)) = ship {
+        for v in from..=to {
+            let (t, sig) = chain.files(v);
+            payload_entries.push((format!("trust-{v}.json"), t.to_vec()));
+            payload_entries.push((format!("trust-{v}.sig.json"), sig.to_vec()));
+        }
+    }
 
     let borrowed: Vec<(&str, &[u8])> = payload_entries
         .iter()
         .map(|(p, d)| (p.as_str(), d.as_slice()))
         .collect();
 
-    let exe = env.build_installer(name, stub_bytes, version, &borrowed);
-    (exe, pub_pem)
+    env.build_installer(name, stub_bytes, version, &borrowed)
+}
+
+fn install_with_trust(env: &TestEnv, exe: &Path, v1: &TrustRoot) -> Result<Outcome, InstallError> {
+    install(
+        &env.ctx,
+        exe,
+        &InstallOpts {
+            trust_root: Some(v1.clone()),
+            ..Default::default()
+        },
+    )
+}
+
+const AGENT_FILES: &[(&str, &[u8])] = &[
+    (InstallLayout::AGENT_EXE, b"agent-signed"),
+    (InstallLayout::WORKER_EXE, b"worker-signed"),
+];
+
+// K2: a payload signed by a key the newest trust revokes is refused.
+#[test]
+fn k2_payload_signed_by_revoked_key_refused() {
+    let env = TestEnv::new("k2-revoked");
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let v1 = root_of(&chain);
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    let exe = build_signed_installer(
+        &env, "revoked", b"MZ-STUB", "0.4.2", AGENT_FILES, false, &a, Some((&chain, 1, 2)),
+    );
+    let err = install_with_trust(&env, &exe, &v1).expect_err("revoked signer must be refused");
+    assert!(matches!(err, InstallError::Integrity(ref m) if m.contains("revoked")), "{err}");
+    assert_eq!(err.exit_code(), exit_code::INTEGRITY);
+    assert!(!env.ctx.install_dir.exists());
+}
+
+// K2: trust already stored on this PC counts too: an older payload cannot undo a revocation.
+#[test]
+fn k2_stored_revocation_beats_older_payload_trust() {
+    let env = TestEnv::new("k2-stored-revoked");
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let v1 = root_of(&chain);
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    chain.write(&br_contracts::DataPaths::trust_dir(&env.ctx.home), 2, 2);
+    let exe = build_signed_installer(
+        &env, "old-trust", b"MZ-STUB", "0.4.2", AGENT_FILES, false, &a, Some((&chain, 1, 1)),
+    );
+    let err = install_with_trust(&env, &exe, &v1).expect_err("stored revocation applies");
+    assert!(matches!(err, InstallError::Integrity(_)));
+}
+
+// K2: a retired key still installs (old installers keep working).
+#[test]
+fn k2_payload_signed_by_retired_key_accepted() {
+    let env = TestEnv::new("k2-retired");
+    let a = KeyPair::generate();
+    let b = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let v1 = root_of(&chain);
+    chain.next(FAR, |tf| {
+        set_status(tf, &a.id, KeyStatus::Retired);
+        tf.keys.insert(b.id.clone(), b.release_entry("Bob (@bob)", 2, None));
+    });
+    let exe = build_signed_installer(
+        &env, "retired", b"MZ-STUB", "0.4.2", AGENT_FILES, false, &a, Some((&chain, 1, 2)),
+    );
+    install_with_trust(&env, &exe, &v1).expect("retired signer installs");
+}
+
+// K2: trust in the payload newer than the embedded v1 is used (a key only v2 lists signs the
+// payload) and is stored under <home>\cache\updates\trust\ for later starts.
+#[test]
+fn k2_payload_trust_newer_than_embedded_is_used_and_stored() {
+    let env = TestEnv::new("k2-newer");
+    let a = KeyPair::generate();
+    let b = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let v1 = root_of(&chain);
+
+    // Without the payload trust, B is unknown.
+    let exe = build_signed_installer(
+        &env, "no-trust", b"MZ-STUB", "0.4.2", AGENT_FILES, false, &b, None,
+    );
+    assert!(install_with_trust(&env, &exe, &v1).is_err());
+
+    chain.next(FAR, |tf| {
+        tf.keys.insert(b.id.clone(), b.release_entry("Bob (@bob)", 2, None));
+    });
+    let exe = build_signed_installer(
+        &env, "with-trust", b"MZ-STUB", "0.4.2", AGENT_FILES, false, &b, Some((&chain, 1, 2)),
+    );
+    install_with_trust(&env, &exe, &v1).expect("v2 from the payload lists B");
+    let stored = br_contracts::DataPaths::trust_dir(&env.ctx.home);
+    assert!(stored.join("trust-2.json").is_file());
+    assert!(stored.join("trust-2.sig.json").is_file());
+    // The installed folder still passes the startup check with the stored trust.
+    match br_integrity::check_install_in(
+        &env.ctx.install_dir,
+        &env.ctx.home,
+        Some(&v1),
+        std::time::SystemTime::now(),
+    ) {
+        br_integrity::CheckOutcome::Ok(by) => assert_eq!(by.owner, "Bob (@bob)"),
+        o => panic!("installed folder must verify: {o:?}"),
+    }
 }
 
 // 24. Signed installer passes staging + stub verification; tampered staged file fails with Integrity (exit 10)
@@ -1666,8 +1778,12 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
     let env = TestEnv::new("i7-integrity");
     let stub = b"MZ-STUB-SIGNED-BYTES";
 
+    let key = KeyPair::generate();
+    let chain = TestChain::new(&[(&key, "Jane Doe (@jdoe)")], FAR);
+    let v1 = root_of(&chain);
+
     // A. Tampered staged file fails with InstallError::Integrity (exit code 10) and cleans staging.
-    let (bad_exe, bad_pub) = build_signed_installer(
+    let bad_exe = build_signed_installer(
         &env,
         "tampered",
         stub,
@@ -1677,12 +1793,14 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
             (InstallLayout::WORKER_EXE, b"worker-signed"),
         ],
         true,
+        &key,
+        None,
     );
     let err = install(
         &env.ctx,
         &bad_exe,
         &InstallOpts {
-            integrity_key: Some(bad_pub),
+            trust_root: Some(v1.clone()),
             ..Default::default()
         },
     )
@@ -1693,7 +1811,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
     assert!(!env.ctx.install_dir.exists());
 
     // B. Clean signed payload installs successfully (verifying staging and copied BetterRecall-Setup.exe).
-    let (good_exe, pub_pem) = build_signed_installer(
+    let good_exe = build_signed_installer(
         &env,
         "good",
         stub,
@@ -1703,12 +1821,14 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
             (InstallLayout::WORKER_EXE, b"worker-signed"),
         ],
         false,
+        &key,
+        None,
     );
     install(
         &env.ctx,
         &good_exe,
         &InstallOpts {
-            integrity_key: Some(pub_pem.clone()),
+            trust_root: Some(v1.clone()),
             ..Default::default()
         },
     )
@@ -1727,7 +1847,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
         &ModifyOpts {
             model_mode: ModelMode::Later,
             catalog: None,
-            integrity_key: Some(pub_pem.clone()),
+            trust_root: Some(v1.clone()),
         },
         &br_installer::NoProgress,
     )
@@ -1739,7 +1859,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
         &env.ctx,
         &UninstallOpts {
             delete_data: false,
-            integrity_key: Some(pub_pem),
+            trust_root: Some(v1),
         },
     )
     .expect("uninstall must proceed on damaged install");
@@ -1779,7 +1899,7 @@ fn i5_silent_upgrade_without_models_keeps_full_and_fetches_nothing() {
             model_mode: ModelMode::Full,
             skip_model_download: true,
             catalog: None,
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("seed v1");
@@ -2074,7 +2194,7 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("install minimal");
@@ -2141,7 +2261,7 @@ fn b1_modify_does_not_hold_setup_mutex_during_download() {
         &ModifyOpts {
             model_mode: ModelMode::Full,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         &probe,
     )
@@ -2290,7 +2410,7 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("install minimal");
@@ -2314,7 +2434,7 @@ fn c6_modify_to_minimal_frees_full_models_when_prev_mode_not_full() {
         &ModifyOpts {
             model_mode: ModelMode::Minimal,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         &br_installer::NoProgress,
     )
@@ -2410,7 +2530,7 @@ fn c8_delete_home_data_removes_bad_pending_updates_and_old_relay_files() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("uninstall delete_data");
@@ -2488,7 +2608,7 @@ fn f2_free_space_check_counts_only_uninstalled_model_components() {
         model_mode: ModelMode::Full,
         skip_model_download: false,
         catalog: Some(catalog.clone()),
-        integrity_key: None,
+        trust_root: None,
     };
 
     let res = install_with_space(&env.ctx, &exe, &opts, |_| {
@@ -2760,7 +2880,7 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
         available_disk_space,
         &probe,
@@ -2822,7 +2942,7 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("install dev root");
@@ -2864,7 +2984,7 @@ fn c2_effective_mode_from_disk_and_silent_modify_keeps_full_models() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("install minimal");
@@ -3003,7 +3123,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
-            integrity_key: None,
+            trust_root: None,
         },
         &CancelImmediately,
     )
@@ -3039,7 +3159,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
-            integrity_key: None,
+            trust_root: None,
         },
         &CancelOnClosing {
             flag: AtomicBool::new(false),
@@ -3080,7 +3200,7 @@ fn cp5b_modify_stop_still_removes_full_only_models() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("install minimal");
@@ -3112,7 +3232,7 @@ fn cp5b_modify_stop_still_removes_full_only_models() {
         &ModifyOpts {
             model_mode: ModelMode::Minimal,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         &CancelOnDownload {
             flag: AtomicBool::new(false),
@@ -3159,7 +3279,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("install minimal");
@@ -3179,7 +3299,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
         &ModifyOpts {
             model_mode: ModelMode::Minimal,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
         &br_installer::NoProgress,
     )
@@ -3226,7 +3346,7 @@ fn f1_modify_zero_downloads_no_close_and_removal_plus_download_restarts_once() {
         &ModifyOpts {
             model_mode: ModelMode::Minimal,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         &br_installer::NoProgress,
     )
@@ -3314,7 +3434,7 @@ fn n2_delete_data_with_unknown_file_reports_folder_kept() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("uninstall delete_data");
@@ -3379,7 +3499,7 @@ fn cp5_stop_download_keeps_install_and_chosen_mode() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         available_disk_space,
         &StopOnDownload {
@@ -3447,7 +3567,7 @@ fn cp5_cancel_after_commit_is_ignored() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         available_disk_space,
         &p,
@@ -3505,7 +3625,7 @@ fn cp5b_stop_after_a_component_finished_restarts_agent() {
             model_mode: ModelMode::Full,
             skip_model_download: false,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         available_disk_space,
         &StopAfterFirst { models_dir },
@@ -3548,7 +3668,7 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(catalog.clone()),
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("install minimal");
@@ -3570,7 +3690,7 @@ fn s7_11_modify_norun_download_only_does_not_close_agent() {
         &ModifyOpts {
             model_mode: ModelMode::Minimal,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         &br_installer::NoProgress,
     )
@@ -3642,7 +3762,7 @@ fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
             model_mode: ModelMode::Minimal,
             skip_model_download: false,
             catalog: Some(cat),
-            integrity_key: None,
+            trust_root: None,
         },
         |_| Ok(10),
     )
@@ -3683,7 +3803,7 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
-            integrity_key: None,
+            trust_root: None,
         },
     )
     .expect("uninstall delete_data");
@@ -3772,7 +3892,7 @@ fn offline_after_completed_component_restarts_agent_s7_10() {
             model_mode: ModelMode::Full,
             skip_model_download: false,
             catalog: Some(catalog),
-            integrity_key: None,
+            trust_root: None,
         },
         available_disk_space,
         &br_installer::NoProgress,

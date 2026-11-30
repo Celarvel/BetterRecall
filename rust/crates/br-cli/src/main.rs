@@ -41,6 +41,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let home = DataPaths::home();
 
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        let mut stdout = io::stdout().lock();
+        let _ = writeln!(stdout, "{}", br_cli::version_text(br_integrity::startup_signed_by().as_deref()));
+        std::process::exit(0);
+    }
+
     if args.first().is_some_and(|a| a.eq_ignore_ascii_case("mcp")) {
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();

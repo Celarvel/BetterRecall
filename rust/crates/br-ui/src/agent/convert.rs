@@ -671,5 +671,10 @@ pub fn to_ui_update_status(u: c::UpdateStatus) -> ui::UpdateStatus {
         last_check: u.last_check,
         auto: u.auto,
         error: u.error,
+        trust_version: u.trust_version,
+        trust_expires: u.trust_expires,
+        trust_expiring_soon: u.trust_expiring_soon,
+        installed_signed_by: u.installed_signed_by,
+        latest_signed_by: u.latest_signed_by,
     }
 }

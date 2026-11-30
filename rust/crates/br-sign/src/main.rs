@@ -5,10 +5,10 @@
 //!
 //! Subcommands:
 //! - `br-sign keygen [--role root|release] --private <path> --public <path>`
-//! - `br-sign manifest <layout dir> --key <private.pem> --version <v>`
-//! - `br-sign verify <layout dir> --public <public.pem>`
-//! - `br-sign pack --stub <br-installer.exe> --layout <dir> --version <v> --out <file>`
-//! - `br-sign update --installer <path> --version <v> --key <private.pem> --out <dir>`
+//! - `br-sign manifest <layout dir> --key <private.pem> --trust <trust dir> --version <v>`
+//! - `br-sign verify <layout dir> --trust <trust dir>`
+//! - `br-sign pack --stub <br-installer.exe> --layout <dir> [--trust <trust dir>] --version <v> --out <file>`
+//! - `br-sign update --installer <path> --version <v> --key <private.pem> --trust <trust dir> --out <dir>`
 //! - `br-sign trust init --root <pub.pem>... --threshold <n> --release <pub.pem> --owner "<name>" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>`
 //! - `br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner "..." [--channels ...]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old> <new pub.pem>] [--expires <RFC3339>] --out <dir>`
 //! - `br-sign trust sign --key <priv.pem> <trust-N.json>`
@@ -22,15 +22,16 @@ use std::time::SystemTime;
 
 use br_installer::{SETUP_EXE, SETUP_JSON, SetupManifest, append_payload};
 use br_integrity::{
-    INTEGRITY_JSON, INTEGRITY_SIG, UPDATE_JSON, UPDATE_SIG, UpdateManifest, build_manifest,
-    check_dir, sign_manifest, sign_update_manifest,
+    INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest,
+    build_manifest, check_dir, is_trust_file_name, load_trust_dir, sign_manifest,
+    sign_update_manifest,
 };
 use br_trust::{
     KeyEntry, KeyStatus, RELEASE_THRESHOLD_V1, ReleasePolicy, RevokeReason, Role, RootSet, SigFile,
     TRUST_FORMAT, TrustFile, add_signature, keyid, sign_bytes, verify_chain,
 };
 use p256::ecdsa::SigningKey;
-use p256::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use rand_core::OsRng;
 use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
@@ -65,10 +66,10 @@ fn run(args: &[String]) -> Result<(), String> {
 fn usage() -> &'static str {
     "Usage:\n  \
      br-sign keygen [--role root|release] --private <path> --public <path>\n  \
-     br-sign manifest <layout dir> --key <private.pem> --version <v>\n  \
-     br-sign verify <layout dir> --public <public.pem>\n  \
-     br-sign pack --stub <br-installer.exe> --layout <dir> --version <v> --out <file>\n  \
-     br-sign update --installer <path> --version <v> --key <private.pem> --out <dir>\n  \
+     br-sign manifest <layout dir> --key <private.pem> --trust <trust dir> --version <v>\n  \
+     br-sign verify <layout dir> --trust <trust dir>\n  \
+     br-sign pack --stub <br-installer.exe> --layout <dir> [--trust <trust dir>] --version <v> --out <file>\n  \
+     br-sign update --installer <path> --version <v> --key <private.pem> --trust <trust dir> --out <dir>\n  \
      br-sign trust init --root <pub.pem>... --threshold <n> --release <pub.pem> --owner \"<name (@handle)>\" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>\n  \
      br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner \"...\" [--channels dev|dev,stable]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old keyid> <new pub.pem>] [--expires <RFC3339>] --out <dir>\n  \
      br-sign trust sign --key <priv.pem> <trust-N.json>\n  \
@@ -749,9 +750,68 @@ fn parse_trust_filename(name: &str) -> Option<u64> {
     }
 }
 
+fn require_active_release_key(priv_pem: &str, trust_dir: &Path) -> Result<(String, String), String> {
+    let verified = load_trust_dir(trust_dir, SystemTime::now())
+        .map_err(|e| format!("verifying trust dir '{}': {e}", trust_dir.display()))?;
+    let sk = SigningKey::from_pkcs8_pem(priv_pem.trim())
+        .map_err(|e| format!("invalid private key PEM: {e}"))?;
+    let pub_pem = sk
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .map_err(|e| format!("encoding public key PEM: {e}"))?;
+    let id = keyid(&pub_pem).map_err(|e| format!("computing key fingerprint: {e}"))?;
+    let ver = verified.trust.version;
+    match verified.release_key_status(&id) {
+        Some((KeyStatus::Active, entry)) => Ok((id, entry.owner.clone().unwrap_or_default())),
+        Some((status, _)) => Err(format!(
+            "refusing to sign: release key {id} is {status} (must be active) in trust v{ver}"
+        )),
+        None => Err(format!(
+            "refusing to sign: key {id} is not an active release key in trust v{ver}"
+        )),
+    }
+}
+
+fn copy_trust_files_into_layout(trust_dir: &Path, layout: &Path) -> Result<u64, String> {
+    let verified = load_trust_dir(trust_dir, SystemTime::now())
+        .map_err(|e| format!("verifying trust dir '{}': {e}", trust_dir.display()))?;
+    let max_ver = verified.trust.version;
+
+    // Remove any stale trust-*.json / trust-*.sig.json from layout before copying.
+    let entries = fs::read_dir(layout)
+        .map_err(|e| format!("reading layout directory '{}': {e}", layout.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("reading layout entry: {e}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_trust_file_name(&name) {
+            let p = entry.path();
+            if p.is_file() {
+                fs::remove_file(&p)
+                    .map_err(|e| format!("removing stale '{}': {e}", p.display()))?;
+            }
+        }
+    }
+
+    for ver in 1..=max_ver {
+        for name in [format!("trust-{ver}.json"), format!("trust-{ver}.sig.json")] {
+            let src = trust_dir.join(&name);
+            let dst = layout.join(&name);
+            fs::copy(&src, &dst).map_err(|e| {
+                format!(
+                    "copying '{}' to '{}': {e}",
+                    src.display(),
+                    dst.display()
+                )
+            })?;
+        }
+    }
+    Ok(max_ver)
+}
+
 fn cmd_manifest(args: &[String]) -> Result<(), String> {
     let mut layout_dir: Option<PathBuf> = None;
     let mut key_path: Option<PathBuf> = None;
+    let mut trust_dir: Option<PathBuf> = None;
     let mut version: Option<String> = None;
 
     let mut i = 0;
@@ -760,6 +820,10 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
             "--key" if i + 1 < args.len() => {
                 i += 1;
                 key_path = Some(PathBuf::from(&args[i]));
+            }
+            "--trust" if i + 1 < args.len() => {
+                i += 1;
+                trust_dir = Some(PathBuf::from(&args[i]));
             }
             "--version" if i + 1 < args.len() => {
                 i += 1;
@@ -775,10 +839,13 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
 
     let dir = layout_dir.ok_or("manifest requires <layout dir>")?;
     let key_p = key_path.ok_or("manifest requires --key <private.pem>")?;
+    let trust_p = trust_dir.ok_or("manifest requires --trust <trust dir>")?;
     let ver = version.ok_or("manifest requires --version <v>")?;
 
     let priv_pem = fs::read_to_string(&key_p)
         .map_err(|e| format!("reading private key '{}': {e}", key_p.display()))?;
+    let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p)?;
+
     let manifest = build_manifest(&dir, &ver).map_err(|e| format!("building manifest: {e}"))?;
     let manifest_bytes = manifest
         .to_bytes()
@@ -787,15 +854,16 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("signing manifest: {e}"))?;
 
     let json_path = dir.join(INTEGRITY_JSON);
-    let sig_path = dir.join(INTEGRITY_SIG);
+    let sig_path = dir.join(INTEGRITY_SIG_JSON);
     fs::write(&json_path, &manifest_bytes)
         .map_err(|e| format!("writing '{}': {e}", json_path.display()))?;
-    fs::write(&sig_path, sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
+    fs::write(&sig_path, &sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
 
     println!(
-        "signed {} files (version {}) -> {}, {}",
+        "signed {} files (version {}, signer \"{}\") -> {}, {}",
         manifest.files.len(),
         manifest.version,
+        owner,
         json_path.display(),
         sig_path.display()
     );
@@ -804,14 +872,14 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
 
 fn cmd_verify(args: &[String]) -> Result<(), String> {
     let mut layout_dir: Option<PathBuf> = None;
-    let mut pub_path: Option<PathBuf> = None;
+    let mut trust_dir: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--public" if i + 1 < args.len() => {
+            "--trust" if i + 1 < args.len() => {
                 i += 1;
-                pub_path = Some(PathBuf::from(&args[i]));
+                trust_dir = Some(PathBuf::from(&args[i]));
             }
             other if !other.starts_with('-') && layout_dir.is_none() => {
                 layout_dir = Some(PathBuf::from(other));
@@ -822,18 +890,26 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     }
 
     let dir = layout_dir.ok_or("verify requires <layout dir>")?;
-    let pub_p = pub_path.ok_or("verify requires --public <public.pem>")?;
+    let trust_p = trust_dir.ok_or("verify requires --trust <trust dir>")?;
 
-    let pub_pem = fs::read_to_string(&pub_p)
-        .map_err(|e| format!("reading public key '{}': {e}", pub_p.display()))?;
-    check_dir(&dir, &pub_pem).map_err(|e| format!("integrity check failed: {e}"))?;
-    println!("ok: {}", dir.display());
+    let trust = load_trust_dir(&trust_p, SystemTime::now())
+        .map_err(|e| format!("verifying trust dir '{}': {e}", trust_p.display()))?;
+    let signed_by = check_dir(&dir, &trust, Purpose::Startup)
+        .map_err(|e| format!("integrity check failed: {e}"))?;
+    println!(
+        "ok: {} (signed by {}, status={}, keyid={})",
+        dir.display(),
+        signed_by.owner,
+        signed_by.status,
+        signed_by.keyid
+    );
     Ok(())
 }
 
 fn cmd_pack(args: &[String]) -> Result<(), String> {
     let mut stub_path: Option<PathBuf> = None;
     let mut layout_dir: Option<PathBuf> = None;
+    let mut trust_dir: Option<PathBuf> = None;
     let mut version: Option<String> = None;
     let mut out_file: Option<PathBuf> = None;
 
@@ -847,6 +923,10 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
             "--layout" if i + 1 < args.len() => {
                 i += 1;
                 layout_dir = Some(PathBuf::from(&args[i]));
+            }
+            "--trust" if i + 1 < args.len() => {
+                i += 1;
+                trust_dir = Some(PathBuf::from(&args[i]));
             }
             "--version" if i + 1 < args.len() => {
                 i += 1;
@@ -874,6 +954,12 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     }
     if ver.trim().is_empty() {
         return Err("version must not be empty".to_string());
+    }
+
+    if let Some(ref trust_p) = trust_dir {
+        copy_trust_files_into_layout(trust_p, &layout)?;
+    } else if layout.join(INTEGRITY_JSON).exists() || layout.join(INTEGRITY_SIG_JSON).exists() {
+        return Err("pack requires --trust <dir> when packing a signed layout".to_string());
     }
 
     if let Some(parent) = out.parent()
@@ -984,6 +1070,7 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let mut installer_path: Option<PathBuf> = None;
     let mut version: Option<String> = None;
     let mut key_path: Option<PathBuf> = None;
+    let mut trust_dir: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -1001,6 +1088,10 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
                 i += 1;
                 key_path = Some(PathBuf::from(&args[i]));
             }
+            "--trust" if i + 1 < args.len() => {
+                i += 1;
+                trust_dir = Some(PathBuf::from(&args[i]));
+            }
             "--out" if i + 1 < args.len() => {
                 i += 1;
                 out_dir = Some(PathBuf::from(&args[i]));
@@ -1013,10 +1104,13 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let inst = installer_path.ok_or("update requires --installer <path>")?;
     let ver = version.ok_or("update requires --version <v>")?;
     let key_p = key_path.ok_or("update requires --key <private.pem>")?;
+    let trust_p = trust_dir.ok_or("update requires --trust <trust dir>")?;
     let out = out_dir.ok_or("update requires --out <dir>")?;
 
     let priv_pem = fs::read_to_string(&key_p)
         .map_err(|e| format!("reading private key '{}': {e}", key_p.display()))?;
+    let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p)?;
+
     let manifest = UpdateManifest::from_installer(&inst, &ver)
         .map_err(|e| format!("building update manifest: {e}"))?;
     let (bytes, sig) = sign_update_manifest(&manifest, &priv_pem)
@@ -1024,15 +1118,16 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
 
     fs::create_dir_all(&out).map_err(|e| format!("creating '{}': {e}", out.display()))?;
     let json_path = out.join(UPDATE_JSON);
-    let sig_path = out.join(UPDATE_SIG);
+    let sig_path = out.join(UPDATE_SIG_JSON);
     fs::write(&json_path, &bytes).map_err(|e| format!("writing '{}': {e}", json_path.display()))?;
-    fs::write(&sig_path, sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
+    fs::write(&sig_path, &sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
 
     println!(
-        "signed update {} ({}, {} bytes) -> {}, {}",
+        "signed update {} ({}, {} bytes, signer \"{}\") -> {}, {}",
         manifest.version,
         manifest.installer,
         manifest.size,
+        owner,
         json_path.display(),
         sig_path.display()
     );

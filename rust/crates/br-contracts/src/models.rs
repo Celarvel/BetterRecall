@@ -1386,6 +1386,16 @@ pub struct UpdateStatus {
     pub auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_expires: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trust_expiring_soon: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_signed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_signed_by: Option<String>,
 }
 
 /// One streamed line of `update download`.

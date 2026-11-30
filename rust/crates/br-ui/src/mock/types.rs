@@ -804,6 +804,11 @@ pub struct UpdateStatus {
     pub last_check: Option<DateTime<Utc>>,
     pub auto: bool,
     pub error: Option<String>,
+    pub trust_version: Option<u64>,
+    pub trust_expires: Option<String>,
+    pub trust_expiring_soon: bool,
+    pub installed_signed_by: Option<String>,
+    pub latest_signed_by: Option<String>,
 }
 
 // ---- Settings (ported from BetterRecall.Contracts/Settings.cs) ----

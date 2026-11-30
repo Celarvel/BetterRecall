@@ -20,4 +20,5 @@ sha2 = "0.11"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+br-trust = { path = "../br-trust", features = ["testkit"] }
 br-contracts = { path = "../br-contracts" }

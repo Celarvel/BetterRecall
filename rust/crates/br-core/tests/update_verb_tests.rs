@@ -30,6 +30,11 @@ fn sample_update_status(state: &str) -> UpdateStatus {
         last_check: None,
         auto: false,
         error: None,
+        trust_version: None,
+        trust_expires: None,
+        trust_expiring_soon: false,
+        installed_signed_by: None,
+        latest_signed_by: None,
     }
 }
 
