@@ -65,7 +65,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn usage() -> &'static str {
     "Usage:\n  \
-     br-sign keygen [--role root|release] --private <path> --public <path>\n  \
+     br-sign keygen [--role root|release] [--encrypt] --private <path> --public <path>\n  \
      br-sign manifest <layout dir> --key <private.pem> --trust <trust dir> --version <v>\n  \
      br-sign verify <layout dir> --trust <trust dir>\n  \
      br-sign pack --stub <br-installer.exe> --layout <dir> [--trust <trust dir>] --version <v> --out <file>\n  \
@@ -76,14 +76,47 @@ fn usage() -> &'static str {
      br-sign trust verify <dir>"
 }
 
+/// Environment variable holding the passphrase of encrypted private keys. A wrapper script
+/// asks for it once and passes it down; it is never a command-line argument (process lists).
+const PASSPHRASE_ENV: &str = "BR_SIGN_PASSPHRASE";
+const MIN_PASSPHRASE: usize = 12;
+
+fn passphrase_from_env(new_key: bool) -> Result<p256::elliptic_curve::zeroize::Zeroizing<String>, String> {
+    let pw = std::env::var(PASSPHRASE_ENV)
+        .map_err(|_| format!("set {PASSPHRASE_ENV} to the key passphrase"))?;
+    if new_key && pw.chars().count() < MIN_PASSPHRASE {
+        return Err(format!("the passphrase needs at least {MIN_PASSPHRASE} characters"));
+    }
+    Ok(p256::elliptic_curve::zeroize::Zeroizing::new(pw))
+}
+
+/// A private key PEM as plain PKCS#8, decrypting an `ENCRYPTED PRIVATE KEY` with the passphrase
+/// from `BR_SIGN_PASSPHRASE`.
+fn read_private_pem(path: &Path) -> Result<p256::elliptic_curve::zeroize::Zeroizing<String>, String> {
+    let raw = p256::elliptic_curve::zeroize::Zeroizing::new(
+        fs::read_to_string(path)
+            .map_err(|e| format!("reading private key '{}': {e}", path.display()))?,
+    );
+    if !raw.contains("ENCRYPTED PRIVATE KEY") {
+        return Ok(raw);
+    }
+    let pw = passphrase_from_env(false)?;
+    let sk = SigningKey::from_pkcs8_encrypted_pem(raw.trim(), pw.as_bytes())
+        .map_err(|_| format!("wrong passphrase or damaged key '{}'", path.display()))?;
+    sk.to_pkcs8_pem(LineEnding::LF)
+        .map_err(|e| format!("encoding private key PEM: {e}"))
+}
+
 fn cmd_keygen(args: &[String]) -> Result<(), String> {
     let mut private_path: Option<PathBuf> = None;
     let mut public_path: Option<PathBuf> = None;
     let mut role = Role::Release;
+    let mut encrypt = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--encrypt" => encrypt = true,
             "--private" if i + 1 < args.len() => {
                 i += 1;
                 private_path = Some(PathBuf::from(&args[i]));
@@ -126,12 +159,23 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
         ));
     }
 
+    // Checked before the key exists, so a bad passphrase never leaves a plain key behind.
+    let passphrase = if encrypt {
+        Some(passphrase_from_env(true)?)
+    } else {
+        None
+    };
     let signing_key = SigningKey::random(&mut OsRng);
     let verifying_key = signing_key.verifying_key();
 
-    let priv_pem = signing_key
-        .to_pkcs8_pem(LineEnding::LF)
-        .map_err(|e| format!("encoding private key PEM: {e}"))?;
+    let priv_pem = match passphrase {
+        Some(ref pw) => signing_key
+            .to_pkcs8_encrypted_pem(&mut OsRng, pw.as_bytes(), LineEnding::LF)
+            .map_err(|e| format!("encrypting private key PEM: {e}"))?,
+        None => signing_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .map_err(|e| format!("encoding private key PEM: {e}"))?,
+    };
     let pub_pem = verifying_key
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| format!("encoding public key PEM: {e}"))?;
@@ -529,8 +573,7 @@ fn cmd_trust_sign(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("reading '{}': {e}", trust_p.display()))?;
     let trust = TrustFile::from_bytes(&trust_bytes)
         .map_err(|e| format!("validating '{}': {e}", trust_p.display()))?;
-    let priv_pem = fs::read_to_string(&key_p)
-        .map_err(|e| format!("reading private key '{}': {e}", key_p.display()))?;
+    let priv_pem = read_private_pem(&key_p)?;
 
     let entry = sign_bytes(&trust_bytes, &priv_pem)
         .map_err(|e| format!("signing '{}': {e}", trust_p.display()))?;
@@ -842,8 +885,7 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
     let trust_p = trust_dir.ok_or("manifest requires --trust <trust dir>")?;
     let ver = version.ok_or("manifest requires --version <v>")?;
 
-    let priv_pem = fs::read_to_string(&key_p)
-        .map_err(|e| format!("reading private key '{}': {e}", key_p.display()))?;
+    let priv_pem = read_private_pem(&key_p)?;
     let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p)?;
 
     let manifest = build_manifest(&dir, &ver).map_err(|e| format!("building manifest: {e}"))?;
@@ -1107,8 +1149,7 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let trust_p = trust_dir.ok_or("update requires --trust <trust dir>")?;
     let out = out_dir.ok_or("update requires --out <dir>")?;
 
-    let priv_pem = fs::read_to_string(&key_p)
-        .map_err(|e| format!("reading private key '{}': {e}", key_p.display()))?;
+    let priv_pem = read_private_pem(&key_p)?;
     let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p)?;
 
     let manifest = UpdateManifest::from_installer(&inst, &ver)

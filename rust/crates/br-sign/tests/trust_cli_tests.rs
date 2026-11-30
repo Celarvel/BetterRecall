@@ -281,3 +281,63 @@ fn trust_cli_end_to_end_init_next_sign_verify() {
         "{c_id} role=release status=revoked reason=compromised owner=\"Carol (@carol)\" channels=dev,stable"
     )));
 }
+
+fn run_with_pass(args: &[&str], pass: Option<&str>) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_br-sign"));
+    cmd.args(args).env_remove("BR_SIGN_PASSPHRASE");
+    if let Some(p) = pass {
+        cmd.env("BR_SIGN_PASSPHRASE", p);
+    }
+    cmd.output().expect("spawn br-sign")
+}
+
+#[test]
+fn encrypted_keys_need_their_passphrase_to_sign() {
+    let tmp = TempDir::new("enc");
+    let d = &tmp.path;
+    let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+    let pass = "correct horse battery";
+    // Too short a passphrase is refused before any file is written.
+    let short = run_with_pass(
+        &["keygen", "--role", "root", "--encrypt", "--private", &p("s.pem"), "--public", &p("s.pub")],
+        Some("short"),
+    );
+    assert!(!short.status.success());
+    assert!(!d.join("s.pem").exists());
+    for (name, role) in [("r1", "root"), ("rel", "release")] {
+        let out = run_with_pass(
+            &[
+                "keygen", "--role", role, "--encrypt", "--private", &p(&format!("{name}.pem")),
+                "--public", &p(&format!("{name}.pub")),
+            ],
+            Some(pass),
+        );
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let pem = fs::read_to_string(d.join("r1.pem")).unwrap();
+    assert!(pem.contains("BEGIN ENCRYPTED PRIVATE KEY"), "stored encrypted");
+    let trust = d.join("trust");
+    let init = run_with_pass(
+        &[
+            "trust", "init", "--root", &p("r1.pub"), "--threshold", "1", "--release", &p("rel.pub"),
+            "--owner", "Alice (@alice)", "--expires", "2030-01-01T00:00:00Z", "--out",
+            trust.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    let t1 = trust.join("trust-1.json");
+    let sign = |pw: Option<&str>| {
+        run_with_pass(&["trust", "sign", "--key", &p("r1.pem"), t1.to_str().unwrap()], pw)
+    };
+    let none = sign(None);
+    assert!(!none.status.success());
+    assert!(String::from_utf8_lossy(&none.stderr).contains("BR_SIGN_PASSPHRASE"));
+    let wrong = sign(Some("not the passphrase"));
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("wrong passphrase"));
+    let ok = sign(Some(pass));
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let verify = run_with_pass(&["trust", "verify", trust.to_str().unwrap()], None);
+    assert!(verify.status.success(), "{}", String::from_utf8_lossy(&verify.stderr));
+}

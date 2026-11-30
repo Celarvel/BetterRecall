@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) BetterRecall contributors
+r"""Release keys for BetterRecall: the first key ceremony and signing a release (K5).
+
+User decision 2026-11-30: one script makes the keys and signs, and the keys live in the
+maintainer's OneDrive. Every private key is passphrase-encrypted (PKCS#8, scrypt + AES-256),
+so the synced files alone cannot sign anything. The passphrase is asked for here and handed to
+br-sign through BR_SIGN_PASSPHRASE; it never goes on a command line or to disk.
+
+Vault layout (default %OneDrive%\BetterRecall\release-keys):
+  root-1\root.pem  root-1\root.pub     three root keys (threshold 2) that sign trust files
+  root-2\...       root-3\...
+  release\release-1.pem  release-1.pub the key that signs installers and updates
+  trust\trust-1.json  trust-1.sig.json public; upload to the GitHub release tagged "trust"
+  vault.json                            keyids, owner, dates (no secrets)
+
+Usage:
+  python Scripts/release_keys.py ceremony --owner "Name (@handle)" [--vault DIR] [--br-sign EXE]
+  python Scripts/release_keys.py sign [--vault DIR] [-- <extra build_installer.py args>]
+  python Scripts/release_keys.py status [--vault DIR] [--br-sign EXE]
+
+The root keys only need to come out again to sign a new trust file (renewal every 9 months,
+rotation, revocation); see rust\crates\br-sign\README.md. Moving root-2 and root-3 to separate
+offline copies (USB drives) and deleting them from OneDrive restores the "separate places" the
+two-of-three design assumes; `status` warns while all three sit in the vault.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import getpass
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PASS_ENV = "BR_SIGN_PASSPHRASE"
+MIN_PASS = 12
+TRUST_MONTHS = 12
+
+
+def default_vault() -> Path:
+    one = os.environ.get("OneDrive") or os.environ.get("OneDriveConsumer")
+    if not one:
+        raise SystemExit("OneDrive not found (no %OneDrive%); pass --vault")
+    return Path(one) / "BetterRecall" / "release-keys"
+
+
+def find_br_sign(arg: str | None) -> Path:
+    if arg:
+        p = Path(arg)
+        if not p.is_file():
+            raise SystemExit(f"br-sign not found: {p}")
+        return p
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust" / "target"))
+    for sub in ("release", "debug"):
+        p = target / sub / "br-sign.exe"
+        if p.is_file():
+            return p
+    raise SystemExit("br-sign.exe not built; run `cargo build -p br-sign --release` or pass --br-sign")
+
+
+def ask_passphrase(confirm: bool) -> str:
+    # Set by an unattended run (the K5 sandbox rehearsal with throwaway keys); otherwise asked.
+    pw = os.environ.get(PASS_ENV) or getpass.getpass("Key passphrase: ")
+    if PASS_ENV in os.environ:
+        if len(pw) < MIN_PASS:
+            raise SystemExit(f"the passphrase needs at least {MIN_PASS} characters")
+        return pw
+    if confirm:
+        if len(pw) < MIN_PASS:
+            raise SystemExit(f"the passphrase needs at least {MIN_PASS} characters")
+        if getpass.getpass("Again: ") != pw:
+            raise SystemExit("the passphrases differ")
+    return pw
+
+
+def run(cmd: list[str], pw: str | None = None, capture: bool = False) -> str:
+    env = os.environ.copy()
+    env.pop(PASS_ENV, None)
+    if pw is not None:
+        env[PASS_ENV] = pw
+    r = subprocess.run(cmd, env=env, text=True, capture_output=capture)
+    if r.returncode != 0:
+        msg = (r.stderr or "").strip() if capture else ""
+        raise SystemExit(f"failed ({r.returncode}): {' '.join(cmd[:3])} ... {msg}")
+    return (r.stdout or "").strip() if capture else ""
+
+
+def keygen(br_sign: Path, role: str, priv: Path, pub: Path, pw: str) -> str:
+    priv.parent.mkdir(parents=True, exist_ok=True)
+    return run([str(br_sign), "keygen", "--role", role, "--encrypt", "--private", str(priv),
+                "--public", str(pub)], pw, capture=True)
+
+
+def months_from_now(months: int) -> str:
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    y, m = divmod(now.month - 1 + months, 12)
+    try:
+        end = now.replace(year=now.year + y, month=m + 1)
+    except ValueError:  # 31st into a short month
+        end = now.replace(year=now.year + y, month=m + 1, day=28)
+    return end.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ceremony(a: argparse.Namespace) -> None:
+    vault = Path(a.vault) if a.vault else default_vault()
+    if (vault / "vault.json").exists() or any((vault / d).exists() for d in ("root-1", "release", "trust")):
+        raise SystemExit(f"{vault} already holds keys; refusing to make new ones")
+    br_sign = find_br_sign(a.br_sign)
+    print(f"Vault: {vault}\nbr-sign: {br_sign}")
+    pw = ask_passphrase(confirm=True)
+    roots = []
+    for i in (1, 2, 3):
+        d = vault / f"root-{i}"
+        kid = keygen(br_sign, "root", d / "root.pem", d / "root.pub", pw)
+        roots.append(kid)
+        print(f"root-{i}   {kid}")
+    rel_dir = vault / "release"
+    rel_id = keygen(br_sign, "release", rel_dir / "release-1.pem", rel_dir / "release-1.pub", pw)
+    print(f"release-1 {rel_id}")
+    trust = vault / "trust"
+    expires = months_from_now(TRUST_MONTHS)
+    run([str(br_sign), "trust", "init",
+         "--root", str(vault / "root-1" / "root.pub"),
+         "--root", str(vault / "root-2" / "root.pub"),
+         "--root", str(vault / "root-3" / "root.pub"),
+         "--threshold", "2", "--release", str(rel_dir / "release-1.pub"),
+         "--owner", a.owner, "--channels", "dev,stable", "--expires", expires, "--out", str(trust)])
+    t1 = trust / "trust-1.json"
+    for i in (1, 2):
+        run([str(br_sign), "trust", "sign", "--key", str(vault / f"root-{i}" / "root.pem"), str(t1)], pw)
+    run([str(br_sign), "trust", "verify", str(trust)])
+    info = {
+        "created": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "owner": a.owner,
+        "roots": roots,
+        "threshold": 2,
+        "release": [{"file": "release/release-1.pem", "keyid": rel_id}],
+        "trust": {"version": 1, "expires": expires, "renewBy": months_from_now(9)},
+    }
+    (vault / "vault.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    print(f"\nDone. trust-1 expires {expires}; sign trust-2 by {info['trust']['renewBy']}.")
+    print(f"Upload {t1} and {trust / 'trust-1.sig.json'} to the GitHub release tagged 'trust'.")
+    print("Keep the passphrase somewhere safe outside OneDrive; without it the keys are useless.")
+
+
+def sign(a: argparse.Namespace, extra: list[str]) -> None:
+    vault = Path(a.vault) if a.vault else default_vault()
+    info = json.loads((vault / "vault.json").read_text(encoding="utf-8"))
+    key = vault / info["release"][-1]["file"]
+    trust = vault / "trust"
+    if not key.is_file() or not (trust / "trust-1.json").is_file():
+        raise SystemExit(f"{vault} has no release key or trust chain; run ceremony first")
+    pw = ask_passphrase(confirm=False)
+    cmd = [sys.executable, str(ROOT / "Scripts" / "build_installer.py"),
+           "--trust", str(trust), "--key", str(key), *extra]
+    print("Signed build:", " ".join(cmd))
+    run(cmd, pw)
+
+
+def status(a: argparse.Namespace) -> None:
+    vault = Path(a.vault) if a.vault else default_vault()
+    info = json.loads((vault / "vault.json").read_text(encoding="utf-8"))
+    print(json.dumps(info, indent=2))
+    present = [i for i in (1, 2, 3) if (vault / f"root-{i}" / "root.pem").is_file()]
+    if len(present) >= 2:
+        print(f"note: {len(present)} root private keys are in this one folder; two of them can sign "
+              "a trust file, so move root-2 and root-3 to separate offline copies.")
+    renew = dt.datetime.strptime(info["trust"]["renewBy"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    if dt.datetime.now(dt.timezone.utc) >= renew:
+        print("note: time to sign the next trust file (see br-sign README, Trust renewal).")
+    if a.br_sign or (vault / "trust").is_dir():
+        run([str(find_br_sign(a.br_sign)), "trust", "verify", str(vault / "trust")])
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    extra: list[str] = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, extra = argv[:i], argv[i + 1:]
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("ceremony")
+    c.add_argument("--owner", required=True, help='"Name (@github-handle)"')
+    s = sub.add_parser("sign")
+    st = sub.add_parser("status")
+    for p in (c, s, st):
+        p.add_argument("--vault", help="key folder (default %%OneDrive%%\\BetterRecall\\release-keys)")
+    for p in (c, st):
+        p.add_argument("--br-sign", help="path to br-sign.exe")
+    a = ap.parse_args(argv)
+    if a.cmd == "ceremony":
+        ceremony(a)
+    elif a.cmd == "sign":
+        sign(a, extra)
+    else:
+        status(a)
+
+
+if __name__ == "__main__":
+    main()

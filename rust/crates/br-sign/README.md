@@ -4,9 +4,9 @@ Offline release signing tool for BetterRecall (R8/R9/R10, not shipped). ECDSA P-
 
 ## Commands
 
-- Generate a key pair (refuses to overwrite; prints the keyid, the SHA-256 of the public key's SPKI DER):
+- Generate a key pair (refuses to overwrite; prints the keyid, the SHA-256 of the public key's SPKI DER). `--encrypt` writes the private key passphrase-encrypted (PKCS#8 PBES2, scrypt + AES-256-CBC) with the passphrase from `BR_SIGN_PASSPHRASE` (12 characters or more). Every command that reads a private key decrypts an encrypted one with the same variable:
   ```
-  br-sign keygen --role root|release --private <private.pem> --public <public.pem>
+  br-sign keygen --role root|release [--encrypt] --private <private.pem> --public <public.pem>
   ```
 - Trust chain (root keys only, on the offline machine):
   ```
@@ -43,13 +43,14 @@ Offline release signing tool for BetterRecall (R8/R9/R10, not shipped). ECDSA P-
 - Private keys never leave the holder's machine; never committed, never in CI. CI builds stay unsigned; a maintainer signs CI output locally.
 - Root private keys stay on the offline machine and never touch the signing or build machine.
 - Each trust file is valid 12 months; sign the next one at 9 months.
-- An agent or a script never generates real keys; the maintainer does in the ceremony.
+- Real keys are made by `Scripts\release_keys.py ceremony`, run by the maintainer (user decision 2026-11-30, replacing "only by hand"). It keeps every key passphrase-encrypted in a vault folder (default `%OneDrive%\BetterRecall\release-keys`), and `release_keys.py sign` runs the signed `build_installer.py`. Move `root-2` and `root-3` out of the vault to separate offline copies after the ceremony; `release_keys.py status` warns while they are together.
 
 ## Checklists
 
 Run root-key steps on the offline machine. `N` is the newest published trust version.
 
 ### First ceremony (K5)
+Scripted: `python Scripts\release_keys.py ceremony --owner "Name (@handle)"` does steps 1 to 5 (encrypted keys in the vault); then do step 6 and move two root keys offline. By hand:
 1. Offline machine: `br-sign keygen --role root` three times; store the three private keys in three separate places.
 2. Signing machine: `br-sign keygen --role release`; note the keyid.
 3. Offline: `br-sign trust init --root r1 --root r2 --root r3 --threshold 2 --release rel.pub --owner "Name (@handle)" --expires <now + 12 months> --out trust\`.
