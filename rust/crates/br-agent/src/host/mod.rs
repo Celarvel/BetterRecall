@@ -11,6 +11,7 @@ pub mod hotkey_parser;
 pub mod keyframe_budget_run;
 pub mod message_window;
 pub mod models;
+pub mod panic_press;
 pub mod shell;
 pub mod storage_guard;
 pub mod update;

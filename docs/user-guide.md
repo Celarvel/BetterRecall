@@ -17,7 +17,7 @@ On first start BetterRecall asks for consent before it captures anything, then r
 | `Ctrl+Alt+Space` | Open search |
 | `Ctrl+Alt+P` | Pause or resume capture |
 | `Ctrl+Alt+R` | Save the instant replay (the last minutes of your screen) as a video |
-| `Ctrl+Alt+Shift+X` | Panic: stop capture, clear memory, lock the history and, if set, delete the last few minutes |
+| `Ctrl+Alt+Shift+X` | Panic: stop capture, clear memory and lock the history at once. If panic purge minutes is set, press it again within 10 seconds to also delete the last few minutes |
 
 Change them on the Shortcuts page. A key that another app already holds shows a warning there.
 

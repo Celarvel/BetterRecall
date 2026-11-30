@@ -39,6 +39,7 @@ use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
 use crate::host::hotkey_parser::HotkeyParser;
 use crate::host::message_window::{MenuStateSnapshot, MessageWindow, TrayCommand};
+use crate::host::panic_press::{PanicPresses, PressAction};
 use crate::host::shell::{StartupRegistration, UiLauncher};
 use crate::host::storage_guard::{StorageGuard, StorageStore};
 use crate::host::update::{
@@ -229,6 +230,7 @@ pub struct AgentHost {
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, CaptureListener)>>>,
     panic_listeners: Arc<Mutex<Vec<(u64, PanicListener)>>>,
+    panic_presses: Arc<Mutex<PanicPresses>>,
     next_listener_id: AtomicU64,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timers: Mutex<Vec<JoinHandle<()>>>,
@@ -347,6 +349,7 @@ impl AgentHost {
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             capture_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_listeners: Arc::new(Mutex::new(Vec::new())),
+            panic_presses: Arc::new(Mutex::new(PanicPresses::default())),
             next_listener_id: AtomicU64::new(1),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timers: Mutex::new(Vec::new()),
@@ -1588,7 +1591,7 @@ impl AgentHost {
                 }
             }
             "replay" => self.save_replay_from_hotkey(),
-            "panic" => self.panic_off_loop(),
+            "panic" => self.panic_hotkey(),
             "timeline" => {
                 UiLauncher::start(&self.opt.install_dir, &["--page", "timeline"]);
             }
@@ -1624,6 +1627,137 @@ impl AgentHost {
         let _ = thread::Builder::new()
             .name("BetterRecall.Panic".to_string())
             .spawn(move || me.panic());
+    }
+
+    /// Panic hotkey: the first press locks at once; deleting the last minutes needs a second
+    /// press within [`PanicPresses::WINDOW`]. The tray menu item stays one click (`panic_off_loop`).
+    fn panic_hotkey(self: &Arc<Self>) {
+        let s = self.settings();
+        let minutes = s.privacy.panic_purge_minutes.max(0);
+        let now = Instant::now();
+        let action = self
+            .panic_presses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .press(now, minutes);
+        AgentLog::info(&format!("panic press: {action:?}"));
+        let me = self.clone();
+        let key = s.hotkeys.panic.clone();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.Panic".to_string())
+            .spawn(move || match action {
+                PressAction::Ignore => {}
+                PressAction::LockOnly => {
+                    me.panic_lock();
+                    me.panic_notify("BetterRecall is locked. Memory flushed.");
+                }
+                PressAction::LockAndArm => {
+                    me.panic_lock();
+                    let text = format!(
+                        "BetterRecall is locked. Press {key} again within {} seconds to delete the last {minutes} min.",
+                        PanicPresses::WINDOW.as_secs()
+                    );
+                    me.panic_notify(&text);
+                    me.panic_tip(&format!(
+                        "BetterRecall: locked. Press {key} again to delete the last {minutes} min."
+                    ));
+                    me.panic_arm_timeout(now);
+                }
+                PressAction::Purge => {
+                    let purged = me.panic_purge(minutes);
+                    me.panic_presses
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .purge_done();
+                    AgentLog::info(&format!("panic purge: {purged} rows"));
+                    me.panic_notify(&format!("Locked, last {minutes} min deleted."));
+                    me.raise_status(true);
+                    me.panic_tip_restore();
+                }
+            });
+    }
+
+    fn panic_arm_timeout(self: &Arc<Self>, armed: Instant) {
+        let me = self.clone();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.PanicWindow".to_string())
+            .spawn(move || {
+                thread::sleep(PanicPresses::WINDOW);
+                let expired = me
+                    .panic_presses
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .expire(armed);
+                if expired {
+                    me.panic_notify("Locked, nothing deleted.");
+                    me.panic_tip_restore();
+                }
+            });
+    }
+
+    fn panic_notify(&self, text: &str) {
+        if let Some(win) = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            win.notify("BetterRecall", text);
+        }
+    }
+
+    fn panic_tip(&self, tip: &str) {
+        if let Some(win) = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            let tip = tip.to_string();
+            let win_cb = win.clone();
+            win.invoke(move || win_cb.update_tip(&tip));
+        }
+    }
+
+    fn panic_tip_restore(&self) {
+        self.panic_tip(&format!("BetterRecall: {}", self.status_line()));
+    }
+
+    /// Everything a panic does except deleting: stop capture, clear memory, lock.
+    fn panic_lock(&self) {
+        let sw = Instant::now();
+        if let Some(c) = self.capture() {
+            c.panic();
+        }
+        self.sampler.clear();
+        self.replays().discard_saves_in_flight();
+        if let Some(sc) = self.scheduler() {
+            sc.clear();
+        }
+        self.thumbs.clear_cache();
+        self.clear_audio();
+        self.gate.lock_by_user();
+        let listeners: Vec<PanicListener> = self
+            .panic_listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(_, cb)| cb.clone())
+            .collect();
+        for cb in listeners {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb())).is_err() {
+                AgentLog::warn("panic listener panicked");
+            }
+        }
+        AgentLog::info(&format!("panic lock in {} ms", sw.elapsed().as_millis()));
+        self.raise_status(true);
+    }
+
+    /// Deletes the last `minutes` minutes; 0 deletes nothing.
+    fn panic_purge(&self, minutes: i32) -> usize {
+        if minutes <= 0 {
+            return 0;
+        }
+        let Some(st) = self.store() else {
+            return 0;
+        };
+        match st.purge(&PurgeScope::last(ChronoDuration::minutes(minutes as i64))) {
+            Ok(n) => n,
+            Err(e) => {
+                AgentLog::warn_err("panic purge", &e.to_string());
+                0
+            }
+        }
     }
 
     fn on_tray_command(self: &Arc<Self>, cmd: TrayCommand) {
@@ -2481,58 +2615,25 @@ impl AgentControl for AgentHost {
         Ok(())
     }
 
+    /// Tray menu Panic (one click): lock and delete the last `panicPurgeMinutes` at once.
     fn panic(&self) {
         let sw = Instant::now();
-        if let Some(c) = self.capture() {
-            c.panic();
-        }
-        self.sampler.clear();
-        self.replays().discard_saves_in_flight();
-        if let Some(sc) = self.scheduler() {
-            sc.clear();
-        }
-        self.thumbs.clear_cache();
-        self.clear_audio();
-        self.gate.lock_by_user();
+        self.panic_lock();
         let minutes = self.settings().privacy.panic_purge_minutes.max(0);
-        let mut purged = 0usize;
-        if let Some(st) = self.store() {
-            match st.purge(&PurgeScope::last(ChronoDuration::minutes(minutes as i64))) {
-                Ok(n) => purged = n,
-                Err(e) => AgentLog::warn_err("panic purge", &e.to_string()),
-            }
-        }
-        let listeners: Vec<PanicListener> = self
-            .panic_listeners
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(_, cb)| cb.clone())
-            .collect();
-        for cb in listeners {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb())).is_err() {
-                AgentLog::warn("panic listener panicked");
-            }
-        }
+        let purged = self.panic_purge(minutes);
         AgentLog::info(&format!(
             "panic flush in {} ms, purged {purged} rows",
             sw.elapsed().as_millis()
         ));
-        if let Some(win) = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            let text = if minutes > 0 {
-                format!("Memory flushed, last {minutes} min deleted.")
-            } else {
-                "Memory flushed.".to_string()
-            };
-            win.notify("BetterRecall", &text);
-        }
+        let text = if minutes > 0 {
+            format!("Memory flushed, last {minutes} min deleted.")
+        } else {
+            "Memory flushed.".to_string()
+        };
+        self.panic_notify(&text);
         self.raise_status(true);
     }
+
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
         self.worker.bench(ct).map_err(|e| match e {
