@@ -4,14 +4,12 @@
 //! Raw dynamic FFI bindings to `sqlite3mc.dll` (SQLite3MultipleCiphers).
 
 use std::ffi::{c_char, c_int, c_void};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use libloading::Library;
-use libloading::os::windows::Library as WinLibrary;
-use windows::Win32::System::LibraryLoader::{
-    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-};
+
+use crate::native_dll::{NugetNative, load_native_library};
 
 pub const SQLITE_OK: c_int = 0;
 pub const SQLITE_BUSY: c_int = 5;
@@ -159,71 +157,14 @@ pub fn api() -> Result<&'static SqliteApi, String> {
 /// debug builds may fall back to `BR_NATIVE_DIR` or the NuGet package cache
 /// (`%USERPROFILE%\.nuget\packages\sqlite3mc.pclraw.lib\2.6.1\runtimes\win-x64\native\`).
 pub fn find_sqlite3mc_dll() -> Option<PathBuf> {
-    const FILE_NAME: &str = "sqlite3mc.dll";
-    let exe = std::env::current_exe().ok()?;
-    let exe_dir = exe.parent()?;
-    let local = exe_dir.join(FILE_NAME);
-    if local.is_file() {
-        return Some(local);
-    }
-
-    #[cfg(not(debug_assertions))]
-    {
-        None
-    }
-
-    #[cfg(debug_assertions)]
-    {
-        if exe
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("BetterRecall.Agent.exe"))
-        {
-            return None;
-        }
-        if let Some(dir) = std::env::var_os("BR_NATIVE_DIR") {
-            let p = PathBuf::from(dir).join(FILE_NAME);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        if let Some(profile) = std::env::var_os("USERPROFILE") {
-            let pkg_root = PathBuf::from(profile)
-                .join(".nuget")
-                .join("packages")
-                .join("sqlite3mc.pclraw.lib");
-            let pinned = pkg_root
-                .join("2.6.1")
-                .join("runtimes")
-                .join("win-x64")
-                .join("native")
-                .join(FILE_NAME);
-            if pinned.is_file() {
-                return Some(pinned);
-            }
-            if let Ok(entries) = std::fs::read_dir(&pkg_root) {
-                let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-                dirs.sort();
-                for ver in dirs.into_iter().rev() {
-                    let cand = ver
-                        .join("runtimes")
-                        .join("win-x64")
-                        .join("native")
-                        .join(FILE_NAME);
-                    if cand.is_file() {
-                        return Some(cand);
-                    }
-                }
-            }
-        }
-        None
-    }
-}
-
-fn load_native_library(path: &Path) -> Result<Library, libloading::Error> {
-    let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR.0 | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS.0;
-    // SAFETY: Loading a native DLL with explicit search flags (DLL load dir + default dirs).
-    let win_lib = unsafe { WinLibrary::load_with_flags(path, flags) }?;
-    Ok(win_lib.into())
+    crate::native_dll::find_native_dll(
+        "sqlite3mc.dll",
+        Some(NugetNative {
+            package: "sqlite3mc.pclraw.lib",
+            pinned: "2.6.1",
+        }),
+        None,
+    )
 }
 
 fn resolve<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {

@@ -225,6 +225,15 @@ struct RuntimeState {
     persisted: PersistedState,
 }
 
+impl RuntimeState {
+    /// Sets `state`/`error` and clears the install-failure flag.
+    fn settle(&mut self, state: &str, error: Option<String>) {
+        self.state = state.to_string();
+        self.error = error;
+        self.install_error = false;
+    }
+}
+
 /// Manages release checking, verified downloading, applying, and auto-update scheduling.
 pub struct UpdateManager {
     home: PathBuf,
@@ -367,19 +376,18 @@ impl UpdateManager {
             rt.persisted.failed_at = None;
             // C4: Clear install-failure error state once the running version is at or past the failed version.
             if rt.state == "error" && rt.install_error {
-                rt.state = if rt.persisted.downloaded.is_some()
+                let next_state = if rt.persisted.downloaded.is_some()
                     && rt
                         .persisted
                         .latest
                         .as_ref()
                         .is_none_or(|l| Some(l.version.as_str()) == rt.persisted.downloaded.as_deref())
                 {
-                    "ready".to_string()
+                    "ready"
                 } else {
-                    "idle".to_string()
+                    "idle"
                 };
-                rt.error = None;
-                rt.install_error = false;
+                rt.settle(next_state, None);
             }
             let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
         }
@@ -455,13 +463,12 @@ impl UpdateManager {
                 rt.persisted.latest = None;
                 // D3: Do not overwrite `applying` state.
                 if !is_applying {
-                    rt.state = if rt.persisted.downloaded.is_some() {
-                        "ready".to_string()
+                    let next_state = if rt.persisted.downloaded.is_some() {
+                        "ready"
                     } else {
-                        "idle".to_string()
+                        "idle"
                     };
-                    rt.error = None;
-                    rt.install_error = false;
+                    rt.settle(next_state, None);
                 }
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
             }
@@ -484,9 +491,7 @@ impl UpdateManager {
                 });
                 // D3: Keep `applying` and keep an install-failure error while latest is still the failed version.
                 if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
-                    rt.state = "idle".to_string();
-                    rt.error = None;
-                    rt.install_error = false;
+                    rt.settle("idle", None);
                 }
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
             }
@@ -505,30 +510,25 @@ impl UpdateManager {
                 });
                 // D3: Keep `applying` and keep an install-failure error while latest is still the failed version.
                 if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
-                    rt.state = if rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) {
-                        "ready".to_string()
+                    let next_state = if rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) {
+                        "ready"
                     } else {
-                        "idle".to_string()
+                        "idle"
                     };
-                    rt.error = None;
-                    rt.install_error = false;
+                    rt.settle(next_state, None);
                 }
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
             }
             CheckOutcome::Rejected(reason) => {
                 AgentLog::warn(&format!("update check rejected: {reason}"));
                 if !is_applying {
-                    rt.state = "error".to_string();
-                    rt.error = Some(reason);
-                    rt.install_error = false;
+                    rt.settle("error", Some(reason));
                 }
             }
             CheckOutcome::Offline => {
                 AgentLog::warn("update check failed: offline");
                 if !is_applying {
-                    rt.state = "error".to_string();
-                    rt.error = Some(OFFLINE_ERROR.to_string());
-                    rt.install_error = false;
+                    rt.settle("error", Some(OFFLINE_ERROR.to_string()));
                 }
             }
         }
@@ -676,9 +676,7 @@ impl UpdateManager {
                     published_at: rel.published_at,
                     installer_bytes: Some(rel.manifest.size),
                 });
-                rt.state = "idle".to_string();
-                rt.error = None;
-                rt.install_error = false;
+                rt.settle("idle", None);
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
             }
             sink.emit_now(UpdateProgress {
@@ -782,9 +780,7 @@ impl UpdateManager {
                         installer_bytes: Some(rel.manifest.size),
                     });
                     rt.persisted.downloaded = Some(ver_str.clone());
-                    rt.state = "ready".to_string();
-                    rt.error = None;
-                    rt.install_error = false;
+                    rt.settle("ready", None);
                     let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
                 }
                 AgentLog::info(&format!("update download done: version={ver_str}"));
@@ -1029,13 +1025,12 @@ impl UpdateManager {
                                 AgentLog::info(&format!(
                                     "installer exited successfully (code 0) for {version}"
                                 ));
-                                rt.state = if rt.persisted.downloaded.is_some() {
-                                    "ready".to_string()
+                                let next_state = if rt.persisted.downloaded.is_some() {
+                                    "ready"
                                 } else {
-                                    "idle".to_string()
+                                    "idle"
                                 };
-                                rt.error = None;
-                                rt.install_error = false;
+                                rt.settle(next_state, None);
                             } else {
                                 AgentLog::warn(&format!(
                                     "installer exited with code {exit_code} for {version}"
@@ -1172,10 +1167,10 @@ impl UpdateManager {
     }
 
     fn set_state(&self, state: &str, error: Option<String>) {
-        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        rt.state = state.to_string();
-        rt.error = error;
-        rt.install_error = false;
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settle(state, error);
     }
 
     fn build_status(

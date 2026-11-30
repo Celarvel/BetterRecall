@@ -13,6 +13,7 @@ pub mod crypto;
 pub mod install_integrity;
 pub mod ipc;
 pub mod log;
+pub mod native_dll;
 pub mod recommender;
 pub mod settings_store;
 pub mod sqlite;

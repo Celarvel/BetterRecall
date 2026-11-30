@@ -215,37 +215,24 @@ impl Skia {
         stride: i32,
         quality: i32,
     ) -> Result<Vec<u8>, String> {
-        let a = api()?;
-        if width <= 0 || height <= 0 || stride < width * 4 || bgra.is_null() {
-            return Err("Invalid WebP input dimensions.".to_string());
+        unsafe {
+            encode_bgra_with(
+                bgra,
+                width,
+                height,
+                stride,
+                "Invalid WebP input dimensions.",
+                |a, ws, pm| {
+                    let opts = SkWebpEncoderOptions {
+                        compression: SK_WEBP_COMPRESSION_LOSSY,
+                        quality: quality as f32,
+                        icc_profile: std::ptr::null(),
+                        icc_profile_description: std::ptr::null(),
+                    };
+                    (a.webp_encode)(ws, pm, &opts)
+                },
+            )
         }
-        let info = SkImageInfo {
-            colorspace: std::ptr::null_mut(),
-            width,
-            height,
-            color_type: SK_COLOR_TYPE_BGRA8888,
-            alpha_type: SK_ALPHA_TYPE_OPAQUE,
-        };
-        let pm = PixmapGuard(a, unsafe {
-            (a.pixmap_new_with_params)(&info, bgra.cast(), stride as usize)
-        });
-        if pm.1.is_null() {
-            return Err("Image encode failed.".to_string());
-        }
-        let ws = WStreamGuard(a, unsafe { (a.wstream_new)() });
-        if ws.1.is_null() {
-            return Err("Image encode failed.".to_string());
-        }
-        let opts = SkWebpEncoderOptions {
-            compression: SK_WEBP_COMPRESSION_LOSSY,
-            quality: quality as f32,
-            icc_profile: std::ptr::null(),
-            icc_profile_description: std::ptr::null(),
-        };
-        if !unsafe { (a.webp_encode)(ws.1, pm.1, &opts) } {
-            return Err("Image encode failed.".to_string());
-        }
-        detach_data(a, ws.1)
     }
 
     /// JPEG (4:2:0, alpha ignored) from opaque BGRA8888.
@@ -259,39 +246,26 @@ impl Skia {
         stride: i32,
         quality: i32,
     ) -> Result<Vec<u8>, String> {
-        let a = api()?;
-        if width <= 0 || height <= 0 || stride < width * 4 || bgra.is_null() {
-            return Err("Invalid JPEG input dimensions.".to_string());
+        unsafe {
+            encode_bgra_with(
+                bgra,
+                width,
+                height,
+                stride,
+                "Invalid JPEG input dimensions.",
+                |a, ws, pm| {
+                    let opts = SkJpegEncoderOptions {
+                        quality,
+                        downsample: SK_JPEG_DOWNSAMPLE_420,
+                        alpha_option: SK_JPEG_ALPHA_IGNORE,
+                        xmp_metadata: std::ptr::null(),
+                        icc_profile: std::ptr::null(),
+                        icc_profile_description: std::ptr::null(),
+                    };
+                    (a.jpeg_encode)(ws, pm, &opts)
+                },
+            )
         }
-        let info = SkImageInfo {
-            colorspace: std::ptr::null_mut(),
-            width,
-            height,
-            color_type: SK_COLOR_TYPE_BGRA8888,
-            alpha_type: SK_ALPHA_TYPE_OPAQUE,
-        };
-        let pm = PixmapGuard(a, unsafe {
-            (a.pixmap_new_with_params)(&info, bgra.cast(), stride as usize)
-        });
-        if pm.1.is_null() {
-            return Err("Image encode failed.".to_string());
-        }
-        let ws = WStreamGuard(a, unsafe { (a.wstream_new)() });
-        if ws.1.is_null() {
-            return Err("Image encode failed.".to_string());
-        }
-        let opts = SkJpegEncoderOptions {
-            quality,
-            downsample: SK_JPEG_DOWNSAMPLE_420,
-            alpha_option: SK_JPEG_ALPHA_IGNORE,
-            xmp_metadata: std::ptr::null(),
-            icc_profile: std::ptr::null(),
-            icc_profile_description: std::ptr::null(),
-        };
-        if !unsafe { (a.jpeg_encode)(ws.1, pm.1, &opts) } {
-            return Err("Image encode failed.".to_string());
-        }
-        detach_data(a, ws.1)
     }
 
     /// Decodes WebP / JPEG / PNG (any format Skia supports) to tightly packed BGRA8888 (`stride = w * 4`).
@@ -417,6 +391,43 @@ impl Skia {
         }
         Ok(dst)
     }
+}
+
+/// # Safety
+/// Same contract as [`Skia::encode_webp`].
+unsafe fn encode_bgra_with(
+    bgra: *const u8,
+    width: i32,
+    height: i32,
+    stride: i32,
+    invalid_msg: &'static str,
+    encode: impl FnOnce(&SkiaApi, *mut c_void, *const c_void) -> bool,
+) -> Result<Vec<u8>, String> {
+    let a = api()?;
+    if width <= 0 || height <= 0 || stride < width * 4 || bgra.is_null() {
+        return Err(invalid_msg.to_string());
+    }
+    let info = SkImageInfo {
+        colorspace: std::ptr::null_mut(),
+        width,
+        height,
+        color_type: SK_COLOR_TYPE_BGRA8888,
+        alpha_type: SK_ALPHA_TYPE_OPAQUE,
+    };
+    let pm = PixmapGuard(a, unsafe {
+        (a.pixmap_new_with_params)(&info, bgra.cast(), stride as usize)
+    });
+    if pm.1.is_null() {
+        return Err("Image encode failed.".to_string());
+    }
+    let ws = WStreamGuard(a, unsafe { (a.wstream_new)() });
+    if ws.1.is_null() {
+        return Err("Image encode failed.".to_string());
+    }
+    if !encode(a, ws.1, pm.1) {
+        return Err("Image encode failed.".to_string());
+    }
+    detach_data(a, ws.1)
 }
 
 fn detach_data(a: &SkiaApi, ws: *mut c_void) -> Result<Vec<u8>, String> {

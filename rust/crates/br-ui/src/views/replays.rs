@@ -21,7 +21,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, MenuFlyoutEntry,
-    flyout_shadows, render_content_dialog, render_menu_flyout,
+    flyout_shadows, menu_action, render_content_dialog, render_menu_flyout,
 };
 use crate::fluent::icons::{DELETE, PLAY, VIDEO, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -595,13 +595,8 @@ impl ReplaysView {
                 label: "Play".into(),
                 glyph: PLAY,
                 accelerator: None,
-                on_click: Rc::new({
-                    let weak = cx.entity().downgrade();
-                    move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.start_play_flow(clip_play.clone(), None, cx);
-                        });
-                    }
+                on_click: menu_action(cx, move |this, cx| {
+                    this.start_play_flow(clip_play.clone(), None, cx);
                 }),
             },
             MenuFlyoutEntry::Separator,
@@ -610,13 +605,8 @@ impl ReplaysView {
                 label: "Delete".into(),
                 glyph: DELETE,
                 accelerator: Some("Del"),
-                on_click: Rc::new({
-                    let weak = cx.entity().downgrade();
-                    move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.start_delete_flow(clip_del.clone(), cx);
-                        });
-                    }
+                on_click: menu_action(cx, move |this, cx| {
+                    this.start_delete_flow(clip_del.clone(), cx);
                 }),
             },
         ];

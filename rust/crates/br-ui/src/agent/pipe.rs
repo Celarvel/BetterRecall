@@ -134,6 +134,13 @@ impl AgentExitWatch {
         st.pid > 0 && st.raised == st.pid
     }
 
+    fn mark_watch_failed(&self, pid: i32) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.pid == pid {
+            st.watch_failed = true;
+        }
+    }
+
     pub fn watch(self: &Arc<Self>, pid: i32) {
         if pid <= 0 {
             return;
@@ -184,10 +191,7 @@ impl AgentExitWatch {
                 if e.code() == ERROR_INVALID_PARAMETER.to_hresult() {
                     self.raise(pid);
                 } else {
-                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if st.pid == pid {
-                        st.watch_failed = true;
-                    }
+                    self.mark_watch_failed(pid);
                 }
                 return;
             }
@@ -205,10 +209,7 @@ impl AgentExitWatch {
             unsafe {
                 let _ = CloseHandle(proc_h);
             }
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.pid == pid {
-                st.watch_failed = true;
-            }
+            self.mark_watch_failed(pid);
             return;
         }
 
@@ -216,10 +217,7 @@ impl AgentExitWatch {
             unsafe {
                 let _ = CloseHandle(proc_h);
             }
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.pid == pid {
-                st.watch_failed = true;
-            }
+            self.mark_watch_failed(pid);
             return;
         };
 
@@ -713,6 +711,17 @@ impl PipeAgent {
         }
     }
 
+    fn send_settings_line(&self, line: &str, check_consent: bool) -> Result<ui::Settings, AgentError> {
+        let updated = self.send_main_raw(line).into_typed(|d| {
+            if !d.is_object() {
+                return Err(());
+            }
+            convert::parse_settings(d).map_err(|_| ())
+        })?;
+        self.apply_cached_settings(updated.clone(), check_consent);
+        Ok(updated)
+    }
+
     fn settings_diff_and_send(&self, next: ui::Settings) -> Result<ui::Settings, AgentError> {
         let orig = self.state.read().unwrap().settings.clone();
         let orig_val = serde_json::to_value(&orig).map_err(|e| AgentError::server(e.to_string()))?;
@@ -723,14 +732,7 @@ impl PipeAgent {
             Ok(None) => return Ok(orig),
             Err(msg) => return Err(AgentError::server(msg)),
         };
-        let updated = self.send_main_raw(&line).into_typed(|d| {
-            if !d.is_object() {
-                return Err(());
-            }
-            convert::parse_settings(d).map_err(|_| ())
-        })?;
-        self.apply_cached_settings(updated.clone(), false);
-        Ok(updated)
+        self.send_settings_line(&line, false)
     }
 
     fn send_single_setting(&self, key: &str, val: Value) -> Result<ui::Settings, AgentError> {
@@ -740,25 +742,11 @@ impl PipeAgent {
             "settings set {}",
             serde_json::to_string(&partial).unwrap_or_default()
         );
-        let updated = self.send_main_raw(&line).into_typed(|d| {
-            if !d.is_object() {
-                return Err(());
-            }
-            convert::parse_settings(d).map_err(|_| ())
-        })?;
-        self.apply_cached_settings(updated.clone(), false);
-        Ok(updated)
+        self.send_settings_line(&line, false)
     }
 
     fn fetch_settings(&self, check_consent: bool) -> Result<ui::Settings, AgentError> {
-        let updated = self.send_main_raw("settings get").into_typed(|d| {
-            if !d.is_object() {
-                return Err(());
-            }
-            convert::parse_settings(d).map_err(|_| ())
-        })?;
-        self.apply_cached_settings(updated.clone(), check_consent);
-        Ok(updated)
+        self.send_settings_line("settings get", check_consent)
     }
 
     fn apply_cached_settings(&self, updated: ui::Settings, check_consent: bool) {

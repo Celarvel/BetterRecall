@@ -249,6 +249,37 @@ impl Reply {
             stream: None,
         }
     }
+
+    /// Multi-line stream reply (no first line, no subscription, keep pipe open).
+    pub fn stream(f: impl FnOnce(&mut dyn FnMut(String)) + Send + 'static) -> Self {
+        Self {
+            line: String::new(),
+            subscribe: Subscription::None,
+            close: false,
+            stream: Some(Box::new(f)),
+        }
+    }
+
+    /// Error line, then close the connection.
+    pub fn err_close(msg: &str) -> Self {
+        Self {
+            line: Envelope::error(msg),
+            subscribe: Subscription::None,
+            close: true,
+            stream: None,
+        }
+    }
+}
+
+/// Wraps `emit_line` so each event goes out as an `Envelope::ok` line (serialize errors dropped, as before).
+fn envelope_emitter<T: serde::Serialize, F: FnMut(String) + ?Sized>(
+    emit_line: &mut F,
+) -> impl FnMut(T) + '_ {
+    move |e: T| {
+        if let Ok(line) = Envelope::ok(&e) {
+            emit_line(line);
+        }
+    }
 }
 
 pub type StoreFn = Arc<dyn Fn() -> Option<Arc<EncryptedStore>> + Send + Sync>;
@@ -1568,12 +1599,7 @@ impl CommandProcessor {
             match self.d.embedder.embed_query(&req.q, &to.token()) {
                 Ok(v) => qv = v,
                 Err(EmbedError::Cancelled) if ct.is_cancelled() => {
-                    return Reply {
-                        line: Envelope::error(Self::ERR_INTERNAL),
-                        subscribe: Subscription::None,
-                        close: true,
-                        stream: None,
-                    };
+                    return Reply::err_close(Self::ERR_INTERNAL);
                 }
                 Err(err) => {
                     let is_timeout = matches!(err, EmbedError::Cancelled);
@@ -1797,12 +1823,7 @@ impl CommandProcessor {
             }
             Err(StoreError::ExportLocked) => Reply::err(Self::ERR_LOCKED),
             Err(StoreError::Cancelled) if !ct.is_cancelled() => Reply::err(Self::ERR_LOCKED),
-            Err(StoreError::Cancelled) => Reply {
-                line: Envelope::error(Self::ERR_INTERNAL),
-                subscribe: Subscription::None,
-                close: true,
-                stream: None,
-            },
+            Err(StoreError::Cancelled) => Reply::err_close(Self::ERR_INTERNAL),
             Err(StoreError::ExportPurged) => {
                 Log::info("export aborted: a purge ran during it");
                 Reply::err(Self::ERR_PURGED_DURING)
@@ -2382,22 +2403,10 @@ impl CommandProcessor {
             if !was_unlocked && self.d.agent.is_unlocked() {
                 self.d.agent.lock();
             }
-            return Reply::ok(
-                CoreJson::to_string(&UnlockReply {
-                    unlocked: false,
-                    until: None,
-                })
-                .unwrap(),
-            );
+            return Self::unlock_reply(false, None);
         }
         let until = self.d.agent.get_status().unlocked_until;
-        Reply::ok(
-            CoreJson::to_string(&UnlockReply {
-                unlocked: true,
-                until,
-            })
-            .unwrap(),
-        )
+        Self::unlock_reply(true, until)
     }
 
     fn hello_missing_unlock(
@@ -2449,18 +2458,16 @@ impl CommandProcessor {
         self.open_verified(s, "unlock password (no Hello)")
     }
 
+    fn unlock_reply(unlocked: bool, until: Option<DateTime<Utc>>) -> Reply {
+        Reply::ok(CoreJson::to_string(&UnlockReply { unlocked, until }).unwrap())
+    }
+
     fn open_verified(&self, s: &ClientSession, what: &str) -> Reply {
         self.d.agent.open_read_gate();
         *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
         self.audit(s, what, 1, "");
         let until = self.d.agent.get_status().unlocked_until;
-        Reply::ok(
-            CoreJson::to_string(&UnlockReply {
-                unlocked: true,
-                until,
-            })
-            .unwrap(),
-        )
+        Self::unlock_reply(true, until)
     }
 
     // ---- password, passphrase ----
@@ -2839,12 +2846,7 @@ impl CommandProcessor {
                     }
                     Err(DescribeError::Cancelled) => {
                         if ct.is_cancelled() {
-                            Reply {
-                                line: Envelope::error(Self::ERR_INTERNAL),
-                                subscribe: Subscription::None,
-                                close: true,
-                                stream: None,
-                            }
+                            Reply::err_close(Self::ERR_INTERNAL)
                         } else {
                             self.audit(s, &verb, 0, &sha);
                             Reply::err(Self::ERR_PROVIDER_TIMEOUT)
@@ -3052,12 +3054,7 @@ impl CommandProcessor {
                 Reply::err(Self::ERR_PURGED_DURING)
             }
             Err(AgentError::Cancelled) if !ct.is_cancelled() => Reply::err(Self::ERR_LOCKED),
-            Err(AgentError::Cancelled) => Reply {
-                line: Envelope::error(Self::ERR_INTERNAL),
-                subscribe: Subscription::None,
-                close: true,
-                stream: None,
-            },
+            Err(AgentError::Cancelled) => Reply::err_close(Self::ERR_INTERNAL),
             Err(AgentError::Locked) => Reply::err(Self::ERR_LOCKED),
             Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_LOCKED => {
                 Reply::err(Self::ERR_LOCKED)
@@ -3081,12 +3078,9 @@ impl CommandProcessor {
         if args.is_empty() {
             return match self.d.agent.bench(ct) {
                 Ok(r) => Reply::ok(CoreJson::to_string(&r).unwrap()),
-                Err(AgentError::Cancelled) if ct.is_cancelled() => Reply {
-                    line: Envelope::error(Self::ERR_INTERNAL),
-                    subscribe: Subscription::None,
-                    close: true,
-                    stream: None,
-                },
+                Err(AgentError::Cancelled) if ct.is_cancelled() => {
+                    Reply::err_close(Self::ERR_INTERNAL)
+                }
                 Err(_) => Reply::err(Self::ERR_INTERNAL),
             };
         }
@@ -3099,12 +3093,7 @@ impl CommandProcessor {
                 let mut report = match self.d.agent.bench_full(ct) {
                     Ok(r) => r,
                     Err(AgentError::Cancelled) if ct.is_cancelled() => {
-                        return Reply {
-                            line: Envelope::error(Self::ERR_INTERNAL),
-                            subscribe: Subscription::None,
-                            close: true,
-                            stream: None,
-                        };
+                        return Reply::err_close(Self::ERR_INTERNAL);
                     }
                     Err(_) => return Reply::err(Self::ERR_INTERNAL),
                 };
@@ -3342,19 +3331,14 @@ impl CommandProcessor {
                 let ct_owned = ct.clone();
                 if sub == "deny" {
                     let token = tail.trim().to_string();
-                    return Reply {
-                        line: String::new(),
-                        subscribe: Subscription::None,
-                        close: false,
-                        stream: Some(Box::new(move |emit_line| {
-                            let mut emit_ev = |e: WireChatEvent| {
-                                if let Ok(line) = Envelope::ok(&e) {
-                                    emit_line(line);
-                                }
-                            };
-                            chat_arc.deny(&token, &mut emit_ev, &ct_owned, Some(audit));
-                        })),
-                    };
+                    return Reply::stream(move |emit_line| {
+                        chat_arc.deny(
+                            &token,
+                            &mut envelope_emitter::<WireChatEvent, _>(emit_line),
+                            &ct_owned,
+                            Some(audit),
+                        );
+                    });
                 }
 
                 let Ok(root) = serde_json::from_str::<Value>(tail) else {
@@ -3368,25 +3352,15 @@ impl CommandProcessor {
                         .filter(|c| !c.is_empty())
                         .map(String::from);
                     let text = json_str(&root, "text").unwrap_or("").to_string();
-                    return Reply {
-                        line: String::new(),
-                        subscribe: Subscription::None,
-                        close: false,
-                        stream: Some(Box::new(move |emit_line| {
-                            let mut emit_ev = |e: WireChatEvent| {
-                                if let Ok(line) = Envelope::ok(&e) {
-                                    emit_line(line);
-                                }
-                            };
-                            chat_arc.send(
-                                chat_id.as_deref(),
-                                &text,
-                                &mut emit_ev,
-                                &ct_owned,
-                                Some(audit),
-                            );
-                        })),
-                    };
+                    return Reply::stream(move |emit_line| {
+                        chat_arc.send(
+                            chat_id.as_deref(),
+                            &text,
+                            &mut envelope_emitter::<WireChatEvent, _>(emit_line),
+                            &ct_owned,
+                            Some(audit),
+                        );
+                    });
                 }
 
                 let Some(tok) = json_str(&root, "token").filter(|t| !t.is_empty()).map(String::from)
@@ -3403,19 +3377,15 @@ impl CommandProcessor {
                             .collect()
                     })
                     .unwrap_or_default();
-                Reply {
-                    line: String::new(),
-                    subscribe: Subscription::None,
-                    close: false,
-                    stream: Some(Box::new(move |emit_line| {
-                        let mut emit_ev = |e: WireChatEvent| {
-                            if let Ok(line) = Envelope::ok(&e) {
-                                emit_line(line);
-                            }
-                        };
-                        chat_arc.approve(&tok, &remove, &mut emit_ev, &ct_owned, Some(audit));
-                    })),
-                }
+                Reply::stream(move |emit_line| {
+                    chat_arc.approve(
+                        &tok,
+                        &remove,
+                        &mut envelope_emitter::<WireChatEvent, _>(emit_line),
+                        &ct_owned,
+                        Some(audit),
+                    );
+                })
             }
             _ => Reply::err(Self::USAGE_CHAT),
         }
@@ -3441,42 +3411,37 @@ impl CommandProcessor {
                 let target = args[1].to_string();
                 let agent = self.d.agent.clone();
                 let ct_owned = ct.clone();
-                Reply {
-                    line: String::new(),
-                    subscribe: Subscription::None,
-                    close: false,
-                    stream: Some(Box::new(move |emit_line| {
-                        let mut emit_progress = |p: ModelsProgress| {
-                            if let Ok(line) = Envelope::ok(&p) {
+                Reply::stream(move |emit_line| {
+                    let res = agent.models_download(
+                        &target,
+                        &mut envelope_emitter::<ModelsProgress, _>(emit_line),
+                        &ct_owned,
+                    );
+                    match res {
+                        Ok(()) => {}
+                        Err(AgentError::InvalidOperation(msg)) => {
+                            emit_line(Envelope::error(&msg));
+                        }
+                        Err(AgentError::NotSupported) => {
+                            emit_line(Envelope::error("Not supported."));
+                        }
+                        Err(AgentError::Cancelled) => {
+                            if let Ok(line) = Envelope::ok(&ModelsProgress {
+                                phase: "cancelled".to_string(),
+                                done_bytes: 0,
+                                total_bytes: 0,
+                                file: None,
+                                error: None,
+                            }) {
                                 emit_line(line);
                             }
-                        };
-                        match agent.models_download(&target, &mut emit_progress, &ct_owned) {
-                            Ok(()) => {}
-                            Err(AgentError::InvalidOperation(msg)) => {
-                                emit_line(Envelope::error(&msg));
-                            }
-                            Err(AgentError::NotSupported) => {
-                                emit_line(Envelope::error("Not supported."));
-                            }
-                            Err(AgentError::Cancelled) => {
-                                if let Ok(line) = Envelope::ok(&ModelsProgress {
-                                    phase: "cancelled".to_string(),
-                                    done_bytes: 0,
-                                    total_bytes: 0,
-                                    file: None,
-                                    error: None,
-                                }) {
-                                    emit_line(line);
-                                }
-                            }
-                            Err(e) => {
-                                Log::error_err("models download failed", &e.to_string());
-                                emit_line(Envelope::error(Self::ERR_INTERNAL));
-                            }
                         }
-                    })),
-                }
+                        Err(e) => {
+                            Log::error_err("models download failed", &e.to_string());
+                            emit_line(Envelope::error(Self::ERR_INTERNAL));
+                        }
+                    }
+                })
             }
             _ => Reply::err(Self::USAGE_MODELS),
         }
@@ -3502,12 +3467,7 @@ impl CommandProcessor {
                 Ok(st) => Reply::ok(CoreJson::to_string(&st).unwrap()),
                 Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
                 Err(AgentError::NotSupported) => Reply::err("Not supported."),
-                Err(AgentError::Cancelled) => Reply {
-                    line: Envelope::error(Self::ERR_INTERNAL),
-                    subscribe: Subscription::None,
-                    close: true,
-                    stream: None,
-                },
+                Err(AgentError::Cancelled) => Reply::err_close(Self::ERR_INTERNAL),
                 Err(e) => {
                     Log::error_err("update check failed", &e.to_string());
                     Reply::err(Self::ERR_INTERNAL)
@@ -3516,41 +3476,35 @@ impl CommandProcessor {
             "download" => {
                 let agent = self.d.agent.clone();
                 let ct_owned = ct.clone();
-                Reply {
-                    line: String::new(),
-                    subscribe: Subscription::None,
-                    close: false,
-                    stream: Some(Box::new(move |emit_line| {
-                        let mut emit_progress = |p: UpdateProgress| {
-                            if let Ok(line) = Envelope::ok(&p) {
+                Reply::stream(move |emit_line| {
+                    let res = agent.update_download(
+                        &mut envelope_emitter::<UpdateProgress, _>(emit_line),
+                        &ct_owned,
+                    );
+                    match res {
+                        Ok(()) => {}
+                        Err(AgentError::InvalidOperation(msg)) => {
+                            emit_line(Envelope::error(&msg));
+                        }
+                        Err(AgentError::NotSupported) => {
+                            emit_line(Envelope::error("Not supported."));
+                        }
+                        Err(AgentError::Cancelled) => {
+                            if let Ok(line) = Envelope::ok(&UpdateProgress {
+                                phase: "cancelled".to_string(),
+                                done_bytes: 0,
+                                total_bytes: 0,
+                                error: None,
+                            }) {
                                 emit_line(line);
                             }
-                        };
-                        match agent.update_download(&mut emit_progress, &ct_owned) {
-                            Ok(()) => {}
-                            Err(AgentError::InvalidOperation(msg)) => {
-                                emit_line(Envelope::error(&msg));
-                            }
-                            Err(AgentError::NotSupported) => {
-                                emit_line(Envelope::error("Not supported."));
-                            }
-                            Err(AgentError::Cancelled) => {
-                                if let Ok(line) = Envelope::ok(&UpdateProgress {
-                                    phase: "cancelled".to_string(),
-                                    done_bytes: 0,
-                                    total_bytes: 0,
-                                    error: None,
-                                }) {
-                                    emit_line(line);
-                                }
-                            }
-                            Err(e) => {
-                                Log::error_err("update download failed", &e.to_string());
-                                emit_line(Envelope::error(Self::ERR_INTERNAL));
-                            }
                         }
-                    })),
-                }
+                        Err(e) => {
+                            Log::error_err("update download failed", &e.to_string());
+                            emit_line(Envelope::error(Self::ERR_INTERNAL));
+                        }
+                    }
+                })
             }
             "apply" => match self.d.agent.update_apply() {
                 Ok(st) => Reply::ok(CoreJson::to_string(&st).unwrap()),

@@ -23,8 +23,8 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentCalendarDatePicker, FluentInfoBar, FluentSlider, FluentToggleButton,
-    InfoBarSeverity,
-    MenuFlyoutEntry, render_calendar_popup, render_content_dialog, render_menu_flyout,
+    InfoBarSeverity, MenuFlyoutEntry, menu_action, render_calendar_popup, render_content_dialog,
+    render_menu_flyout,
 };
 use crate::fluent::icons::{
     CHEVRON_LEFT, CHEVRON_RIGHT, COPY, DELETE, DISMISS, GLOBE, SAVE_AS, glyph_icon,
@@ -36,8 +36,9 @@ use crate::mock::{
     format_hour_label, format_int_commas, format_short_naive_date, provider_display_name,
 };
 use crate::views::templates::{
-    CaptureImageSource, SharedImage, ThumbnailCache, capture_png_bytes, decode_wire_image,
-    flush_retired_images_later, render_capture_tile, visible_tile_range, wire_image_to_png,
+    CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, capture_png_bytes,
+    decode_wire_image, flush_retired_images_later, render_capture_tile, spawn_live_image_fetch,
+    visible_tile_range, wire_image_to_png,
 };
 use crate::platform::clipboard;
 use crate::views::detail_pane::{
@@ -282,49 +283,25 @@ impl TimelineView {
     }
 
     fn schedule_thumb_fetch(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.agent.is_live() || !self.thumbs.claim_thumb_fetch(&id) {
-            return;
-        }
-        let generation = self.thumbs.live_generation();
-        let agent = self.agent.clone();
-        let key = format!("t:{id}");
-        cx.spawn(async move |weak, cx| {
-            let decoded = cx
-                .background_spawn(async move {
-                    let bytes = agent.thumb(&id, 320).ok().flatten()?;
-                    decode_wire_image(&bytes)
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.thumbs.finish_live_fetch(key, generation, decoded);
-                flush_retired_images_later(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        spawn_live_image_fetch(
+            &self.agent,
+            &mut self.thumbs,
+            LiveImage::Thumb,
+            id,
+            cx,
+            |v| &mut v.thumbs,
+        );
     }
 
     fn schedule_keyframe_fetch(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.agent.is_live() || !self.thumbs.claim_keyframe_fetch(&id) {
-            return;
-        }
-        let generation = self.thumbs.live_generation();
-        let agent = self.agent.clone();
-        let key = format!("k:{id}");
-        cx.spawn(async move |weak, cx| {
-            let decoded = cx
-                .background_spawn(async move {
-                    let bytes = agent.keyframe(&id).ok().flatten()?;
-                    decode_wire_image(&bytes)
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.thumbs.finish_live_fetch(key, generation, decoded);
-                flush_retired_images_later(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        spawn_live_image_fetch(
+            &self.agent,
+            &mut self.thumbs,
+            LiveImage::Keyframe,
+            id,
+            cx,
+            |v| &mut v.thumbs,
+        );
     }
 
     fn set_day(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
@@ -914,15 +891,10 @@ impl TimelineView {
             label: copy_label.into(),
             glyph: COPY,
             accelerator: Some("Ctrl+C"),
-            on_click: Rc::new({
-                let weak = cx.entity().downgrade();
-                move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.card_menu = None;
-                        this.copy_item(&item_copy, cx);
-                        cx.notify();
-                    });
-                }
+            on_click: menu_action(cx, move |this, cx| {
+                this.card_menu = None;
+                this.copy_item(&item_copy, cx);
+                cx.notify();
             }),
         });
 
@@ -933,15 +905,10 @@ impl TimelineView {
                 label: "Save as\u{2026}".into(),
                 glyph: SAVE_AS,
                 accelerator: Some("Ctrl+S"),
-                on_click: Rc::new({
-                    let weak = cx.entity().downgrade();
-                    move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.card_menu = None;
-                            this.save_item_copy(&item_save, cx);
-                            cx.notify();
-                        });
-                    }
+                on_click: menu_action(cx, move |this, cx| {
+                    this.card_menu = None;
+                    this.save_item_copy(&item_save, cx);
+                    cx.notify();
                 }),
             });
         }
@@ -954,17 +921,8 @@ impl TimelineView {
             label: "Delete".into(),
             glyph: DELETE,
             accelerator: Some("Del"),
-            on_click: Rc::new({
-                let weak = cx.entity().downgrade();
-                move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.open_delete_dialog(
-                            PurgeScope::Id(del_id.clone()),
-                            String::new(),
-                            cx,
-                        );
-                    });
-                }
+            on_click: menu_action(cx, move |this, cx| {
+                this.open_delete_dialog(PurgeScope::Id(del_id.clone()), String::new(), cx);
             }),
         });
 
@@ -976,17 +934,12 @@ impl TimelineView {
                 label: format!("Delete all from {clean_app}").into(),
                 glyph: DELETE,
                 accelerator: None,
-                on_click: Rc::new({
-                    let weak = cx.entity().downgrade();
-                    move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.open_delete_dialog(
-                                PurgeScope::App(raw_app.clone()),
-                                clean_app.clone(),
-                                cx,
-                            );
-                        });
-                    }
+                on_click: menu_action(cx, move |this, cx| {
+                    this.open_delete_dialog(
+                        PurgeScope::App(raw_app.clone()),
+                        clean_app.clone(),
+                        cx,
+                    );
                 }),
             });
         }
@@ -998,17 +951,8 @@ impl TimelineView {
                 label: format!("Delete all from {site}").into(),
                 glyph: GLOBE,
                 accelerator: None,
-                on_click: Rc::new({
-                    let weak = cx.entity().downgrade();
-                    move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.open_delete_dialog(
-                                PurgeScope::Site(site.clone()),
-                                site.clone(),
-                                cx,
-                            );
-                        });
-                    }
+                on_click: menu_action(cx, move |this, cx| {
+                    this.open_delete_dialog(PurgeScope::Site(site.clone()), site.clone(), cx);
                 }),
             });
         }
