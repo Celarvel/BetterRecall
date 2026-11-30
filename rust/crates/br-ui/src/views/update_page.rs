@@ -98,15 +98,26 @@ impl UpdateView {
         {
             self.result_banner = Some((InfoBarSeverity::Error, err.to_string()));
         }
-        let applying = st.state == "applying";
         self.status = st;
         cx.notify();
-        if applying {
+        if self.agent_busy_elsewhere() {
             self.poll_while_applying(cx);
         }
     }
 
-    /// PollWhileApplyingAsync: status once a second for up to 30 s while the agent installs.
+    /// The agent reports work this page is not running itself: an install, or a download or check
+    /// that is still winding down after Cancel (it reports `idle` a moment later). Until it does,
+    /// "Download and install" stays disabled, so keep polling (0.4.3: the button stayed grey after
+    /// Cancel until you left the page and came back).
+    fn agent_busy_elsewhere(&self) -> bool {
+        matches!(self.status.state.as_str(), "applying" | "downloading" | "checking")
+            && !self.downloading
+            && !self.applying
+            && !self.checking
+    }
+
+    /// PollWhileApplyingAsync: status once a second for up to 30 s while the agent installs, or
+    /// while a cancelled download or check winds down.
     fn poll_while_applying(&mut self, cx: &mut Context<Self>) {
         if self.polling || !self.agent.is_live() {
             return;
@@ -117,7 +128,7 @@ impl UpdateView {
             for _ in 0..30 {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
                 let still = weak
-                    .read_with(cx, |this, _| this.status.state == "applying")
+                    .read_with(cx, |this, _| this.agent_busy_elsewhere())
                     .unwrap_or(false);
                 if !still {
                     break;
@@ -131,10 +142,9 @@ impl UpdateView {
                     .await;
                 let done = weak
                     .update(cx, |this, cx| {
-                        let done = st.state != "applying";
                         this.status = st;
                         cx.notify();
-                        done
+                        !this.agent_busy_elsewhere()
                     })
                     .unwrap_or(true);
                 if done {
