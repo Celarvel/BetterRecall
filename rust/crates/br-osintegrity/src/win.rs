@@ -141,7 +141,7 @@ impl Drop for ComGuard {
     }
 }
 
-struct OwnedHkey(HKEY);
+pub(crate) struct OwnedHkey(pub(crate) HKEY);
 
 impl Drop for OwnedHkey {
     fn drop(&mut self) {
@@ -216,11 +216,11 @@ impl Drop for OwnedCatInfo {
     }
 }
 
-fn to_wide_z(s: &str) -> Vec<u16> {
+pub(crate) fn to_wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn path_to_wide_z(p: &Path) -> Vec<u16> {
+pub(crate) fn path_to_wide_z(p: &Path) -> Vec<u16> {
     p.as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
@@ -303,7 +303,7 @@ fn decode_multi_sz(bytes: &[u8]) -> Vec<String> {
     out
 }
 
-fn query_reg_raw(
+pub(crate) fn query_reg_raw(
     hkey: HKEY,
     value: &str,
     ctx: &str,

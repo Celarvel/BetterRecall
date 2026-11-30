@@ -154,7 +154,8 @@ pub enum FixId {
     DisableSuspiciousService,
     /// Disable (not delete) a suspicious SYSTEM scheduled task.
     DisableSuspiciousTask,
-    /// Disable (not delete) a WMI `CommandLineEventConsumer`.
+    /// Kept for the wire format; no check sets it (a WMI consumer cannot be disabled without
+    /// deleting it, so `wmi-persistence` gives manual steps only).
     DisableWmiConsumer,
     /// Disable the built-in Administrator (RID 500) or Guest (RID 501) account.
     DisableBuiltinAccount,
@@ -188,6 +189,35 @@ pub struct Finding {
     /// Instructions shown when no automatic fix exists (or alongside a fix).
     #[serde(default, skip_deserializing)]
     pub manual_steps: Option<&'static str>,
+    /// What the automatic fix acts on (set together with `fix`); read by the elevated fix helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<FixTarget>,
+}
+
+/// Concrete object an automatic fix changes, filled by the check that produced the finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum FixTarget {
+    /// One `HKLM` registry value (64-bit view).
+    RegValue { key: String, name: String },
+    /// One entry of an `HKLM` `REG_MULTI_SZ` list (as read, before trimming quotes).
+    MultiSzEntry {
+        key: String,
+        name: String,
+        entry: String,
+    },
+    /// A system file (full path).
+    File { path: String },
+    /// A service name under `SYSTEM\CurrentControlSet\Services`.
+    Service { name: String },
+    /// A Task Scheduler task path (`\Folder\Name`).
+    Task { path: String },
+    /// A local account name.
+    Account { name: String },
+    /// A firewall profile: `domain`, `private` or `public`.
+    FirewallProfile { profile: String },
+    /// One hosts-file mapping.
+    HostsEntry { host: String, ip: String },
 }
 
 /// Result status of a single check.
