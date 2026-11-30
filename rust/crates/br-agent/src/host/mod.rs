@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod hardware_probe;
 pub mod hotkey_parser;
 pub mod keyframe_budget_run;
+pub mod mcp_approval;
 pub mod message_window;
 pub mod models;
 pub mod os_integrity;

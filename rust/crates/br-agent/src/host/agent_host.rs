@@ -229,6 +229,8 @@ pub struct AgentHost {
     key_lost_detail: Mutex<Option<String>>,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
+    mcp_identity: crate::host::mcp_approval::McpIdentity,
+    mcp_prompter: crate::host::mcp_approval::McpPrompter,
     last_status_key: Mutex<String>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     settings_snapshot: Mutex<Settings>,
@@ -314,6 +316,9 @@ impl AgentHost {
             .with_install_dir(opt.install_dir.clone()),
         );
         let os_integrity = Arc::new(OsIntegrityService::windows(&opt.home));
+        let mcp_identity = crate::host::mcp_approval::McpIdentity::new(
+            br_contracts::DataPaths::mcp_relay(&opt.home),
+        );
 
         Arc::new(Self {
             core,
@@ -355,6 +360,8 @@ impl AgentHost {
             key_lost_detail: Mutex::new(None),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
+            mcp_identity,
+            mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
             last_status_key: Mutex::new(String::new()),
             stats_cache: Mutex::new(None),
             settings_snapshot: Mutex::new(initial_settings),
@@ -2684,6 +2691,19 @@ impl AgentControl for AgentHost {
 
     fn on_warnings_changed(&self) {
         self.raise_status(true);
+    }
+
+    fn mcp_client(&self, server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
+        self.mcp_identity.resolve(server_pid)
+    }
+
+    fn mcp_approve(
+        &self,
+        req: &br_core::ipc::mcp_gate::McpApprovalRequest,
+    ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
+        let answer = self.mcp_prompter.ask(req);
+        AgentLog::info(&format!("mcp: {} by {}: {answer:?}", req.tool, req.client.label()));
+        answer
     }
 
     fn os_integrity_state(&self) -> Result<OsIntegrityState, AgentError> {

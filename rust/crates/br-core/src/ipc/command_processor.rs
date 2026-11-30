@@ -452,10 +452,10 @@ impl CommandProcessor {
     const MCP_VERBS: [&'static str; 8] = [
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
-    const UI_ONLY_VERBS: [&'static str; 23] = [
+    const UI_ONLY_VERBS: [&'static str; 24] = [
         "unlock", "lock", "consent", "settings", "timeline", "keyframe", "replay", "panic",
         "audit", "bench", "facets", "history", "password", "passphrase", "recovery", "notice",
-        "ai", "describe", "export", "chat", "models", "update", "os-integrity",
+        "ai", "describe", "export", "chat", "models", "update", "os-integrity", "mcp-approvals",
     ];
     const GUARDED_SETTING_GROUPS: [&'static str; 12] = [
         "security", "ai", "ipc", "mcp", "privacy", "ocr", "retention", "storage", "replay",
@@ -1249,6 +1249,7 @@ impl CommandProcessor {
             "models" => self.models_verb(&args, ct),
             "update" => self.update_verb(&args, ct),
             "os-integrity" => self.os_integrity_verb(s, &args, ct),
+            "mcp-approvals" => self.mcp_approvals_verb(s, raw_rest(line)),
             _ => Reply::err(&format!("Unknown command '{verb_raw}'.")),
         }
     }

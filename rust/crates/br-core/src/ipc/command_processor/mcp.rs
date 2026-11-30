@@ -69,6 +69,31 @@ impl CommandProcessor {
         Reply::ok("null".to_string())
     }
 
+    pub const USAGE_MCP_APPROVALS: &'static str =
+        "Usage: mcp-approvals | mcp-approvals remove <client>";
+
+    /// UI: `mcp-approvals` lists stored "Always" approvals; `remove <client>` deletes one client's.
+    pub(super) fn mcp_approvals_verb(&self, s: &ClientSession, rest: &str) -> Reply {
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return Reply::ok(
+                CoreJson::to_string(&json!({ "items": self.mcp_gate.standing() })).unwrap(),
+            );
+        }
+        let (sub, client) = super::split_verb(rest);
+        if !sub.eq_ignore_ascii_case("remove") || client.trim().is_empty() {
+            return Reply::err(Self::USAGE_MCP_APPROVALS);
+        }
+        if let Some(locked) = self.lock_error(PipeKind::Ui) {
+            return Reply::err(locked);
+        }
+        if !self.mcp_gate.remove(client.trim()) {
+            return Reply::err("No stored approvals for that program.");
+        }
+        self.audit(s, "mcp-approvals remove", 1, "");
+        Reply::ok(CoreJson::to_string(&json!({ "items": self.mcp_gate.standing() })).unwrap())
+    }
+
     /// `Some(error)` when an existing MCP verb's tool is switched off.
     pub(super) fn mcp_switch_error(&self, s: &ClientSession, tool: &str) -> Option<Reply> {
         (s.kind == PipeKind::Mcp && !self.settings().mcp.tool_on(tool))

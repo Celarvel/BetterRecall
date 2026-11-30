@@ -258,9 +258,56 @@ fn envelope_form_carries_the_claimed_client_name() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_TOOL_DENIED, err.unwrap());
     assert!(f.agent.mcp_prompts.lock().unwrap()[0].ends_with("|Cursor"));
-    for bad in [r#"tool {"args":{}}"#, r#"tool {"name":"lock","args":[]}"#, "tool {nope"] {
+    for bad in [
+        r#"tool {"args":{}}"#,
+        r#"tool {"name":"lock","args":[]}"#,
+        "tool {nope",
+    ] {
         let (ok, _, err) = f.call(&mut mcp, bad);
         assert!(!ok, "{bad}");
         assert_eq!(CommandProcessor::USAGE_TOOL, err.unwrap(), "{bad}");
     }
+}
+
+#[test]
+fn ui_lists_and_removes_stored_approvals() {
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    let mut ui = PortFixture::ui();
+    f.set_settings(json!({"mcp": {"tools": {"save_replay": true}}}));
+    *f.agent.mcp_client_key.lock().unwrap() = Some("signer:Anthropic, PBC|claude.exe".into());
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Always);
+    f.call(&mut mcp, "tool save_replay {}");
+
+    let (ok, data, _) = f.call(&mut ui, "mcp-approvals");
+    assert!(ok);
+    let data = data.unwrap();
+    assert_eq!(
+        "signer:Anthropic, PBC|claude.exe",
+        data["items"][0]["client"]
+    );
+    assert_eq!("save_replay", data["items"][0]["tools"][0]);
+    assert!(!f.call(&mut mcp, "mcp-approvals").0, "not on the MCP pipe");
+
+    f.agent.unlocked.store(false, Ordering::Release);
+    let (ok, _, err) = f.call(
+        &mut ui,
+        "mcp-approvals remove signer:Anthropic, PBC|claude.exe",
+    );
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
+    f.agent.unlocked.store(true, Ordering::Release);
+    let (ok, data, _) = f.call(
+        &mut ui,
+        "mcp-approvals remove signer:Anthropic, PBC|claude.exe",
+    );
+    assert!(ok);
+    assert!(data.unwrap()["items"].as_array().unwrap().is_empty());
+
+    // Removed: the next call asks again.
+    *f.agent.mcp_answer.lock().unwrap() = None;
+    let before = f.agent.mcp_prompts.lock().unwrap().len();
+    let mut mcp2 = PortFixture::mcp();
+    f.call(&mut mcp2, "tool save_replay {}");
+    assert_eq!(before + 1, f.agent.mcp_prompts.lock().unwrap().len());
 }
