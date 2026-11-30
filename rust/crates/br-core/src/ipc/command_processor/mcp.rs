@@ -65,11 +65,7 @@ impl CommandProcessor {
         let Some(name) = o.get("name").and_then(Value::as_str) else {
             return Reply::err(Self::USAGE_CLIENT);
         };
-        let clean: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
-        s.mcp_claim = (!clean.trim().is_empty()).then(|| clean.trim().to_string());
-        if let Some(c) = s.mcp_client.as_mut() {
-            c.claim = s.mcp_claim.clone();
-        }
+        set_claim(s, name);
         Reply::ok("null".to_string())
     }
 
@@ -134,16 +130,37 @@ impl CommandProcessor {
         rest: &str,
         ct: &CancelToken,
     ) -> Reply {
-        let (name, json_text) = super::split_verb(rest);
-        let args = if json_text.trim().is_empty() {
-            Map::new()
-        } else {
-            match serde_json::from_str::<Value>(json_text) {
-                Ok(Value::Object(o)) => o,
-                _ => return Reply::err(Self::USAGE_TOOL),
+        // Envelope form from the MCP server (one pipe connection per call, so the handshake name
+        // travels with every call): {"name":"...","args":{...},"client":"..."}.
+        let (name, args) = if rest.trim_start().starts_with('{') {
+            let Ok(Value::Object(mut env)) = serde_json::from_str::<Value>(rest.trim()) else {
+                return Reply::err(Self::USAGE_TOOL);
+            };
+            let Some(Value::String(name)) = env.remove("name") else {
+                return Reply::err(Self::USAGE_TOOL);
+            };
+            let args = match env.remove("args") {
+                None | Some(Value::Null) => Map::new(),
+                Some(Value::Object(o)) => o,
+                Some(_) => return Reply::err(Self::USAGE_TOOL),
+            };
+            if let Some(Value::String(claim)) = env.remove("client") {
+                set_claim(s, &claim);
             }
+            (name, args)
+        } else {
+            let (name, json_text) = super::split_verb(rest);
+            let args = if json_text.trim().is_empty() {
+                Map::new()
+            } else {
+                match serde_json::from_str::<Value>(json_text) {
+                    Ok(Value::Object(o)) => o,
+                    _ => return Reply::err(Self::USAGE_TOOL),
+                }
+            };
+            (name.to_string(), args)
         };
-        let Some(def) = mcp_tool(name) else {
+        let Some(def) = mcp_tool(&name) else {
             return Reply::err(Self::ERR_TOOL_UNKNOWN);
         };
         if !self.settings().mcp.tool_on(def.name) {
@@ -375,6 +392,15 @@ impl CommandProcessor {
                 Err(Self::ERR_INTERNAL.to_string())
             }
         }
+    }
+}
+
+/// Keeps the handshake name (a claim only), without control characters, at most 80 characters.
+fn set_claim(s: &mut ClientSession, name: &str) {
+    let clean: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+    s.mcp_claim = (!clean.trim().is_empty()).then(|| clean.trim().to_string());
+    if let Some(c) = s.mcp_client.as_mut() {
+        c.claim = s.mcp_claim.clone();
     }
 }
 

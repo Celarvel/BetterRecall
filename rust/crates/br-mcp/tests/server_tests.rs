@@ -88,7 +88,7 @@ fn legacy_initialize_negotiates() {
         assert_eq!(r["result"]["protocolVersion"].as_str(), Some(got));
         assert_eq!(
             r["result"]["capabilities"]["tools"]["listChanged"].as_bool(),
-            Some(false)
+            Some(true)
         );
         assert_eq!(
             r["result"]["serverInfo"]["name"].as_str(),
@@ -115,7 +115,7 @@ fn notifications_get_no_reply_and_parse_errors_do() {
 }
 
 #[test]
-fn tools_list_is_one_line_with_three_tools() {
+fn tools_list_is_one_line_with_the_default_tools() {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = make_server(true, r#"{"pong":true}"#, sent);
     let line = s
@@ -129,7 +129,80 @@ fn tools_list_is_one_line_with_three_tools() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(names, vec!["search_history", "get_capture", "recall_status"]);
+    // The fake agent does not answer `tools`: the catalog defaults are listed.
+    assert_eq!(
+        names,
+        vec![
+            "search_history",
+            "get_capture",
+            "recall_status",
+            "app_timeline",
+            "list_apps",
+            "get_transcript",
+            "list_replays",
+            "capture_neighbors",
+            "lock"
+        ]
+    );
+}
+
+#[test]
+fn tools_list_follows_agent_switches_and_announces_changes() {
+    let enabled = Rc::new(RefCell::new(r#"["search_history","save_replay"]"#.to_string()));
+    let sent = Rc::new(RefCell::new(Vec::<String>::new()));
+    let (en, se) = (Rc::clone(&enabled), Rc::clone(&sent));
+    let mut s = McpServer::new(move |line: &str| {
+        se.borrow_mut().push(line.to_string());
+        if line == "tools" {
+            PipeAnswer::ok(format!(
+                r#"{{"enabled":{},"fullImages":false,"bypassPermissions":false}}"#,
+                en.borrow()
+            ))
+        } else {
+            PipeAnswer::ok(r#"{"id":"r1"}"#)
+        }
+    });
+    assert!(s.poll().is_none(), "no list served yet: nothing to announce");
+    let _ = parse(s.handle(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Claude Desktop","version":"1"}}}"#,
+    ));
+    let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["search_history", "save_replay"]);
+
+    // New tools travel as an envelope with the handshake name; results carry the untrusted note.
+    let r = parse(s.handle(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save_replay","arguments":{}}}"#,
+    ));
+    let call: Value = serde_json::from_str(
+        sent.borrow().last().unwrap().strip_prefix("tool ").expect("tool verb"),
+    )
+    .unwrap();
+    assert_eq!(call["name"], "save_replay");
+    assert_eq!(call["client"], "Claude Desktop");
+    assert_eq!(r["result"]["isError"], false);
+    assert_eq!(
+        r["result"]["content"][1]["text"].as_str(),
+        Some(betterrecall_mcp_untrusted_note())
+    );
+
+    // Unchanged switches: no notification; a change is announced once.
+    assert!(s.poll().is_none(), "polled too soon");
+    *enabled.borrow_mut() = r#"["search_history"]"#.to_string();
+    std::thread::sleep(br_mcp::server::LIST_POLL);
+    let note: Value = serde_json::from_str(&s.poll().expect("list_changed")).unwrap();
+    assert_eq!(note["method"], "notifications/tools/list_changed");
+    std::thread::sleep(br_mcp::server::LIST_POLL);
+    assert!(s.poll().is_none());
+}
+
+fn betterrecall_mcp_untrusted_note() -> &'static str {
+    br_mcp::server::UNTRUSTED_NOTE
 }
 
 #[test]
@@ -564,7 +637,7 @@ fn tools_list_output_schema_depends_on_protocol_version() {
         )));
         let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 9);
         for t in tools {
             assert_eq!(
                 t["outputSchema"]["type"].as_str(),
@@ -583,7 +656,7 @@ fn tools_list_output_schema_depends_on_protocol_version() {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
         ));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 9);
         for t in tools {
             assert_eq!(t["outputSchema"]["type"].as_str(), Some("object"));
         }
@@ -598,7 +671,7 @@ fn tools_list_output_schema_depends_on_protocol_version() {
         )));
         let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 9);
         for t in tools {
             assert!(
                 t.get("outputSchema").is_none(),

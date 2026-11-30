@@ -245,3 +245,22 @@ fn approvals_deny_once_always_and_bypass_rules() {
         "{audit:?}"
     );
 }
+
+#[test]
+fn envelope_form_carries_the_claimed_client_name() {
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"mcp": {"tools": {"save_replay": true}}}));
+    let (ok, _, err) = f.call(
+        &mut mcp,
+        r#"tool {"name":"save_replay","args":{},"client":"Cursor"}"#,
+    );
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_TOOL_DENIED, err.unwrap());
+    assert!(f.agent.mcp_prompts.lock().unwrap()[0].ends_with("|Cursor"));
+    for bad in [r#"tool {"args":{}}"#, r#"tool {"name":"lock","args":[]}"#, "tool {nope"] {
+        let (ok, _, err) = f.call(&mut mcp, bad);
+        assert!(!ok, "{bad}");
+        assert_eq!(CommandProcessor::USAGE_TOOL, err.unwrap(), "{bad}");
+    }
+}
