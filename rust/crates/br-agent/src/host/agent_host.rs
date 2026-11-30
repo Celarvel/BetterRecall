@@ -1814,6 +1814,13 @@ impl AgentHost {
             WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
                 self.session_locked.store(false, Ordering::Release);
                 self.pause.clear("lock");
+                // Fix 5: Hello can differ per session (remote desktop has no camera or reader).
+                let keys = self.core.keys().clone();
+                let _ = thread::Builder::new()
+                    .name("BetterRecall.HelloReprobe".to_string())
+                    .spawn(move || {
+                        let _ = keys.reprobe_hello();
+                    });
             }
             _ => {}
         }
@@ -2044,7 +2051,34 @@ impl AgentHost {
         }
     }
 
+    /// Fix 2: TPM round-trip check once a day while the store is open (also at store open).
+    fn daily_tpm_check(&self) {
+        if self.store().is_none() {
+            return;
+        }
+        let due = {
+            let last = self
+                .last_tpm_health_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            last.is_none_or(|t| Utc::now().signed_duration_since(t) >= ChronoDuration::hours(24))
+        };
+        if !due {
+            return;
+        }
+        let was = self.core.keys().tpm_key_at_risk();
+        let _ = self.core.keys().check_tpm_health();
+        *self
+            .last_tpm_health_check
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Utc::now());
+        if self.core.keys().tpm_key_at_risk() != was {
+            self.raise_status(true);
+        }
+    }
+
     fn maintenance(&self) {
+        self.daily_tpm_check();
         let Some(store) = self.store() else { return };
         let sw = Instant::now();
         let mut skip_logged = self.retention_skip_logged.load(Ordering::Acquire);
@@ -2101,6 +2135,12 @@ impl AgentHost {
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
+        }
+        if self.core.keys().tpm_key_at_risk() {
+            list.push("tpm-key-at-risk".to_string());
+        }
+        if self.core.keys().dpapi_fallback_notice() {
+            list.push("key-protection-dpapi".to_string());
         }
         if list.is_empty() { None } else { Some(list) }
     }
@@ -2479,6 +2519,15 @@ impl AgentControl for AgentHost {
             warnings: self.warnings(),
             user_paused: self.pause.has("user") || self.pause.has("ipc"),
             unlock_needs: None, // filled in by CommandProcessor for UI pipe
+            pause_detail: if self.pause.has("keylost") {
+                self.key_lost_detail
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            } else {
+                None
+            },
+            wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
         }
     }
 
@@ -2513,11 +2562,15 @@ impl AgentControl for AgentHost {
     }
 
     fn unlock(&self, ct: &CancelToken) -> bool {
+        self.unlock_detailed(ct).is_verified()
+    }
+
+    fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
         if !s.security.require_unlock {
             self.gate.release_user_lock();
             self.raise_status(true);
-            return true;
+            return HelloVerifyResult::Verified;
         }
         let hwnd = self
             .window
@@ -2529,16 +2582,43 @@ impl AgentControl for AgentHost {
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
-        let ok = self.core.keys().verify_user(
+        let res = self.core.keys().verify_user_detailed(
             hwnd,
             "Unlock BetterRecall to view your history",
             Some(&cancel_flag),
         );
-        if ok && !self.core.keys().needs_passphrase() {
+        if res.is_verified() && !self.core.keys().needs_passphrase() {
             self.gate.open(s.security.unlock_timeout_min);
         }
         self.raise_status(true);
-        ok
+        res
+    }
+
+    fn on_key_recovered(&self) {
+        // The recovery code loaded the data key into RAM; open the store with it.
+        match self.core.open_store_if_loaded(&self.cts.token()) {
+            Ok(true) => {
+                self.pause.clear("keylost");
+                self.pause.clear("keylocked");
+                self.pause.clear("storeerror");
+                *self
+                    .key_lost_detail
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                AgentLog::info("store open after recovery code");
+                self.maintenance();
+                if let Some(sc) = self.scheduler() {
+                    sc.signal();
+                }
+            }
+            Ok(false) => {}
+            Err(e) => AgentLog::warn_err("store open after recovery code failed", &e.to_string()),
+        }
+        self.raise_status(true);
+    }
+
+    fn on_warnings_changed(&self) {
+        self.raise_status(true);
     }
 
     fn open_read_gate(&self) {

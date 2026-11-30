@@ -2671,6 +2671,9 @@ impl CommandProcessor {
         };
         let keys = &self.d.keys;
         if sub_lc == "rescue" {
+            if let Some(locked) = self.lock_error(s.kind) {
+                return Reply::err(locked);
+            }
             if !keys.key_loaded() {
                 return Reply::err(Self::ERR_NOT_OPEN);
             }

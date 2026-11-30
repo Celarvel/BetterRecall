@@ -383,6 +383,8 @@ impl Default for CachedState {
                 warnings: Vec::new(),
                 user_paused: false,
                 unlock_needs: "none".to_string(),
+                pause_detail: None,
+                wrong_account: false,
             },
             has_status: false,
             settings: ui::Settings::default(),
@@ -1168,17 +1170,23 @@ impl AgentApi for PipeAgent {
             _ => "unlock".to_string(),
         };
         let u_raw = self.send_main_raw(&u_line);
-        if !u_raw.ok
-            && !(secret.is_none_or(str::is_empty)
-                && matches!(
-                    u_raw.error.as_deref(),
-                    Some(AgentErrors::NO_PASSWORD) | Some(AgentErrors::HELLO_MISSING)
-                ))
-        {
+        let no_hello_no_password = !u_raw.ok
+            && secret.is_none_or(str::is_empty)
+            && matches!(
+                u_raw.error.as_deref(),
+                Some(AgentErrors::NO_PASSWORD) | Some(AgentErrors::HELLO_MISSING)
+            );
+        if !u_raw.ok && !no_hello_no_password {
             return Err(AgentError::from_wire(u_raw.kind, u_raw.error.as_deref()));
         }
 
-        let p = WireAgentApi::new(&*self.main_client).purge_all(&ct)?;
+        let api = WireAgentApi::new(&*self.main_client);
+        let p = if no_hello_no_password && !self.password_status().password_set {
+            // The page already made the user type the confirmation phrase.
+            api.purge_all_typed(&ct)?
+        } else {
+            api.purge_all(&ct)?
+        };
         let res = WireAgentApi::new(&*self.main_client).purge_confirm_result(&p.confirm, &ct)?;
         self.state.write().unwrap().password_fallback = false;
         self.refresh_status();
@@ -1413,6 +1421,43 @@ impl AgentApi for PipeAgent {
     fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).verify_passphrase(pass, &ct)
+    }
+
+    fn recovery_status(&self) -> ui::RecoveryStatus {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client)
+            .recovery_status(&ct)
+            .unwrap_or_default()
+    }
+
+    fn recovery_create(&self) -> Result<String, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).recovery_create(&ct)
+    }
+
+    fn recovery_remove(&self) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).recovery_remove(&ct)
+    }
+
+    fn recovery_unlock(&self, code: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).recovery_unlock(code, &ct)?;
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn passphrase_rescue(&self, pass: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).passphrase_rescue(pass, &ct)?;
+        self.refresh_status();
+        Ok(())
+    }
+
+    fn notice_dismiss(&self, code: &str) {
+        let ct = self.ct();
+        let _ = WireAgentApi::new(&*self.main_client).notice_dismiss(code, &ct);
+        self.refresh_status();
     }
 
     fn ai_status(&self) -> ui::AiStatus {

@@ -547,6 +547,17 @@ pub struct AgentStatus {
     pub warnings: Vec<String>,
     pub user_paused: bool,
     pub unlock_needs: String,
+    /// Agent's reason text when the data key could not be loaded (`keylost`).
+    pub pause_detail: Option<String>,
+    /// The data belongs to another Windows account: no wipe action is offered.
+    pub wrong_account: bool,
+}
+
+/// Recovery code state (`recovery` verb).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecoveryStatus {
+    pub set: bool,
+    pub retry_after_s: i32,
 }
 
 #[derive(Debug, Clone)]

@@ -23,6 +23,8 @@ pub struct MockOptions {
     pub seed: i32,
     pub password_unlock: bool,
     pub storage_paused: bool,
+    /// `--mock-key-state`: at-risk | dpapi | keylost | wrong-account | recovery-set.
+    pub key_state: Option<String>,
 }
 
 impl Default for MockOptions {
@@ -35,9 +37,14 @@ impl Default for MockOptions {
             seed: 42,
             password_unlock: false,
             storage_paused: false,
+            key_state: None,
         }
     }
 }
+
+/// Sample recovery code the mock shows once (`--mock-key-state`).
+pub const MOCK_RECOVERY_CODE: &str = "K7QX2-MZ4PA-9TRWE-HB3NC-YD6FV-LS8GJ";
+const MOCK_WRONG_ACCOUNT: &str = "This BetterRecall data belongs to another Windows account.";
 
 /// Exact port of .NET `System.Random(int seed)` (`Net5CompatSeedImpl`, Knuth subtractive
 /// generator) so `MockAgent::with_now` generates the exact same capture stream, replay sizes,
@@ -164,6 +171,8 @@ struct MockState {
     models_downloaded: HashSet<String>,
     update_last_check: Option<DateTime<Utc>>,
     token_seq: u64,
+    key_state: Option<String>,
+    recovery_set: bool,
 }
 
 pub struct MockAgent {
@@ -413,8 +422,11 @@ impl MockAgent {
         settings.ai.enabled = true;
 
         let locked = options.start_locked;
+        let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));
         let (paused, pause_reason) = if options.storage_paused {
             (true, Some("storage".to_string()))
+        } else if key_lost {
+            (true, Some("keylost".to_string()))
         } else {
             (false, None)
         };
@@ -676,6 +688,11 @@ impl MockAgent {
                 models_downloaded: ["embedder", "ocr"].into_iter().map(String::from).collect(),
                 update_last_check: Some(now - Duration::hours(3)),
                 token_seq: 1,
+                recovery_set: matches!(
+                    options.key_state.as_deref(),
+                    Some("recovery-set" | "keylost" | "wrong-account")
+                ),
+                key_state: options.key_state.clone(),
             }),
         }
     }
@@ -843,9 +860,25 @@ impl AgentApi for MockAgent {
             },
             retention_days: st.settings.retention.days,
             hotkeys_failed: Vec::new(),
-            warnings: Vec::new(),
+            warnings: match st.key_state.as_deref() {
+                Some("at-risk") => vec!["tpm-key-at-risk".to_string()],
+                Some("dpapi") => vec!["key-protection-dpapi".to_string()],
+                _ => Vec::new(),
+            },
             user_paused: st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")),
             unlock_needs: unlock_needs.to_string(),
+            pause_detail: match (st.pause_reason.as_deref(), st.key_state.as_deref()) {
+                (Some("keylost"), Some("wrong-account")) => {
+                    Some(MOCK_WRONG_ACCOUNT.to_string())
+                }
+                (Some("keylost"), _) => Some(
+                    "The TPM no longer has the key that protects your data (code 0x8028400F)."
+                        .to_string(),
+                ),
+                _ => None,
+            },
+            wrong_account: st.pause_reason.as_deref() == Some("keylost")
+                && st.key_state.as_deref() == Some("wrong-account"),
         }
     }
 
@@ -1834,6 +1867,59 @@ impl AgentApi for MockAgent {
             return Err(AgentError::server("That passphrase is not correct."));
         }
         Ok(())
+    }
+
+    fn recovery_status(&self) -> RecoveryStatus {
+        RecoveryStatus {
+            set: self.state.lock().unwrap().recovery_set,
+            retry_after_s: 0,
+        }
+    }
+
+    fn recovery_create(&self) -> Result<String, AgentError> {
+        self.state.lock().unwrap().recovery_set = true;
+        Ok(MOCK_RECOVERY_CODE.to_string())
+    }
+
+    fn recovery_remove(&self) -> Result<(), AgentError> {
+        self.state.lock().unwrap().recovery_set = false;
+        Ok(())
+    }
+
+    fn recovery_unlock(&self, code: &str) -> Result<(), AgentError> {
+        let norm: String = code
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if norm != MOCK_RECOVERY_CODE.replace('-', "") {
+            return Err(AgentError::server("Wrong recovery code."));
+        }
+        let mut st = self.state.lock().unwrap();
+        st.key_state = None;
+        if st.pause_reason.as_deref() == Some("keylost") {
+            st.paused = false;
+            st.pause_reason = None;
+        }
+        st.locked = false;
+        Ok(())
+    }
+
+    fn passphrase_rescue(&self, pass: &str) -> Result<(), AgentError> {
+        if pass.chars().count() < 8 {
+            return Err(AgentError::server("A new passphrase must be 8 to 1024 characters."));
+        }
+        let mut st = self.state.lock().unwrap();
+        st.key_state = None;
+        st.settings.security.key_protection = "passphrase".to_string();
+        Ok(())
+    }
+
+    fn notice_dismiss(&self, code: &str) {
+        let mut st = self.state.lock().unwrap();
+        if code == "key-protection-dpapi" && st.key_state.as_deref() == Some("dpapi") {
+            st.key_state = None;
+        }
     }
 
     fn ai_status(&self) -> AiStatus {
