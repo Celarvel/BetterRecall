@@ -184,6 +184,7 @@ pub struct FakeStoreInner {
     pub vectors: HashMap<String, Vec<f32>>,
     pub dropped: HashMap<String, String>,
     pub failed: HashMap<String, String>,
+    pub settled_no_vector: Vec<String>,
     pub pending: VecDeque<String>,
     pub space: Option<EmbeddingInfo>,
     pub storage_use: StorageUse,
@@ -200,6 +201,7 @@ impl Default for FakeStoreInner {
             vectors: HashMap::new(),
             dropped: HashMap::new(),
             failed: HashMap::new(),
+            settled_no_vector: Vec::new(),
             pending: VecDeque::new(),
             space: None,
             storage_use: StorageUse {
@@ -302,6 +304,15 @@ impl EmbeddingStore for FakeStore {
             .unwrap_or_else(|e| e.into_inner())
             .failed
             .insert(id.to_string(), reason.to_string());
+        Ok(())
+    }
+
+    fn settle_without_vector(&self, id: &str) -> Result<(), String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settled_no_vector
+            .push(id.to_string());
         Ok(())
     }
 

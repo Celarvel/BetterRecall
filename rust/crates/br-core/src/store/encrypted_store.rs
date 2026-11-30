@@ -1167,6 +1167,78 @@ impl EncryptedStore {
         Ok(())
     }
 
+    /// Sweep 10 M2: a screen with nothing to embed (Lite, no OCR text) is kept and shown with no
+    /// vector, instead of failed. Its keyframe follows the usual keep rule; a later embedding
+    /// space change (Lite -> Full) re-queues it like any vectorless row with a keyframe.
+    pub fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let row = {
+            let mut stmt = st.w()?.prepare(
+                "SELECT rid, state, kind, title, app, text, keep_keyframe, kf_month
+                 FROM captures WHERE id=$id",
+            )?;
+            stmt.bind_named("$id", Value::Text(id))?;
+            if !stmt.step()? {
+                return Ok(());
+            }
+            (
+                stmt.get_i64(0)?,
+                stmt.get_i32(1)?,
+                stmt.get_i32(2)?,
+                stmt.get_string(3)?,
+                stmt.get_string(4)?,
+                stmt.get_opt_string(5)?,
+                stmt.get_i32(6)? == 1,
+                stmt.get_opt_string(7)?,
+            )
+        };
+        let (rid, state, kind, title, app, text, keep, month) = row;
+        st.inflight.remove(&rid);
+        {
+            let w = st.w()?;
+            let tx = Self::begin_write(w)?;
+            w.execute(
+                "DELETE FROM jobs WHERE rid=$rid",
+                &[("$rid", Value::Int64(rid))],
+            )?;
+            if state == STATE_PENDING {
+                w.execute(
+                    "UPDATE captures SET state=1 WHERE rid=$rid",
+                    &[("$rid", Value::Int64(rid))],
+                )?;
+                w.execute(
+                    "INSERT INTO fts(rowid, title, app, text) VALUES($rid, $t, $a, $x)",
+                    &[
+                        ("$rid", Value::Int64(rid)),
+                        ("$t", Value::Text(&title)),
+                        ("$a", Value::Text(&app)),
+                        ("$x", text.as_deref().into()),
+                    ],
+                )?;
+            }
+            if state == STATE_PENDING && kind == KIND_SCREEN && !keep {
+                w.execute(
+                    "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
+                    &[("$rid", Value::Int64(rid))],
+                )?;
+            }
+            tx.commit()?;
+        }
+        if state == STATE_PENDING
+            && kind == KIND_SCREEN
+            && !keep
+            && let Some(ref m) = month
+            && let Some(kc) = self.kf_conn(&mut st, m, false)?
+        {
+            kc.execute(
+                "DELETE FROM kf WHERE rid=$rid",
+                &[("$rid", Value::Int64(rid))],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), StoreError> {
         let mut st = self.wl.lock();
         st.check_open()?;

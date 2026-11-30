@@ -1640,3 +1640,29 @@ fn screen_snippet_folds_greek_final_sigma_s3_17() {
     let snip_title = EncryptedStore::screen_snippet("Ελληνικός λόγος", Some("άλλο κείμενο"), &["λόγοσ".to_string()]);
     assert_eq!("Ελληνικός λόγος", snip_title);
 }
+
+/// Sweep 10 M2: a Lite screen with no OCR text is kept with no vector (timeline shows it) and is
+/// re-queued when the embedding space changes (Lite -> Full).
+#[test]
+fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
+    let t = TempStore::new();
+    t.store().ensure_embedding_space(&vec_info()).expect("space");
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let id = t
+        .store()
+        .add_screen_capture(&screen(ts, "photos.exe", "holiday", true))
+        .expect("add");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store().settle_without_vector(&id).expect("settle");
+    let rows = t
+        .store()
+        .timeline(ts - ChronoDuration::minutes(1), Utc::now(), 100)
+        .expect("timeline");
+    assert!(rows.iter().any(|r| r.id == id), "shown in the timeline");
+    assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
+
+    let full = EmbeddingInfo { model_id: "full".to_string(), revision: "r1".to_string(), dim: 768 };
+    t.store().ensure_embedding_space(&full).expect("new space");
+    let jobs = t.store().take_pending_embeddings(10).expect("take");
+    assert!(jobs.iter().any(|j| j.id == id), "re-queued for the image model");
+}

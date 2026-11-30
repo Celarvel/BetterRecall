@@ -140,6 +140,7 @@ impl PauseController {
         "keylost",
         "storeerror",
         "lock",
+        "panic",
         "storage",
         "user",
         "ipc",

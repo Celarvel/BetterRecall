@@ -1597,6 +1597,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "storeerror" => "storage could not be opened, retrying",
         "keylost" => "data key missing, purge all in Danger zone to start over",
         "lock" => "session locked",
+        "panic" => "after panic, unlock to resume",
         "storage" => "storage limit",
         _ => "by you",
     }

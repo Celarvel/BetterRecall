@@ -497,9 +497,11 @@ impl Embedder {
         }
     }
 
-    /// Error of `embed_image` on a text-only embedder.
+    /// Error of `embed_image` on a text-only embedder. Sweep 10 M1: "model not installed", so
+    /// the agent keeps the screen queued until the Full embedder is in (a Lite -> Full switch
+    /// saves the edition before its download finishes) instead of failing it for good.
     pub fn no_image_model() -> WorkerError {
-        WorkerError::bad_request("this embedder has no image model")
+        WorkerError::ModelNotInstalled("image embedder".to_string())
     }
 
     fn take(

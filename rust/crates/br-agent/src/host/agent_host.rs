@@ -1784,6 +1784,8 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
+        // Sweep 10 M3: capture stays stopped until the user unlocks (spec 0.4.2 item 8).
+        self.pause.set("panic", None);
         // 0.4.2 item 7.2: a panic turns Bypass Permissions off until the user turns it on again.
         let s = self.settings();
         if s.ai.bypass_permissions || s.mcp.bypass_permissions {
@@ -2046,6 +2048,7 @@ impl AgentHost {
             "keylost" => "Data key missing: purge all in Danger zone to start over".to_string(),
             "storeerror" => "Paused: storage could not be opened, retrying".to_string(),
             "lock" => "Paused: session locked".to_string(),
+            "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {
@@ -2766,6 +2769,7 @@ impl AgentControl for AgentHost {
         );
         if res.is_verified() && !self.core.keys().needs_passphrase() {
             self.gate.open(s.security.unlock_timeout_min);
+            self.pause.clear("panic");
         }
         self.raise_status(true);
         res
@@ -2909,6 +2913,7 @@ impl AgentControl for AgentHost {
 
     fn open_read_gate(&self) {
         self.gate.open(self.settings().security.unlock_timeout_min);
+        self.pause.clear("panic");
         self.raise_status(true);
     }
 
