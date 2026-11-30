@@ -77,6 +77,10 @@ impl CommandProcessor {
     /// UI: `mcp-approvals` lists stored "Always" approvals; `remove <client>` deletes one client's.
     pub(super) fn mcp_approvals_verb(&self, s: &ClientSession, rest: &str) -> Reply {
         let rest = rest.trim();
+        // Sweep 10 L4: answers nothing while locked, like other UI verbs.
+        if let Some(locked) = self.lock_error(PipeKind::Ui) {
+            return Reply::err(locked);
+        }
         if rest.is_empty() {
             return Reply::ok(
                 CoreJson::to_string(&json!({ "items": self.mcp_gate.standing() })).unwrap(),

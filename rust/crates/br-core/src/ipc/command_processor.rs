@@ -518,7 +518,9 @@ impl CommandProcessor {
         "audio",
         "keyframes",
     ];
-    const GUARDED_SETTING_KEYS: [(&'static str, &'static str); 1] = [("inference", "modelDir")];
+    // Sweep 10 L1: the edition changes the privacy filters in force (Lite turns some off).
+    const GUARDED_SETTING_KEYS: [(&'static str, &'static str); 2] =
+        [("inference", "modelDir"), ("inference", "edition")];
     const SENDABLE_MIMES: [&'static str; 4] =
         ["image/jpeg", "image/png", "image/webp", "image/gif"];
     const BENCH_WORDS: [&'static str; 10] = [
@@ -3369,7 +3371,8 @@ impl CommandProcessor {
     }
 
     /// `Some("ai" | "mcp")` when the patch turns a Bypass Permissions key from off to on.
-    fn bypass_turned_on(&self, root: &Value) -> Option<&'static str> {
+    /// Bypass switches this patch turns on (sweep 10 L3: both, when a patch turns both on).
+    fn bypass_turned_on(&self, root: &Value) -> Vec<&'static str> {
         let cur = self.settings();
         let wants = |group: &str| {
             root.get(group)
@@ -3377,13 +3380,14 @@ impl CommandProcessor {
                 .and_then(Value::as_bool)
                 == Some(true)
         };
+        let mut on = Vec::new();
         if wants("ai") && !cur.ai.bypass_permissions {
-            Some("ai")
-        } else if wants("mcp") && !cur.mcp.bypass_permissions {
-            Some("mcp")
-        } else {
-            None
+            on.push("ai");
         }
+        if wants("mcp") && !cur.mcp.bypass_permissions {
+            on.push("mcp");
+        }
+        on
     }
 
     fn key_protection_error(&self, root: &Value) -> Option<&'static str> {
@@ -3465,7 +3469,7 @@ impl CommandProcessor {
                 }
                 // 0.4.2 item 7.2: turning Bypass Permissions on needs an unlock in the last 60 s.
                 let bypass_on = self.bypass_turned_on(&root);
-                if bypass_on.is_some() {
+                if !bypass_on.is_empty() {
                     let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
                     if self.now().signed_duration_since(last_u) > ChronoDuration::seconds(60) {
                         return Reply::err(Self::ERR_UNLOCK_REQUIRED);
@@ -3474,7 +3478,7 @@ impl CommandProcessor {
                 if let Some(err) = self.d.settings.try_update(&root) {
                     return Reply::err(&err);
                 }
-                if let Some(which) = bypass_on {
+                for which in bypass_on {
                     self.audit(session, &format!("{which} bypassPermissions on"), 1, "");
                 }
                 let s = self.settings();
