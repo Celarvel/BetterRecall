@@ -11,7 +11,17 @@ use br_core::{CancelToken, CliPurge, CliPurgeOptions, PipeClient, PipeConnectRes
 use br_mcp_clients::{Change, ChangeKind, ClientEnv, ClientKind, EntryState, McpTarget};
 
 /// Usage text written to stderr when arguments do not match a known command.
-pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>";
+pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>\n       betterrecall --version";
+
+/// `betterrecall --version` text: the version, then who signed the installed build (plan 0.4.2
+/// section 6) or that the build is unsigned (dev builds skip the integrity check).
+pub fn version_text(signed_by: Option<&str>) -> String {
+    let signer = match signed_by.filter(|s| !s.trim().is_empty()) {
+        Some(s) => format!("Signed by {s}"),
+        None => "Unsigned build".to_string(),
+    };
+    format!("BetterRecall {}\n{signer}", env!("CARGO_PKG_VERSION"))
+}
 
 /// Line written to stdout when the agent fails the client trust check.
 pub const ERR_NOT_TRUSTED: &str = "err BetterRecall not trusted";
@@ -254,4 +264,17 @@ where
 
     let _ = writeln!(stderr, "{USAGE}");
     1
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_text;
+
+    #[test]
+    fn version_names_the_signer() {
+        let t = version_text(Some("Jane Doe (@jdoe)"));
+        assert!(t.starts_with("BetterRecall "));
+        assert!(t.ends_with("\nSigned by Jane Doe (@jdoe)"));
+        assert!(version_text(None).ends_with("\nUnsigned build"));
+    }
 }

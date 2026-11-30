@@ -17,21 +17,27 @@ use std::time::Duration;
 use br_contracts::{DataPaths, UpdateProgress};
 use br_core::{AgentControl, AgentError, CancelSource, CancelToken, CommandProcessor};
 use br_fetch::{Catalog, CatalogFile, Component};
-use br_integrity::{UPDATE_JSON, UPDATE_SIG, UpdateManifest, sign_manifest, sign_update_manifest};
+use br_integrity::{UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, sign_manifest, sign_update_manifest};
 use chrono::{TimeZone, Utc};
-use p256::ecdsa::SigningKey;
-use p256::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
-use rand_core::OsRng;
+use br_integrity::TrustRoot;
+use br_integrity::KeyStatus;
+use br_trust::testkit::{KeyPair, TestChain, set_status};
 
 use br_agent::host::{AutoStepOutcome, UpdateTestConfig};
 use common::{LocalHttpServer, TempDir, make_test_host, sha256_hex, until};
 
-fn gen_keypair() -> (String, String) {
-    let sk = SigningKey::random(&mut OsRng);
-    let vk = sk.verifying_key();
-    let priv_pem = sk.to_pkcs8_pem(LineEnding::LF).expect("priv pem").to_string();
-    let pub_pem = vk.to_public_key_pem(LineEnding::LF).expect("pub pem");
-    (priv_pem, pub_pem)
+const FAR: &str = "2099-01-01T00:00:00Z";
+
+/// A release key and a v1 trust root that lists it as the only (active, all-channel) release key.
+fn gen_keypair() -> (String, TrustRoot) {
+    let kp = KeyPair::generate();
+    let chain = TestChain::new(&[(&kp, "Jane Doe (@jdoe)")], FAR);
+    (kp.priv_pem.clone(), root_of(&chain))
+}
+
+fn root_of(chain: &TestChain) -> TrustRoot {
+    let (t, s) = chain.files(1);
+    TrustRoot::new(t.to_vec(), s.to_vec())
 }
 
 struct SignedReleaseFixture {
@@ -89,7 +95,7 @@ fn populate_release(
 ) -> serde_json::Value {
     let ver_path = format!("/releases/download/{tag}");
     let json_path = format!("{ver_path}/{UPDATE_JSON}");
-    let sig_path = format!("{ver_path}/{UPDATE_SIG}");
+    let sig_path = format!("{ver_path}/{UPDATE_SIG_JSON}");
     let exe_path = format!("{ver_path}/{}", rel.installer_name);
 
     server.set_file(&json_path, rel.manifest_bytes.clone());
@@ -112,7 +118,7 @@ fn populate_release(
     ];
     if opts.include_sig {
         assets.push(serde_json::json!({
-            "name": UPDATE_SIG,
+            "name": UPDATE_SIG_JSON,
             "size": rel.sig_bytes.len(),
             "browser_download_url": server.asset_url(&sig_path),
         }));
@@ -163,10 +169,11 @@ fn newer_signed_release_check_download_and_apply() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     let st = host.update_check(&CancelToken::none()).expect("check ok");
@@ -188,7 +195,7 @@ fn newer_signed_release_check_download_and_apply() {
     let ver_dir = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0");
     let expected_exe = ver_dir.join("BetterRecall-Setup-0.3.0.exe");
     assert!(ver_dir.join(UPDATE_JSON).exists());
-    assert!(ver_dir.join(UPDATE_SIG).exists());
+    assert!(ver_dir.join(UPDATE_SIG_JSON).exists());
     assert!(expected_exe.exists());
 
     let applied = host.update_apply().expect("apply ok");
@@ -219,10 +226,11 @@ fn update_rejects_all_invalid_or_untrusted_releases() {
         host.set_update_test_config(Some(UpdateTestConfig {
             feed_url: server.feed_url(),
             allowed_prefix: server.release_prefix(),
-            public_key_pem: Some(pub_pem.clone()),
+            trust_root: Some(pub_pem.clone()),
             current_version: Some(current_ver.to_string()),
             fast_retries: true,
             launcher: Some(hook),
+            now_override: None,
         }));
 
         let st = host
@@ -359,10 +367,11 @@ fn corrupted_installer_bytes_fail_and_leave_no_completed_file() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     let mut events = Vec::new();
@@ -399,10 +408,11 @@ fn installer_tampered_after_download_is_refused_by_apply() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     let mut events = Vec::new();
@@ -460,10 +470,11 @@ fn drafts_skipped_and_prerelease_only_for_prerelease_running_version() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem.clone()),
+        trust_root: Some(pub_pem.clone()),
         current_version: Some("0.3.0".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
     let st_stable = host.update_check(&CancelToken::none()).unwrap();
     assert!(st_stable.available);
@@ -472,10 +483,11 @@ fn drafts_skipped_and_prerelease_only_for_prerelease_running_version() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
     let st_pre = host.update_check(&CancelToken::none()).unwrap();
     assert!(st_pre.available);
@@ -501,10 +513,11 @@ fn cancel_mid_download_keeps_part_and_second_download_resumes() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
 
     let ver_dir = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0");
@@ -564,10 +577,11 @@ fn no_key_build_reports_available_but_refuses_download_and_apply() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: None,
+        trust_root: None,
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
 
     let st = host.update_check(&CancelToken::none()).unwrap();
@@ -612,10 +626,11 @@ fn auto_update_scheduler_respects_setting_and_idle_gate() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
@@ -680,10 +695,11 @@ fn cleanup_on_start_removes_stale_downloaded_folder() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: "http://127.0.0.1:1/releases".to_string(),
         allowed_prefix: "http://127.0.0.1:1/releases/".to_string(),
-        public_key_pem: None,
+        trust_root: None,
         current_version: Some("0.3.0".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
 
     host.updater().cleanup_on_start();
@@ -713,10 +729,11 @@ fn update_download_rejects_concurrent_update_and_models_running() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.3.0-dev".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
 
     // (a) Concurrent update_download -> ERR_UPDATE_BUSY, and is_busy_for_auto_update() == true.
@@ -838,10 +855,11 @@ fn apply_watcher_detects_exit_code_3_and_records_failure() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     let status = host
@@ -951,10 +969,11 @@ fn auto_step_skips_during_backoff_and_resumes_after() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem.clone()),
+        trust_root: Some(pub_pem.clone()),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     host.update_check(&CancelToken::none()).unwrap();
@@ -982,13 +1001,14 @@ fn auto_step_skips_during_backoff_and_resumes_after() {
     host_new.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: Some(Arc::new(move |_p, _a| {
             launches_clone.lock().unwrap().push((_p.to_path_buf(), _a.to_vec()));
             Ok(None)
         })),
+        now_override: None,
     }));
 
     let idle_ms = 15 * 60 * 1000;
@@ -1048,10 +1068,11 @@ fn apply_refuses_while_already_applying() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     host.update_check(&CancelToken::none()).unwrap();
@@ -1084,10 +1105,11 @@ fn apply_refuses_while_models_downloading() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     host.update_check(&CancelToken::none()).unwrap();
@@ -1166,10 +1188,11 @@ fn check_cancellation_leaves_state_as_before() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
 
     let initial_status = host.update_status().unwrap();
@@ -1229,10 +1252,11 @@ fn c3_watcher_marks_last_install_handled_and_restart_does_not_double_count() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     host.update_check(&CancelToken::none()).expect("check ok");
@@ -1424,10 +1448,11 @@ fn c4_cleanup_on_start_clears_install_error_when_running_reaches_failed_version(
     mgr.set_test_config(Some(UpdateTestConfig {
         feed_url: "http://127.0.0.1:1/releases".to_string(),
         allowed_prefix: "http://127.0.0.1:1/releases/".to_string(),
-        public_key_pem: None,
+        trust_root: None,
         current_version: Some("0.3.0".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
     mgr.cleanup_on_start();
 
@@ -1481,10 +1506,11 @@ fn d3_check_at_keeps_install_error_until_newer_version_appears() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: None,
+        now_override: None,
     }));
 
     let before = host.update_status().unwrap();
@@ -1539,10 +1565,11 @@ fn d3_check_at_keeps_applying_state() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     host.update_check(&CancelToken::none()).unwrap();
@@ -1588,10 +1615,11 @@ fn d3_concurrent_apply_calls_launch_once() {
     host.set_update_test_config(Some(UpdateTestConfig {
         feed_url: server.feed_url(),
         allowed_prefix: server.release_prefix(),
-        public_key_pem: Some(pub_pem),
+        trust_root: Some(pub_pem),
         current_version: Some("0.2.0".to_string()),
         fast_retries: true,
         launcher: Some(hook),
+        now_override: None,
     }));
 
     host.update_check(&CancelToken::none()).unwrap();
@@ -1625,5 +1653,194 @@ fn d3_concurrent_apply_calls_launch_once() {
     );
     assert_eq!(launch_count.load(Ordering::SeqCst), 1);
 
+    host.shutdown();
+}
+
+// --- K3: trust chain fetched before the release feed ---
+
+fn k3_config(
+    server: &LocalHttpServer,
+    root: &TrustRoot,
+    current: &str,
+    now: Option<chrono::DateTime<Utc>>,
+) -> UpdateTestConfig {
+    UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(root.clone()),
+        current_version: Some(current.to_string()),
+        fast_retries: true,
+        launcher: None,
+        now_override: now,
+    }
+}
+
+fn serve_trust(server: &LocalHttpServer, chain: &TestChain, from: u64, to: u64) {
+    for v in from..=to {
+        let (t, s) = chain.files(v);
+        server.set_file(&format!("/releases/download/trust/trust-{v}.json"), t.to_vec());
+        server.set_file(&format!("/releases/download/trust/trust-{v}.sig.json"), s.to_vec());
+    }
+}
+
+fn serve_release(server: &LocalHttpServer, ver: &str, key: &KeyPair, prerelease: bool) {
+    let rel = make_signed_release(ver, "Setup.exe", b"k3-installer".to_vec(), &key.priv_pem);
+    let entry = populate_release(
+        server,
+        &format!("v{ver}"),
+        &rel,
+        ReleaseOpts {
+            prerelease,
+            ..ReleaseOpts::signed()
+        },
+    );
+    server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+}
+
+fn trust_dir(dir: &TempDir) -> PathBuf {
+    DataPaths::trust_dir(&dir.path().join("home"))
+}
+
+// Rotation: an update signed by a key only trust v2 lists is refused until v2 is published, then
+// accepted; v2 is stored; the status names the trust version and who signed the offered update.
+#[test]
+fn k3_rotation_picked_up_then_next_update_accepted() {
+    let dir = TempDir::new("k3-rotate");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let b = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let root = root_of(&chain);
+    chain.next(FAR, |tf| {
+        set_status(tf, &a.id, KeyStatus::Retired);
+        tf.keys.insert(b.id.clone(), b.release_entry("Bob (@bob)", 2, None));
+    });
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_release(&server, "0.3.0", &b, false);
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
+
+    // Status alone sends nothing.
+    let st = host.update_status().unwrap();
+    assert!(server.requests().is_empty(), "status must not touch the network");
+    assert_eq!(st.trust_version, Some(1));
+
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(!st.available, "B is unknown under v1");
+    let paths = server.request_paths();
+    let trust_at = paths
+        .iter()
+        .position(|p| p.ends_with("/trust/trust-2.json"))
+        .expect("trust asked");
+    let feed_at = paths.iter().position(|p| p == "/releases").expect("feed asked");
+    assert!(trust_at < feed_at, "trust chain is fetched before the feed: {paths:?}");
+
+    serve_trust(&server, &chain, 2, 2);
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(st.available, "v2 lists B: {st:?}");
+    assert_eq!(st.trust_version, Some(2));
+    assert_eq!(st.trust_expires.as_deref(), Some(FAR));
+    assert!(!st.trust_expiring_soon);
+    assert_eq!(st.latest_signed_by.as_deref(), Some("Bob (@bob)"));
+    assert!(trust_dir(&dir).join("trust-2.json").is_file());
+    assert!(trust_dir(&dir).join("trust-2.sig.json").is_file());
+    host.shutdown();
+}
+
+// Revocation: once trust v2 revokes A, an update signed by A is refused.
+#[test]
+fn k3_revocation_picked_up_then_revoked_signer_refused() {
+    let dir = TempDir::new("k3-revoke");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let root = root_of(&chain);
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_release(&server, "0.3.0", &a, false);
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
+    assert!(host.update_check(&CancelToken::none()).unwrap().available);
+
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    serve_trust(&server, &chain, 2, 2);
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    // A rejected check keeps the last offer on record but reports the reason; download refuses.
+    assert_eq!(st.state, "error");
+    assert!(st.error.as_deref().unwrap_or("").contains("revoked"), "{st:?}");
+    assert_eq!(st.trust_version, Some(2));
+    let mut events: Vec<UpdateProgress> = Vec::new();
+    let _ = host.update_download(&mut |p| events.push(p), &CancelToken::none());
+    assert_eq!(events.last().map(|e| e.phase.as_str()), Some("failed"));
+    host.shutdown();
+}
+
+// Rollback: a lower-version trust file served as the next step is refused; the stored v2 stays.
+#[test]
+fn k3_rollback_trust_refused() {
+    let dir = TempDir::new("k3-rollback");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let root = root_of(&chain);
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    chain.write(&trust_dir(&dir), 2, 2);
+    let server = LocalHttpServer::start(HashMap::new());
+    // The old v1 (A active) offered as the next file.
+    let (t1, s1) = chain.files(1);
+    server.set_file("/releases/download/trust/trust-3.json", t1.to_vec());
+    server.set_file("/releases/download/trust/trust-3.sig.json", s1.to_vec());
+    serve_release(&server, "0.3.0", &a, false);
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(!st.available);
+    assert_eq!(st.trust_version, Some(2));
+    assert!(!trust_dir(&dir).join("trust-3.json").exists());
+    host.shutdown();
+}
+
+// Expired trust refuses updates; within 30 days of expiry the status says so.
+#[test]
+fn k3_expired_trust_refuses_updates() {
+    let dir = TempDir::new("k3-expired");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let chain = TestChain::new(&[(&a, "Alice (@alice)")], "2027-01-01T00:00:00Z");
+    let root = root_of(&chain);
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_release(&server, "0.3.0", &a, false);
+
+    let soon = Utc.with_ymd_and_hms(2026, 12, 15, 0, 0, 0).unwrap();
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", Some(soon))));
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(st.available);
+    assert!(st.trust_expiring_soon);
+
+    let late = Utc.with_ymd_and_hms(2027, 2, 1, 0, 0, 0).unwrap();
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", Some(late))));
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert_eq!(st.state, "error", "expired trust must refuse updates");
+    assert!(st.error.as_deref().unwrap_or("").contains("expired"), "{st:?}");
+    assert!(host.update_apply().is_err());
+    host.shutdown();
+}
+
+// A key limited to the dev channel cannot sign a stable release, only a pre-release.
+#[test]
+fn k3_dev_only_key_refused_for_stable() {
+    let dir = TempDir::new("k3-channel");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let root = root_of(&chain);
+    chain.next(FAR, |tf| {
+        tf.keys.get_mut(&a.id).unwrap().channels = Some(vec!["dev".to_string()]);
+    });
+    chain.write(&trust_dir(&dir), 2, 2);
+    let server = LocalHttpServer::start(HashMap::new());
+
+    serve_release(&server, "0.3.0", &a, false);
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.3.0-dev", None)));
+    assert!(!host.update_check(&CancelToken::none()).unwrap().available);
+
+    serve_release(&server, "0.4.0-rc.1", &a, true);
+    assert!(host.update_check(&CancelToken::none()).unwrap().available);
     host.shutdown();
 }

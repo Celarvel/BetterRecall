@@ -522,17 +522,9 @@ where
     let mut verified_payload_trust: Option<br_integrity::VerifiedTrust> = None;
     if let Some(ref v1) = trust_root {
         let now = std::time::SystemTime::now();
-        let check_res = br_integrity::load_trust_from_dir(
-            v1,
-            Some(&staged.dir),
-            now,
-            &mut |ver, reason| {
-                log_line(
-                    &ctx.home,
-                    &format!("install: ignored payload trust v{ver}: {reason}"),
-                );
-            },
-        )
+        // Newest of: embedded v1, trust already stored on this PC, trust shipped in the payload
+        // (each chain-verified from v1), so an older payload cannot undo a revocation.
+        let check_res = br_integrity::load_startup_trust_with_root(v1, &ctx.home, &staged.dir, now)
         .and_then(|trust| {
             br_integrity::check_dir(&staged.dir, &trust, br_integrity::Purpose::Installer)
                 .map(|signed_by| (trust, signed_by))

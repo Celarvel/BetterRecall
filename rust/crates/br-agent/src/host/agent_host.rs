@@ -2283,7 +2283,7 @@ impl AgentHost {
     }
 
     fn sync_auto_updater(self: &Arc<Self>) {
-        let want = self.settings().update.auto && self.updater.has_public_key();
+        let want = self.settings().update.auto && self.updater.has_trust_root();
         let mut slot = self
             .auto_update_thread
             .lock()
@@ -2332,7 +2332,7 @@ impl AgentHost {
                         .updater
                         .auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
                     if h.release_key_revoked() != was_revoked {
-                        h.update_status();
+                        let _ = h.update_status();
                     }
                     wait = AUTO_WAKE_INTERVAL;
                 }
@@ -2761,7 +2761,7 @@ impl AgentControl for AgentHost {
             .updater
             .check(self.core.settings().current().update.auto, ct);
         if self.release_key_revoked() != was_revoked {
-            self.update_status();
+            let _ = self.update_status();
         }
         res
     }
