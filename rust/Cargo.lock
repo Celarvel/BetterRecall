@@ -945,6 +945,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "br-osintegrity"
+version = "0.4.1-dev"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "br-sign"
 version = "0.4.1-dev"
 dependencies = [
