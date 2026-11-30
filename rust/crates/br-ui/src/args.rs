@@ -79,6 +79,9 @@ pub struct LaunchArgs {
     // WinUI AppArgs flags
     pub mock: bool,
     pub mock_capturable: bool,
+    /// `--mock-capture-flip`: starts excluded from capture, clears the exclusion 6 s after start
+    /// (repro for the 0.4.2-Prerelease black capture box).
+    pub mock_capture_flip: bool,
     pub mock_locked: bool,
     pub mock_password: bool,
     pub mock_passphrase: bool,
@@ -124,6 +127,7 @@ impl Default for LaunchArgs {
         Self {
             mock: false,
             mock_capturable: false,
+            mock_capture_flip: false,
             mock_locked: false,
             mock_password: false,
             mock_passphrase: false,
@@ -177,7 +181,7 @@ impl LaunchArgs {
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
 
@@ -221,6 +225,10 @@ impl LaunchArgs {
                 "--mock-capturable" => {
                     args.mock = true;
                     args.mock_capturable = true;
+                }
+                "--mock-capture-flip" => {
+                    args.mock = true;
+                    args.mock_capture_flip = true;
                 }
                 "--mock-locked" => {
                     args.mock = true;

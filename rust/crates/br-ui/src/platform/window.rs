@@ -176,13 +176,38 @@ pub fn center_launcher_on_cursor_monitor(
 /// Called before the window's first show so no frame can be captured, and when
 /// `security.exclude_own_windows` changes at runtime.
 pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, IsWindowVisible};
     let affinity = if capturable {
         windows::Win32::UI::WindowsAndMessaging::WINDOW_DISPLAY_AFFINITY(0)
     } else {
         WDA_EXCLUDEFROMCAPTURE
     };
     unsafe {
+        let mut old = 0u32;
+        let had = GetWindowDisplayAffinity(hwnd, &mut old).is_ok();
         let _ = SetWindowDisplayAffinity(hwnd, affinity);
+        // GPUI draws through DirectComposition (WS_EX_NOREDIRECTIONBITMAP). Clearing
+        // WDA_EXCLUDEFROMCAPTURE on a shown window leaves it black in screen captures until DWM
+        // rebuilds its visual, so rebuild it now (hotfix1).
+        if capturable && had && old != 0 && IsWindowVisible(hwnd).as_bool() {
+            refresh_capture_visual(hwnd);
+        }
+    }
+}
+
+/// Makes DWM rebuild a shown window's composition visual after its display affinity changed:
+/// hide and show it again, keeping it in front if it was.
+fn refresh_capture_visual(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, SW_HIDE, SW_SHOW, SW_SHOWNA,
+    };
+    unsafe {
+        let was_foreground = GetForegroundWindow() == hwnd;
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = ShowWindow(hwnd, if was_foreground { SW_SHOW } else { SW_SHOWNA });
+        if was_foreground {
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
 }
 
