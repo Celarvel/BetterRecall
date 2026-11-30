@@ -2686,7 +2686,10 @@ impl CommandProcessor {
                 return Reply::err(Self::ERR_INTERNAL);
             }
             let patch = serde_json::json!({ "security": { "keyProtection": "passphrase" } });
-            let _ = self.d.settings.try_update(&patch);
+            if let Some(e) = self.d.settings.try_update(&patch) {
+                // The key file is already passphrase-wrapped; a tpm setting would migrate it back.
+                Log::warn_err("passphrase rescue: keyProtection not saved", &e);
+            }
             self.unlocked_with_passphrase.store(true, Ordering::Release);
             self.d.agent.on_warnings_changed();
             self.audit(s, "passphrase rescue", 1, "");

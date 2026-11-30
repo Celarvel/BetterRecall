@@ -620,7 +620,9 @@ fn payload_checks_per_mode() {
         &f(2, &[0u8; 50]),
         KeyVault::MODE_PASSPHRASE
     ));
-    assert!(KeyVault::tpm_transient(0x8028_0400_u32 as i32));
+    // Hello fix 1: only listed busy/retry codes are transient; TPM_E_COMMAND_BLOCKED is permanent.
+    assert!(KeyVault::tpm_transient(0x8028_0800_u32 as i32));
+    assert!(!KeyVault::tpm_transient(0x8028_0400_u32 as i32));
     assert!(!KeyVault::tpm_transient(0x8009_0005_u32 as i32));
 }
 

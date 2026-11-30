@@ -15,11 +15,14 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
 use crate::agent::AgentStart;
 use crate::args::{LaunchArgs, Page};
-use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card};
+use crate::fluent::controls::{
+    FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
+};
 use crate::fluent::icons::{
     CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING,
 };
@@ -95,6 +98,12 @@ pub struct MainShell {
     home_error: Option<String>,
     start_busy: bool,
     reset_confirm_open: bool,
+    /// Hello fix 3: "Use a recovery code" dialog on the keylost bar.
+    recovery_open: bool,
+    recovery_input: Entity<InputState>,
+    recovery_error: Option<String>,
+    /// Whether a recovery code exists, asked once each time the keylost bar appears.
+    recovery_set: Option<bool>,
     player_full_window: bool,
     /// B5: a Pause/Resume/Lock/feature call is running off the GPUI thread; its buttons stay disabled.
     agent_call_busy: bool,
@@ -368,6 +377,12 @@ impl MainShell {
             home_error: None,
             start_busy: false,
             reset_confirm_open: false,
+            recovery_open: false,
+            recovery_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX")
+            }),
+            recovery_error: None,
+            recovery_set: None,
             player_full_window: false,
             agent_call_busy: false,
             on_show_launcher,
@@ -922,6 +937,25 @@ impl Render for MainShell {
             .as_deref()
             .filter(|r| matches!(*r, "keylost" | "storeerror") && show_banners && !is_offline)
             .map(str::to_string);
+        let key_detail = st.pause_detail.clone();
+        let wrong_account = st.wrong_account;
+        if store_reason.as_deref() == Some("keylost") {
+            if self.recovery_set.is_none() {
+                self.recovery_set = Some(false);
+                let agent = self.agent.clone();
+                cx.spawn(async move |weak, cx| {
+                    let r = cx.background_spawn(async move { agent.recovery_status() }).await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.recovery_set = Some(r.set);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        } else {
+            self.recovery_set = None;
+        }
+        let recovery_set = self.recovery_set == Some(true);
         if st.warnings != self.last_warning_codes {
             self.last_warning_codes = st.warnings.clone();
             self.closed_warnings.clear();
@@ -1061,23 +1095,28 @@ impl Render for MainShell {
             })
             .when_some(store_reason, |d, reason| {
                 let lost = reason == "keylost";
+                let (title, message) = key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set);
                 let mut bar = FluentInfoBar::new(
                     "main-store-bar",
                     if lost { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
-                    if lost {
-                        "Your history cannot be opened: the data key is missing or damaged"
-                    } else {
-                        "Storage could not be opened"
-                    },
-                    if lost {
-                        "Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone."
-                    } else {
-                        "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder."
-                    },
+                    title,
+                    message,
                 )
                 .closable(false)
                 .available_width(bar_avail_w);
-                if lost {
+                if lost && recovery_set {
+                    bar = bar.action(
+                        "Use a recovery code",
+                        cx.listener(|this, _, window, cx| {
+                            this.recovery_error = None;
+                            this.recovery_input
+                                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            this.recovery_open = true;
+                            cx.notify();
+                        }),
+                    );
+                } else if lost && !wrong_account {
+                    // Hello fix 7: data of another Windows account gets no wipe action here.
                     bar = bar.action(
                         "Open Danger zone",
                         cx.listener(|this, _, window, cx| {
@@ -1099,9 +1138,25 @@ impl Render for MainShell {
                     .closable(!w.error)
                     .available_width(bar_avail_w)
                     .on_close(cx.listener(move |this, _, _window, cx| {
+                        if code == "key-protection-dpapi" {
+                            // One-time notice: tell the agent so it stays gone after a restart.
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
+                                .detach();
+                        }
                         this.closed_warnings.push(code.clone());
                         cx.notify();
                     }));
+                    if w.code == "tpm-key-at-risk" {
+                        bar = bar.action(
+                            "Protect with a passphrase now",
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, Some("security".to_string()), window, cx);
+                                this.settings_view
+                                    .update(cx, |v, cx| v.open_passphrase_rescue(window, cx));
+                            }),
+                        );
+                    }
                     if w.can_reset {
                         bar = bar.action(
                             "Reset settings",
@@ -1203,6 +1258,9 @@ impl Render for MainShell {
             .when(show_status_bar, |d| {
                 d.child(self.render_status_bar(viewport_w, &t, cx))
             })
+            .when(self.recovery_open, |d| {
+                d.child(self.render_recovery_dialog(&t, window, cx))
+            })
             .when(self.reset_confirm_open, |d| {
                 d.child(
                     div()
@@ -1276,6 +1334,143 @@ impl Render for MainShell {
     }
 }
 
+impl MainShell {
+    /// Hello fix 3: unlock with the recovery code from the keylost bar.
+    fn render_recovery_dialog(
+        &self,
+        t: &FluentTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .id("shell-recovery-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(t.smoke_fill_default)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                fluent_card(t).w(px(460.0)).p(px(20.0)).child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(subtitle("Use a recovery code").text_color(t.text_primary))
+                        .child(
+                            body("Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC.")
+                                .text_color(t.text_secondary),
+                        )
+                        .child(render_fluent_text_box(
+                            "shell-recovery-box",
+                            &self.recovery_input,
+                            self.agent_call_busy,
+                            false,
+                            None,
+                            window,
+                            cx,
+                        ))
+                        .when_some(self.recovery_error.clone(), |col, e| {
+                            col.child(caption(e).text_color(t.system_critical))
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    FluentButton::new("recovery-cancel-btn")
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.recovery_input.update(cx, |i, cx| {
+                                                i.set_value(String::new(), window, cx)
+                                            });
+                                            this.recovery_open = false;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new("recovery-unlock-btn")
+                                        .accent()
+                                        .label("Open history")
+                                        .disabled(self.agent_call_busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let code = this.recovery_input.read(cx).value().to_string();
+                                            if code.trim().is_empty() || this.agent_call_busy {
+                                                return;
+                                            }
+                                            this.agent_call_busy = true;
+                                            let agent = this.agent.clone();
+                                            cx.spawn_in(window, async move |weak, cx| {
+                                                let res = cx
+                                                    .background_spawn(async move {
+                                                        agent.recovery_unlock(&code)
+                                                    })
+                                                    .await;
+                                                let _ = weak.update_in(cx, |this, window, cx| {
+                                                    this.agent_call_busy = false;
+                                                    match res {
+                                                        Ok(()) => {
+                                                            this.recovery_input.update(cx, |i, cx| {
+                                                                i.set_value(String::new(), window, cx)
+                                                            });
+                                                            this.recovery_open = false;
+                                                            this.recovery_set = None;
+                                                            this.action_bar = Some((
+                                                                InfoBarSeverity::Success,
+                                                                "Your history is open again.".to_string(),
+                                                            ));
+                                                        }
+                                                        Err(e) => {
+                                                            this.recovery_error = Some(e.message);
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        })),
+                                ),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Title and text of the keylost / storage bar (Hello fix 7: the agent's reason, another account).
+fn key_lost_texts(
+    lost: bool,
+    wrong_account: bool,
+    detail: Option<&str>,
+    recovery_set: bool,
+) -> (String, String) {
+    if !lost {
+        return (
+            "Storage could not be opened".to_string(),
+            "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.".to_string(),
+        );
+    }
+    if wrong_account {
+        return (
+            "This history belongs to another Windows account".to_string(),
+            "This BetterRecall data belongs to another Windows account. Sign in to that account to open it.".to_string(),
+        );
+    }
+    let mut msg = detail
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| format!("{} ", d.trim()))
+        .unwrap_or_default();
+    msg.push_str(if recovery_set {
+        "Use your recovery code to open it, or delete everything in Danger zone to start over."
+    } else {
+        "Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone."
+    });
+    (
+        "Your history cannot be opened: the data key is missing or damaged".to_string(),
+        msg,
+    )
+}
+
 /// One banner per status warning code (WinUI `WarningBanners.For`): settings.json unreadable (with Reset),
 /// names and addresses not redacted, OCR failing, VC++ runtime missing, replay text unchecked. Unknown codes get a
 /// generic banner that names the code, so a warning added later is never silent.
@@ -1333,6 +1528,18 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             "vc-runtime-missing" => (
                 "Visual C++ runtime missing".to_string(),
                 "Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.".to_string(),
+                false,
+                false,
+            ),
+            "tpm-key-at-risk" => (
+                "The TPM can no longer unlock your data key".to_string(),
+                "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.".to_string(),
+                true,
+                false,
+            ),
+            "key-protection-dpapi" => (
+                "Your data key is protected by your Windows account".to_string(),
+                "The TPM could not be used, so Windows (DPAPI) protects the key. It cannot be opened on another PC or after Windows is reinstalled; a passphrase or a recovery code (Settings > Security) can.".to_string(),
                 false,
                 false,
             ),

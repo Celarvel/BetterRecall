@@ -212,9 +212,7 @@ where
     let spawned = thread::Builder::new()
         .name("BetterRecall.Hello".to_string())
         .spawn(move || {
-            let Some(_ro) = RoGuard::init_mta() else {
-                return None;
-            };
+            let _ro = RoGuard::init_mta()?;
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
                 Ok(v) => Some(v),
                 Err(_) => {

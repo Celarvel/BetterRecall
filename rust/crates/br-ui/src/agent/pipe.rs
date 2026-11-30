@@ -1186,7 +1186,7 @@ impl AgentApi for PipeAgent {
         }
 
         let api = WireAgentApi::new(&*self.main_client);
-        let p = if no_hello_no_password && !self.password_status().password_set {
+        let p = if no_hello_no_password && !self.password_status().set {
             // The page already made the user type the confirmation phrase.
             api.purge_all_typed(&ct)?
         } else {

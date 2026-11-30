@@ -598,7 +598,7 @@ impl KeyVault {
     /// Generates a random 150-bit unambiguous Base32 recovery code formatted as
     /// `XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`.
     pub fn generate_recovery_code() -> String {
-        const TOTAL: usize = Self::RECOVERY_GROUPS * Self::RECOVERY_GROUP_LEN;
+        const TOTAL: usize = KeyVault::RECOVERY_GROUPS * KeyVault::RECOVERY_GROUP_LEN;
         let mut rand_buf = [0u8; TOTAL];
         win32::fill_random(&mut rand_buf);
         let mut out = String::with_capacity(TOTAL + Self::RECOVERY_GROUPS - 1);
@@ -994,19 +994,9 @@ impl KeyVault {
                 {
                     match self.write_wrapped(k, Self::MODE_TPM, None) {
                         Ok(()) => {
+                            // The old key is kept: a copied data folder (backup, move that keeps the
+                            // original) still needs it, and its name cannot tell a copy from a rename.
                             Log::info("data key re-wrapped under this folder's TPM key");
-                            // Fix 9: delete the old per-folder TPM key after a folder rename.
-                            if let Some(owned_old) = Self::owned_tpm_key(&old_name) {
-                                let tpm = self.tpm_provider();
-                                if let Err(hr) = tpm.delete_key(owned_old) {
-                                    Log::debug(&format!(
-                                        "old TPM key delete skipped: 0x{:08X}",
-                                        hr as u32
-                                    ));
-                                } else {
-                                    Log::info("old TPM key deleted after folder rename");
-                                }
-                            }
                         }
                         Err(e) => Log::warn_err(
                             "TPM key rename failed, old wrap kept",
