@@ -1028,6 +1028,13 @@ impl AgentHost {
                         .unwrap_or_else(|e| e.into_inner()) = None;
                     // Fix 2: verify the TPM can still unwrap the key at store open.
                     let _ = self.core.keys().check_tpm_health();
+                    // Sweep 10 L18: a pause does not survive a restart (it lives in memory), so
+                    // neither may its timeline span: end any span still open from before.
+                    if let Some(st) = self.core.store()
+                        && let Err(e) = st.end_pause_spans(Utc::now())
+                    {
+                        AgentLog::warn_err("ending stale pause spans", &e.to_string());
+                    }
                     *self
                         .last_tpm_health_check
                         .lock()

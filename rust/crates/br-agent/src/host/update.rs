@@ -1502,6 +1502,18 @@ impl UpdateManager {
             };
 
             match verify_next(&current, &trust_bytes, &sig_file) {
+                // Sweep 10 L17 (spec key-trust "not expired"): an already-expired next file is not
+                // adopted while the current one is still valid; every update would be refused.
+                Ok(next_trust)
+                    if parse_rfc3339_utc(&next_trust.expires).is_ok_and(|exp| now_sys >= exp)
+                        && parse_rfc3339_utc(&current.expires).is_ok_and(|exp| now_sys < exp) =>
+                {
+                    AgentLog::warn(&format!(
+                        "trust v{next_ver} has already expired ({}); keeping v{}",
+                        next_trust.expires, current.version
+                    ));
+                    break;
+                }
                 Ok(next_trust) => {
                     let json_path = trust_dir.join(format!("trust-{next_ver}.json"));
                     let sig_path = trust_dir.join(format!("trust-{next_ver}.sig.json"));

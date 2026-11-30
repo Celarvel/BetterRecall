@@ -194,15 +194,13 @@ pub const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
 /// [`DOWNLOAD_LOCK_FILE`]; Windows drops it when the holder exits or crashes).
 pub struct ModelsDirLock {
     file: Option<File>,
-    path: PathBuf,
 }
 
 impl Drop for ModelsDirLock {
-    /// O4: release the lock, then remove the lock file (best effort: another process that has
-    /// it open keeps it, and Windows refuses the delete).
+    /// Releases the lock. Sweep 10 L11: the lock file stays (deleting it let a waiter lock a
+    /// file that no longer had a name while a third process locked a new one: two writers).
     fn drop(&mut self) {
         drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -221,7 +219,7 @@ impl ModelsDirLock {
             .open(&path)
             .map_err(|e| FetchError::io(format!("opening {}", path.display()), e))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { file: Some(file), path })),
+            Ok(()) => Ok(Some(Self { file: Some(file) })),
             Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(e)) => {
                 Err(FetchError::io(format!("locking {}", path.display()), e))

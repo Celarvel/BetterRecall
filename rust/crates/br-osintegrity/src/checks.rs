@@ -382,13 +382,7 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// `OriginalFilename` of a genuine accessibility tool. Windows reports it from the `.mui` resource
@@ -463,13 +457,7 @@ pub fn check_ifeo_debugger(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// Checks Winlogon `Shell`, `Userinit`, `TaskMan`, and `Winlogon\Notify`.
@@ -631,13 +619,7 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// Checks `AppInit_DLLs` (+ `LoadAppInit_DLLs`) and `Session Manager\AppCertDlls`.
@@ -1076,13 +1058,7 @@ pub fn check_netsh_helper(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// Checks `HKLM\SYSTEM\CurrentControlSet\Control\Print\Monitors\*\Driver` DLL signatures.
@@ -1164,13 +1140,7 @@ pub fn check_port_monitor(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// Checks whether built-in Administrator (RID 500) or Guest (RID 501) is enabled.
@@ -1830,4 +1800,19 @@ fn command_args_have_user_writable_path(provider: &dyn SystemProvider, args: &st
         }
     }
     false
+}
+
+/// Sweep 10 L19: a read error is not hidden behind Info findings. Warning or Critical findings
+/// still show (the user can act on them); Info only (for example a tool missing on a debloated
+/// Windows) with a read error elsewhere is "not checked", so it is not taken for a pass and the
+/// ignore list is not pruned for it.
+fn finish(findings: Vec<Finding>, read_error: Option<String>) -> Outcome {
+    match read_error {
+        Some(err) if findings.iter().all(|f| f.severity == Severity::Info) => {
+            Outcome::NotChecked(err)
+        }
+        _ if !findings.is_empty() => Outcome::Findings(findings),
+        Some(err) => Outcome::NotChecked(err),
+        None => Outcome::Clean,
+    }
 }

@@ -404,15 +404,31 @@ impl CommandProcessor {
         if !self.mcp_gate.take_images(&client, metas.len()) {
             return Err(Self::ERR_IMAGE_RATE.to_string());
         }
+        // Sweep 10 L20: the MCP server reads at most 16 MiB per reply; stop adding images well
+        // before that (full-size images can be large) and count the rest as skipped.
+        const REPLY_IMAGE_BUDGET: usize = 12 * 1024 * 1024;
         let mut items = Vec::new();
         let mut skipped = 0usize;
+        let mut bytes = 0usize;
         for (id, mut meta) in metas {
             if ct.is_cancelled() {
                 break;
             }
+            if bytes >= REPLY_IMAGE_BUDGET {
+                skipped += 1;
+                continue;
+            }
             match self.mcp_redacted_image(&id, ct) {
                 Some(img) => {
-                    meta["image"] = json!(img);
+                    let v = json!(img);
+                    let n = v.to_string().len();
+                    if bytes + n > REPLY_IMAGE_BUDGET {
+                        bytes = REPLY_IMAGE_BUDGET;
+                        skipped += 1;
+                        continue;
+                    }
+                    bytes += n;
+                    meta["image"] = v;
                     items.push(meta);
                 }
                 None => skipped += 1,
