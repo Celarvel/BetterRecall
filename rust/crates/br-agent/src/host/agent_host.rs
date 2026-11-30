@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureMeta, DataPaths, HotkeySettings,
     InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames, PrivacySettings,
-    PurgeNotice, PurgeScope,
-    QueueState, ReplayClip, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
+    PurgeNotice, PurgeScope, QueueState, ReplayClip, Settings, StorageSettings, StoreStats,
+    UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
@@ -416,10 +416,7 @@ impl AgentHost {
     }
 
     pub fn guard(&self) -> Option<Arc<GuardrailService>> {
-        self.guard
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.guard.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn thumbs(&self) -> &Arc<AgentThumbnailer> {
@@ -670,11 +667,7 @@ impl AgentHost {
         let me_for_kf_s = Arc::downgrade(self);
         let me_for_kf_stored = Arc::downgrade(self);
         let pipeline = KeyframePipeline::new(
-            Arc::new(move || {
-                core_for_kf
-                    .store()
-                    .map(|st| st as Arc<dyn KeyframeStore>)
-            }),
+            Arc::new(move || core_for_kf.store().map(|st| st as Arc<dyn KeyframeStore>)),
             Arc::new(move || {
                 me_for_kf_s
                     .upgrade()
@@ -857,10 +850,12 @@ impl AgentHost {
         self.spawn_periodic_timers();
         self.sync_auto_updater();
 
-        if self.opt.autostart && StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
-            && let Err(e) = StartupRegistration::register(&self.opt.install_dir) {
-                AgentLog::warn_err("startup registration", &e);
-            }
+        if self.opt.autostart
+            && StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
+            && let Err(e) = StartupRegistration::register(&self.opt.install_dir)
+        {
+            AgentLog::warn_err("startup registration", &e);
+        }
         if s.capture.consented {
             self.start_capture();
         }
@@ -887,7 +882,10 @@ impl AgentHost {
                     }
                 })
             {
-                self.timers.lock().unwrap_or_else(|e| e.into_inner()).push(h);
+                self.timers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(h);
             }
         }
 
@@ -961,9 +959,7 @@ impl AgentHost {
                     if *g {
                         return;
                     }
-                    let (g2, _) = cv
-                        .wait_timeout(g, wait)
-                        .unwrap_or_else(|e| e.into_inner());
+                    let (g2, _) = cv.wait_timeout(g, wait).unwrap_or_else(|e| e.into_inner());
                     if *g2 {
                         return;
                     }
@@ -1076,10 +1072,9 @@ impl AgentHost {
         let s = self.settings();
         let lock_mem = s.security.memory_isolation;
         if lock_mem {
-            let ring = (s.replay.bitrate_kbps as i64) * 1000 / 8
-                * (s.replay.seconds as i64 + 2)
-                * 3
-                + 4 * 1024 * 1024;
+            let ring =
+                (s.replay.bitrate_kbps as i64) * 1000 / 8 * (s.replay.seconds as i64 + 2) * 3
+                    + 4 * 1024 * 1024;
             MemoryIsolation::reserve_working_set(ring);
         }
         if let Some(guard) = self.guard() {
@@ -1190,10 +1185,7 @@ impl AgentHost {
 
         let mut to_stop = Vec::new();
         let (open_system, open_mic) = {
-            let mut st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             if st.mic_audio.as_ref().is_some_and(|m| m.mic_lost()) {
                 AgentLog::info("microphone lost, reopening");
                 to_stop.extend(st.mic_audio.take());
@@ -1238,10 +1230,7 @@ impl AgentHost {
 
         if open_system {
             let res = open("system", Some(self.loopback.clone()));
-            let mut st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             match res {
                 Ok(src) => {
                     start(&src, "BetterRecall.TranscribeSystem");
@@ -1257,10 +1246,7 @@ impl AgentHost {
 
         if open_mic {
             let res = open("mic", None);
-            let mut st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             match res {
                 Ok(src) => {
                     start(&src, "BetterRecall.TranscribeMic");
@@ -1276,10 +1262,7 @@ impl AgentHost {
     }
 
     fn audio_needs_sync_now(&self, s: &Settings) -> bool {
-        let st = self
-            .audio_sources
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
         Self::audio_needs_sync(
             s.audio.system && s.capture.consented,
             st.system_audio.is_some(),
@@ -1291,10 +1274,7 @@ impl AgentHost {
 
     fn audio_state(&self) -> AudioState {
         let (system_src, mic_src, mic_lost) = {
-            let st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.system_audio.is_some(),
                 st.mic_audio.is_some(),
@@ -1321,10 +1301,7 @@ impl AgentHost {
 
     fn flush_audio(&self) {
         let (sys, mic) = {
-            let st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (st.system_audio.clone(), st.mic_audio.clone())
         };
         if let Some(s) = sys {
@@ -1337,10 +1314,7 @@ impl AgentHost {
 
     fn clear_audio(&self) {
         let (sys, mic) = {
-            let st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (st.system_audio.clone(), st.mic_audio.clone())
         };
         if let Some(s) = sys {
@@ -1364,10 +1338,7 @@ impl AgentHost {
 
     fn stop_audio(&self) {
         let (sys, mic) = {
-            let mut st = self
-                .audio_sources
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (st.system_audio.take(), st.mic_audio.take())
         };
         if let Some(s) = sys {
@@ -1762,13 +1733,23 @@ impl AgentHost {
     }
 
     fn panic_notify(&self, text: &str) {
-        if let Some(win) = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             win.notify("BetterRecall", text);
         }
     }
 
     fn panic_tip(&self, tip: &str) {
-        if let Some(win) = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             let tip = tip.to_string();
             let win_cb = win.clone();
             win.invoke(move || win_cb.update_tip(&tip));
@@ -1801,7 +1782,9 @@ impl AgentHost {
                 "mcp": { "bypassPermissions": false },
             });
             if let Some(err) = self.core.settings().try_update(&patch) {
-                AgentLog::warn(&format!("panic could not turn Bypass Permissions off: {err}"));
+                AgentLog::warn(&format!(
+                    "panic could not turn Bypass Permissions off: {err}"
+                ));
             }
         }
         let listeners: Vec<PanicListener> = self
@@ -1997,11 +1980,7 @@ impl AgentHost {
         }
     }
 
-    pub fn sync_key_lock_pause(
-        pause: &PauseController,
-        store_open: bool,
-        needs_passphrase: bool,
-    ) {
+    pub fn sync_key_lock_pause(pause: &PauseController, store_open: bool, needs_passphrase: bool) {
         if !store_open && needs_passphrase {
             pause.set("keylocked", None);
         }
@@ -2342,11 +2321,9 @@ impl AgentHost {
             self.end_session_writer_budget_ms_for_test
                 .load(Ordering::Acquire),
         );
-        run_bounded(
-            "end session: stop writers",
-            writer_budget,
-            move || me.stop_session_writers(),
-        );
+        run_bounded("end session: stop writers", writer_budget, move || {
+            me.stop_session_writers()
+        });
         let me = self.clone();
         run_bounded(
             "end session: held transcripts",
@@ -2451,9 +2428,7 @@ impl AgentHost {
                     if *g || ct.is_cancelled() {
                         return;
                     }
-                    let (g2, _) = cv
-                        .wait_timeout(g, wait)
-                        .unwrap_or_else(|e| e.into_inner());
+                    let (g2, _) = cv.wait_timeout(g, wait).unwrap_or_else(|e| e.into_inner());
                     if *g2 || ct.is_cancelled() {
                         return;
                     }
@@ -2466,9 +2441,7 @@ impl AgentHost {
                     let idle_ms = crate::native::idle_milliseconds();
                     let busy = h.is_busy_for_auto_update();
                     let was_revoked = h.release_key_revoked();
-                    let _ = h
-                        .updater
-                        .auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
+                    let _ = h.updater.auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
                     if h.release_key_revoked() != was_revoked {
                         let _ = h.update_status();
                     }
@@ -2498,7 +2471,10 @@ impl AgentHost {
 
     #[doc(hidden)]
     pub fn set_auto_updater_handle_for_test(&self, cts: CancelSource, thread: JoinHandle<()>) {
-        let mut slot = self.auto_update_thread.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self
+            .auto_update_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *slot = Some(AutoUpdateHandle {
             stop: Arc::new((Mutex::new(false), Condvar::new())),
             cts,
@@ -2593,9 +2569,7 @@ impl AgentControl for AgentHost {
             "none".to_string()
         };
         AgentStatus {
-            capturing: self.capture_started.load(Ordering::Acquire)
-                && !paused
-                && s.capture.enabled,
+            capturing: self.capture_started.load(Ordering::Acquire) && !paused && s.capture.enabled,
             paused,
             paused_until: until,
             pause_reason: reason,
@@ -2744,7 +2718,9 @@ impl AgentControl for AgentHost {
             return Err(AgentError::InvalidOperation("Capture is off.".to_string()));
         }
         if self.get_status().paused {
-            return Err(AgentError::InvalidOperation("Capture is paused.".to_string()));
+            return Err(AgentError::InvalidOperation(
+                "Capture is paused.".to_string(),
+            ));
         }
         crate::host::capture_app::capture_app(app, &s.privacy).map_err(AgentError::InvalidOperation)
     }
@@ -2754,12 +2730,18 @@ impl AgentControl for AgentHost {
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
     ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
         let answer = self.mcp_prompter.ask(req);
-        AgentLog::info(&format!("mcp: {} by {}: {answer:?}", req.tool, req.client.label()));
+        AgentLog::info(&format!(
+            "mcp: {} by {}: {answer:?}",
+            req.tool,
+            req.client.label()
+        ));
         answer
     }
 
     fn os_integrity_state(&self) -> Result<OsIntegrityState, AgentError> {
-        Ok(self.os_integrity.state(self.settings().security.os_integrity))
+        Ok(self
+            .os_integrity
+            .state(self.settings().security.os_integrity))
     }
 
     fn os_integrity_run(&self, _ct: &CancelToken) -> Result<OsIntegrityState, AgentError> {
@@ -2838,9 +2820,9 @@ impl AgentControl for AgentHost {
                 "Instant replay is off.".to_string(),
             ));
         }
-        let capture = self.capture().ok_or_else(|| {
-            AgentError::InvalidOperation("Replay is not running.".to_string())
-        })?;
+        let capture = self
+            .capture()
+            .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
         let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let replays = self.replays();
         let ts = Utc::now();
@@ -2852,14 +2834,20 @@ impl AgentControl for AgentHost {
         let sw = Instant::now();
         let duration_ms =
             replays.write_clip(&path, encrypted, |out| capture.save_replay(out), ct)?;
-        let bytes = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        let bytes = std::fs::metadata(&path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
         AgentLog::info(&format!(
             "replay saved: {duration_ms} ms, {} KiB, encrypted={encrypted}, {} ms",
             bytes / 1024,
             sw.elapsed().as_millis()
         ));
         if self.settings().replay.notify
-            && let Some(win) = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            && let Some(win) = self
+                .window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
         {
             win.notify(
                 "Replay saved",
@@ -2917,7 +2905,6 @@ impl AgentControl for AgentHost {
         self.raise_status(true);
     }
 
-
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
         self.worker.bench(ct).map_err(|e| match e {
             WorkerError::Cancelled => AgentError::Cancelled,
@@ -2926,9 +2913,9 @@ impl AgentControl for AgentHost {
     }
 
     fn bench_full(&self, ct: &CancelToken) -> Result<BenchReport, AgentError> {
-        let capture = self.capture().ok_or_else(|| {
-            AgentError::InvalidOperation("Capture is not running.".to_string())
-        })?;
+        let capture = self
+            .capture()
+            .ok_or_else(|| AgentError::InvalidOperation("Capture is not running.".to_string()))?;
         // D1: recover poisoned bench_lock instead of rejecting every future benchmark as busy.
         let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
         else {
@@ -2975,7 +2962,11 @@ impl AgentControl for AgentHost {
         // Sweep 9 E1: also busy while Setup downloads into the same folder.
         let downloading = self.models_downloading.load(Ordering::Acquire)
             || br_fetch::models_download_running(&models_dir);
-        Ok(crate::host::models::list_models(&models_dir, &catalog, downloading))
+        Ok(crate::host::models::list_models(
+            &models_dir,
+            &catalog,
+            downloading,
+        ))
     }
 
     fn models_download(
@@ -3018,7 +3009,9 @@ impl AgentControl for AgentHost {
     }
 
     fn update_status(&self) -> Result<UpdateStatus, AgentError> {
-        Ok(self.updater.status(self.core.settings().current().update.auto))
+        Ok(self
+            .updater
+            .status(self.core.settings().current().update.auto))
     }
 
     fn update_check(&self, ct: &CancelToken) -> Result<UpdateStatus, AgentError> {
@@ -3041,13 +3034,16 @@ impl AgentControl for AgentHost {
     }
 
     fn update_apply(&self) -> Result<UpdateStatus, AgentError> {
-        self.updater.apply(self.core.settings().current().update.auto)
+        self.updater
+            .apply(self.core.settings().current().update.auto)
     }
 
     fn on_panicked(&self, cb: Arc<dyn Fn() + Send + Sync>) -> ListenerGuard {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         let list = self.panic_listeners.clone();
-        list.lock().unwrap_or_else(|e| e.into_inner()).push((id, cb));
+        list.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cb));
         ListenerGuard::new(move || {
             list.lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -3058,7 +3054,9 @@ impl AgentControl for AgentHost {
     fn on_status_changed(&self, cb: Arc<dyn Fn(&AgentStatus) + Send + Sync>) -> ListenerGuard {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         let list = self.status_listeners.clone();
-        list.lock().unwrap_or_else(|e| e.into_inner()).push((id, cb));
+        list.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cb));
         ListenerGuard::new(move || {
             list.lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -3069,7 +3067,9 @@ impl AgentControl for AgentHost {
     fn on_capture_stored(&self, cb: Arc<dyn Fn(&CaptureMeta) + Send + Sync>) -> ListenerGuard {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         let list = self.capture_listeners.clone();
-        list.lock().unwrap_or_else(|e| e.into_inner()).push((id, cb));
+        list.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cb));
         ListenerGuard::new(move || {
             list.lock()
                 .unwrap_or_else(|e| e.into_inner())

@@ -18,8 +18,8 @@ use br_contracts::{
     Envelope, ExportRequest, FacetsReply, HistoryEntry, ItemsReply, LineError, LineProtocol,
     ModelsProgress, PurgeConfirmReply, PurgeNotice, PurgeResult, PurgeScope, QueueState,
     RecoveryCodeReply, RecoveryStatus, RemovedEvent, ReplayClip, SearchBench, SearchMode,
-    SearchRequest, SearchResponse, Settings, StoreStats, UnlockReply, UpdateProgress,
-    VersionReply, is_abs_path,
+    SearchRequest, SearchResponse, Settings, StoreStats, UnlockReply, UpdateProgress, VersionReply,
+    is_abs_path,
 };
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, Utc};
 use serde_json::Value;
@@ -197,7 +197,9 @@ fn ensure_describe_sweeper(tickets: &DescribeTickets, running: &Arc<AtomicBool>)
                 let Some(at) = next else {
                     return;
                 };
-                thread::sleep(at.saturating_duration_since(Instant::now()) + Duration::from_millis(20));
+                thread::sleep(
+                    at.saturating_duration_since(Instant::now()) + Duration::from_millis(20),
+                );
             }
         });
     if spawned.is_err() {
@@ -363,14 +365,18 @@ impl CommandProcessor {
     pub const USAGE_PURGE: &'static str = "Usage: purge last <seconds> | purge range <from> <to> | purge app <name> | purge site <host> | purge id <id> | purge confirm <token>";
     pub const USAGE_PURGE_UI: &'static str = "Usage: purge last <seconds> | purge range <from> <to> | purge app <name> | purge site <host> | purge id <id> | purge all | purge confirm <token>";
     pub const USAGE_FACETS: &'static str = "Usage: facets [<from> <to>]";
-    pub const USAGE_HISTORY: &'static str = "Usage: history | history add <text> | history delete <text> | history clear";
+    pub const USAGE_HISTORY: &'static str =
+        "Usage: history | history add <text> | history delete <text> | history clear";
     pub const USAGE_SUBSCRIBE: &'static str = "Usage: subscribe [captures]";
     pub const USAGE_THUMB: &'static str = "Usage: thumb <id> [width]";
     pub const USAGE_KEYFRAME: &'static str = "Usage: keyframe <id>";
     pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit]";
-    pub const USAGE_SETTINGS: &'static str = "Usage: settings get | settings set <json> | settings reset";
-    pub const ERR_NOTHING_TO_RESET: &'static str = "settings.json loaded; there is nothing to reset.";
-    pub const USAGE_REPLAY: &'static str = "Usage: replay save | replay list | replay export <id> <path> | replay delete <id>";
+    pub const USAGE_SETTINGS: &'static str =
+        "Usage: settings get | settings set <json> | settings reset";
+    pub const ERR_NOTHING_TO_RESET: &'static str =
+        "settings.json loaded; there is nothing to reset.";
+    pub const USAGE_REPLAY: &'static str =
+        "Usage: replay save | replay list | replay export <id> <path> | replay delete <id>";
     pub const USAGE_AUDIT: &'static str = "Usage: audit [limit]";
     pub const USAGE_BENCH: &'static str = "Usage: bench | bench full | bench last";
     pub const USAGE_EXPORT: &'static str = "Usage: export <json>";
@@ -387,13 +393,16 @@ impl CommandProcessor {
     pub const ERR_UNLOCK_CANCELLED: &'static str = "Unlock cancelled.";
     pub const ERR_WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
     pub const ERR_UNLOCK_REQUIRED: &'static str = "Unlock required.";
-    pub const USAGE_PASSWORD: &'static str = "Usage: password | password set <json> | password clear <json>";
+    pub const USAGE_PASSWORD: &'static str =
+        "Usage: password | password set <json> | password clear <json>";
     pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey";
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
     pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat clear";
-    pub const USAGE_MODELS: &'static str = "Usage: models list | models download <full|minimal|<id>>";
+    pub const USAGE_MODELS: &'static str =
+        "Usage: models list | models download <full|minimal|<id>>";
     pub const ERR_MODELS_BUSY: &'static str = "A model download is already running.";
-    pub const USAGE_UPDATE: &'static str = "Usage: update status | update check | update download | update apply";
+    pub const USAGE_UPDATE: &'static str =
+        "Usage: update status | update check | update download | update apply";
     pub const ERR_UPDATE_BUSY: &'static str = "An update download is already running.";
     pub const ERR_UPDATE_RUNNING_FOR_MODELS: &'static str = "An update download is running.";
     pub const ERR_MODELS_RUNNING_FOR_UPDATE: &'static str = "A model download is running.";
@@ -406,7 +415,8 @@ impl CommandProcessor {
     pub const ERR_PASSWORD_IN_USE: &'static str = "Password in use (config security.unlockMethod).";
     pub const ERR_PASSWORD_SAVE: &'static str = "Could not save the password.";
     pub const ERR_PASSWORD_REMOVE: &'static str = "Could not remove the password.";
-    pub const ERR_HELLO_MISSING: &'static str = "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
+    pub const ERR_HELLO_MISSING: &'static str =
+        "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
     pub const ERR_HELLO_NOT_CONFIGURED: &'static str = "Windows Hello is not set up.";
     pub const ERR_HELLO_DISABLED_BY_POLICY: &'static str = "Windows Hello is disabled by policy.";
     pub const ERR_HELLO_DEVICE_BUSY: &'static str = "Windows Hello is busy. Try again.";
@@ -415,8 +425,10 @@ impl CommandProcessor {
     pub const ERR_HELLO_TIMED_OUT: &'static str = "Windows Hello timed out. Try again.";
     pub const ERR_PASSPHRASE_RULE: &'static str = "A new passphrase must be 8 to 1024 characters.";
     pub const ERR_PASSPHRASE_FIRST: &'static str = "Set the passphrase first: with security.unlockMethod hello, unlock with the new passphrase, then switch to password.";
-    pub const ERR_PASSPHRASE_NEEDED: &'static str = "Unlock with the data-key passphrase to change security.keyProtection.";
-    pub const ERR_PASSPHRASE_NEEDS_HELLO: &'static str = "Passphrase key protection with security.unlockMethod hello requires Windows Hello.";
+    pub const ERR_PASSPHRASE_NEEDED: &'static str =
+        "Unlock with the data-key passphrase to change security.keyProtection.";
+    pub const ERR_PASSPHRASE_NEEDS_HELLO: &'static str =
+        "Passphrase key protection with security.unlockMethod hello requires Windows Hello.";
     pub const USAGE_PASSPHRASE: &'static str =
         "Usage: passphrase verify <json> | passphrase rescue <json>";
     pub const USAGE_RECOVERY: &'static str =
@@ -434,10 +446,12 @@ impl CommandProcessor {
     pub const ERR_API_KEY_RULE: &'static str = "Invalid API key.";
     pub const ERR_API_KEY_REMOVE: &'static str = "Could not remove the API key.";
     pub const ERR_NO_IMAGE: &'static str = "No image to describe.";
-    pub const ERR_DESCRIBE_CHANGED: &'static str = "The AI settings changed after the preview. Open the preview again.";
+    pub const ERR_DESCRIBE_CHANGED: &'static str =
+        "The AI settings changed after the preview. Open the preview again.";
     pub const ERR_PROVIDER_UNREACHABLE: &'static str = "Provider unreachable.";
     pub const ERR_PROVIDER_TIMEOUT: &'static str = "Provider timed out.";
-    pub const ERR_PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
+    pub const ERR_PURGED_DURING: &'static str =
+        "A purge ran during the export; nothing was written.";
     pub const ERR_REPLAY_OFF: &'static str = "Instant replay is off.";
 
     pub const REPLAY_PURGE_REFUSALS: [&'static str; 2] = [
@@ -446,25 +460,64 @@ impl CommandProcessor {
     ];
 
     const PUBLIC_VERBS: [&'static str; 11] = [
-        "ping", "version", "help", "status", "search", "get", "thumb", "subscribe", "pause",
-        "resume", "purge",
+        "ping",
+        "version",
+        "help",
+        "status",
+        "search",
+        "get",
+        "thumb",
+        "subscribe",
+        "pause",
+        "resume",
+        "purge",
     ];
     const MCP_VERBS: [&'static str; 8] = [
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
     const UI_ONLY_VERBS: [&'static str; 24] = [
-        "unlock", "lock", "consent", "settings", "timeline", "keyframe", "replay", "panic",
-        "audit", "bench", "facets", "history", "password", "passphrase", "recovery", "notice",
-        "ai", "describe", "export", "chat", "models", "update", "os-integrity", "mcp-approvals",
+        "unlock",
+        "lock",
+        "consent",
+        "settings",
+        "timeline",
+        "keyframe",
+        "replay",
+        "panic",
+        "audit",
+        "bench",
+        "facets",
+        "history",
+        "password",
+        "passphrase",
+        "recovery",
+        "notice",
+        "ai",
+        "describe",
+        "export",
+        "chat",
+        "models",
+        "update",
+        "os-integrity",
+        "mcp-approvals",
     ];
     const GUARDED_SETTING_GROUPS: [&'static str; 12] = [
-        "security", "ai", "ipc", "mcp", "privacy", "ocr", "retention", "storage", "replay",
-        "index", "audio", "keyframes",
+        "security",
+        "ai",
+        "ipc",
+        "mcp",
+        "privacy",
+        "ocr",
+        "retention",
+        "storage",
+        "replay",
+        "index",
+        "audio",
+        "keyframes",
     ];
     const GUARDED_SETTING_KEYS: [(&'static str, &'static str); 1] = [("inference", "modelDir")];
-    const SENDABLE_MIMES: [&'static str; 4] = [
-        "image/jpeg", "image/png", "image/webp", "image/gif",
-    ];
+    const SENDABLE_MIMES: [&'static str; 4] =
+        ["image/jpeg", "image/png", "image/webp", "image/gif"];
     const BENCH_WORDS: [&'static str; 10] = [
         "report", "invoice", "meeting", "email", "design", "photo", "budget", "release", "draft",
         "ticket",
@@ -608,7 +661,11 @@ impl CommandProcessor {
     }
 
     fn monotonic_now(&self) -> Instant {
-        let f = self.monotonic_now.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let f = self
+            .monotonic_now
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         f()
     }
 
@@ -848,11 +905,7 @@ impl CommandProcessor {
     }
 
     /// Writes a multi-line reply as the producer emits it. Returns `false` when the client went away.
-    pub fn run_stream(
-        stream: &PipeStream,
-        producer: StreamProducer,
-        ct: &CancelToken,
-    ) -> bool {
+    pub fn run_stream(stream: &PipeStream, producer: StreamProducer, ct: &CancelToken) -> bool {
         let (tx, rx) = mpsc::channel::<String>();
         let handle = thread::Builder::new()
             .name("BetterRecall.StreamProducer".to_string())
@@ -1001,28 +1054,32 @@ impl CommandProcessor {
             let d_agent = self.d.agent.clone();
             let d_store = self.d.store.clone();
             let d_keys = self.d.keys.clone();
-            guards.push(self.d.agent.on_capture_stored(Arc::new(move |m: &CaptureMeta| {
-                if lock_error_parts(
-                    kind,
-                    &d_settings.current(),
-                    d_agent.as_ref(),
-                    &d_store,
-                    d_keys.as_ref(),
-                )
-                .is_some()
-                {
-                    return;
-                }
-                let ev = CaptureEvent {
-                    id: m.id.clone(),
-                    ts: m.ts,
-                    kind: m.kind,
-                    app: m.app.clone(),
-                };
-                if let Ok(line) = Envelope::ok(&ev) {
-                    push_c(line);
-                }
-            })));
+            guards.push(
+                self.d
+                    .agent
+                    .on_capture_stored(Arc::new(move |m: &CaptureMeta| {
+                        if lock_error_parts(
+                            kind,
+                            &d_settings.current(),
+                            d_agent.as_ref(),
+                            &d_store,
+                            d_keys.as_ref(),
+                        )
+                        .is_some()
+                        {
+                            return;
+                        }
+                        let ev = CaptureEvent {
+                            id: m.id.clone(),
+                            ts: m.ts,
+                            kind: m.kind,
+                            app: m.app.clone(),
+                        };
+                        if let Ok(line) = Envelope::ok(&ev) {
+                            push_c(line);
+                        }
+                    })),
+            );
         }
 
         let removed_events = sub == Subscription::Captures || kind == PipeKind::Ui;
@@ -1086,7 +1143,9 @@ impl CommandProcessor {
 
         let mut last_status = Instant::now();
         while !sub_ct.is_cancelled() {
-            let hb = Duration::from_millis(self.status_heartbeat_ms.load(Ordering::Acquire).max(10) as u64);
+            let hb = Duration::from_millis(
+                self.status_heartbeat_ms.load(Ordering::Acquire).max(10) as u64,
+            );
             let wait = if sub == Subscription::Status {
                 let rem = hb.saturating_sub(last_status.elapsed());
                 let min_step = (hb / 60).max(Duration::from_millis(10));
@@ -1147,7 +1206,9 @@ impl CommandProcessor {
         match kind {
             PipeKind::Mcp => Self::MCP_VERBS.contains(&verb),
             PipeKind::Public => Self::PUBLIC_VERBS.contains(&verb),
-            PipeKind::Ui => Self::PUBLIC_VERBS.contains(&verb) || Self::UI_ONLY_VERBS.contains(&verb),
+            PipeKind::Ui => {
+                Self::PUBLIC_VERBS.contains(&verb) || Self::UI_ONLY_VERBS.contains(&verb)
+            }
         }
     }
 
@@ -1207,9 +1268,11 @@ impl CommandProcessor {
                 if !args.is_empty() {
                     return Reply::err("Usage: resume");
                 }
-                self.d
-                    .agent
-                    .resume(if s.kind == PipeKind::Ui { "user" } else { "ipc" });
+                self.d.agent.resume(if s.kind == PipeKind::Ui {
+                    "user"
+                } else {
+                    "ipc"
+                });
                 Reply::ok("null".to_string())
             }
             "purge" => self.purge(s, &args, raw_rest(line), ct),
@@ -1338,8 +1401,7 @@ impl CommandProcessor {
     fn no_unlock_path(&self) -> bool {
         self.settings().security.require_unlock
             && self.hello_missing()
-            && (!self.uses_password()
-                || !self.d.password.as_ref().is_some_and(|p| p.is_set()))
+            && (!self.uses_password() || !self.d.password.as_ref().is_some_and(|p| p.is_set()))
     }
 
     fn lock_token(&self, kind: PipeKind) -> CancelToken {
@@ -1357,7 +1419,8 @@ impl CommandProcessor {
     /// Locks the history and drops what a lock must drop (also the MCP `lock` tool).
     fn lock_now(&self) {
         self.d.agent.lock();
-        self.unlocked_with_passphrase.store(false, Ordering::Release);
+        self.unlocked_with_passphrase
+            .store(false, Ordering::Release);
         cancel_lock_cts(&self.lock_cts);
         clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
         self.mcp_gate.clear_temporary();
@@ -1838,7 +1901,9 @@ impl CommandProcessor {
             && (r.path.trim().is_empty()
                 || !is_abs_path(&r.path)
                 || !r.path.to_ascii_lowercase().ends_with(".zip")
-                || r.path.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*')))
+                || r.path
+                    .chars()
+                    .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*')))
         {
             return Reply::err("Invalid path.");
         }
@@ -2086,9 +2151,14 @@ impl CommandProcessor {
             }
             duration = Some(Duration::from_secs(sec as u64));
         }
-        self.d
-            .agent
-            .pause(duration, if s.kind == PipeKind::Ui { "user" } else { "ipc" });
+        self.d.agent.pause(
+            duration,
+            if s.kind == PipeKind::Ui {
+                "user"
+            } else {
+                "ipc"
+            },
+        );
         Reply::ok("null".to_string())
     }
 
@@ -2120,7 +2190,13 @@ impl CommandProcessor {
         token
     }
 
-    fn purge(&self, s: &mut ClientSession, args: &[&str], raw_rest: &str, ct: &CancelToken) -> Reply {
+    fn purge(
+        &self,
+        s: &mut ClientSession,
+        args: &[&str],
+        raw_rest: &str,
+        ct: &CancelToken,
+    ) -> Reply {
         let ui = s.kind == PipeKind::Ui;
         if !ui {
             if !self.settings().ipc.allow_control {
@@ -2243,7 +2319,8 @@ impl CommandProcessor {
                 let pw = self.d.password.as_deref();
                 let pw_set = pw.is_some_and(UnlockPassword::is_set);
                 let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
-                let recent_unlock = now.signed_duration_since(last_u) <= ChronoDuration::seconds(60);
+                let recent_unlock =
+                    now.signed_duration_since(last_u) <= ChronoDuration::seconds(60);
                 let last_nh = *self
                     .last_no_hello_purge
                     .lock()
@@ -2482,7 +2559,8 @@ impl CommandProcessor {
                 PasswordCheck::Ok => {}
             }
             if !hello_fallback {
-                self.unlocked_with_passphrase.store(false, Ordering::Release);
+                self.unlocked_with_passphrase
+                    .store(false, Ordering::Release);
                 return self.open_verified(s, "unlock password");
             }
         } else if !rest.is_empty() && keys.key_loaded() {
@@ -2592,7 +2670,8 @@ impl CommandProcessor {
             }
             PasswordCheck::Ok => {}
         }
-        self.unlocked_with_passphrase.store(false, Ordering::Release);
+        self.unlocked_with_passphrase
+            .store(false, Ordering::Release);
         self.open_verified(s, "unlock password (no Hello)")
     }
 
@@ -2641,7 +2720,16 @@ impl CommandProcessor {
                             ));
                         }
                         PasswordCheck::Wrong => {
-                            self.audit(s, if clear { "password clear" } else { "password set" }, 0, "");
+                            self.audit(
+                                s,
+                                if clear {
+                                    "password clear"
+                                } else {
+                                    "password set"
+                                },
+                                0,
+                                "",
+                            );
                             let wait = pw.retry_after_seconds();
                             return if wait > 0 {
                                 Reply::err(&Self::err_too_many(wait))
@@ -2852,14 +2940,19 @@ impl CommandProcessor {
     /// OS Integrity (0.4.2 item 1): read the last report, run now, ignore / stop ignoring.
     /// Changing the ignore list needs the UI unlocked; reading and running do not (system data only).
     fn os_integrity_verb(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
-        let sub = args.first().map(|a| a.to_ascii_lowercase()).unwrap_or_default();
+        let sub = args
+            .first()
+            .map(|a| a.to_ascii_lowercase())
+            .unwrap_or_default();
         let mutating = matches!(sub.as_str(), "ignore" | "unignore" | "ignore-all");
         if mutating && let Some(locked) = self.lock_error(s.kind) {
             return Reply::err(locked);
         }
         let agent = &self.d.agent;
         if sub == "plan" {
-            let Some(items) = (args.len() == 2).then(|| Self::os_integrity_items(args[1])).flatten()
+            let Some(items) = (args.len() == 2)
+                .then(|| Self::os_integrity_items(args[1]))
+                .flatten()
             else {
                 return Reply::err(Self::USAGE_OS_INTEGRITY);
             };
@@ -2904,7 +2997,9 @@ impl CommandProcessor {
             let (check, fp) = item.split_once(':')?;
             let ok_check = !check.is_empty()
                 && check.len() <= 64
-                && check.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+                && check
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-');
             let ok_fp = fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit());
             if !ok_check || !ok_fp {
                 return None;
@@ -3044,11 +3139,8 @@ impl CommandProcessor {
                     height: img.height,
                     redacted: false,
                 };
-                let redactor: &dyn DescribeRedactor = self
-                    .d
-                    .redactor
-                    .as_deref()
-                    .unwrap_or(&PassThroughRedactor);
+                let redactor: &dyn DescribeRedactor =
+                    self.d.redactor.as_deref().unwrap_or(&PassThroughRedactor);
                 let outgoing = match redactor.redact(id, outgoing, ct) {
                     Ok(o) => o,
                     Err(DescribeError::Message(msg)) => {
@@ -3109,8 +3201,11 @@ impl CommandProcessor {
                     DescribeTicket {
                         capture_id: id.to_string(),
                         image: outgoing,
-                        expires: now + ChronoDuration::seconds(Self::DESCRIBE_TICKET_TTL.as_secs() as i64),
-                        drop_at: Instant::now() + Self::DESCRIBE_TICKET_TTL + Duration::from_secs(1),
+                        expires: now
+                            + ChronoDuration::seconds(Self::DESCRIBE_TICKET_TTL.as_secs() as i64),
+                        drop_at: Instant::now()
+                            + Self::DESCRIBE_TICKET_TTL
+                            + Duration::from_secs(1),
                         provider: ai.provider,
                         endpoint,
                         model,
@@ -3270,16 +3365,16 @@ impl CommandProcessor {
     fn settings_verb(&self, session: &ClientSession, rest: &str) -> Reply {
         let (sub, json) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
-            "get" if json.is_empty() => {
-                Reply::ok(CoreJson::to_string(&self.settings()).unwrap())
-            }
+            "get" if json.is_empty() => Reply::ok(CoreJson::to_string(&self.settings()).unwrap()),
             "reset" if json.is_empty() => {
                 if self.d.settings.load_error().is_none() {
-                    return Reply::err(if self.lock_error(PipeKind::Ui) == Some(Self::ERR_LOCKED) {
-                        Self::ERR_LOCKED
-                    } else {
-                        Self::ERR_NOTHING_TO_RESET
-                    });
+                    return Reply::err(
+                        if self.lock_error(PipeKind::Ui) == Some(Self::ERR_LOCKED) {
+                            Self::ERR_LOCKED
+                        } else {
+                            Self::ERR_NOTHING_TO_RESET
+                        },
+                    );
                 }
                 match self.d.settings.reset_unreadable() {
                     Ok(true) => {
@@ -3367,7 +3462,9 @@ impl CommandProcessor {
                 }
                 let items = self.d.agent.list_replays();
                 self.audit(s, "replay list", items.len() as i32, "");
-                Ok(Reply::ok(CoreJson::to_string(&ItemsReply { items }).unwrap()))
+                Ok(Reply::ok(
+                    CoreJson::to_string(&ItemsReply { items }).unwrap(),
+                ))
             }
             "export" if args.len() >= 2 => {
                 let (id, path_raw) = split_verb(tail);
@@ -3724,7 +3821,9 @@ impl CommandProcessor {
                     });
                 }
 
-                let Some(tok) = json_str(&root, "token").filter(|t| !t.is_empty()).map(String::from)
+                let Some(tok) = json_str(&root, "token")
+                    .filter(|t| !t.is_empty())
+                    .map(String::from)
                 else {
                     return Reply::err(Self::ERR_JSON);
                 };
@@ -3924,7 +4023,8 @@ fn status_for_parts(
         st.unlocked_until = None;
     }
     if kind == PipeKind::Ui {
-        st.unlock_needs = Some(unlock_needs_parts(key_locked, s, agent, keys, password).to_string());
+        st.unlock_needs =
+            Some(unlock_needs_parts(key_locked, s, agent, keys, password).to_string());
         return st;
     }
     st.unlock_needs = None;
@@ -4004,9 +4104,9 @@ fn hello_result_error(res: HelloVerifyResult) -> &'static str {
         HelloVerifyResult::DeviceBusy => CommandProcessor::ERR_HELLO_DEVICE_BUSY,
         HelloVerifyResult::RetriesExhausted => CommandProcessor::ERR_HELLO_RETRIES_EXHAUSTED,
         HelloVerifyResult::TimedOut => CommandProcessor::ERR_HELLO_TIMED_OUT,
-        HelloVerifyResult::Canceled
-        | HelloVerifyResult::Error
-        | HelloVerifyResult::Verified => CommandProcessor::ERR_UNLOCK_CANCELLED,
+        HelloVerifyResult::Canceled | HelloVerifyResult::Error | HelloVerifyResult::Verified => {
+            CommandProcessor::ERR_UNLOCK_CANCELLED
+        }
     }
 }
 
@@ -4098,9 +4198,15 @@ mod describe_ticket_tests {
         let latest = now + Duration::from_secs(90);
         let mut all: HashMap<u64, HashMap<String, DescribeTicket>> = HashMap::new();
         all.entry(1).or_default().insert("old".into(), ticket(now));
-        all.entry(1).or_default().insert("new".into(), ticket(latest));
-        all.entry(2).or_default().insert("only-old".into(), ticket(now));
-        all.entry(3).or_default().insert("mid".into(), ticket(later));
+        all.entry(1)
+            .or_default()
+            .insert("new".into(), ticket(latest));
+        all.entry(2)
+            .or_default()
+            .insert("only-old".into(), ticket(now));
+        all.entry(3)
+            .or_default()
+            .insert("mid".into(), ticket(later));
 
         assert_eq!(Some(later), sweep_expired_tickets(&mut all, now));
         assert_eq!(2, all.len(), "a session left with no ticket is removed");
@@ -4131,12 +4237,10 @@ mod describe_ticket_tests {
     #[test]
     fn sweeper_drops_expired_ticket_then_stops() {
         let tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
-        tickets
-            .lock()
-            .unwrap()
-            .entry(1)
-            .or_default()
-            .insert("t".into(), ticket(Instant::now() + Duration::from_millis(50)));
+        tickets.lock().unwrap().entry(1).or_default().insert(
+            "t".into(),
+            ticket(Instant::now() + Duration::from_millis(50)),
+        );
         let running = Arc::new(AtomicBool::new(false));
         ensure_describe_sweeper(&tickets, &running);
         ensure_describe_sweeper(&tickets, &running);

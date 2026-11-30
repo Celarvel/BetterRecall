@@ -20,8 +20,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    SetEvent,
-    WaitForMultipleObjects, WaitForSingleObject,
+    SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::PCWSTR;
@@ -295,7 +294,12 @@ impl AgentExitWatch {
                 true
             }
         };
-        if should_fire && let Some(cb) = self.on_exit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        if should_fire
+            && let Some(cb) = self
+                .on_exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
         {
             cb();
         }
@@ -468,7 +472,8 @@ impl PipeAgent {
                 .to_string(),
         );
         let install_dir = ui_dir.parent().unwrap_or(&ui_dir);
-        let exe = br_contracts::InstallLayout::full(install_dir, br_contracts::InstallLayout::CLI_EXE);
+        let exe =
+            br_contracts::InstallLayout::full(install_dir, br_contracts::InstallLayout::CLI_EXE);
         let home = DataPaths::home();
         let mut argv = vec![
             "os-fix".to_string(),
@@ -476,15 +481,17 @@ impl PipeAgent {
             home.to_string_lossy().into_owned(),
         ];
         argv.extend(args.iter().map(|a| a.to_string()));
-        let code = crate::platform::shell::run_elevated_wait(&exe, &argv)
-            .map_err(AgentError::server)?;
+        let code =
+            crate::platform::shell::run_elevated_wait(&exe, &argv).map_err(AgentError::server)?;
         match code {
             0 => Ok(()),
             1 => Err(AgentError::server(
                 "Some changes could not be made. Check again to see what is left.",
             )),
             3 => Err(AgentError::server("The fix needs administrator rights.")),
-            c => Err(AgentError::server(format!("The fix helper failed (exit code {c})."))),
+            c => Err(AgentError::server(format!(
+                "The fix helper failed (exit code {c})."
+            ))),
         }
     }
 
@@ -747,7 +754,11 @@ impl PipeAgent {
         }
     }
 
-    fn send_settings_line(&self, line: &str, check_consent: bool) -> Result<ui::Settings, AgentError> {
+    fn send_settings_line(
+        &self,
+        line: &str,
+        check_consent: bool,
+    ) -> Result<ui::Settings, AgentError> {
         let updated = self.send_main_raw(line).into_typed(|d| {
             if !d.is_object() {
                 return Err(());
@@ -760,8 +771,10 @@ impl PipeAgent {
 
     fn settings_diff_and_send(&self, next: ui::Settings) -> Result<ui::Settings, AgentError> {
         let orig = self.state.read().unwrap().settings.clone();
-        let orig_val = serde_json::to_value(&orig).map_err(|e| AgentError::server(e.to_string()))?;
-        let next_val = serde_json::to_value(&next).map_err(|e| AgentError::server(e.to_string()))?;
+        let orig_val =
+            serde_json::to_value(&orig).map_err(|e| AgentError::server(e.to_string()))?;
+        let next_val =
+            serde_json::to_value(&next).map_err(|e| AgentError::server(e.to_string()))?;
         let diff = convert::settings_diff_value(&orig_val, &next_val);
         let line = match convert::settings_diff_request_line(&diff) {
             Ok(Some(l)) => l,
@@ -1060,9 +1073,11 @@ impl AgentApi for PipeAgent {
         limit: usize,
     ) -> Result<Vec<ui::CaptureMeta>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).timeline(from, to, Some(limit), &ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .timeline(from, to, Some(limit), &ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn facets(
@@ -1071,16 +1086,20 @@ impl AgentApi for PipeAgent {
         to: Option<DateTime<Utc>>,
     ) -> Result<ui::FacetsReply, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).facets(from, to, &ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .facets(from, to, &ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn history(&self) -> Result<Vec<ui::HistoryEntry>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).history(&ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .history(&ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn history_add(&self, q: &str) -> Result<(), AgentError> {
@@ -1297,9 +1316,11 @@ impl AgentApi for PipeAgent {
 
     fn replays(&self) -> Result<Vec<ui::ReplayClip>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).replay_list(&ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .replay_list(&ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn save_replay(&self) -> Result<ui::ReplayClip, AgentError> {
@@ -1340,16 +1361,21 @@ impl AgentApi for PipeAgent {
 
     fn audit(&self, limit: usize) -> Result<Vec<ui::AuditEntry>, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).audit(Some(limit), &ct).inspect_err(|e| {
-            self.on_classified(e.kind, self.main_client.server_pid());
-        })
+        WireAgentApi::new(&*self.main_client)
+            .audit(Some(limit), &ct)
+            .inspect_err(|e| {
+                self.on_classified(e.kind, self.main_client.server_pid());
+            })
     }
 
     fn bench_last(&self) -> Result<Option<ui::BenchReport>, AgentError> {
         let ct = self.ct();
         match WireAgentApi::new(&*self.main_client).bench_last(&ct) {
             Ok(rep) => Ok(Some(rep)),
-            Err(e) if e.kind == AgentErrorKind::Server && e.message == "That item no longer exists." => {
+            Err(e)
+                if e.kind == AgentErrorKind::Server
+                    && e.message == "That item no longer exists." =>
+            {
                 Ok(None)
             }
             Err(e) => Err(e),
@@ -1518,7 +1544,8 @@ impl AgentApi for PipeAgent {
 
     fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         let ct = self.ct();
-        let res = WireAgentApi::new(&*self.main_client).os_integrity("os-integrity ignore-all", &ct);
+        let res =
+            WireAgentApi::new(&*self.main_client).os_integrity("os-integrity ignore-all", &ct);
         self.refresh_status();
         res
     }

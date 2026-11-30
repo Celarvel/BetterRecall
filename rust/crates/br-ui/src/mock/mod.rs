@@ -47,8 +47,7 @@ impl AgentErrors {
     pub const NO_PASSWORD: &'static str = "No unlock password is set.";
     pub const HELLO_MISSING: &'static str =
         "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
-    pub const PURGED_DURING: &'static str =
-        "A purge ran during the export; nothing was written.";
+    pub const PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
     pub const SETTINGS_UNREADABLE: &'static str =
         "settings.json could not be read. Reset the settings or fix the file first.";
     pub const PASSWORD_RULE: &'static str = "Password must be 6 to 256 characters.";
@@ -70,11 +69,7 @@ impl AgentErrors {
     pub fn invalid_key(error: Option<&str>) -> Option<&str> {
         let e = error?;
         let key = e.strip_prefix("Invalid ")?.strip_suffix('.')?;
-        if key.is_empty()
-            || key.contains(' ')
-            || key == "JSON"
-            || key == "or expired token"
-        {
+        if key.is_empty() || key.contains(' ') || key == "JSON" || key == "or expired token" {
             None
         } else {
             Some(key)
