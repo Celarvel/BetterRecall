@@ -604,3 +604,25 @@ fn io_error_has_its_own_exit_code() {
         assert_eq!(INTEGRITY_EXIT_CODE, exit_code_for(&e), "{e}");
     }
 }
+
+/// Sweep 10 M18: a junk file above a good stored chain keeps the verified prefix.
+#[test]
+fn junk_above_a_good_stored_chain_keeps_the_verified_prefix() {
+    let t = TempDir::new("m18-prefix");
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let v1 = root_of(&chain);
+    chain.next(FAR, |_| {});
+    chain.next(FAR, |_| {});
+    let dir = t.path.join("trust");
+    chain.write(&dir, 2, 3);
+    fs::write(dir.join("trust-9.json"), b"{ junk").unwrap();
+    let mut log = Vec::new();
+    let vt = load_trust_from_dir(&v1, Some(&dir), SystemTime::now(), &mut |v, r| {
+        log.push((v, r.to_string()))
+    })
+    .unwrap();
+    assert_eq!(vt.trust.version, 3, "v2 and v3 verified, kept");
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].0, 9);
+}

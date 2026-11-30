@@ -2121,3 +2121,35 @@ mod resume {
         assert_eq!(fx.exe_requests().len(), 1, "no reconnect before cancel");
     }
 }
+
+/// Sweep 10 M19: Setup reported success for a newer version, but the old version still runs: the
+/// updater records a failure (backoff) instead of reinstalling the same payload at every wake.
+#[test]
+fn installed_report_for_a_version_that_did_not_arrive_records_a_failure() {
+    let dir = TempDir::new("upd-same-version");
+    let updates_dir = DataPaths::updates_dir(&dir.path().join("home"));
+    fs::create_dir_all(&updates_dir).unwrap();
+    let state_path = updates_dir.join("state.json");
+    fs::write(
+        &state_path,
+        serde_json::to_vec(&serde_json::json!({ "downloaded": "99.0.0" })).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        updates_dir.join("last-install.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": "99.0.0",
+            "exitCode": 0,
+            "utc": "2026-12-01T01:00:00Z"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let host = make_test_host(&dir);
+    let status = host.update_status().unwrap();
+    assert_eq!(status.state, "error");
+    assert!(status.error.as_deref().unwrap_or("").contains("did not change"), "{:?}", status.error);
+    let st: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert_eq!(st["failedVersion"], "99.0.0");
+    assert_eq!(st["failedCount"], 1);
+}

@@ -311,6 +311,30 @@ impl UpdateManager {
 
             if is_new {
                 persisted.last_install_handled_utc = Some(report.utc.clone());
+                // Sweep 10 M19: Setup said it installed a newer version, but this is still the old
+                // one (a payload labelled with the wrong version). Record a failure so the
+                // updater backs off instead of reinstalling the same payload at every idle wake.
+                let still_older = report.exit_code == 0
+                    && matches!(
+                        (Version::parse(&report.version), Version::parse(running_version)),
+                        (Ok(a), Ok(b)) if a > b
+                    );
+                if still_older {
+                    AgentLog::warn(&format!(
+                        "update {} reported installed, but version {running_version} is running; not applying it again",
+                        report.version
+                    ));
+                    initial_state = "error".to_string();
+                    initial_error = Some(format!(
+                        "Update {} did not change the installed version ({running_version}).",
+                        report.version
+                    ));
+                    initial_install_error = true;
+                    let report_time = DateTime::parse_from_rfc3339(&report.utc)
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .unwrap_or_else(|_| Utc::now());
+                    persisted.record_failure(&report.version, report_time);
+                }
                 if report.exit_code != 0 {
                     // C4: A non-zero exit whose version equals the running version means the swap
                     // succeeded and only a post-swap step failed; warn without recording an error.

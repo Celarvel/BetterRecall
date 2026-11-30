@@ -163,7 +163,7 @@ def out_dir_of(extra: list[str]) -> Path:
     return ROOT / "artifacts" / "release"
 
 
-def check_passphrase(br_sign: Path | None, key: Path, trust: Path) -> str:
+def check_passphrase(br_sign: Path | None, key: Path, trust: Path, version: str) -> str:
     """Asks for the passphrase and proves it opens the release key before any build starts."""
     for attempt in range(3):
         pw = ask_passphrase(confirm=False)
@@ -171,7 +171,8 @@ def check_passphrase(br_sign: Path | None, key: Path, trust: Path) -> str:
             return pw
         env = os.environ.copy()
         env[PASS_ENV] = pw
-        r = subprocess.run([str(br_sign), "key-check", "--key", str(key), "--trust", str(trust)],
+        r = subprocess.run([str(br_sign), "key-check", "--key", str(key), "--trust", str(trust),
+                            "--version", version],
                            env=env, text=True, capture_output=True)
         if r.returncode == 0:
             print(r.stdout.strip())
@@ -200,10 +201,10 @@ def sign(a: argparse.Namespace, extra: list[str]) -> None:
             raise
         print(f"note: {e}; the passphrase is checked when signing")
         br_sign = None
-    pw = check_passphrase(br_sign, key, trust)
-
     sys.path.insert(0, str(ROOT / "Scripts"))
     import build_installer as bi
+    # The key must also be allowed on this version's channel and the trust file current (M16).
+    pw = check_passphrase(br_sign, key, trust, bi.read_props_version())
     out = out_dir_of(extra)
     if "--skip-build" in extra:
         reason = "re-sign (--skip-build given)"
@@ -216,7 +217,8 @@ def sign(a: argparse.Namespace, extra: list[str]) -> None:
         stamp = bi.read_build_stamp(out)
         inputs = bi.build_inputs_id(trust)
         version = bi.read_props_version()
-        if inputs and stamp.get("inputs") == inputs and stamp.get("version") == version                 and stamp.get("signedLayout") and (out / "layout").is_dir():
+        if inputs and stamp.get("inputs") == inputs and stamp.get("version") == version \
+                and stamp.get("signedLayout") and (out / "layout").is_dir():
             extra = [*extra, "--skip-build"]
             reason = f"re-sign only: {out / 'layout'} was built from the same inputs ({version})"
         else:

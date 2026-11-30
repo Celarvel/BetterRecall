@@ -549,7 +549,16 @@ def main() -> None:
     assert_no_vcruntime(layout_mcp)
     assert_unsigned_stub_header(installer_stub)
 
-    if not a.skip_build:
+    if a.skip_build:
+        # Sweep 10 M19: never pack an old layout under a new version (clients would reinstall it
+        # again and again). The stamp written by the full build names the version it built.
+        built = read_build_stamp(out_dir).get("version")
+        if built != app_version:
+            raise SystemExit(
+                f"build_installer: --skip-build: {layout_dir} was built for {built or 'an unknown version'}, "
+                f"not {app_version}; run a full build"
+            )
+    else:
         # The layout is complete: a later run with the same inputs may re-sign it (--skip-build),
         # even if signing below fails (a mistyped passphrase).
         import json
