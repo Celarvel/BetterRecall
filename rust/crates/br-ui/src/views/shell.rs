@@ -1732,7 +1732,7 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             ),
             "os-integrity" => (
                 crate::views::os_integrity_page::CRITICAL_TITLE.to_string(),
-                "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and fix it, or ignore it if you made this change yourself.".to_string(),
+                "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.".to_string(),
                 true,
                 false,
             ),

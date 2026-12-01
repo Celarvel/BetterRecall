@@ -17,7 +17,7 @@ python Scripts/release_keys.py sign [-- build args]
 
 `release_keys.py` asks for the passphrase in the terminal and runs `build_installer.py --trust --key`. It first runs `br-sign key-check --version <version>`, which refuses an expired trust file and a key whose channels do not cover the version (a dev-only key cannot sign a stable release). `--resign` re-signs an existing layout without building; `build_installer.py --skip-build` refuses a layout whose build stamp names another version. The release private key never leaves the release machine and is never committed. `--sign` adds Authenticode signing once a code-signing certificate exists (1.0.0 and later).
 
-Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and `update.sig`.
+Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and `update.sig.json`.
 
 ## 3. Test
 
@@ -45,7 +45,7 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 ## 5. Publish
 
 1. Tag `v<version>` on the release commit and push the tag.
-2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json` and `update.sig`. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
+2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json` and `update.sig.json`. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
 3. Release notes: what changed, known issues, the VirusTotal links, and any documented detections.
 
 ## 6. After release
