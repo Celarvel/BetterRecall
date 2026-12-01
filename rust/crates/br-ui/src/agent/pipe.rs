@@ -1237,8 +1237,9 @@ impl AgentApi for PipeAgent {
         }
 
         let api = WireAgentApi::new(&*self.main_client);
-        let p = if no_hello_no_password && !self.password_status().set {
-            // The page already made the user type the confirmation phrase.
+        // Without Hello an empty unlock opens the agent's typed-DELETE wipe window, also with a
+        // forgotten password (sweep 12 V30). The page already made the user type the phrase.
+        let p = if no_hello_no_password {
             api.purge_all_typed(&ct)?
         } else {
             api.purge_all(&ct)?
