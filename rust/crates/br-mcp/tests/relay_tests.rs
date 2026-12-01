@@ -683,7 +683,11 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
     let list = read_json_line(&mut client_reader);
     assert_eq!(list["id"].as_i64(), Some(2));
     // The restarted server got the client's own name, not the relay's.
-    let params = reinit_seen.lock().unwrap().clone().expect("reinit initialize");
+    let params = reinit_seen
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("reinit initialize");
     assert_eq!(params["clientInfo"]["name"], "t");
     assert_eq!(params["protocolVersion"], "2024-11-05");
     for tool in list["result"]["tools"].as_array().unwrap() {

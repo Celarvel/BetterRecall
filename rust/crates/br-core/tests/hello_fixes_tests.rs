@@ -582,7 +582,11 @@ fn no_hello_purge_window_password_or_typed_delete() {
     for line in ["purge all", "purge all DELETE"] {
         let (ok, _, err) = call(&mut ui, line);
         assert!(!ok, "{line}");
-        assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap(), "{line}");
+        assert_eq!(
+            CommandProcessor::ERR_UNLOCK_REQUIRED,
+            err.unwrap(),
+            "{line}"
+        );
     }
     // Empty unlock opens the typed-DELETE window even with a password set.
     let (ok, _, err) = call(&mut ui, "unlock");
@@ -594,7 +598,11 @@ fn no_hello_purge_window_password_or_typed_delete() {
     let (ok, data, err) = call(&mut ui, "purge all DELETE");
     assert!(ok, "{err:?}");
     assert!(data.unwrap()["confirm"].is_string());
-    assert_eq!(0, purged.load(Ordering::Acquire), "the token alone wipes nothing");
+    assert_eq!(
+        0,
+        purged.load(Ordering::Acquire),
+        "the token alone wipes nothing"
+    );
 
     let (ok, _, err) = call(&mut ui, "purge all password wrong-password-1");
     assert!(!ok);

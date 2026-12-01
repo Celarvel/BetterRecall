@@ -1325,7 +1325,9 @@ fn stall_streak_and_device_renewal() {
     assert!(!OutputCapture::stalled_streak(1));
     assert!(OutputCapture::stalled_streak(2));
     assert!(OutputCapture::stalled_streak(9));
-    let renew: Vec<i32> = (0..10).filter(|n| OutputCapture::renew_device_due(*n)).collect();
+    let renew: Vec<i32> = (0..10)
+        .filter(|n| OutputCapture::renew_device_due(*n))
+        .collect();
     assert_eq!(vec![3, 6, 9], renew);
 
     use br_agent::capture::CaptureService;

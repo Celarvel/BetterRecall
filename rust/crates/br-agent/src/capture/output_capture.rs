@@ -1364,9 +1364,11 @@ fn attach_input_desktop() {
     };
     const GENERIC_ALL: u32 = 0x1000_0000;
     unsafe {
-        if let Ok(desk) =
-            OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(GENERIC_ALL))
-        {
+        if let Ok(desk) = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(GENERIC_ALL),
+        ) {
             let _ = SetThreadDesktop(desk);
             let _ = CloseDesktop(desk);
         }

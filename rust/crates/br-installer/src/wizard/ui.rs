@@ -922,7 +922,10 @@ unsafe extern "system" fn finish_proc(
         WM_APP_FINISH_BUTTON => {
             let found = expose_finish_button(hwnd);
             if let Some(state) = unsafe { page_state(hwnd) } {
-                log_line(&state.ctx.home, &format!("wizard: Finish button found={found}"));
+                log_line(
+                    &state.ctx.home,
+                    &format!("wizard: Finish button found={found}"),
+                );
             }
             1
         }

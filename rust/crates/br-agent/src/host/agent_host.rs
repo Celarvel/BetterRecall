@@ -2207,7 +2207,12 @@ impl AgentHost {
     /// `(capturing, capture-stalled warning)` for the status. Capture that runs while no output
     /// delivers frames is not "Capturing" (sweep 12 V14: the status said Capturing for minutes
     /// while every duplication lost access before its first frame). Pure.
-    pub fn capture_state(started: bool, paused: bool, enabled: bool, stalled: bool) -> (bool, bool) {
+    pub fn capture_state(
+        started: bool,
+        paused: bool,
+        enabled: bool,
+        stalled: bool,
+    ) -> (bool, bool) {
         let running = started && !paused && enabled;
         (running && !stalled, running && stalled)
     }

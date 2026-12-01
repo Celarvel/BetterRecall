@@ -507,7 +507,11 @@ mod tests {
         let (launcher, main) = (0x7fff_0001_isize, 0x7fff_0002_isize);
         let launcher_gen = show_generation(launcher);
         bump_show_generation(main);
-        assert_eq!(launcher_gen, show_generation(launcher), "showing another window must not stop the launcher's hide thread");
+        assert_eq!(
+            launcher_gen,
+            show_generation(launcher),
+            "showing another window must not stop the launcher's hide thread"
+        );
         bump_show_generation(launcher);
         assert_ne!(launcher_gen, show_generation(launcher));
     }

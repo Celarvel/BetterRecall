@@ -1194,7 +1194,13 @@ fn password_clear_with_hello_still_needs_method_switch() {
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
-    assert!(f.call(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}").0);
+    assert!(
+        f.call(
+            &mut ui_s,
+            "settings set {\"security\":{\"unlockMethod\":\"password\"}}"
+        )
+        .0
+    );
     assert_eq!(
         Some(CommandProcessor::ERR_PASSWORD_IN_USE.to_string()),
         f.err(&mut ui_s, "password clear {\"current\":\"secret123\"}")
