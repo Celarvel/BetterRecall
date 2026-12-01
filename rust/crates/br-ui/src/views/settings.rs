@@ -2501,7 +2501,16 @@ impl Render for SettingsShellView {
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                // Sweep 11: Ctrl+S saves, like the Save button.
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key.as_str() == "s" && m.control && !m.alt && !m.shift && !m.platform {
+                    if this.dialog.is_none() && this.open_dropdown.is_none() {
+                        this.save_changes(window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if ev.keystroke.key.as_str() == "escape" {
                     if this.dialog.is_some() {
                         this.dialog = None;

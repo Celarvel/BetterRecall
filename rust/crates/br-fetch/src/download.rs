@@ -384,6 +384,10 @@ impl Downloader {
         // policy asks for that.
         let mut best_len = existing_part_len(&part)?.min(expected_size);
         let mut connections = 0usize;
+        // Sweep 11 (L14 second half): the hash of the `.part` so far, kept across reconnects in
+        // this call so a slow link does not re-read the whole part on every resume. Used only
+        // when the part still has exactly that length.
+        let mut carried: Option<(Sha256, u64)> = None;
 
         loop {
             if cancel() {
@@ -510,7 +514,13 @@ impl Downloader {
 
             let mut out = if appending {
                 // C2: Count hashed bytes on resume, not stale resume_from
-                let hashed_bytes = hash_existing_part(&part, &mut hasher, cancel)?;
+                let hashed_bytes = match carried.take() {
+                    Some((h, n)) if n == resume_from => {
+                        hasher = h;
+                        n
+                    }
+                    _ => hash_existing_part(&part, &mut hasher, cancel)?,
+                };
                 written = hashed_bytes;
                 // C2: Deny other writers via FILE_SHARE_READ
                 OpenOptions::new()
@@ -589,6 +599,7 @@ impl Downloader {
             drop(out);
 
             if let Some(err) = transfer_err {
+                carried = Some((hasher.clone(), written));
                 // Keep `.part` for resume on the next retry or caller invocation.
                 if self.stall.reset_retries_on_progress && written > best_len {
                     best_len = written;

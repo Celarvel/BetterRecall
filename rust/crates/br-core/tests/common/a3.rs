@@ -319,6 +319,8 @@ pub struct FakeAgent {
     pub mcp_client_key: Mutex<Option<String>>,
     /// Locks and unlocks again while the MCP prompt is open (sweep 10 M5).
     pub lock_during_prompt: AtomicBool,
+    /// Sweep 11: what `abandoned()` said when the mock prompt answered.
+    pub abandoned_seen: AtomicBool,
     next_id: AtomicU64,
     status_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&AgentStatus) + Send + Sync>)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&CaptureMeta) + Send + Sync>)>>>,
@@ -371,6 +373,7 @@ impl FakeAgent {
             mcp_prompts: Mutex::new(Vec::new()),
             mcp_client_key: Mutex::new(None),
             lock_during_prompt: AtomicBool::new(false),
+            abandoned_seen: AtomicBool::new(false),
             on_save_replay: Mutex::new(None),
             on_export_replay: Mutex::new(None),
             models_list_reply: Mutex::new(None),
@@ -501,6 +504,7 @@ impl AgentControl for FakeAgent {
     fn mcp_approve(
         &self,
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
+        abandoned: &dyn Fn() -> bool,
     ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
         self.mcp_prompts.lock().unwrap().push(format!(
             "{}|{}|{}",
@@ -513,6 +517,8 @@ impl AgentControl for FakeAgent {
             self.raise_status();
             self.status.lock().unwrap().locked = false;
         }
+        self.abandoned_seen
+            .store(abandoned(), Ordering::Release);
         self.mcp_answer
             .lock()
             .unwrap()

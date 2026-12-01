@@ -73,6 +73,27 @@ pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
     ]
 }
 
+/// Sweep 11: the same two rings drawn inside the element, for controls whose outer ring would
+/// cover a neighbouring label (toggle switch rows).
+pub fn focus_visual_shadows_inset(t: &FluentTheme) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: t.focus_stroke_inner.into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(3.0),
+            inset: true,
+        },
+        BoxShadow {
+            color: t.focus_stroke_outer.into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(2.0),
+            inset: true,
+        },
+    ]
+}
+
 // ---------------- Card ----------------
 
 /// WinUI 3 `CardStyle` surface (`CardBackgroundFillColorDefault`, `1px` `CardStrokeColorDefault`,
@@ -682,7 +703,7 @@ impl RenderOnce for FluentToggleSwitch {
 
         let on_toggle_click = self.on_toggle.clone();
         let on_toggle_key = self.on_toggle;
-        let shadows = focus_visual_shadows(&t);
+        let shadows = focus_visual_shadows_inset(&t);
         let anim_state_hover = anim_state.clone();
 
         // WinUI ToggleSwitch hit container: 40px tall; 52px min width when no on/off text

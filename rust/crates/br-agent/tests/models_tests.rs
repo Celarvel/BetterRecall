@@ -703,3 +703,19 @@ fn models_remove_deletes_one_component() {
     assert!(matches!(host.models_remove("nope"), Err(AgentError::InvalidOperation(_))));
     host.shutdown();
 }
+
+#[test]
+fn empty_component_folders_are_removed_but_partial_files_stay() {
+    let dir = TempDir::new("models-empty-tree");
+    let root = dir.path();
+    let empty = root.join("embeddinggemma-2-lite");
+    fs::create_dir_all(empty.join("onnx")).unwrap();
+    let partial = root.join("ppocr");
+    fs::create_dir_all(partial.join("det")).unwrap();
+    fs::write(partial.join("det").join("model.onnx.part"), b"x").unwrap();
+
+    assert!(br_agent::host::models::remove_empty_dir_tree(&empty));
+    assert!(!empty.exists());
+    assert!(!br_agent::host::models::remove_empty_dir_tree(&partial));
+    assert!(partial.join("det").join("model.onnx.part").exists());
+}

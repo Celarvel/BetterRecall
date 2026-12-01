@@ -2906,8 +2906,9 @@ impl AgentControl for AgentHost {
     fn mcp_approve(
         &self,
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
+        abandoned: &dyn Fn() -> bool,
     ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
-        let answer = self.mcp_prompter.ask(req);
+        let answer = self.mcp_prompter.ask(req, abandoned);
         AgentLog::info(&format!(
             "mcp: {} by {}: {answer:?}",
             req.tool,
@@ -3178,23 +3179,41 @@ impl AgentControl for AgentHost {
             update_downloading_flag: Some(&self.update_downloading),
             update_applying: Some(&|| self.updater.is_applying()),
         };
-        crate::host::models::download_models(&ctx, target, emit, ct, || {
-            if let Some(ref hook) = *self
-                .on_worker_restart_for_test
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-            {
-                hook("models");
+        // Sweep 11: the UI reads the model list as soon as it sees "done", so "done" is held back
+        // until the edition prune below has run (the Models page showed pruned models before).
+        let mut held_done: Option<ModelsProgress> = None;
+        let res = {
+            let mut relay = |p: ModelsProgress| {
+                if p.phase == "done" {
+                    held_done = Some(p);
+                } else {
+                    emit(p);
+                }
+            };
+            crate::host::models::download_models(&ctx, target, &mut relay, ct, || {
+                if let Some(ref hook) = *self
+                    .on_worker_restart_for_test
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                {
+                    hook("models");
+                }
+                self.supervisor.request_restart("models");
+            })
+        };
+        if res.is_ok() {
+            // An edition switch deletes the other edition's models once its own set is in.
+            if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
+                self.prune_stale_models();
             }
-            self.supervisor.request_restart("models");
-        })?;
-        // An edition switch deletes the other edition's models once its own set is in.
-        if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
-            self.prune_stale_models();
+            if target.eq_ignore_ascii_case("full") {
+                self.queue_vectorless_screens_in_full();
+            }
         }
-        if target.eq_ignore_ascii_case("full") {
-            self.queue_vectorless_screens_in_full();
+        if let Some(p) = held_done {
+            emit(p);
         }
+        res?;
         Ok(())
     }
 

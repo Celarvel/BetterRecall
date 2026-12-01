@@ -878,6 +878,11 @@ fn expander_shell(t: &FluentTheme) -> gpui::Div {
 impl Render for McpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        // Sweep 11: a lock ends every standing approval in the agent; drop the shown copy too
+        // (the page reloads the real list when it is opened again).
+        if self.agent.status().locked && !self.approvals.is_empty() {
+            self.approvals.clear();
+        }
         let bypass_on = self.agent.settings().mcp.bypass_permissions;
         let settings_cards = self.render_settings(&t, cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);

@@ -254,7 +254,7 @@ unsafe extern "system" fn prompt_callback(
     msg: TASKDIALOG_NOTIFICATIONS,
     wparam: WPARAM,
     _lparam: LPARAM,
-    _data: isize,
+    data: isize,
 ) -> HRESULT {
     unsafe {
         if msg == TDN_CREATED {
@@ -268,7 +268,14 @@ unsafe extern "system" fn prompt_callback(
                 SWP_NOMOVE | SWP_NOSIZE,
             );
             let _ = SetForegroundWindow(hwnd);
-        } else if msg == TDN_TIMER && wparam.0 >= PROMPT_TIMEOUT_MS {
+        } else if msg == TDN_TIMER
+            && (wparam.0 >= PROMPT_TIMEOUT_MS || {
+                // Sweep 11: `data` points at the caller's `abandoned` check (same thread, alive
+                // for the whole TaskDialogIndirect call). Checked on every ~200 ms timer tick.
+                let abandoned = data as *const &dyn Fn() -> bool;
+                !abandoned.is_null() && (*abandoned)()
+            })
+        {
             SendMessageW(
                 hwnd,
                 TDM_CLICK_BUTTON.0 as u32,
@@ -344,8 +351,13 @@ impl Default for McpPrompter {
 }
 
 impl McpPrompter {
-    pub fn ask(&self, req: &McpApprovalRequest) -> McpApprovalAnswer {
+    pub fn ask(&self, req: &McpApprovalRequest, abandoned: &dyn Fn() -> bool) -> McpApprovalAnswer {
         let _one = self.one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
+        // Sweep 11: a call that waited behind another prompt and is already void shows nothing.
+        if abandoned() {
+            return McpApprovalAnswer::Deny;
+        }
+        let abandoned_ref: &dyn Fn() -> bool = abandoned;
         let (main, body) = prompt_text(req);
         let labels: Vec<(i32, McpApprovalAnswer, Vec<u16>)> = req
             .answers()
@@ -382,6 +394,7 @@ impl McpPrompter {
             nDefaultButton: ID_DENY,
             pszFooter: PCWSTR(footer.as_ptr()),
             pfCallback: Some(prompt_callback),
+            lpCallbackData: (&abandoned_ref as *const &dyn Fn() -> bool) as isize,
             ..Default::default()
         };
         cfg.Anonymous1.pszMainIcon = TD_WARNING_ICON;

@@ -33,6 +33,12 @@ const MAX_PAUSE_MINUTES: i64 = 60;
 impl CommandProcessor {
     pub const ERR_TOOL_OFF: &'static str = "This tool is turned off in BetterRecall.";
     pub const ERR_TOOL_DENIED: &'static str = "The user did not allow this request.";
+    /// Sweep 11: a lock (or panic) during the prompt voids the answer, even an Allow.
+    pub const ERR_TOOL_LOCKED: &'static str =
+        "BetterRecall was locked before this request could run. Try again after unlocking.";
+    /// Sweep 11: the tool was switched off while its prompt was open.
+    pub const ERR_TOOL_TURNED_OFF: &'static str =
+        "This tool was turned off before the request could run.";
     pub const ERR_TOOL_UNKNOWN: &'static str = "Unknown tool.";
     pub const ERR_PERIOD: &'static str =
         "Give from (and optionally to) as ISO 8601 times; a period may be at most 24 hours.";
@@ -150,11 +156,17 @@ impl CommandProcessor {
         // (even one already undone by an unlock), a tool switched off meanwhile, or a client that
         // hung up all void the answer; nothing is recorded then.
         let epoch = self.describe_epoch.load(Ordering::SeqCst);
-        let answer = self.d.agent.mcp_approve(&req);
-        let still_valid = self.describe_epoch.load(Ordering::SeqCst) == epoch
-            && self.lock_error(PipeKind::Mcp).is_none()
-            && self.live().mcp.tool_on(def.name)
-            && !ct.is_cancelled();
+        let locked_since = || {
+            self.describe_epoch.load(Ordering::SeqCst) != epoch
+                || self.lock_error(PipeKind::Mcp).is_some()
+        };
+        let turned_off = || !self.live().mcp.tool_on(def.name);
+        // Sweep 11: the prompt closes by itself (as Deny) once nothing can use its answer: the
+        // client hung up, a lock or panic came, or the tool was switched off.
+        let abandoned = || ct.is_cancelled() || locked_since() || turned_off();
+        let answer = self.d.agent.mcp_approve(&req, &abandoned);
+        let (locked, off) = (locked_since(), turned_off());
+        let still_valid = !locked && !off && !ct.is_cancelled();
         let allowed = still_valid
             && req.answers().contains(&answer)
             && self.mcp_gate.record(&client, def, answer);
@@ -167,7 +179,13 @@ impl CommandProcessor {
                 0,
                 "",
             );
-            Err(Reply::err(Self::ERR_TOOL_DENIED))
+            Err(Reply::err(if locked {
+                Self::ERR_TOOL_LOCKED
+            } else if off {
+                Self::ERR_TOOL_TURNED_OFF
+            } else {
+                Self::ERR_TOOL_DENIED
+            }))
         }
     }
 

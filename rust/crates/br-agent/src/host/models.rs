@@ -124,6 +124,22 @@ fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Comp
     catalog.component(target).map(|c| vec![c])
 }
 
+/// Removes `dir` and its subfolders when none of them holds a file; returns true if removed.
+pub fn remove_empty_dir_tree(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut empty = true;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !(is_dir && remove_empty_dir_tree(&path)) {
+            empty = false;
+        }
+    }
+    empty && std::fs::remove_dir(dir).is_ok()
+}
+
 /// Installed components the edition no longer uses (plan 0.4.2 item 9).
 ///
 /// Lite: every component outside the Lite set, except that the Full embedder stays until the
@@ -367,7 +383,15 @@ pub fn download_models(
     };
 
     let cancel = || ct.is_cancelled();
-    match install_components(ctx.models_dir, &components, &opts, &sink, &cancel) {
+    let result = install_components(ctx.models_dir, &components, &opts, &sink, &cancel);
+    // Sweep 11: a download that stopped before a component's first byte (offline, cancelled)
+    // leaves no empty folder behind; a folder with a partial file stays for resume.
+    for c in components.iter() {
+        if before.get(&c.id).copied() != Some(ComponentState::Complete) {
+            remove_empty_dir_tree(&ctx.models_dir.join(&c.id));
+        }
+    }
+    match result {
         Ok(report) => {
             AgentLog::info(&format!(
                 "models download done: target={target}, fetched={} files, skipped={} files, bytes={}",

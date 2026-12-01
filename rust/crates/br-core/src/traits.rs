@@ -152,9 +152,12 @@ pub trait AgentControl: Send + Sync {
     }
 
     /// Shows one MCP approval prompt and waits (at most 60 s) for the answer; no UI means Deny.
+    /// `abandoned` turns true when no answer can be used any more (client gone, lock, tool off);
+    /// the prompt then closes as Deny instead of waiting out its timeout.
     fn mcp_approve(
         &self,
         _req: &crate::ipc::mcp_gate::McpApprovalRequest,
+        _abandoned: &dyn Fn() -> bool,
     ) -> crate::ipc::mcp_gate::McpApprovalAnswer {
         crate::ipc::mcp_gate::McpApprovalAnswer::Deny
     }

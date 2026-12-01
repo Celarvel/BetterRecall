@@ -104,6 +104,8 @@ pub fn render_home_page(
     let t = FluentTheme::of(cx);
     let st = agent.status();
     let settings = agent.settings();
+    let replays_on =
+        crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &settings);
     let now = agent.now();
     let narrow = content_width < 820.0;
     let conn = agent.connection_state();
@@ -229,7 +231,12 @@ pub fn render_home_page(
                                     FluentButton::new("home-pause-btn")
                                         .accent()
                                         .min_w(px(96.0))
-                                        .disabled(is_offline || is_connecting || call_busy)
+                                        .disabled(
+                                            is_offline
+                                                || is_connecting
+                                                || call_busy
+                                                || crate::mock::types::is_panic_paused(&st),
+                                        )
                                         .label(pause_button_label(&st))
                                         .on_click(move |_, window, cx| {
                                             let call = if user_paused {
@@ -297,7 +304,10 @@ pub fn render_home_page(
                         .flex_wrap()
                         .gap(px(8.0))
                         .pb(px(9.0))
-                        .children(TILES.iter().enumerate().map(|(idx, (glyph, label, target))| {
+                        .children(TILES.iter().enumerate().filter(|(_, (_, _, target))| {
+                            // Sweep 11: Lite has no Replays page, so no Replays tile either.
+                            *target != Some(Page::Replays) || replays_on
+                        }).map(|(idx, (glyph, label, target))| {
                             let nav = callbacks.on_navigate.clone();
                             let launch = callbacks.on_show_launcher.clone();
                             let target = *target;

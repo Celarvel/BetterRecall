@@ -1616,8 +1616,14 @@ pub fn is_user_paused(st: &AgentStatus) -> bool {
         || (st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc" | "mcp")))
 }
 
+/// Sweep 11: the panic pause ends only by unlocking; the Pause button then reads "Resume" and
+/// stays disabled (the Lock button says Unlock).
+pub fn is_panic_paused(st: &AgentStatus) -> bool {
+    st.paused && st.pause_reason.as_deref() == Some("panic")
+}
+
 pub fn pause_button_label(st: &AgentStatus) -> &'static str {
-    if is_user_paused(st) {
+    if is_user_paused(st) || is_panic_paused(st) {
         "Resume"
     } else {
         "Pause"

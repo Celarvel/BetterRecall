@@ -528,7 +528,9 @@ fn lock_voids_open_prompt_and_ends_grants() {
     f.agent.lock_during_prompt.store(true, Ordering::Release);
     let (ok, _, err) = f.call(&mut mcp, "tool save_replay {}");
     assert!(!ok, "an answer given across a lock must not count");
-    assert_eq!(CommandProcessor::ERR_TOOL_DENIED, err.unwrap());
+    // Sweep 11: the reply says why (the user clicked Allow), and the prompt saw it was abandoned.
+    assert_eq!(CommandProcessor::ERR_TOOL_LOCKED, err.unwrap());
+    assert!(f.agent.abandoned_seen.load(Ordering::Acquire));
 
     // Nothing was stored: the next call prompts again.
     f.agent.lock_during_prompt.store(false, Ordering::Release);

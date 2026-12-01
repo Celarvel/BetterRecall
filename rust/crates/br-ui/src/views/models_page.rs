@@ -60,6 +60,8 @@ pub struct ModelsView {
     /// Plan 0.4.2 item 9: the edition switch's warning dialog (the edition switched to).
     edition_dialog: Option<Edition>,
     edition_error: Option<String>,
+    /// Sweep 11: the edition error came from a locked store; it goes once the store unlocks.
+    edition_error_locked: bool,
     focus_handle: FocusHandle,
 }
 
@@ -113,6 +115,7 @@ impl ModelsView {
             remove_dialog: None,
             edition_dialog: None,
             edition_error: None,
+            edition_error_locked: false,
             focus_handle: cx.focus_handle().tab_stop(true),
         }
     }
@@ -136,7 +139,10 @@ impl ModelsView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok(_) => this.execute_download(to.as_str(), cx),
-                    Err(e) => this.edition_error = Some(e.message),
+                    Err(e) => {
+                        this.edition_error = Some(e.message);
+                        this.edition_error_locked = this.agent.status().locked;
+                    }
                 }
                 cx.notify();
             });
@@ -481,6 +487,10 @@ impl ModelsView {
 impl Render for ModelsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        if self.edition_error_locked && !self.agent.status().locked {
+            self.edition_error = None;
+            self.edition_error_locked = false;
+        }
         let is_busy = self.busy || self.downloading || self.list.downloading || self.load_failed;
         // WinUI `RenderList`: a set with nothing left to download stays disabled (S8-12).
         let can_minimal = !is_busy && self.list.minimal_bytes > 0;

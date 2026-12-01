@@ -91,6 +91,8 @@ pub struct BypassFlow {
     pub show_pass: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// Sweep 11: neither Hello nor a password can confirm; the Hello/password line is hidden.
+    pub no_method: bool,
 }
 
 impl BypassFlow {
@@ -112,6 +114,7 @@ impl BypassFlow {
             show_pass: false,
             busy: false,
             error: None,
+            no_method: false,
         }
     }
 
@@ -120,12 +123,14 @@ impl BypassFlow {
         self.show_pass = effective_unlock_mode(agent) != EffectiveUnlockMode::Hello;
         self.busy = false;
         self.error = None;
+        self.no_method = false;
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut gpui::App) {
         self.key = None;
         self.busy = false;
         self.error = None;
+        self.no_method = false;
         self.pass_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
     }
@@ -150,6 +155,7 @@ impl BypassFlow {
             .iter()
             .any(|m| e.message.contains(m))
         {
+            self.no_method = true;
             self.error = Some(
                 "This needs Windows Hello or an unlock password. Set an unlock password in Settings > Security, then try again."
                     .to_string(),
@@ -189,14 +195,16 @@ impl BypassFlow {
                 })
                 .text_color(t.text_secondary),
             )
-            .child(
-                caption(if self.show_pass {
-                    "Enter your unlock password to turn it on."
-                } else {
-                    "Windows Hello confirms it is you."
-                })
-                .text_color(t.text_secondary),
-            )
+            .when(!self.no_method, |d| {
+                d.child(
+                    caption(if self.show_pass {
+                        "Enter your unlock password to turn it on."
+                    } else {
+                        "Windows Hello confirms it is you."
+                    })
+                    .text_color(t.text_secondary),
+                )
+            })
             .when(self.show_pass, |d| {
                 d.child(render_fluent_text_box(
                     (id, 9usize),
