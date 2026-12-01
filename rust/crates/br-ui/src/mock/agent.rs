@@ -2675,6 +2675,9 @@ pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
     if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
         return EffectiveUnlockMode::Passphrase;
     }
+    if st.unlock_needs.eq_ignore_ascii_case("newpassphrase") {
+        return EffectiveUnlockMode::NewPassphrase;
+    }
     if st.unlock_needs.eq_ignore_ascii_case("password") {
         return EffectiveUnlockMode::Password;
     }

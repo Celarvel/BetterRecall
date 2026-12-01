@@ -159,6 +159,9 @@ pub enum EffectiveUnlockMode {
     Hello,
     Password,
     Passphrase,
+    /// Sweep 12 V30: `keyProtection` asks for a passphrase but the key is not wrapped by one
+    /// yet; the next unlock sets it (Windows Hello confirms). Agent `unlockNeeds: newpassphrase`.
+    NewPassphrase,
 }
 
 #[derive(Debug, Clone)]
