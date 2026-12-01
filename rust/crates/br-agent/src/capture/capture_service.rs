@@ -212,6 +212,25 @@ impl CaptureService {
             .clone()
     }
 
+    /// Every output is stalled (no frames, see [`OutputCapture::stalled`]); `false` with no
+    /// outputs. Pure (sweep 12 V14).
+    pub fn all_stalled(stalled: &[bool]) -> bool {
+        !stalled.is_empty() && stalled.iter().all(|s| *s)
+    }
+
+    /// Capture runs but no output delivers frames, so nothing new is stored.
+    pub fn capture_stalled(&self) -> bool {
+        let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
+        Self::all_stalled(&flags)
+    }
+
+    /// After a session unlock: try new duplications now instead of waiting out the back-off.
+    pub fn retry_duplication_now(&self) {
+        for o in self.outputs() {
+            o.retry_duplication_now();
+        }
+    }
+
     /// Test helper: installs synthetic [`OutputCapture`]s and bumps layout generation.
     pub fn set_outputs_for_test(&self, list: Vec<Arc<OutputCapture>>, bump_gen: bool) {
         let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());

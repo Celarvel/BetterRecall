@@ -156,8 +156,11 @@ pub enum Outcome {
         /// N2: `Some(home)` when `delete_data` was requested and `home` still exists afterwards
         /// (e.g. unknown files remained inside it). Kept models alone do not count.
         data_folder_kept: Option<PathBuf>,
-        /// `keep_models`: the models folder that stayed.
+        /// `keep_models`: the models folder that stayed. With "Keep my data and models": a
+        /// custom models folder outside the data folder (it stays too).
         models_kept: Option<PathBuf>,
+        /// "Keep my data and models": the data folder that stayed (sweep 12 V38).
+        data_kept: Option<PathBuf>,
     },
     NothingToDo,
     /// Uninstall handed over to a temp copy of the setup exe (see `cli`).
@@ -876,6 +879,12 @@ fn uninstall_with_progress_inner(
     }
 
     let mut models_kept = None;
+    let mut data_kept = None;
+    if !opts.delete_data && ctx.home.exists() {
+        data_kept = Some(ctx.home.clone());
+        models_kept =
+            read_custom_models_dir(&ctx.home).filter(|m| !m.starts_with(&ctx.home) && m.exists());
+    }
     if opts.delete_data {
         progress.step(Step::DeletingData);
         models_kept = delete_home_data(&ctx.home, opts.keep_models)?;
@@ -922,6 +931,7 @@ fn uninstall_with_progress_inner(
         reboot_required,
         data_folder_kept,
         models_kept,
+        data_kept,
     })
 }
 

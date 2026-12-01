@@ -1312,11 +1312,13 @@ fn unlock_needs_status_table_follows_method_password_and_hello() {
     assert!(ok);
     assert_eq!("password", st.unwrap()["unlockNeeds"]);
 
-    // Locked with keyProtection=passphrase & key loaded (Hello back, no password) -> "passphrase".
+    // Locked with keyProtection=passphrase & key loaded but not passphrase-wrapped yet (Hello
+    // back, no password) -> "newpassphrase": the passphrase is chosen at this unlock (V30).
     f.password.clear().unwrap();
     f.vault.set_hello_available_for_test(true);
     f.set_settings(json!({"security": {"keyProtection": "passphrase"}}));
+    assert_ne!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
     let (ok, st, _) = f.call(&mut ui_s, "status");
     assert!(ok);
-    assert_eq!("passphrase", st.unwrap()["unlockNeeds"]);
+    assert_eq!("newpassphrase", st.unwrap()["unlockNeeds"]);
 }

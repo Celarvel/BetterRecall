@@ -1477,6 +1477,10 @@ impl CommandProcessor {
         }
     }
 
+    fn password_is_set(&self) -> bool {
+        self.d.password.as_ref().is_some_and(|p| p.is_set())
+    }
+
     fn uses_password(&self) -> bool {
         self.settings().security.unlock_method == "password"
     }
@@ -2426,10 +2430,7 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_WRONG_ACCOUNT);
                 }
                 let now = self.now();
-                let store_closed = (self.d.store)().is_none()
-                    && (!self.d.keys.key_loaded() || self.key_needs_passphrase());
                 let pw = self.d.password.as_deref();
-                let pw_set = pw.is_some_and(UnlockPassword::is_set);
                 let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
                 let recent_unlock =
                     now.signed_duration_since(last_u) <= ChronoDuration::seconds(60);
@@ -2445,17 +2446,20 @@ impl CommandProcessor {
                 let recent_nh_pw =
                     now.signed_duration_since(last_nh_pw) <= ChronoDuration::seconds(60);
 
+                // Sweep 12 V30: without Windows Hello, a wipe from the lock page must work with
+                // the store open or closed and with a forgotten password too. The UI opens the
+                // window with an empty `unlock` and must then send the typed DELETE.
+                let locked_wipe = self.hello_missing() && recent_nh;
                 if args.len() == 1 {
-                    let pw_authed_nh = self.hello_missing() && store_closed && recent_nh_pw;
+                    let pw_authed_nh = self.hello_missing() && recent_nh_pw;
                     if !recent_unlock && !pw_authed_nh {
-                        if self.hello_missing() && store_closed && !pw_set && recent_nh {
+                        if locked_wipe {
                             return Reply::err(Self::ERR_PURGE_CONFIRM_DELETE);
                         }
                         return Reply::err(Self::ERR_UNLOCK_REQUIRED);
                     }
                 } else if args.len() == 2 && args[1] == "DELETE" {
-                    let allowed_delete = recent_unlock
-                        || (self.hello_missing() && store_closed && !pw_set && recent_nh);
+                    let allowed_delete = recent_unlock || locked_wipe;
                     if !allowed_delete {
                         return Reply::err(Self::ERR_UNLOCK_REQUIRED);
                     }
@@ -2600,8 +2604,11 @@ impl CommandProcessor {
         let require_passphrase = !uses_pw
             && (key_needs
                 || (keys.key_loaded()
-                    && (keys.protection() == KeyVault::MODE_PASSPHRASE
-                        || key_prot_setting == KeyVault::MODE_PASSPHRASE)));
+                    && passphrase_in_effect(
+                        keys.protection(),
+                        &key_prot_setting,
+                        self.hello_missing(),
+                    )));
 
         let passphrase_try = !rest.is_empty()
             && (key_needs
@@ -2615,7 +2622,7 @@ impl CommandProcessor {
             }
         }
         if !rest.is_empty()
-            && (key_needs || (!uses_pw && !self.hello_missing()))
+            && (key_needs || (!uses_pw && (!self.hello_missing() || !self.password_is_set())))
             && keys.would_set_passphrase()
             && !KeyVault::valid_new_passphrase(rest)
         {
@@ -2738,16 +2745,12 @@ impl CommandProcessor {
         let pw = self.d.password.as_deref();
         let pw_set = pw.is_some_and(UnlockPassword::is_set);
         if rest.is_empty() {
-            // Fix 8: only open the typed-DELETE purge window when no unlock password is set.
-            if !pw_set
-                && (self.d.store)().is_none()
-                && (!self.d.keys.key_loaded() || self.key_needs_passphrase())
-            {
-                *self
-                    .last_no_hello_purge
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = self.now();
-            }
+            // An empty unlock without Hello opens the 60 s window for a wipe with the typed
+            // DELETE, also with a password set (forgotten) or the store open (sweep 12 V30).
+            *self
+                .last_no_hello_purge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = self.now();
             return if pw_set {
                 Reply::err(Self::ERR_HELLO_MISSING)
             } else {
@@ -2762,6 +2765,20 @@ impl CommandProcessor {
                     _ => Reply::err(Self::ERR_NO_PASSWORD),
                 }
             };
+        }
+        if !pw_set
+            && !self.uses_password()
+            && self.d.keys.key_loaded()
+            && self.d.keys.would_set_passphrase()
+        {
+            // Sweep 12 V30 (`unlockNeeds: newpassphrase`): no Hello and no password, so the
+            // passphrase chosen here wraps the key and unlocks, like `password setup`.
+            if !self.d.keys.unlock_with_passphrase(rest) {
+                self.audit(s, "unlock passphrase (new)", 0, "");
+                return Reply::err(Self::ERR_INTERNAL);
+            }
+            self.unlocked_with_passphrase.store(true, Ordering::Release);
+            return self.open_verified(s, "unlock passphrase (new, no Hello)");
         }
         let Some(pw) = pw.filter(|p| p.is_set()) else {
             return Reply::err(Self::ERR_NO_PASSWORD);
@@ -2863,7 +2880,12 @@ impl CommandProcessor {
                 }
 
                 if clear {
-                    if self.uses_password() {
+                    // With Windows Hello the method must be switched first. Without Hello the
+                    // password is the only method and the dropdown offers nothing else (sweep 12
+                    // V2): the verified current password allows the removal, and the method goes
+                    // back to the default, so the lock screen offers `password setup` next time.
+                    let in_use = self.uses_password();
+                    if in_use && !self.hello_missing() {
                         return Reply::err(Self::ERR_PASSWORD_IN_USE);
                     }
                     // E2: return error reply and audit 0 if delete fails
@@ -2873,6 +2895,13 @@ impl CommandProcessor {
                         return Reply::err(Self::ERR_PASSWORD_REMOVE);
                     }
                     self.audit(s, "password clear", 1, "");
+                    if in_use
+                        && let Some(err) = self.d.settings.try_update(
+                            &serde_json::json!({ "security": { "unlockMethod": "hello" } }),
+                        )
+                    {
+                        Log::warn(&format!("password clear: unlock method not reset: {err}"));
+                    }
                     return Reply::ok("null".to_string());
                 }
                 let Some(next) = json_str(&root, "new") else {
@@ -4271,6 +4300,30 @@ fn status_for_parts(
     st
 }
 
+/// Whether the unlock must take the key passphrase. The key file decides: a passphrase-wrapped
+/// key always needs it. `security.keyProtection: passphrase` over a key that is not wrapped yet
+/// means "set the passphrase at the next unlock", which only works with Windows Hello (the
+/// rewrap runs after Hello). Without Hello that setting cannot take effect, so it must not make
+/// the lock page ask for a passphrase that was never set (sweep 12 V30).
+fn passphrase_in_effect(file_mode: &str, setting: &str, hello_missing: bool) -> bool {
+    file_mode == KeyVault::MODE_PASSPHRASE
+        || (setting == KeyVault::MODE_PASSPHRASE && !hello_missing)
+}
+
+/// `keyProtection: passphrase` over a key that is not passphrase-wrapped yet: the next unlock
+/// sets the passphrase. With Hello the rewrap follows Hello; without Hello only while no unlock
+/// password exists, as for `password setup` (nothing else can prove who is at the PC).
+fn new_passphrase_pending(
+    file_mode: &str,
+    setting: &str,
+    hello_missing: bool,
+    pw_set: bool,
+) -> bool {
+    file_mode != KeyVault::MODE_PASSPHRASE
+        && setting == KeyVault::MODE_PASSPHRASE
+        && (!hello_missing || !pw_set)
+}
+
 fn unlock_needs_parts(
     key_locked: bool,
     s: &Settings,
@@ -4299,11 +4352,19 @@ fn unlock_needs_parts(
     }
     // S3-1: match `unlock`'s require_passphrase: a key still wrapped by a passphrase (D3 keeps it
     // when keyProtection goes to auto) needs the passphrase, not Hello or the unlock password.
-    if keys.key_loaded()
-        && (keys.protection() == KeyVault::MODE_PASSPHRASE
-            || s.security.key_protection == KeyVault::MODE_PASSPHRASE)
-    {
-        return "passphrase";
+    // Sweep 12 V30: the key file decides; a passphrase only in the setting is one to choose.
+    if keys.key_loaded() {
+        if keys.protection() == KeyVault::MODE_PASSPHRASE {
+            return "passphrase";
+        }
+        if new_passphrase_pending(
+            keys.protection(),
+            &s.security.key_protection,
+            hello_missing,
+            pw_set,
+        ) {
+            return "newpassphrase";
+        }
     }
     if s.security.require_unlock && hello_missing && pw_set {
         return "password";

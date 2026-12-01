@@ -29,6 +29,29 @@ const PW_RENDERFULLCONTENT: u32 = 2;
 /// Longest side kept; the redactor and the MCP size rules work from here.
 const MAX_WIDTH: i32 = 2048;
 
+/// Refusal when the explicit-image filter blocks the capture.
+pub const ERR_NSFW_BLOCKED: &str = "Not sent: the explicit-image filter blocked this window.";
+/// Refusal when the explicit-image filter is on but could not check the capture.
+pub const ERR_NSFW_UNCHECKED: &str =
+    "Not sent: the explicit-image filter could not check this window. Try again later.";
+
+/// The NSFW gate for a fresh capture (sweep 12 Fc6): with `privacy.nsfwFilter` on, the image
+/// leaves only when `check` (the worker's NSFW check, `Ok(true)` = would be dropped) passes it.
+/// Fails closed: no answer from the check means no image.
+pub fn nsfw_gate(
+    filter_on: bool,
+    check: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), &'static str> {
+    if !filter_on {
+        return Ok(());
+    }
+    match check() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(ERR_NSFW_BLOCKED),
+        Err(_) => Err(ERR_NSFW_UNCHECKED),
+    }
+}
+
 /// Why a window may not be captured on demand; `None` when it may.
 pub fn refusal(
     exe_path: &str,

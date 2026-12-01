@@ -5,7 +5,7 @@
 //! BetterRecall's own windows.
 
 use br_agent::guardrails::BadgeResult;
-use br_agent::host::capture_app::refusal;
+use br_agent::host::capture_app::{ERR_NSFW_BLOCKED, ERR_NSFW_UNCHECKED, nsfw_gate, refusal};
 use br_contracts::PrivacySettings;
 
 fn ok_badge() -> BadgeResult {
@@ -58,4 +58,25 @@ fn own_windows_by_file_name_not_folder() {
         None,
         refusal("E:/BetterRecall/tools/notepad.exe", "x", 4, 0, &p, ok_badge)
     );
+}
+
+// Sweep 12 Fc6: with the explicit-image filter on, a fresh capture leaves only after the NSFW
+// check passes it; a failed check refuses (fail closed). With the filter off nothing is checked.
+#[test]
+fn capture_now_goes_through_the_nsfw_gate() {
+    assert_eq!(Ok(()), nsfw_gate(true, || Ok(false)));
+    assert_eq!(Err(ERR_NSFW_BLOCKED), nsfw_gate(true, || Ok(true)));
+    assert_eq!(
+        Err(ERR_NSFW_UNCHECKED),
+        nsfw_gate(true, || Err("worker down".to_string()))
+    );
+    let mut asked = false;
+    assert_eq!(
+        Ok(()),
+        nsfw_gate(false, || {
+            asked = true;
+            Ok(true)
+        })
+    );
+    assert!(!asked);
 }

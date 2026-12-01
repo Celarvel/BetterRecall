@@ -1881,6 +1881,9 @@ impl AgentHost {
             WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
                 self.session_locked.store(false, Ordering::Release);
                 self.pause.clear("lock");
+                if let Some(c) = self.capture() {
+                    c.retry_duplication_now();
+                }
                 // Fix 5: Hello can differ per session (remote desktop has no camera or reader).
                 let keys = self.core.keys().clone();
                 let _ = thread::Builder::new()
@@ -2201,6 +2204,19 @@ impl AgentHost {
         br_integrity::startup_key_revoked() || self.updater.installed_key_revoked()
     }
 
+    /// `(capturing, capture-stalled warning)` for the status. Capture that runs while no output
+    /// delivers frames is not "Capturing" (sweep 12 V14: the status said Capturing for minutes
+    /// while every duplication lost access before its first frame). Pure.
+    pub fn capture_state(
+        started: bool,
+        paused: bool,
+        enabled: bool,
+        stalled: bool,
+    ) -> (bool, bool) {
+        let running = started && !paused && enabled;
+        (running && !stalled, running && stalled)
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.core.settings().load_error().is_some() {
@@ -2218,6 +2234,16 @@ impl AgentHost {
         }
         if self.capture().is_some_and(|c| c.replay_text_unchecked()) {
             list.push("replay-text-unchecked".to_string());
+        }
+        if Self::capture_state(
+            self.capture_started.load(Ordering::Acquire),
+            self.pause.current().0.is_some(),
+            self.settings().capture.enabled,
+            self.capture().is_some_and(|c| c.capture_stalled()),
+        )
+        .1
+        {
+            list.push("capture-stalled".to_string());
         }
         if self.settings().ocr.enabled {
             if self.keyframes().is_some_and(|k| k.ocr_failing()) {
@@ -2711,7 +2737,13 @@ impl AgentControl for AgentHost {
             "none".to_string()
         };
         AgentStatus {
-            capturing: self.capture_started.load(Ordering::Acquire) && !paused && s.capture.enabled,
+            capturing: Self::capture_state(
+                self.capture_started.load(Ordering::Acquire),
+                paused,
+                s.capture.enabled,
+                self.capture().is_some_and(|c| c.capture_stalled()),
+            )
+            .0,
             paused,
             paused_until: until,
             pause_reason: reason,
@@ -2942,7 +2974,7 @@ impl AgentControl for AgentHost {
     fn mcp_capture_app(
         &self,
         app: &str,
-        _ct: &CancelToken,
+        ct: &CancelToken,
     ) -> Result<br_contracts::ThumbData, AgentError> {
         let s = self.settings();
         if !s.capture.consented || !s.capture.enabled {
@@ -2953,7 +2985,30 @@ impl AgentControl for AgentHost {
                 "Capture is paused.".to_string(),
             ));
         }
-        crate::host::capture_app::capture_app(app, &s.privacy).map_err(AgentError::InvalidOperation)
+        let mut shot = crate::host::capture_app::capture_app(app, &s.privacy)
+            .map_err(AgentError::InvalidOperation)?;
+        // Sweep 12 Fc6: the same NSFW check stored captures get, before the image leaves.
+        let p = &s.privacy;
+        let gate = crate::host::capture_app::nsfw_gate(p.nsfw_filter, || {
+            let detector = p.nsfw_detector.then_some(p.nsfw_detector_threshold);
+            self.worker
+                .embed_image(
+                    &shot.bytes,
+                    &shot.mime,
+                    Some(p.nsfw_threshold),
+                    p.nsfw_grid,
+                    detector,
+                    ct,
+                )
+                .map(|r| r.dropped_nsfw)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(why) = gate {
+            shot.bytes.zeroize();
+            AgentLog::info(&format!("mcp capture_app_now: {why}"));
+            return Err(AgentError::InvalidOperation(why.to_string()));
+        }
+        Ok(shot)
     }
 
     fn mcp_approve(

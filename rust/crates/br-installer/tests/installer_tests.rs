@@ -730,6 +730,7 @@ fn uninstall_cleans_install_reg_and_shortcut_but_keeps_home() {
             reboot_required: false,
             data_folder_kept: None,
             models_kept: None,
+            data_kept: Some(env.ctx.home.clone()),
         }
     );
 
@@ -1880,6 +1881,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
             reboot_required: false,
             data_folder_kept: None,
             models_kept: None,
+            data_kept: Some(env.ctx.home.clone()),
         }
     );
     assert!(!env.ctx.install_dir.exists());
@@ -3472,6 +3474,7 @@ fn n2_delete_data_with_unknown_file_reports_folder_kept() {
             reboot_required: false,
             data_folder_kept: Some(env.ctx.home.clone()),
             models_kept: None,
+            data_kept: None,
         }
     );
     assert!(extra.exists(), "unknown file must remain");
@@ -3848,6 +3851,7 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
             reboot_required: false,
             data_folder_kept: None,
             models_kept: None,
+            data_kept: None,
         }
     );
     assert!(!monitors.exists());
@@ -4253,6 +4257,7 @@ fn uninstall_delete_data_keep_models_keeps_only_models() {
             reboot_required: false,
             data_folder_kept: None,
             models_kept: Some(models.clone()),
+            data_kept: None,
         }
     );
     assert!(models.join("ocr").join("model.onnx").is_file(), "models stay");

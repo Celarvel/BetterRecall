@@ -224,6 +224,10 @@ struct SharedCapture {
     skipped_no_change: AtomicU64,
     /// Sweep 12 Bc2: bumped by a panic; grabs staged under an older value are dropped.
     panic_epoch: AtomicU64,
+    /// Duplications in a row lost before their first frame; 0 once a frame arrives (sweep 12 V14).
+    barren_streak: AtomicI32,
+    /// Set by [`OutputCapture::retry_duplication_now`]: skip the barren back-off once.
+    retry_now: AtomicBool,
 }
 
 unsafe impl Send for SharedCapture {}
@@ -266,6 +270,8 @@ impl OutputCapture {
                 grab_count: AtomicU64::new(0),
                 panic_epoch: AtomicU64::new(0),
                 skipped_no_change: AtomicU64::new(0),
+                barren_streak: AtomicI32::new(0),
+                retry_now: AtomicBool::new(false),
             }),
             thread: Mutex::new(None),
         }
@@ -494,6 +500,32 @@ impl OutputCapture {
         now - last_try >= 1000 && now >= barren_next_at
     }
 
+    /// Barren duplications in a row after which the output counts as stalled.
+    pub const STALL_STREAK: i32 = 2;
+    /// Every this many barren duplications in a row, the D3D device is made again too.
+    pub const RENEW_DEVICE_EVERY: i32 = 3;
+
+    /// The output delivers no frames: its last `streak` duplications died before a frame. Pure.
+    pub const fn stalled_streak(streak: i32) -> bool {
+        streak >= Self::STALL_STREAK
+    }
+
+    /// The next duplication also gets a new D3D device: a duplication on the same device kept
+    /// losing access before its first frame (sweep 12 V14, after an agent restart). Pure.
+    pub const fn renew_device_due(streak: i32) -> bool {
+        streak > 0 && streak % Self::RENEW_DEVICE_EVERY == 0
+    }
+
+    /// True while this output delivers no frames (see [`Self::stalled_streak`]).
+    pub fn stalled(&self) -> bool {
+        Self::stalled_streak(self.shared.barren_streak.load(Ordering::Acquire))
+    }
+
+    /// Tries a new duplication at once instead of waiting out the back-off (session unlock).
+    pub fn retry_duplication_now(&self) {
+        self.shared.retry_now.store(true, Ordering::Release);
+    }
+
     pub fn qpc_100ns(qpc_ticks: i64) -> i64 {
         FramePacer::to_hundred_ns(qpc_ticks, qpc_frequency())
     }
@@ -693,10 +725,28 @@ impl CaptureWorker {
 
     fn try_create_duplication(&mut self) -> bool {
         let now = tick_count64();
+        if self.shared.retry_now.swap(false, Ordering::AcqRel) {
+            self.barren.succeeded();
+            self.last_retry = 0;
+        }
         if !OutputCapture::retry_due(now, self.last_retry, self.barren.next_at()) {
             return false;
         }
         self.last_retry = now;
+        // DXGI duplicates the desktop the thread is attached to: follow the input desktop, as the
+        // Desktop Duplication sample does before each DuplicateOutput.
+        attach_input_desktop();
+        let streak = self.shared.barren_streak.load(Ordering::Acquire);
+        if OutputCapture::renew_device_due(streak)
+            && let Some(d) = self.dev.as_ref().map(|d| d.luid)
+        {
+            AgentLog::info(&format!(
+                "output {}: {streak} duplications in a row lost before a frame; making a new GPU device",
+                self.shared.info.index
+            ));
+            self.drop_device();
+            self.shared.devices.invalidate(d);
+        }
 
         if let Some(ref held) = self.dev
             && !self.shared.devices.is_current(held)
@@ -978,6 +1028,9 @@ impl CaptureWorker {
             self.barren.succeeded();
             0
         };
+        self.shared
+            .barren_streak
+            .store(self.barren.failures(), Ordering::Release);
         if self.resets == 1 || now - self.reset_logged_at >= 60_000 || self.barren.failures() == 2 {
             self.reset_logged_at = now;
             let suffix = if self.barren.failures() > 1 {
@@ -1021,6 +1074,9 @@ impl CaptureWorker {
                 return Ok(()); // pointer-only update
             }
             self.shared.frame_count.fetch_add(1, Ordering::Relaxed);
+            if self.shared.barren_streak.swap(0, Ordering::AcqRel) != 0 {
+                self.barren.succeeded();
+            }
             let res = resource.ok_or_else(|| "AcquireNextFrame resource null".to_string())?;
             let tex: ID3D11Texture2D = res
                 .cast()
@@ -1295,6 +1351,26 @@ impl CaptureWorker {
             AgentLog::warn("capture: dropped orphaned bench keyframe grab");
         } else {
             (self.shared.on_grab)(grab);
+        }
+    }
+}
+
+/// Attaches the calling thread to the current input desktop; ignored when that fails (the
+/// secure desktop, or a thread that already owns windows).
+fn attach_input_desktop() {
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,
+        SetThreadDesktop,
+    };
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    unsafe {
+        if let Ok(desk) = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(GENERIC_ALL),
+        ) {
+            let _ = SetThreadDesktop(desk);
+            let _ = CloseDesktop(desk);
         }
     }
 }

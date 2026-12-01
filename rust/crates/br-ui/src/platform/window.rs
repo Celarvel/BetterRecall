@@ -257,25 +257,41 @@ pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
     set_affinity(hwnd, capturable && visible, "apply");
 }
 
+/// Show count per window, bumped by every [`show_hwnd`] of that window, so a hide's helper thread
+/// stops once that same window is shown again (sweep 10 L9: it must never exclude a window that
+/// is visible and capturable). Per window: with one global count, showing the main window for
+/// consent right after the launcher's start-up hide stopped the launcher's thread before its
+/// `after_hide`, and the hidden launcher sat at affinity none (sweep 12 Dc13).
+static SHOW_GENERATION: std::sync::Mutex<Vec<(isize, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn show_generation(key: isize) -> u64 {
+    let g = SHOW_GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter().find(|(h, _)| *h == key).map_or(0, |e| e.1)
+}
+
+fn bump_show_generation(key: isize) {
+    let mut g = SHOW_GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+    match g.iter_mut().find(|(h, _)| *h == key) {
+        Some(e) => e.1 += 1,
+        None => g.push((key, 1)),
+    }
+}
+
 /// Call before a window is hidden: excludes it from capture while it is still shown, so the
 /// hidden window can never appear in a capture.
-/// Bumped by every show, so a hide's helper thread stops once the window is shown again
-/// (sweep 10 L9: it must never exclude a window that is visible and capturable).
-static SHOW_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 pub fn exclude_before_hide(hwnd: HWND) {
     set_affinity(hwnd, false, "before_hide");
-    let generation = SHOW_GENERATION.load(std::sync::atomic::Ordering::Acquire);
+    let raw = hwnd.0 as isize;
+    let generation = show_generation(raw);
     // GPUI hides with ShowWindowAsync(SW_HIDE) on a task, and the hide drops the window's
     // affinity back to none (sandbox trace, 2026-11-30). Set the exclusion again once it is hidden.
-    let raw = hwnd.0 as isize;
     std::thread::spawn(move || {
         use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
         let hwnd = HWND(raw as *mut c_void);
-        // Up to 5 s: a slow PC can take longer than 1 s to run GPUI's hide task.
-        for _ in 0..100 {
+        // Up to 10 s: a slow PC at start-up can take seconds to run GPUI's hide task.
+        for _ in 0..200 {
             std::thread::sleep(std::time::Duration::from_millis(50));
-            if SHOW_GENERATION.load(std::sync::atomic::Ordering::Acquire) != generation {
+            if show_generation(raw) != generation {
                 return;
             }
             if !unsafe { IsWindowVisible(hwnd).as_bool() } {
@@ -301,7 +317,7 @@ pub fn current_exe_dir() -> PathBuf {
 /// display affinity must be applied before this call so the first frame is excluded too; a
 /// window recorded as capturable has its exclusion cleared here, just before it shows.
 pub fn show_hwnd(hwnd: HWND) {
-    SHOW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    bump_show_generation(hwnd.0 as isize);
     if wanted(hwnd) {
         set_affinity(hwnd, true, "show");
     }
@@ -519,6 +535,21 @@ mod tests {
             first_existing_dir([None, Some(PathBuf::new()), Some(missing.clone()), Some(real.clone())])
         );
         assert_eq!(None, first_existing_dir([None, Some(missing)]));
+    }
+
+    #[test]
+    fn show_generation_is_per_window() {
+        // Fake keys, never real windows.
+        let (launcher, main) = (0x7fff_0001_isize, 0x7fff_0002_isize);
+        let launcher_gen = show_generation(launcher);
+        bump_show_generation(main);
+        assert_eq!(
+            launcher_gen,
+            show_generation(launcher),
+            "showing another window must not stop the launcher's hide thread"
+        );
+        bump_show_generation(launcher);
+        assert_ne!(launcher_gen, show_generation(launcher));
     }
 
     #[test]
