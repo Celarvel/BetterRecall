@@ -27,7 +27,7 @@ use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing,
     FluentToggleButton, InfoBarSeverity, MenuActionHandler, MenuFlyoutEntry,
-    render_content_dialog, render_dropdown_popup, render_menu_flyout,
+    focus_visual_shadows_inset, render_content_dialog, render_dropdown_popup, render_menu_flyout,
 };
 use crate::fluent::icons::{
     CHAT, COPY, DELETE, DISMISS, GLOBE, HISTORY, SAVE_AS, SEARCH, glyph_icon,
@@ -107,6 +107,10 @@ pub struct LauncherView {
     assets_dir: Option<PathBuf>,
     show_main_cb: ShowMainCallback,
     on_visibility_changed: Option<VisibilityChangedCb>,
+    /// Whether the main window is shown (set by `main.rs`). While it is, its status bar already
+    /// shows the status, so the footer leaves the status line out (sweep 11 U25: two status
+    /// bars stacked one over the other).
+    main_visible: Option<Rc<std::cell::Cell<bool>>>,
     capturable: bool,
     pending_open_menu: bool,
     search_seq: u64,
@@ -141,6 +145,10 @@ pub struct LauncherView {
     selected_index: Option<usize>,
     message_text: String,
     is_busy: bool,
+    /// Query the shown results were found for. Sweep 11 U13: while a search for another query
+    /// runs, the old cards ("Found settings") are dimmed, so they do not read as matches for
+    /// the new query.
+    results_query: String,
 
     detail: DetailState,
     thumbs: ThumbnailCache,
@@ -319,6 +327,7 @@ impl LauncherView {
             assets_dir,
             show_main_cb,
             on_visibility_changed: None,
+            main_visible: None,
             capturable,
             pending_open_menu: false,
             search_seq: 0,
@@ -351,6 +360,7 @@ impl LauncherView {
             message_text: String::new(),
             save_picker_open: false,
             is_busy: false,
+            results_query: String::new(),
             detail: DetailState::default(),
             thumbs: ThumbnailCache::default(),
             active_dropdown: None,
@@ -375,6 +385,10 @@ impl LauncherView {
             || self.card_menu.is_some()
             || self.modal_dialog.is_some()
             || self.save_picker_open
+    }
+
+    pub fn set_main_visible_probe(&mut self, probe: Rc<std::cell::Cell<bool>>) {
+        self.main_visible = Some(probe);
     }
 
     pub fn set_on_visibility_changed(&mut self, cb: VisibilityChangedCb) {
@@ -819,6 +833,7 @@ impl LauncherView {
                             .map(|h| CaptureItem::from_hit(h, &q_text, now))
                             .collect();
                         this.groups = ResultGroup::build(items);
+                        this.results_query = q_text.clone();
                         this.rebuild_flat();
                         let total = this.total_result_count();
                         this.message_text = result_message(total, resp.degraded.as_deref());
@@ -1972,6 +1987,13 @@ impl LauncherView {
                                 .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
                             this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx));
                         } else {
+                            // U26: the query moves to the Ask box; it is not shown twice.
+                            if !q.is_empty() {
+                                this.query_text.clear();
+                                this.search_input
+                                    .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                                this.chat_view.update(cx, |v, cx| v.prefill_input(&q, window, cx));
+                            }
                             this.chat_view.update(cx, |v, cx| v.refresh_ai_status(cx));
                         }
                         this.chat_view.update(cx, |v, cx| v.focus_input(window, cx));
@@ -2225,6 +2247,11 @@ impl LauncherView {
             return div()
                 .id("launcher-results-grid")
                 .track_focus(&self.results_focus)
+                // Sweep 11 U22: a keyboard focus ring on the list as a tab stop.
+                .focus_visible({
+                    let ring = focus_visual_shadows_inset(t);
+                    move |s| s.shadow(ring.clone()).rounded(px(4.0))
+                })
                 .size_full()
                 .overflow_y_scroll()
                 .pl(px(12.0))
@@ -2305,6 +2332,10 @@ impl LauncherView {
             return div()
                 .id("launcher-history-panel")
                 .track_focus(&self.history_focus)
+                .focus_visible({
+                    let ring = focus_visual_shadows_inset(t);
+                    move |s| s.shadow(ring.clone()).rounded(px(4.0))
+                })
                 .size_full()
                 .overflow_y_scroll()
                 .pl(px(24.0))
@@ -2407,7 +2438,11 @@ impl LauncherView {
             .border_t_1()
             .border_color(t.card_stroke_default)
             .child(
-                caption(status_line)
+                caption(if self.main_visible.as_ref().is_some_and(|m| m.get()) {
+                    String::new()
+                } else {
+                    status_line
+                })
                     .text_color(t.text_secondary)
                     .flex_1()
                     .min_w_0()
@@ -2827,7 +2862,21 @@ impl Render for LauncherView {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(div().flex_1().min_w_0().h_full().child(left_area))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .when(
+                            results_are_stale(
+                                self.is_busy,
+                                &self.results_query,
+                                self.query_text.trim(),
+                            ),
+                            |d| d.opacity(0.5),
+                        )
+                        .child(left_area),
+                )
                 .child(
                     div()
                         .w(px(detail_w))
@@ -2974,6 +3023,11 @@ fn result_message(total: usize, degraded: Option<&str>) -> String {
     }
 }
 
+/// Shown results belong to an older query while a search for the current one runs (U13).
+fn results_are_stale(busy: bool, results_query: &str, current: &str) -> bool {
+    busy && !results_query.is_empty() && results_query != current
+}
+
 /// U9: Enter repeats a search only when the query or a filter changed since the one running or shown.
 fn same_search(running_or_shown: Option<&str>, next: &str) -> bool {
     running_or_shown == Some(next)
@@ -2982,6 +3036,15 @@ fn same_search(running_or_shown: Option<&str>, next: &str) -> bool {
 #[cfg(test)]
 mod search_key_tests {
     use super::same_search;
+
+    #[test]
+    fn old_results_are_stale_only_while_another_query_runs() {
+        use super::results_are_stale;
+        assert!(results_are_stale(true, "settings", "BetterRecall"));
+        assert!(!results_are_stale(false, "settings", "BetterRecall"));
+        assert!(!results_are_stale(true, "BetterRecall", "BetterRecall"));
+        assert!(!results_are_stale(true, "", "BetterRecall"));
+    }
 
     #[test]
     fn result_line_has_no_timing() {
