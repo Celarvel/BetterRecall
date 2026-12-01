@@ -73,6 +73,11 @@ Status is "fixed" unless an entry says otherwise. "Sandbox" notes come from the 
 - **Sweep 11 C13** (feature check). Per-model Uninstall: `models remove <id>` deletes one installed or partial component with the worker held and the models folder locked; refused while a download runs. Commit `9a5943c`. Sandbox: fixed.
 - **Sweep 11 U10** (medium). Symptom: a model prune or uninstall paused the worker and raised false "Text recognition is failing" and "Replay cannot check screen text" banners. Fix: the OCR health warning is skipped while models are removed. Commit `34a400d`.
 - **Backlog**: `ocr retry` pipe verb and Retry on the OCR / replay-text / NER banners. Commit `23b6c48`.
+- **0.4.3-beta: per-PC model files** (feature). `models-catalog.json` tags each graph of EmbeddingGemma 2 and SigLIP 2 with its backend (`openvino` or `onnx`), same Hugging Face revision. `<models>\selection.json` says which files belong on this PC; every download follows it. Setup writes it from the stage 1 probe: OpenVINO graphs when it sees an Intel CPU, GPU or NPU, ONNX graphs when it sees none or a GPU from another vendor. Commit `aa6adb8`. Sandbox: selection written (Intel CPU with an AMD GPU: both backends).
+- **0.4.3-beta: two-phase NPU fallback** (feature). SigLIP 2 is left out without an Intel NPU. On an NPU PC Setup downloads it only when the stage 2 benchmark (`--bench-once`) rejects EmbeddingGemma 2 on the NPU. Commit `aa6adb8`. Not tested on an NPU (the sandbox has none).
+- **0.4.3-beta: post-benchmark pruning** (feature). After a benchmark, and at agent start, the agent removes SigLIP 2 when the benchmark did not choose it, and the NSFW precision and OCR scripts the worker did not load (`cache\models-used.json`). It holds the worker stopped and takes the models lock, as the edition prune does. Commit `aa6adb8`. Unit and agent tests only (no models in the sandbox).
+- **0.4.3-beta: models of earlier versions removed** (feature). At agent start, component folders the catalog no longer lists (only those with a `manifest.json`) and files inside listed components that it does not name are deleted; a `.part` of a listed file stays for resume. Commit `aa6adb8`. Sandbox: an old folder and an old graph removed, an unrelated folder kept.
+- **0.4.3-beta: files needed on demand** (feature). The worker no longer treats a file left out on this PC as a broken install. When it wants one (another backend after a failover, a pruned precision, an OCR script for a new language, SigLIP 2 after an NPU failure) it records it in `cache\models-needed.json`. Home and Settings > Models then show "Model files needed on this PC" with the size; nothing is downloaded until Download is clicked (`models download needed`). Commits `aa6adb8`, `e9f03b8`. Sandbox: banner on Home and Models; Download offline shows "No internet connection" and keeps the list (the first build dropped it: fixed in `e9f03b8`).
 
 ## UI
 
@@ -267,17 +272,17 @@ Status is "fixed" unless an entry says otherwise. "Sandbox" notes come from the 
 
 ### Found in the 0.4.3-beta sandbox recheck
 
-Recheck of `efb5253` (setup4) and `02367f0` (setup5) in Windows Sandbox: installer wizard, onboarding with a password, every page and Settings group at 1200 and 560 px, dark theme, lock page, Remove password, Bypass, MCP prompts for a program and a PowerShell script, killing a client during its prompt, uninstall wizard.
+Recheck of `efb5253` (setup4), `02367f0` (setup5), `d821e57` (setup6) and `aa6adb8` (setup7) in Windows Sandbox: installer wizard, onboarding with a password, every page and Settings group at 1200 and 560 px, dark theme, lock page, Remove password, Bypass, MCP prompts for a program and a PowerShell script, killing a client during its prompt, uninstall wizard.
 
 | ID | Page | Problem | Severity | Status |
 |---|---|---|---|---|
 | W1 | Onboarding > Security | "Unlock with" showed neither option selected, also after the password was set: the UI kept its settings from before the agent switched the method | Medium | fixed in 02367f0 (password setup, reset and clear refresh the settings), rechecked |
 | W2 | Onboarding summary, Lite | "Instant replay On" and "Save replay Ctrl+Alt+R" while step 2 says Not in BetterRecall Lite | Low | fixed in 02367f0, rechecked |
 | W9 | Settings > Security, no Hello | After Remove password the Unlock method box read "Windows Hello" | Medium | fixed in 02367f0 (Hello never offered without Hello; the box reads Password), rechecked |
-| W3 | Onboarding > AI, Lite | "Finds captures by their text and by what they look like" though Lite searches text only | Low | open |
-| W4 | Onboarding > Security, no Hello | "Unlock again with Hello or your password." | Low | open |
-| W5 | Installer > Choose Models, Lite | Empty gap where the full-edition option sits | Low | open |
-| W6 | Settings sub-navigation | The list does not scroll to the open group; Storage and below, Benchmark, Help and About are off screen at 740 px | Low | open |
-| W7 | Home at 560 px | Status line cut ("Not capturing · Unl") without an ellipsis | Low | open |
-| W8 | Home at 740 px height | Two banners cover about a third of the page | Low | open |
-| W10 | Settings while locked | Settings stay usable while the history is locked (Remove password still asks for the current password) | Low | open, by design so far |
+| W3 | Onboarding > AI, Lite | "Finds captures by their text and by what they look like" though Lite searches text only | Low | fixed in d821e57 (card text follows the edition), rechecked |
+| W4 | Onboarding > Security, no Hello | "Unlock again with Hello or your password." | Low | fixed in d821e57 ("Unlock again with your password."), rechecked |
+| W5 | Installer > Choose Models, Lite | Empty gap where the full-edition option sits | Low | fixed in d821e57 (Later moves up into the hidden option's place), rechecked |
+| W6 | Settings sub-navigation | The list does not scroll to the open group; Storage and below, Benchmark, Help and About are off screen at 740 px | Low | fixed in d821e57, 951962f (scrolls the open group into view, again when a banner shortens the list), rechecked |
+| W7 | Home at 560 px | Status line cut ("Not capturing · Unl") without an ellipsis | Low | fixed in d821e57 (wraps when narrow, ellipsis when wide), rechecked |
+| W8 | Home at 740 px height | Two banners cover about a third of the page | Low | fixed in d821e57 (banner stack capped at a quarter of the page and scrolls), rechecked |
+| W10 | Settings while locked | Settings stay usable while the history is locked (Remove password still asks for the current password) | Low | fixed in d821e57 (Change and Remove password and the recovery code are disabled while locked, with "Unlock BetterRecall to change this."), rechecked |
