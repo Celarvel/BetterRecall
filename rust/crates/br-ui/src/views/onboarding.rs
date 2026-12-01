@@ -928,13 +928,22 @@ impl OnboardingView {
     fn render_summary(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.settings;
         let on = |b: bool| if b { "On" } else { "Off" };
+        // Recheck W2: in Lite (or on an old Windows) a feature that cannot run says why, as on its
+        // own page, instead of its stored On.
+        let gate = |key: &str, v: String| crate::views::edition::key_reason(key, s).unwrap_or(v);
         let rows = [
             ("Screen capture", on(s.capture.enabled).to_string()),
             (
                 "Microphone / PC sound",
-                format!("{} / {}", on(s.audio.mic), on(s.audio.system)),
+                gate(
+                    "audio.mic",
+                    format!("{} / {}", on(s.audio.mic), on(s.audio.system)),
+                ),
             ),
-            ("Instant replay", on(s.replay.enabled).to_string()),
+            (
+                "Instant replay",
+                gate("replay.enabled", on(s.replay.enabled).to_string()),
+            ),
             ("Cloud AI", on(s.ai.enabled).to_string()),
             ("MCP server", on(s.mcp.enabled).to_string()),
             (
@@ -944,7 +953,10 @@ impl OnboardingView {
         ];
         let keys = [
             ("Search", s.hotkeys.search.clone()),
-            ("Save replay", s.hotkeys.replay.clone()),
+            (
+                "Save replay",
+                gate("replay.enabled", s.hotkeys.replay.clone()),
+            ),
             ("Lock", s.hotkeys.lock.clone()),
             ("Panic", s.hotkeys.panic.clone()),
         ];

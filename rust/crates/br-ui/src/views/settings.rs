@@ -963,6 +963,7 @@ impl SettingsShellView {
                 } else {
                     get_string(&self.editor.working, d.key)
                 };
+                let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
                 let cur_label = d
                     .choices
                     .iter()
@@ -2789,8 +2790,20 @@ fn is_store_locked(err: &crate::mock::AgentError) -> bool {
 }
 
 /// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
-fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
-    !(key == "security.unlockMethod" && value == "hello" && !hello_available && current != "hello")
+/// Recheck W9: without Hello it is never offered, not even while it is the stored value (the
+/// method goes back to Hello when the password is removed); the box then shows Password.
+fn choice_offered(key: &str, value: &str, _current: &str, hello_available: bool) -> bool {
+    !(key == "security.unlockMethod" && value == "hello" && !hello_available)
+}
+
+/// The value the box shows: on a PC without Hello the unlock method reads Password (the only
+/// method there), whatever the stored default is.
+fn shown_choice(key: &str, current: &str, hello_available: bool) -> String {
+    if key == "security.unlockMethod" && current == "hello" && !hello_available {
+        "password".to_string()
+    } else {
+        current.to_string()
+    }
 }
 
 /// U18: the unlock-method warning drops "Set the password below" once a password is set.
@@ -2890,7 +2903,9 @@ mod password_text_tests {
     fn hello_choice_and_password_warning_follow_the_pc() {
         use super::{choice_offered, setting_warning};
         assert!(!choice_offered("security.unlockMethod", "hello", "password", false));
-        assert!(choice_offered("security.unlockMethod", "hello", "hello", false));
+        assert!(!choice_offered("security.unlockMethod", "hello", "hello", false));
+        assert_eq!(super::shown_choice("security.unlockMethod", "hello", false), "password");
+        assert_eq!(super::shown_choice("security.unlockMethod", "hello", true), "hello");
         assert!(choice_offered("security.unlockMethod", "hello", "password", true));
         assert!(choice_offered("security.unlockMethod", "password", "hello", false));
         let w = Some("A password is less secure than Windows Hello. Set the password below before choosing it.");

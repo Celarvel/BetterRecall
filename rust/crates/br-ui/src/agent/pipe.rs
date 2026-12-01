@@ -1479,6 +1479,8 @@ impl AgentApi for PipeAgent {
         let ct = self.ct();
         let reply = WireAgentApi::new(&*self.main_client).password_setup(next, &ct)?;
         self.refresh_password_status();
+        // Recheck W1: the agent switches security.unlockMethod; pick it up for open views.
+        let _ = self.refresh_settings();
         Ok(self.after_password_unlock(reply.unlocked))
     }
 
@@ -1495,6 +1497,7 @@ impl AgentApi for PipeAgent {
         let ct = self.ct();
         let reply = WireAgentApi::new(&*self.main_client).password_reset(code, next, &ct)?;
         self.refresh_password_status();
+        let _ = self.refresh_settings();
         Ok(self.after_password_unlock(reply.unlocked))
     }
 
@@ -1502,6 +1505,7 @@ impl AgentApi for PipeAgent {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).password_clear(current, &ct)?;
         self.refresh_password_status();
+        let _ = self.refresh_settings();
         Ok(())
     }
 
