@@ -51,6 +51,8 @@ pub struct CliArgs {
     /// an upgrade.
     pub edition: Option<Edition>,
     pub delete_data: bool,
+    /// `/keepmodels` (with `/deletedata`): the downloaded models stay.
+    pub keep_models: bool,
     pub dev_root: Option<PathBuf>,
     pub dev_reg_prefix: Option<String>,
     /// Test/dev seam: path to a catalog JSON file (only allowed with `--dev-root`).
@@ -81,6 +83,7 @@ where
     let mut edition: Option<Edition> = None;
     let mut dev_windows_build: Option<u32> = None;
     let mut delete_data = false;
+    let mut keep_models = false;
     let mut dev_root: Option<PathBuf> = None;
     let mut dev_reg_prefix: Option<String> = None;
     let mut dev_models_catalog: Option<PathBuf> = None;
@@ -149,6 +152,7 @@ where
             "norun" => no_run = true,
             "allowdowngrade" => allow_downgrade = true,
             "deletedata" => delete_data = true,
+            "keepmodels" => keep_models = true,
             "relaunched" => relaunched = true,
             "dev-root" => {
                 let val = iter.next().ok_or_else(|| {
@@ -211,6 +215,11 @@ where
             "/deletedata can only be used with /uninstall".to_string(),
         ));
     }
+    if keep_models && !delete_data {
+        return Err(InstallError::Usage(
+            "/keepmodels can only be used with /uninstall /deletedata".to_string(),
+        ));
+    }
     if model_mode.is_some() && resolved_action == Action::Uninstall {
         return Err(InstallError::Usage(
             "/models cannot be used with /uninstall".to_string(),
@@ -232,6 +241,7 @@ where
         model_mode,
         edition,
         delete_data,
+        keep_models,
         dev_root,
         dev_reg_prefix,
         dev_models_catalog,
@@ -450,6 +460,7 @@ pub fn dispatch_silent_for_exe(
             ctx,
             &UninstallOpts {
                 delete_data: args.delete_data,
+                keep_models: args.keep_models,
                 trust_root: None,
             },
         )?,

@@ -61,7 +61,8 @@ use crate::wizard::ids::{
     IDC_READY_INSTALL_PATH, IDC_READY_MODELS_LABEL, IDC_READY_MODELS_PATH, IDC_READY_START_CHECK,
     IDC_SYSCHECK_EDITION_NOTE, IDC_SYSCHECK_FULL, IDC_SYSCHECK_FULL_DESC, IDC_SYSCHECK_INTRO,
     IDC_SYSCHECK_LIST, IDC_SYSCHECK_LITE, IDC_SYSCHECK_LITE_DESC, IDC_SYSCHECK_NOTE,
-    IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
+    IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_KEEP_MODELS,
+    IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
     IDC_TOUR_BACK, IDC_TOUR_IMAGE, IDC_TOUR_NEXT, IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
@@ -229,6 +230,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         existing_model_mode,
         cli_model_mode: args.model_mode,
         cli_delete_data: args.delete_data,
+        cli_keep_models: args.keep_models,
         // A dev or test root never starts the app (`Ctx::from_dev_root` sets `start_after` false).
         cli_no_run: args.no_run || !ctx.start_after,
         licence_found,
@@ -599,16 +601,27 @@ unsafe extern "system" fn uninstall_confirm_proc(
             };
             let keep_label = strings::uninstall_keep_label(&state.ctx.home);
             set_item_text(hwnd, IDC_UNINSTALL_KEEP, &keep_label);
+            set_item_text(
+                hwnd,
+                IDC_UNINSTALL_KEEP_MODELS,
+                strings::UNINSTALL_KEEP_MODELS,
+            );
             set_item_text(hwnd, IDC_UNINSTALL_DELETE, strings::UNINSTALL_DELETE);
-            set_item_text(hwnd, IDC_UNINSTALL_WARNING, strings::UNINSTALL_WARNING);
+            set_delete_warning_text(hwnd, state.model.keep_models);
             set_item_text(
                 hwnd,
                 IDC_UNINSTALL_UNDERSTAND,
                 strings::UNINSTALL_UNDERSTAND,
             );
 
-            set_checked(hwnd, IDC_UNINSTALL_KEEP, !state.model.delete_data);
-            set_checked(hwnd, IDC_UNINSTALL_DELETE, state.model.delete_data);
+            let m = &state.model;
+            set_checked(hwnd, IDC_UNINSTALL_KEEP, !m.delete_data);
+            set_checked(
+                hwnd,
+                IDC_UNINSTALL_KEEP_MODELS,
+                m.delete_data && m.keep_models,
+            );
+            set_checked(hwnd, IDC_UNINSTALL_DELETE, m.delete_data && !m.keep_models);
             set_checked(hwnd, IDC_UNINSTALL_UNDERSTAND, state.model.delete_understood);
             sync_delete_warning_visibility(hwnd, state.model.show_delete_warning());
             1
@@ -622,12 +635,16 @@ unsafe extern "system" fn uninstall_confirm_proc(
                 match id {
                     IDC_UNINSTALL_KEEP => {
                         state.model.delete_data = false;
+                        state.model.keep_models = false;
                         sync_delete_warning_visibility(hwnd, false);
                         apply_buttons(hwnd, state.model.buttons_for(PageId::UninstallConfirm));
                         return 1;
                     }
-                    IDC_UNINSTALL_DELETE => {
+                    IDC_UNINSTALL_KEEP_MODELS | IDC_UNINSTALL_DELETE => {
+                        let keep_models = id == IDC_UNINSTALL_KEEP_MODELS;
                         state.model.delete_data = true;
+                        state.model.keep_models = keep_models;
+                        set_delete_warning_text(hwnd, keep_models);
                         sync_delete_warning_visibility(hwnd, true);
                         apply_buttons(hwnd, state.model.buttons_for(PageId::UninstallConfirm));
                         return 1;
@@ -912,6 +929,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
     let model_mode = state.model.model_mode;
     let edition = state.model.edition_for_install();
     let delete_data = state.model.delete_data;
+    let keep_models = delete_data && state.model.keep_models;
     let hwnd_raw = hwnd.0 as isize;
     let gate = Arc::clone(&state.gate);
     let bytes_done = Arc::clone(&state.bytes_done);
@@ -955,6 +973,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
                 &ctx,
                 &UninstallOpts {
                     delete_data,
+                    keep_models,
                     trust_root: None,
                 },
                 &progress,
@@ -1090,6 +1109,15 @@ fn set_progress_marquee(hwnd: HWND, enabled: bool) {
             Some(LPARAM(if enabled { 30 } else { 0 })),
         );
     }
+}
+
+fn set_delete_warning_text(hwnd: HWND, keep_models: bool) {
+    let text = if keep_models {
+        strings::UNINSTALL_WARNING_KEEP_MODELS
+    } else {
+        strings::UNINSTALL_WARNING
+    };
+    set_item_text(hwnd, IDC_UNINSTALL_WARNING, text);
 }
 
 fn sync_delete_warning_visibility(hwnd: HWND, visible: bool) {

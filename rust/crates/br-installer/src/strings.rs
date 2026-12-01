@@ -85,8 +85,10 @@ pub const READY_MODELS_LABEL: &str = "Models folder:";
 pub const READY_START_CHECK: &str = "Start BetterRecall when Setup finishes";
 
 pub const UNINSTALL_HEADER: &str = "Uninstall BetterRecall";
-pub const UNINSTALL_DELETE: &str = "Delete my data";
-pub const UNINSTALL_WARNING: &str = "This permanently deletes your screen history, replays, keys and downloaded models. It cannot be undone.";
+pub const UNINSTALL_KEEP_MODELS: &str = "Delete my data, keep the downloaded models";
+pub const UNINSTALL_DELETE: &str = "Delete everything";
+pub const UNINSTALL_WARNING: &str = "This permanently deletes your screen history, replays, settings, keys and downloaded models. It cannot be undone.";
+pub const UNINSTALL_WARNING_KEEP_MODELS: &str = "This permanently deletes your screen history, replays, settings and keys. It cannot be undone.";
 pub const UNINSTALL_UNDERSTAND: &str = "I understand";
 
 pub const PROGRESS_HEADER_INSTALL: &str = "Installing BetterRecall";
@@ -159,6 +161,10 @@ pub fn modify_removal_notice(component_ids: &[&str], total_bytes: u64) -> String
 
 /// N2: Detail line shown on the Finish page when delete-data uninstall left the data folder
 /// in place because unknown files remained inside it.
+pub fn finish_uninstalled_models_kept(dir: &Path) -> String {
+    format!("The downloaded models were kept in {}.", dir.display())
+}
+
 pub fn finish_uninstalled_data_kept(home: &Path) -> String {
     format!(
         "Some files were not created by BetterRecall, so {} was kept.",
@@ -269,7 +275,7 @@ fn format_size(bytes: u64) -> String {
 
 pub fn uninstall_keep_label(home: &Path) -> String {
     format!(
-        "Keep my data (screen history, settings and keys stay in {})",
+        "Keep my data and models (they stay in {} for a later install)",
         home.display()
     )
 }

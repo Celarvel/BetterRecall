@@ -729,6 +729,7 @@ fn uninstall_cleans_install_reg_and_shortcut_but_keeps_home() {
         Outcome::Uninstalled {
             reboot_required: false,
             data_folder_kept: None,
+            models_kept: None,
         }
     );
 
@@ -815,6 +816,12 @@ fn cli_parse_args_handles_flags_and_errors() {
     assert!(d.delete_data);
 
     let err = parse_args(["/deletedata"]).expect_err("/deletedata without /uninstall");
+    assert_eq!(err.exit_code(), exit_code::USAGE);
+
+    // 0.4.3: /keepmodels keeps the downloaded models; only with /uninstall /deletedata.
+    let k = parse_args(["/uninstall", "/S", "/deletedata", "/keepmodels"]).expect("/keepmodels");
+    assert!(k.delete_data && k.keep_models);
+    let err = parse_args(["/uninstall", "/S", "/keepmodels"]).expect_err("/keepmodels alone");
     assert_eq!(err.exit_code(), exit_code::USAGE);
 
     let err = parse_args(["/models=bogus"]).expect_err("invalid /models value");
@@ -1862,6 +1869,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
         &env.ctx,
         &UninstallOpts {
             delete_data: false,
+            keep_models: false,
             trust_root: Some(v1),
         },
     )
@@ -1871,6 +1879,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
         Outcome::Uninstalled {
             reboot_required: false,
             data_folder_kept: None,
+            models_kept: None,
         }
     );
     assert!(!env.ctx.install_dir.exists());
@@ -2539,6 +2548,7 @@ fn c8_delete_home_data_removes_bad_pending_updates_and_old_relay_files() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
+            keep_models: false,
             trust_root: None,
         },
     )
@@ -2570,7 +2580,7 @@ fn c8_unregister_deletes_empty_app_key() {
         "empty app key must be removed"
     );
 
-    // Case 2: key has an extra custom value -> key is preserved
+    // Case 2 (0.4.3): an extra value no longer keeps the key; uninstall leaves nothing behind.
     write_reg_sz(&app_key, "InstallPath", "C:\\fake").unwrap();
     write_reg_sz(&app_key, "UserSetting", "custom").unwrap();
 
@@ -2578,8 +2588,8 @@ fn c8_unregister_deletes_empty_app_key() {
     assert_eq!(read_reg_sz(&app_key, "InstallPath").unwrap(), None);
     assert_eq!(
         read_reg_sz(&app_key, "UserSetting").unwrap(),
-        Some("custom".to_string()),
-        "app key with extra values must be preserved"
+        None,
+        "the whole app key goes"
     );
 }
 
@@ -3136,6 +3146,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
+            keep_models: false,
             trust_root: None,
         },
         &CancelImmediately,
@@ -3172,6 +3183,7 @@ fn f4_uninstall_cancel_stops_before_removal() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
+            keep_models: false,
             trust_root: None,
         },
         &CancelOnClosing {
@@ -3449,6 +3461,7 @@ fn n2_delete_data_with_unknown_file_reports_folder_kept() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
+            keep_models: false,
             trust_root: None,
         },
     )
@@ -3458,6 +3471,7 @@ fn n2_delete_data_with_unknown_file_reports_folder_kept() {
         Outcome::Uninstalled {
             reboot_required: false,
             data_folder_kept: Some(env.ctx.home.clone()),
+            models_kept: None,
         }
     );
     assert!(extra.exists(), "unknown file must remain");
@@ -3823,6 +3837,7 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
         &env.ctx,
         &UninstallOpts {
             delete_data: true,
+            keep_models: false,
             trust_root: None,
         },
     )
@@ -3832,6 +3847,7 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
         Outcome::Uninstalled {
             reboot_required: false,
             data_folder_kept: None,
+            models_kept: None,
         }
     );
     assert!(!monitors.exists());
@@ -4200,4 +4216,139 @@ fn lite_install_downloads_only_the_lite_set() {
         log.contains("hwcheck stage 2 skipped: the Lite set has no image model"),
         "{log}"
     );
+}
+
+// 0.4.3: "Delete my data, keep the downloaded models" leaves only the models folder.
+#[test]
+fn uninstall_delete_data_keep_models_keeps_only_models() {
+    let env = TestEnv::new("keep-models");
+    let home = env.ctx.home.clone();
+    let models = DataPaths::models_dir(&home, &br_contracts::Settings::default());
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("model.onnx"), b"weights").unwrap();
+    fs::create_dir_all(home.join("keyframes")).unwrap();
+    fs::write(home.join("keyframes").join("2026-12.db"), b"x").unwrap();
+    fs::write(DataPaths::store_db(&home), b"db").unwrap();
+    fs::write(DataPaths::settings_file(&home), b"{}").unwrap();
+
+    let exe = env.build_installer(
+        "setup",
+        b"MZ-STUB",
+        "0.4.3-dev",
+        &[(InstallLayout::AGENT_EXE, b"agent")],
+    );
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let out = uninstall(
+        &env.ctx,
+        &UninstallOpts {
+            delete_data: true,
+            keep_models: true,
+            trust_root: None,
+        },
+    )
+    .expect("uninstall keep models");
+    assert_eq!(
+        out,
+        Outcome::Uninstalled {
+            reboot_required: false,
+            data_folder_kept: None,
+            models_kept: Some(models.clone()),
+        }
+    );
+    assert!(models.join("ocr").join("model.onnx").is_file(), "models stay");
+    assert!(!home.join("keyframes").exists());
+    assert!(!DataPaths::store_db(&home).exists());
+    assert!(!DataPaths::settings_file(&home).exists());
+}
+
+// 0.4.3: the default data folder is swept whole; a kept models folder (even nested) survives.
+#[test]
+fn sweep_home_removes_all_but_the_kept_models() {
+    use br_installer::install::{home_has_other_than, sweep_home};
+    let env = TestEnv::new("sweep-home");
+    let home = env.ctx.home.clone();
+    let keep = home.join("data").join("models");
+    fs::create_dir_all(keep.join("asr")).unwrap();
+    fs::write(keep.join("asr").join("w.bin"), b"w").unwrap();
+    fs::create_dir_all(home.join("data").join("other")).unwrap();
+    fs::write(home.join("data").join("stray.txt"), b"s").unwrap();
+    fs::create_dir_all(home.join("logs")).unwrap();
+    fs::write(home.join("unknown.bin"), b"u").unwrap();
+    assert!(home_has_other_than(&home, Some(&keep)));
+
+    sweep_home(&home, Some(&keep)).expect("sweep with keep");
+    assert!(keep.join("asr").join("w.bin").is_file());
+    assert!(!home.join("logs").exists());
+    assert!(!home.join("unknown.bin").exists());
+    assert!(!home.join("data").join("other").exists());
+    assert!(!home.join("data").join("stray.txt").exists());
+    assert!(!home_has_other_than(&home, Some(&keep)), "only the models are left");
+
+    sweep_home(&home, None).expect("sweep all");
+    assert!(!home.exists());
+    assert!(!home_has_other_than(&home, None));
+}
+
+// 0.4.3: Windows' per-executable traces of BetterRecall go; other apps' entries stay.
+#[test]
+fn uninstall_removes_shell_traces_and_the_whole_app_key() {
+    use br_installer::registry::{NOTIFY_ICON_SUBKEY, STARTUP_APPROVED_RUN_SUBKEY, TRACE_VALUE_SUBKEYS};
+    let env = TestEnv::new("traces");
+    let exe = env.build_installer(
+        "setup",
+        b"MZ-STUB",
+        "0.4.3-dev",
+        &[(InstallLayout::AGENT_EXE, b"agent")],
+    );
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+
+    let ours = format!(
+        "{}\\app-0.4.3\\br-ui.exe.FriendlyAppName",
+        env.ctx.install_dir.display()
+    );
+    let setup = r"C:\Users\x\Downloads\BetterRecall-Setup-0.4.3-Prerelease.exe";
+    let other = r"C:\Program Files\Other\other.exe";
+    let mui = env.ctx.reg_key(TRACE_VALUE_SUBKEYS[0]);
+    for name in [ours.as_str(), setup, other] {
+        write_reg_sz(&mui, name, "x").unwrap();
+    }
+    let icon_ours = env.ctx.reg_key(&format!("{NOTIFY_ICON_SUBKEY}\\1"));
+    let icon_other = env.ctx.reg_key(&format!("{NOTIFY_ICON_SUBKEY}\\2"));
+    let agent_path = format!("{}\\app-0.4.3\\br-agent.exe", env.ctx.install_dir.display());
+    write_reg_sz(&icon_ours, "ExecutablePath", &agent_path).unwrap();
+    write_reg_sz(&icon_other, "ExecutablePath", other).unwrap();
+    let app_key = env.ctx.reg_key(APP_SUBKEY);
+    write_reg_sz(&app_key, "SomethingLater", "x").unwrap();
+    let approved = env.ctx.reg_key(STARTUP_APPROVED_RUN_SUBKEY);
+    write_reg_sz(&approved, "BetterRecall", "x").unwrap();
+    write_reg_sz(&approved, "Other", "x").unwrap();
+
+    uninstall(&env.ctx, &UninstallOpts::default()).expect("uninstall");
+
+    assert_eq!(read_reg_sz(&mui, &ours).unwrap(), None);
+    assert_eq!(read_reg_sz(&mui, setup).unwrap(), None);
+    assert_eq!(read_reg_sz(&mui, other).unwrap().as_deref(), Some("x"));
+    assert_eq!(read_reg_sz(&icon_ours, "ExecutablePath").unwrap(), None);
+    assert_eq!(read_reg_sz(&icon_other, "ExecutablePath").unwrap().as_deref(), Some(other));
+    assert_eq!(read_reg_sz(&app_key, "SomethingLater").unwrap(), None);
+    assert_eq!(read_reg_sz(&approved, "BetterRecall").unwrap(), None);
+    assert_eq!(read_reg_sz(&approved, "Other").unwrap().as_deref(), Some("x"));
+}
+
+#[test]
+fn shell_trace_matching() {
+    use br_installer::registry::is_trace_of;
+    let dir = Path::new(r"C:\Users\x\AppData\Local\Programs\BetterRecall");
+    let lad = Path::new(r"C:\Users\x\AppData\Local");
+    assert!(is_trace_of(r"c:\users\X\appdata\local\programs\betterrecall\app-1\br-ui.exe", dir, lad));
+    assert!(is_trace_of(
+        r"{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}\Programs\BetterRecall\app-1\br-agent.exe",
+        dir,
+        lad
+    ));
+    assert!(is_trace_of(r"D:\dl\BetterRecall-Setup-0.4.3.exe.ApplicationCompany", dir, lad));
+    assert!(is_trace_of(r"C:\Temp\BetterRecall-uninstall-42.exe", dir, lad));
+    assert!(!is_trace_of(r"C:\Users\x\AppData\Local\Programs\BetterRecallOther\a.exe", dir, lad));
+    assert!(!is_trace_of(r"C:\Users\x\AppData\Local\Programs\BetterRecall", dir, lad));
+    assert!(!is_trace_of(r"C:\Tools\BetterRecall-notes.txt", dir, lad));
 }

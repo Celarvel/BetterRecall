@@ -124,6 +124,8 @@ pub struct WizardInit {
     pub existing_model_mode: Option<ModelMode>,
     pub cli_model_mode: Option<ModelMode>,
     pub cli_delete_data: bool,
+    /// `/keepmodels` with `/deletedata`.
+    pub cli_keep_models: bool,
     pub cli_no_run: bool,
     pub licence_found: bool,
     /// No install marker in the install folder.
@@ -145,6 +147,7 @@ impl Default for WizardInit {
             existing_model_mode: None,
             cli_model_mode: None,
             cli_delete_data: false,
+            cli_keep_models: false,
             cli_no_run: false,
             licence_found: true,
             fresh_install: true,
@@ -165,6 +168,8 @@ pub struct WizardModel {
     pub model_mode: ModelMode,
     pub start_after: bool,
     pub delete_data: bool,
+    /// With `delete_data`: the downloaded models stay.
+    pub keep_models: bool,
     pub delete_understood: bool,
     pub current_step: Option<Step>,
     pub swap_started: bool,
@@ -215,6 +220,7 @@ impl WizardModel {
             model_mode,
             start_after: !init.cli_no_run,
             delete_data: init.cli_delete_data,
+            keep_models: init.cli_delete_data && init.cli_keep_models,
             delete_understood: false,
             current_step: None,
             swap_started: false,
@@ -440,6 +446,7 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
         Outcome::Uninstalled {
             reboot_required,
             data_folder_kept,
+            models_kept,
         } => FinishMessage {
             header,
             summary: if *reboot_required {
@@ -448,10 +455,18 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
                 strings::FINISH_UNINSTALLED.to_string()
             },
             // N2: tell the user when delete-data kept the folder due to unknown files
-            detail: data_folder_kept
-                .as_deref()
-                .map(strings::finish_uninstalled_data_kept)
-                .unwrap_or_default(),
+            detail: [
+                data_folder_kept
+                    .as_deref()
+                    .map(strings::finish_uninstalled_data_kept),
+                models_kept
+                    .as_deref()
+                    .map(strings::finish_uninstalled_models_kept),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
         },
         Outcome::NothingToDo => FinishMessage {
             header,
@@ -868,9 +883,21 @@ mod tests {
             &Outcome::Uninstalled {
                 reboot_required: false,
                 data_folder_kept: Some(PathBuf::from(r"C:\dev\home")),
+                models_kept: None,
             },
         );
         assert!(kept.detail.contains(r"C:\dev\home"));
+        // Kept models are named on the Finish page.
+        let models = format_finish_outcome(
+            Action::Uninstall,
+            &Outcome::Uninstalled {
+                reboot_required: false,
+                data_folder_kept: None,
+                models_kept: Some(PathBuf::from(r"C:\dev\home\models")),
+            },
+        );
+        assert!(models.detail.contains(r"C:\dev\home\models"));
+        assert!(!models.detail.contains("were not created"));
     }
 
     #[test]

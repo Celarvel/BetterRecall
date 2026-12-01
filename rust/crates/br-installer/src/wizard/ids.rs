@@ -44,6 +44,7 @@ pub const IDC_UNINSTALL_KEEP: u16 = 1301;
 pub const IDC_UNINSTALL_DELETE: u16 = 1302;
 pub const IDC_UNINSTALL_WARNING: u16 = 1303;
 pub const IDC_UNINSTALL_UNDERSTAND: u16 = 1304;
+pub const IDC_UNINSTALL_KEEP_MODELS: u16 = 1305;
 
 // Progress page controls.
 pub const IDC_PROGRESS_STATUS: u16 = 1401;

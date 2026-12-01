@@ -15,10 +15,10 @@ use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE,
     REG_OPTION_NON_VOLATILE, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
-    RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-    RegQueryValueExW, RegSetValueExW,
+    RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
+    RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use crate::InstallError;
 use crate::ctx::Ctx;
@@ -28,6 +28,23 @@ use crate::running::{normalized_dir_prefix, path_is_under_prefix};
 pub const UNINSTALL_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BetterRecall";
 pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Task Manager's Startup apps on/off state for the Run value.
+pub const STARTUP_APPROVED_RUN_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+/// Tray icon promotion state, one subkey per icon with its `ExecutablePath`.
+pub const NOTIFY_ICON_SUBKEY: &str = r"Control Panel\NotifyIconSettings";
+/// Keys where Windows records an executable by path in the value name (display name cache,
+/// Program Compatibility Assistant, app-switch and launch counters).
+pub const TRACE_VALUE_SUBKEYS: [&str; 6] = [
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
+    r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store",
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppSwitched",
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\ShowJumpView",
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppLaunch",
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppBadgeUpdated",
+];
+/// `FOLDERID_LocalAppData`, the form Windows uses for paths in some of those values.
+const LOCAL_APP_DATA_GUID: &str = "{f1b32785-6fba-4fcf-9d55-7b8e7f157091}";
 // F4: HKCU RunOnce subkey for delayed cleanup.
 pub const RUNONCE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 pub const CLEANUP_VALUE_NAME: &str = "BetterRecallCleanup";
@@ -158,24 +175,140 @@ pub fn delete_key_if_empty(subkey: &str) -> Result<(), InstallError> {
 pub fn unregister(ctx: &Ctx) -> Result<(), InstallError> {
     delete_key_tree(&ctx.reg_key(UNINSTALL_SUBKEY))?;
 
-    let app_key = ctx.reg_key(APP_SUBKEY);
-    if let Some(hkey) = open_key_opt(&app_key, KEY_SET_VALUE)? {
-        delete_value_opt(hkey.0, "InstallPath")?;
-        delete_value_opt(hkey.0, MODEL_MODE_VALUE)?;
-        delete_value_opt(hkey.0, SETUP_EDITION_VALUE)?;
-    }
-    // C8: delete Software\BetterRecall if it has no values and no subkeys left
-    delete_key_if_empty(&app_key)?;
+    // 0.4.3: the whole key goes (install path, model mode, edition and anything added later).
+    delete_key_tree(&ctx.reg_key(APP_SUBKEY))?;
 
     let run_key = ctx.reg_key(RUN_SUBKEY);
+    let mut run_value_left = false;
     if let Some(hkey) = open_key_opt(&run_key, KEY_QUERY_VALUE | KEY_SET_VALUE)?
         && let Some(val) = query_reg_sz_opt(hkey.0, "BetterRecall")?
-        && run_value_points_into(&val, &ctx.install_dir)
+    {
+        if run_value_points_into(&val, &ctx.install_dir) {
+            delete_value_opt(hkey.0, "BetterRecall")?;
+        } else {
+            run_value_left = true;
+        }
+    }
+    // Task Manager's enabled/disabled flag for that Run value.
+    if !run_value_left
+        && let Some(hkey) = open_key_opt(&ctx.reg_key(STARTUP_APPROVED_RUN_SUBKEY), KEY_SET_VALUE)?
     {
         delete_value_opt(hkey.0, "BetterRecall")?;
     }
 
     Ok(())
+}
+
+/// 0.4.3: removes what Windows recorded about BetterRecall's executables (display name cache,
+/// compatibility assistant, app-switch counters, tray icon state). Only entries naming a file
+/// under the install folder, or the setup and uninstall copies, are removed. Best effort: returns
+/// how many entries went.
+pub fn remove_shell_traces(ctx: &Ctx, local_app_data: &Path) -> usize {
+    let mut removed = 0;
+    for sub in TRACE_VALUE_SUBKEYS {
+        let key = ctx.reg_key(sub);
+        let Ok(Some(hkey)) = open_key_opt(&key, KEY_QUERY_VALUE | KEY_SET_VALUE) else {
+            continue;
+        };
+        for name in enum_value_names(hkey.0) {
+            if is_trace_of(&name, &ctx.install_dir, local_app_data)
+                && delete_value_opt(hkey.0, &name).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+    let icons = ctx.reg_key(NOTIFY_ICON_SUBKEY);
+    if let Ok(Some(hkey)) = open_key_opt(&icons, KEY_READ) {
+        for sub in enum_subkey_names(hkey.0) {
+            let path = format!("{icons}\\{sub}");
+            let exe = read_reg_sz(&path, "ExecutablePath").ok().flatten();
+            if exe.is_some_and(|e| is_trace_of(&e, &ctx.install_dir, local_app_data))
+                && delete_key_tree(&path).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+/// Whether a path-like registry entry names a BetterRecall executable: a file under
+/// `install_dir` (also in the `{LocalAppData GUID}\...` form), or a setup or uninstall copy
+/// (`BetterRecall-Setup-*.exe`, `BetterRecall-uninstall-*.exe`) anywhere.
+pub fn is_trace_of(entry: &str, install_dir: &Path, local_app_data: &Path) -> bool {
+    let entry = entry.to_lowercase();
+    let dir = install_dir
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase();
+    if dir.len() > 3 && entry.starts_with(&format!("{dir}\\")) {
+        return true;
+    }
+    let lad = local_app_data
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase();
+    if lad.len() > 3
+        && let Some(rest) = dir.strip_prefix(&lad)
+        && entry.starts_with(&format!("{LOCAL_APP_DATA_GUID}{rest}\\"))
+    {
+        return true;
+    }
+    // Value names may end in ".FriendlyAppName" / ".ApplicationCompany" (MuiCache).
+    let file = entry.rsplit('\\').next().unwrap_or("");
+    (file.starts_with("betterrecall-setup-") || file.starts_with("betterrecall-uninstall-"))
+        && file.contains(".exe")
+}
+
+fn enum_value_names(hkey: HKEY) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut buf = vec![0u16; 32768];
+    for index in 0.. {
+        let mut len = buf.len() as u32;
+        let err = unsafe {
+            RegEnumValueW(
+                hkey,
+                index,
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if err.is_err() {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    names
+}
+
+fn enum_subkey_names(hkey: HKEY) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut buf = vec![0u16; 256];
+    for index in 0.. {
+        let mut len = buf.len() as u32;
+        let err = unsafe {
+            RegEnumKeyExW(
+                hkey,
+                index,
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if err.is_err() {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    names
 }
 
 /// Deletes an entire HKCU subkey tree if it exists.

@@ -19,6 +19,7 @@ pub mod shims;
 pub mod shortcut;
 pub mod strings;
 pub mod swap;
+pub mod tpm;
 pub mod wizard;
 
 pub use cli::{
