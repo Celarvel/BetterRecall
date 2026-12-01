@@ -2914,6 +2914,32 @@ impl Render for LauncherView {
                 }
                 d.child(div().px(px(16.0)).pb(px(6.0)).child(bar))
             })
+            // Sweep 12 V39: no search model, so nothing is ever indexed or found.
+            .when(
+                !is_offline && !locked && self.agent.models_list().search_models_missing(),
+                |d| {
+                    let show_main = self.show_main_cb.clone();
+                    d.child(
+                        div().px(px(16.0)).pb(px(6.0)).child(
+                            FluentInfoBar::new(
+                                "launcher-models-bar",
+                                InfoBarSeverity::Warning,
+                                crate::mock::SEARCH_MODELS_MISSING_TITLE,
+                                crate::mock::SEARCH_MODELS_MISSING_TEXT,
+                            )
+                            .closable(false)
+                            .available_width(bar_avail_w)
+                            .action(
+                                "Open Models",
+                                cx.listener(move |this, _, window, cx| {
+                                    show_main(Page::Settings, Some("models".to_string()), window, cx);
+                                    this.hide_launcher(window, cx);
+                                }),
+                            ),
+                        ),
+                    )
+                },
+            )
             .child(
                 // A flex column, so body_section's own flex_1 still fills the height (as before the offline dim).
                 v_flex()

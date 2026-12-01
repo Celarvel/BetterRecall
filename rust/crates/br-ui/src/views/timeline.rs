@@ -1262,6 +1262,7 @@ impl Render for TimelineView {
         let t = FluentTheme::of(cx);
         let today = self.agent.now().with_timezone(&Local).date_naive();
         let ai_enabled = self.agent.settings().ai.enabled;
+        let models_missing = self.agent.models_list().search_models_missing();
 
         // Estimate available page content width (from viewport minus expanded/compact nav pane).
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
@@ -1612,6 +1613,24 @@ impl Render for TimelineView {
                             msg,
                         )
                         .available_width((left_w - 24.0).max(200.0)),
+                    ),
+                )
+            })
+            .when(models_missing, |d| {
+                let on_nav = self.on_navigate.clone();
+                d.child(
+                    div().pr(px(24.0)).child(
+                        FluentInfoBar::new(
+                            "timeline-models-bar",
+                            InfoBarSeverity::Warning,
+                            crate::mock::SEARCH_MODELS_MISSING_TITLE,
+                            crate::mock::SEARCH_MODELS_MISSING_TEXT,
+                        )
+                        .closable(false)
+                        .available_width((left_w - 24.0).max(200.0))
+                        .action("Open Models", move |_, window, cx| {
+                            on_nav(Page::Settings, Some("models".to_string()), window, cx)
+                        }),
                     ),
                 )
             })

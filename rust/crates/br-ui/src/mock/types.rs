@@ -793,6 +793,23 @@ pub struct ModelsList {
     pub downloading: bool,
 }
 
+impl ModelsList {
+    /// Sweep 12 V39: the list is loaded and no search (embedding) model is complete, so
+    /// captures are never indexed and nothing can be found. An empty list (not loaded yet, or
+    /// the agent is not running) says nothing.
+    pub fn search_models_missing(&self) -> bool {
+        !self.components.is_empty()
+            && !self.components.iter().any(|c| {
+                (c.id == "embedder" || c.id.starts_with("embeddinggemma")) && c.state == "complete"
+            })
+    }
+}
+
+/// Banner text for `ModelsList::search_models_missing` (Timeline and Search).
+pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
+pub const SEARCH_MODELS_MISSING_TEXT: &str =
+    "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Models.";
+
 #[derive(Debug, Clone)]
 pub struct UpdateStatus {
     pub current_version: String,
@@ -1834,5 +1851,43 @@ mod tests {
         let s = format_full_date_time_f(ts);
         assert!(s.contains(", "));
         assert!(s.ends_with(" AM") || s.ends_with(" PM"));
+    }
+}
+
+#[cfg(test)]
+mod models_missing_tests {
+    use super::{ModelComponent, ModelsList};
+
+    fn list(parts: &[(&str, &str)]) -> ModelsList {
+        ModelsList {
+            models_dir: String::new(),
+            repo: String::new(),
+            revision: String::new(),
+            components: parts
+                .iter()
+                .map(|(id, state)| ModelComponent {
+                    id: id.to_string(),
+                    title: String::new(),
+                    description: String::new(),
+                    sets: Vec::new(),
+                    bytes: 0,
+                    state: state.to_string(),
+                })
+                .collect(),
+            full_bytes: 0,
+            minimal_bytes: 0,
+            lite_bytes: 0,
+            free_bytes: 0,
+            downloading: false,
+        }
+    }
+
+    #[test]
+    fn search_models_missing_only_when_no_embedder_is_complete() {
+        assert!(!list(&[]).search_models_missing(), "not loaded yet");
+        assert!(list(&[("embeddinggemma-2", "missing"), ("ocr", "complete")]).search_models_missing());
+        assert!(list(&[("embeddinggemma-2", "partial")]).search_models_missing());
+        assert!(!list(&[("embeddinggemma-2-lite", "complete")]).search_models_missing());
+        assert!(!list(&[("embedder", "complete")]).search_models_missing());
     }
 }
