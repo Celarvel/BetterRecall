@@ -11,6 +11,7 @@ mod links;
 mod mock;
 mod motion;
 mod platform;
+mod presence;
 mod theme;
 mod views;
 
@@ -89,6 +90,9 @@ fn main() {
                 let a: Arc<dyn AgentApi> = pipe.clone();
                 (a, Some(pipe))
             };
+
+            // 0.4.3: report window focus and input for the UI relock timers.
+            presence::init(agent.clone(), cx);
 
             let cursor_display = platform::display_for_cursor(cx);
             let assets_dir = resolve_demo_assets_dir(args.assets_dir.as_ref());

@@ -1093,6 +1093,8 @@ impl AgentApi for MockAgent {
         match key {
             "retention.days" => s.retention.days = value as i32,
             "security.unlockTimeoutMin" => s.security.unlock_timeout_min = value as i32,
+            "security.foregroundRelockMin" => s.security.foreground_relock_min = value as i32,
+            "security.backgroundRelockMin" => s.security.background_relock_min = value as i32,
             "capture.intervalMs" => s.capture.interval_ms = value as i32,
             "replay.seconds" => s.replay.seconds = value as i32,
             "replay.fps" => s.replay.fps = value as i32,

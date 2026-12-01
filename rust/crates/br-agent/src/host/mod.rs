@@ -20,7 +20,7 @@ pub mod storage_guard;
 pub mod update;
 
 pub use agent_host::{AgentHost, AgentOptions};
-pub use agent_state::{PauseController, ReadGate};
+pub use agent_state::{PauseController, ReadGate, UiPresence, UiRelock};
 pub use bench::{AgentBenchTarget, BenchError, BenchRunner, BenchTarget, EncoderBenchSpec, EncoderOption};
 pub use dev_self_test::DevSelfTest;
 pub use diagnostics::Diagnostics;

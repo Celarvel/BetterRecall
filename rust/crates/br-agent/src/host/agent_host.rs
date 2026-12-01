@@ -34,7 +34,7 @@ use crate::capture::{
     KeyframeStore, MonitorSelection, WorkerKeyframeReader,
 };
 use crate::guardrails::GuardrailService;
-use crate::host::agent_state::{PauseController, ReadGate};
+use crate::host::agent_state::{PauseController, ReadGate, UiPresence, UiRelock};
 use crate::host::bench::{AgentBenchTarget, BenchError, BenchRunner};
 use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
@@ -303,8 +303,11 @@ impl AgentHost {
         replays.set_purging_all(Some(Arc::new(move || core_for_purging.purging_all())));
         let gate_for_replays = gate.clone();
         let settings_for_locked = settings_store.clone();
+        // 0.4.3: the UI pipe checks its own relock state before it gets here; MCP tools use the
+        // pipe window. Replays are locked when both are closed.
         replays.set_locked(Some(Arc::new(move || {
-            !gate_for_replays.is_open(settings_for_locked.current().security.require_unlock)
+            let require = settings_for_locked.current().security.require_unlock;
+            !gate_for_replays.is_open(require) && !gate_for_replays.is_ui_open(require)
         })));
 
         let models_downloading = Arc::new(AtomicBool::new(false));
@@ -2792,7 +2795,18 @@ impl AgentControl for AgentHost {
     }
 
     fn is_unlocked(&self) -> bool {
+        self.gate.is_ui_open(self.settings().security.require_unlock)
+    }
+
+    fn is_unlocked_for_pipes(&self) -> bool {
         self.gate.is_open(self.settings().security.require_unlock)
+    }
+
+    fn ui_presence(&self, presence: &str) {
+        if let Some(p) = UiPresence::parse(presence) {
+            self.gate.presence(p, ui_relock(&self.settings()));
+            self.raise_status(false);
+        }
     }
 
     fn unlock(&self, ct: &CancelToken) -> bool {
@@ -2822,7 +2836,7 @@ impl AgentControl for AgentHost {
             Some(&cancel_flag),
         );
         if res.is_verified() && !self.core.keys().needs_passphrase() {
-            self.gate.open(s.security.unlock_timeout_min);
+            self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
             self.pause.clear("panic");
         }
         self.raise_status(true);
@@ -2958,7 +2972,8 @@ impl AgentControl for AgentHost {
     }
 
     fn open_read_gate(&self) {
-        self.gate.open(self.settings().security.unlock_timeout_min);
+        let s = self.settings();
+        self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
         self.pause.clear("panic");
         self.raise_status(true);
     }
@@ -3359,5 +3374,13 @@ pub(crate) fn run_bounded(name: &'static str, limit: Duration, f: impl FnOnce() 
             }
         },
         Err(e) => AgentLog::warn_err(name, &e.to_string()),
+    }
+}
+
+/// The UI relock timers from settings (0.4.3).
+fn ui_relock(s: &br_contracts::Settings) -> UiRelock {
+    UiRelock {
+        foreground_min: s.security.foreground_relock_min,
+        background_min: s.security.background_relock_min,
     }
 }

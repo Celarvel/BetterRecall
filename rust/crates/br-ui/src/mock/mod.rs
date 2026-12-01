@@ -332,6 +332,9 @@ pub trait AgentApi: Send + Sync {
     fn resume(&self) -> Result<(), AgentError>;
     fn lock(&self) -> Result<(), AgentError>;
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError>;
+    /// 0.4.3: `foreground`, `background` or `activity` for the UI relock timers (blocking; call
+    /// it off the UI thread).
+    fn ui_presence(&self, _presence: &'static str) {}
     fn consent(&self) -> Result<(), AgentError>;
     fn panic_flush(&self) -> Result<(), AgentError>;
 

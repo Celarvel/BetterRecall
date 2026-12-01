@@ -157,6 +157,7 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::presence::watch(crate::presence::Slot::Main, window, cx);
         let on_settings_changed_shell: SettingsChangedCallback = {
             let ext = on_settings_changed.clone();
             let weak = cx.entity().downgrade();
@@ -1423,6 +1424,9 @@ impl Render for MainShell {
             .id("shell-root")
             .relative()
             .track_focus(&self.focus_handle)
+            .on_mouse_move(|_, _, cx| crate::presence::input(cx))
+            .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
+            .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
             .size_full()
             .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)

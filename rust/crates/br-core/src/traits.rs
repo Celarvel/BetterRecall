@@ -47,7 +47,14 @@ pub trait AgentControl: Send + Sync {
     fn get_status(&self) -> AgentStatus;
     fn pause(&self, duration: Option<Duration>, reason: &str);
     fn resume(&self, reason: &str);
+    /// The UI side of the read gate (0.4.3: follows the foreground/background relock timers).
     fn is_unlocked(&self) -> bool;
+    /// MCP and CLI pipes: open for `security.unlockTimeoutMin` after an unlock (0.4.3).
+    fn is_unlocked_for_pipes(&self) -> bool {
+        self.is_unlocked()
+    }
+    /// br-ui reports `foreground`, `background` or `activity` for its windows (0.4.3).
+    fn ui_presence(&self, _presence: &str) {}
     fn unlock(&self, ct: &CancelToken) -> bool;
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         if self.unlock(ct) {

@@ -169,6 +169,7 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::presence::watch(crate::presence::Slot::Search, window, cx);
         let query_str = initial_query.clone().unwrap_or_default();
         let search_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
@@ -2804,6 +2805,9 @@ impl Render for LauncherView {
             .id("launcher-root")
             .relative()
             .track_focus(&self.root_focus)
+            .on_mouse_move(|_, _, cx| crate::presence::input(cx))
+            .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
+            .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
             .size_full()
             .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)

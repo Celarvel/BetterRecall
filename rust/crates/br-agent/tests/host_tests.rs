@@ -18,6 +18,7 @@ use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, TimeZone, Utc};
 
 use br_agent::host::{
     AgentHost, AgentOptions, Hotkey, HotkeyParser, PauseController, ReadGate, StartupRegistration,
+    UiPresence, UiRelock,
     StorageGuard, StorageStore,
 };
 use br_agent::util::{AgentLog, RetryBackoff};
@@ -181,6 +182,99 @@ fn round_trips_format() {
 
 // ---------------- PauseController, ReadGate, RetryBackoff ----------------
 
+/// The 0.4.3 defaults: 30 idle minutes in front, relock at once in the background.
+const RELOCK: UiRelock = UiRelock {
+    foreground_min: 30,
+    background_min: 0,
+};
+
+fn mono_gate() -> (ReadGate, Arc<AtomicI64>) {
+    let mono = Arc::new(AtomicI64::new(1_000));
+    let m = mono.clone();
+    let gate = ReadGate::with_clocks(
+        Arc::new(Utc::now),
+        Arc::new(move || m.load(Ordering::Acquire)),
+    );
+    (gate, mono)
+}
+
+fn advance_min(mono: &AtomicI64, min: i64) {
+    mono.fetch_add(min * 60_000, Ordering::AcqRel);
+}
+
+// 0.4.3 relock trade-off: the UI stays open while used in front; pipes keep their own window.
+#[test]
+fn ui_gate_follows_idle_time_in_front_and_pipes_keep_their_window() {
+    let (gate, mono) = mono_gate();
+    gate.open(15, RELOCK);
+    assert!(gate.is_ui_open(true) && gate.is_open(true));
+    // Input every 20 minutes keeps the UI open past the 15-minute pipe window.
+    for _ in 0..3 {
+        advance_min(&mono, 20);
+        gate.presence(UiPresence::Activity, RELOCK);
+    }
+    assert!(gate.is_ui_open(true));
+    assert!(!gate.is_open(true), "MCP/CLI window is 15 minutes");
+    // 30 idle minutes in front relock the UI.
+    advance_min(&mono, 29);
+    assert!(gate.is_ui_open(true));
+    advance_min(&mono, 1);
+    assert!(!gate.is_ui_open(true));
+    // Input after the relock does not reopen it.
+    gate.presence(UiPresence::Activity, RELOCK);
+    assert!(!gate.is_ui_open(true));
+}
+
+#[test]
+fn ui_gate_relocks_at_once_in_the_background_but_pipes_stay_open() {
+    let (gate, mono) = mono_gate();
+    gate.open(15, RELOCK);
+    gate.presence(UiPresence::Background, RELOCK);
+    assert!(!gate.is_ui_open(true));
+    assert!(gate.is_open(true), "MCP keeps reading after the UI relocks");
+    gate.presence(UiPresence::Foreground, RELOCK);
+    assert!(!gate.is_ui_open(true), "coming back needs an unlock");
+    advance_min(&mono, 15);
+    assert!(!gate.is_open(true));
+}
+
+#[test]
+fn ui_gate_background_timer_and_coming_back_in_time() {
+    let relock = UiRelock {
+        foreground_min: 15,
+        background_min: 5,
+    };
+    let (gate, mono) = mono_gate();
+    gate.open(15, relock);
+    gate.presence(UiPresence::Background, relock);
+    advance_min(&mono, 4);
+    assert!(gate.is_ui_open(true));
+    // Back in front within 5 minutes: the idle timer starts again.
+    gate.presence(UiPresence::Foreground, relock);
+    advance_min(&mono, 14);
+    assert!(gate.is_ui_open(true));
+    gate.presence(UiPresence::Background, relock);
+    advance_min(&mono, 5);
+    assert!(!gate.is_ui_open(true));
+}
+
+#[test]
+fn lock_and_close_shut_both_sides_and_presence_parses() {
+    let (gate, _mono) = mono_gate();
+    gate.open(15, RELOCK);
+    gate.lock_by_user();
+    assert!(!gate.is_ui_open(true) && !gate.is_open(true));
+    assert!(!gate.is_ui_open(false), "a user lock holds without requireUnlock");
+    gate.open(15, RELOCK);
+    gate.close();
+    assert!(!gate.is_ui_open(true) && !gate.is_open(true));
+    assert!(gate.is_ui_open(false) && gate.is_open(false));
+    assert_eq!(UiPresence::parse("Foreground"), Some(UiPresence::Foreground));
+    assert_eq!(UiPresence::parse("background"), Some(UiPresence::Background));
+    assert_eq!(UiPresence::parse("activity"), Some(UiPresence::Activity));
+    assert_eq!(UiPresence::parse("away"), None);
+}
+
 #[test]
 fn read_gate_opens_for_timeout_and_closes() {
     let now = Arc::new(Mutex::new(
@@ -190,13 +284,13 @@ fn read_gate_opens_for_timeout_and_closes() {
     let gate = ReadGate::with_clock(move || *n.lock().unwrap());
     assert!(!gate.is_open(true));
     assert!(gate.is_open(false));
-    gate.open(15);
+    gate.open(15, RELOCK);
     assert!(gate.is_open(true));
     *now.lock().unwrap() += ChronoDuration::seconds(14 * 60 + 54);
     assert!(gate.is_open(true));
     *now.lock().unwrap() += ChronoDuration::seconds(12);
     assert!(!gate.is_open(true));
-    gate.open(15);
+    gate.open(15, RELOCK);
     gate.close();
     assert!(!gate.is_open(true));
 }
@@ -311,7 +405,7 @@ fn read_gate_timeout_ignores_a_backwards_step() {
         Arc::new(move || *w.lock().unwrap()),
         Arc::new(move || m.load(Ordering::Acquire)),
     );
-    gate.open(5);
+    gate.open(5, RELOCK);
     *wall.lock().unwrap() -= ChronoDuration::hours(2);
     mono.fetch_add(5 * 60_000, Ordering::AcqRel);
     assert!(!gate.is_open(true));
@@ -329,7 +423,7 @@ fn user_lock_closes_the_gate_without_require_unlock() {
     assert!(gate.is_open(false));
 
     gate.lock_by_user();
-    gate.open(5);
+    gate.open(5, RELOCK);
     assert!(gate.is_open(true));
     gate.close();
     assert!(gate.is_open(false));

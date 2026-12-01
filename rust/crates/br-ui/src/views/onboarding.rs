@@ -272,12 +272,22 @@ pub const PAGES: &[OnboardingPage] = &[
                 "security",
             ),
             card(
-                "Stay unlocked for",
-                "Locks again after this time.",
+                "Stay unlocked while you use it",
+                "Locks again after this long with no input while BetterRecall is in front.",
                 "Shorter is safer.",
                 Ctl::IntChips(
-                    "security.unlockTimeoutMin",
-                    &[(5, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 hour")],
+                    "security.foregroundRelockMin",
+                    &[(15, "15 min"), (30, "30 min"), (60, "1 hour")],
+                ),
+                "security",
+            ),
+            card(
+                "Lock when you switch away",
+                "Locks again after this long once BetterRecall is behind other windows.",
+                "Instant is safest.",
+                Ctl::IntChips(
+                    "security.backgroundRelockMin",
+                    &[(0, "Instant"), (5, "5 min"), (15, "15 min"), (60, "1 hour")],
                 ),
                 "security",
             ),
@@ -1061,9 +1071,15 @@ mod tests {
                         assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
                     }
                 }
-                Ctl::IntChips("security.unlockTimeoutMin", opts) => {
+                Ctl::IntChips("security.foregroundRelockMin", opts) => {
                     for (v, _) in opts {
-                        s.security.unlock_timeout_min = *v as i32;
+                        s.security.foreground_relock_min = *v as i32;
+                        assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
+                    }
+                }
+                Ctl::IntChips("security.backgroundRelockMin", opts) => {
+                    for (v, _) in opts {
+                        s.security.background_relock_min = *v as i32;
                         assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
                     }
                 }

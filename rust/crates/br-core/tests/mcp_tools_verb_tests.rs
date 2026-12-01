@@ -586,3 +586,47 @@ fn image_reply_stays_under_the_budget() {
     assert_eq!(20, n + skipped);
     assert!(data.to_string().len() < 13 * 1024 * 1024, "reply under the budget");
 }
+
+// 0.4.3 relock trade-off: the UI relocks on its own timers; MCP keeps its unlock window.
+#[test]
+fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"mcp": {"tools": {"recall_status": true}}}));
+
+    // UI relocked in the background, pipes still inside unlockTimeoutMin.
+    f.agent.unlocked.store(false, Ordering::Release);
+    f.agent.status.lock().unwrap().locked = true;
+    *f.agent.pipes_unlocked.lock().unwrap() = Some(true);
+    let (ok, data, _) = f.call(&mut mcp, "status");
+    assert!(ok);
+    assert_eq!(Some(false), data.unwrap()["locked"].as_bool(), "MCP sees its own window");
+    let (ok, data, _) = f.call(&mut ui, "status");
+    assert!(ok);
+    assert_eq!(Some(true), data.unwrap()["locked"].as_bool(), "the UI shows its relock");
+    assert!(f.p.is_locked(br_core::PipeKind::Ui));
+    assert!(!f.p.is_locked(br_core::PipeKind::Mcp));
+
+    // Pipe window over too: MCP is locked.
+    *f.agent.pipes_unlocked.lock().unwrap() = Some(false);
+    let (ok, data, _) = f.call(&mut mcp, "status");
+    assert!(ok);
+    assert_eq!(Some(true), data.unwrap()["locked"].as_bool());
+
+    // `presence` reaches the agent from the UI pipe only, and checks its argument.
+    for p in ["foreground", "Background", "activity"] {
+        let (ok, _, _) = f.call(&mut ui, &format!("presence {p}"));
+        assert!(ok, "{p}");
+    }
+    assert_eq!(
+        vec!["foreground", "background", "activity"],
+        *f.agent.presence.lock().unwrap()
+    );
+    let (ok, _, err) = f.call(&mut ui, "presence away");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::USAGE_PRESENCE, err.unwrap());
+    let (ok, _, _) = f.call(&mut mcp, "presence foreground");
+    assert!(!ok);
+    assert_eq!(3, f.agent.presence.lock().unwrap().len());
+}

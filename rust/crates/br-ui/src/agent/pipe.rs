@@ -355,6 +355,9 @@ struct CachedState {
     agent_exited: bool,
     password_fallback: bool,
     subscription_connects: u32,
+    /// 0.4.3: the last `presence` sent, re-sent after an unlock (the agent assumes "in front"
+    /// at an unlock, the Hello prompt may have taken the front meanwhile).
+    last_presence: Option<&'static str>,
 }
 
 impl Default for CachedState {
@@ -442,6 +445,7 @@ impl Default for CachedState {
             agent_exited: false,
             password_fallback: false,
             subscription_connects: 0,
+            last_presence: None,
         }
     }
 }
@@ -979,8 +983,19 @@ impl AgentApi for PipeAgent {
         }
         self.state.write().unwrap().password_fallback = false;
         self.set_locked(false);
+        let last = self.state.read().unwrap().last_presence;
+        if last == Some("background") {
+            let _ = self.send_main_raw("presence background");
+        }
         self.refresh_status();
         Ok(reply.until.unwrap_or_else(Utc::now))
+    }
+
+    fn ui_presence(&self, presence: &'static str) {
+        self.state.write().unwrap().last_presence = Some(presence);
+        if self.send_main_raw(&format!("presence {presence}")).ok && presence == "background" {
+            self.refresh_status();
+        }
     }
 
     fn consent(&self) -> Result<(), AgentError> {

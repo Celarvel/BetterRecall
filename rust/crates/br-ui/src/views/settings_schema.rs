@@ -267,6 +267,19 @@ const CHOICES_INF_DEV: &[SettingChoice] = &[
     SettingChoice { value: "gpu", label: "GPU" },
     SettingChoice { value: "cpu", label: "CPU" },
 ];
+const CHOICES_FG_RELOCK: &[SettingChoice] = &[
+    SettingChoice { value: "15", label: "15 minutes" },
+    SettingChoice { value: "30", label: "30 minutes" },
+    SettingChoice { value: "60", label: "1 hour" },
+];
+const CHOICES_BG_RELOCK: &[SettingChoice] = &[
+    SettingChoice { value: "0", label: "Instant" },
+    SettingChoice { value: "5", label: "5 minutes" },
+    SettingChoice { value: "10", label: "10 minutes" },
+    SettingChoice { value: "15", label: "15 minutes" },
+    SettingChoice { value: "30", label: "30 minutes" },
+    SettingChoice { value: "60", label: "1 hour" },
+];
 const CHOICES_INF_TOKENS: &[SettingChoice] = &[
     SettingChoice { value: "70", label: "70 (fastest)" },
     SettingChoice { value: "140", label: "140" },
@@ -820,9 +833,21 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: None,
     },
     SettingDescriptor {
+        key: "security.foregroundRelockMin", group: "security", kind: SettingKind::IntChoice,
+        label: "Relock while open after",
+        description: Some("Time with no mouse or keyboard input while BetterRecall is in front."),
+        min: None, max: None, choices: CHOICES_FG_RELOCK, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "security.backgroundRelockMin", group: "security", kind: SettingKind::IntChoice,
+        label: "Relock in the background after",
+        description: Some("Time after you switch away from BetterRecall. Instant locks as soon as you switch."),
+        min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
-        label: "Stay unlocked for (minutes)",
-        description: None,
+        label: "MCP and command line stay unlocked for (minutes)",
+        description: Some("After each unlock, AI apps and scripts can read your history this long, whether or not BetterRecall is in front."),
         min: Some(1.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1209,6 +1234,8 @@ pub fn get_int(s: &Settings, key: &str) -> i64 {
         "governance.deferCpuPercent" => i64::from(s.governance.defer_cpu_percent),
         "governance.deferGpuPercent" => i64::from(s.governance.defer_gpu_percent),
         "security.unlockTimeoutMin" => i64::from(s.security.unlock_timeout_min),
+        "security.foregroundRelockMin" => i64::from(s.security.foreground_relock_min),
+        "security.backgroundRelockMin" => i64::from(s.security.background_relock_min),
         "ipc.maxPauseS" => i64::from(s.ipc.max_pause_s),
         "ipc.maxResults" => i64::from(s.ipc.max_results),
         "ipc.defaultResults" => i64::from(s.ipc.default_results),
@@ -1250,6 +1277,8 @@ pub fn set_int(s: &mut Settings, key: &str, v: i64) {
         "governance.deferCpuPercent" => s.governance.defer_cpu_percent = v as i32,
         "governance.deferGpuPercent" => s.governance.defer_gpu_percent = v as i32,
         "security.unlockTimeoutMin" => s.security.unlock_timeout_min = v as i32,
+        "security.foregroundRelockMin" => s.security.foreground_relock_min = v as i32,
+        "security.backgroundRelockMin" => s.security.background_relock_min = v as i32,
         "ipc.maxPauseS" => s.ipc.max_pause_s = v as i32,
         "ipc.maxResults" => s.ipc.max_results = v as i32,
         "ipc.defaultResults" => s.ipc.default_results = v as i32,

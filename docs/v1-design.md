@@ -232,7 +232,7 @@ Keys: a random 256-bit data key encrypts `store.db`, the keyframe files (SQLite3
 | `passphrase` | Argon2id (64 MiB, 3 passes) derived key | waits for `unlock <passphrase>`. Capture stays paused with reason `keylocked` until then |
 | `dpapi` | DPAPI CurrentUser | silent |
 
-Windows Hello is the read gate the agent enforces: data verbs work only for `security.unlockTimeoutMin` after `unlock`, and the gate closes on session lock. This stops disk theft and other accounts. It does not stop malware running as the same user. The settings page says so.
+Windows Hello is the read gate the agent enforces, and the gate closes on session lock. Since 0.4.3 it has two sides: MCP and CLI pipes read for `security.unlockTimeoutMin` after `unlock`; the UI pipe stays open while a BetterRecall window is in front and in use (`security.foregroundRelockMin` idle minutes) and relocks `security.backgroundRelockMin` minutes after no window is in front (0 = at once). br-ui reports `presence foreground|background|activity` (activity at most every 30 s); the agent keeps the deadlines on its monotonic clock. This stops disk theft and other accounts. It does not stop malware running as the same user. The settings page says so.
 
 `security.unlockMethod` password replaces Hello at the gate, for PCs without Hello or users who prefer it. The password is a gate check only; it does not encrypt anything. `keys\unlock.bin` holds `BRU1`, the Argon2id parameters (64 MiB, 3 passes, 4 lanes, reusing the `KeyVault` Argon2id code), a 16-byte salt, the 32-byte hash, the failed-try count and the lock-out end, written atomically. Verify is constant-time. Five wrong tries are free, then each wrong try locks the gate for 30 s, doubling to at most 900 s; the count survives agent restarts and resets on success. A stored lock-out end more than 900 s ahead (the clock stepped back) is cut to 900 s from now. The password is never logged, stored or audited (audit `unlock password`, count 1 or 0). The unlock panel shows a password box with a "less secure than Windows Hello" note. Set, change and remove from Settings > Security.
 
@@ -240,7 +240,9 @@ Windows Hello is the read gate the agent enforces: data verbs work only for `sec
 |---|---|---|
 | `security.excludeOwnWindows` | true | UI calls `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` on every window |
 | `security.requireUnlock` | true | Read gate |
-| `security.unlockTimeoutMin` | 15 | 1 to 1440 |
+| `security.unlockTimeoutMin` | 15 | 1 to 1440; MCP and CLI window after each unlock |
+| `security.foregroundRelockMin` | 30 | 15, 30 or 60; UI relocks after this many idle minutes in front |
+| `security.backgroundRelockMin` | 0 | 0 (instant), 5, 10, 15, 30 or 60; UI relocks this long after leaving the front |
 | `security.lockOnSessionLock` | true | |
 | `security.memoryIsolation` | true | Agent and worker: process DACL denying `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_CREATE_THREAD`, `PROCESS_DUP_HANDLE` to all but SYSTEM; mitigation policies (agent: dynamic code prohibited, it is Native AOT; worker: child processes blocked; both: image loads limited to the install dir and System32, strict handle checks); replay ring and key buffers in native memory, `VirtualLock`ed after `SetProcessWorkingSetSizeEx`; key buffers wrapped with `CryptProtectMemory` when idle; `WerAddExcludedApplication` for all BetterRecall exes. UI: the same process DACL and WER exclusion |
 | `security.keyProtection` | `auto` | Table above; `passphrase` with `security.unlockMethod` `hello` is refused when Windows Hello is unavailable (sweep 5 D2) unless already passphrase-wrapped |

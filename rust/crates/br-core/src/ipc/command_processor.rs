@@ -342,8 +342,11 @@ pub struct CommandProcessor {
     unlocked_with_passphrase: AtomicBool,
     active_exports: AtomicUsize,
     describe_tickets: DescribeTickets,
-    /// Bumped by every [`clear_describe_tickets`] (Lock, Panic).
+    /// Bumped by every [`clear_describe_tickets`] (Lock, Panic, UI relock).
     describe_epoch: Arc<AtomicU64>,
+    /// 0.4.3: bumped when the pipes lock too (Lock, Panic, Win+L, the pipe window running out),
+    /// not when only the UI relocks. Voids open MCP prompts.
+    pipe_lock_epoch: Arc<AtomicU64>,
     /// True while the describe-ticket sweeper thread runs.
     describe_sweeper: Arc<AtomicBool>,
     _guards: Vec<ListenerGuard>,
@@ -476,8 +479,10 @@ impl CommandProcessor {
     const MCP_VERBS: [&'static str; 8] = [
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
-    const UI_ONLY_VERBS: [&'static str; 26] = [
+    pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
+    const UI_ONLY_VERBS: [&'static str; 27] = [
         "unlock",
+        "presence",
         "lock",
         "consent",
         "settings",
@@ -544,6 +549,10 @@ impl CommandProcessor {
         let describe_epoch = Arc::new(AtomicU64::new(0));
         let epoch_status = describe_epoch.clone();
         let epoch_panic = describe_epoch.clone();
+        let pipe_lock_epoch = Arc::new(AtomicU64::new(0));
+        let pipe_epoch_status = pipe_lock_epoch.clone();
+        let pipe_epoch_panic = pipe_lock_epoch.clone();
+        let agent_for_status = deps.agent.clone();
         // Sweep 10 M9: every lock source (hotkey, tray, Win+L, idle) and every panic source ends
         // temporary MCP image grants, not only the pipe verbs.
         let mcp_gate = Arc::new(McpGate::new(deps.home.as_deref()));
@@ -584,12 +593,18 @@ impl CommandProcessor {
         let chat_for_status = chat.clone();
         guards.push(deps.agent.on_status_changed(Arc::new(move |st| {
             if st.locked {
-                cancel_lock_cts(&lock_cts_status);
+                // The UI relocked (0.4.3: maybe only because it went to the background): drop
+                // what the UI holds.
                 clear_describe_tickets(&tickets_status, &epoch_status);
-                gate_status.clear_temporary();
                 if let Some(ref c) = chat_for_status {
                     c.stop_all();
                     c.forget_approvals();
+                }
+                // The pipes locked too: end MCP work and temporary grants.
+                if !agent_for_status.is_unlocked_for_pipes() {
+                    pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
+                    cancel_lock_cts(&lock_cts_status);
+                    gate_status.clear_temporary();
                 }
             }
         })));
@@ -597,6 +612,7 @@ impl CommandProcessor {
         let chat_for_panic = chat.clone();
         let store_for_panic = deps.store.clone();
         guards.push(deps.agent.on_panicked(Arc::new(move || {
+            pipe_epoch_panic.fetch_add(1, Ordering::AcqRel);
             cancel_lock_cts(&lock_cts_panic);
             clear_describe_tickets(&tickets_panic, &epoch_panic);
             gate_panic.clear_temporary();
@@ -643,6 +659,7 @@ impl CommandProcessor {
             active_exports: AtomicUsize::new(0),
             describe_tickets,
             describe_epoch,
+            pipe_lock_epoch,
             describe_sweeper: Arc::new(AtomicBool::new(false)),
             _guards: guards,
         }
@@ -1114,8 +1131,7 @@ impl CommandProcessor {
                     Arc::new(move |n: &PurgeNotice| {
                         let s = d_settings.current();
                         let blocked = if n.reason == "all" {
-                            (kind == PipeKind::Ui || s.ipc.require_unlocked)
-                                && !d_agent.is_unlocked()
+                            !unlocked_for(kind, &s, d_agent.as_ref())
                         } else {
                             lock_error_parts(kind, &s, d_agent.as_ref(), &d_store, d_keys.as_ref())
                                 .is_some()
@@ -1297,6 +1313,16 @@ impl CommandProcessor {
                 self.lock_now();
                 Reply::ok("null".to_string())
             }
+            // 0.4.3: br-ui's windows in front, behind, or in use (drives the UI relock timers).
+            "presence" => match args.as_slice() {
+                [p] if ["foreground", "background", "activity"]
+                    .contains(&p.to_ascii_lowercase().as_str()) =>
+                {
+                    self.d.agent.ui_presence(&p.to_ascii_lowercase());
+                    Reply::ok("null".to_string())
+                }
+                _ => Reply::err(Self::USAGE_PRESENCE),
+            },
             "consent" => {
                 if self.d.settings.load_error().is_some() {
                     return Reply::err(SettingsStore::ERR_UNREADABLE);
@@ -1439,6 +1465,7 @@ impl CommandProcessor {
         self.d.agent.lock();
         self.unlocked_with_passphrase
             .store(false, Ordering::Release);
+        self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
         cancel_lock_cts(&self.lock_cts);
         clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
         self.mcp_gate.clear_temporary();
@@ -4022,6 +4049,16 @@ fn cancel_lock_cts(lock_cts: &Mutex<CancelSource>) {
     old.cancel();
 }
 
+/// 0.4.3: the UI pipe follows the UI relock timers; other pipes need the pipe window only when
+/// `ipc.requireUnlocked` is on.
+fn unlocked_for(kind: PipeKind, s: &Settings, agent: &dyn AgentControl) -> bool {
+    if kind == PipeKind::Ui {
+        agent.is_unlocked()
+    } else {
+        !s.ipc.require_unlocked || agent.is_unlocked_for_pipes()
+    }
+}
+
 fn lock_error_parts(
     kind: PipeKind,
     s: &Settings,
@@ -4029,7 +4066,7 @@ fn lock_error_parts(
     store_fn: &StoreFn,
     keys: &KeyVault,
 ) -> Option<&'static str> {
-    if (kind == PipeKind::Ui || s.ipc.require_unlocked) && !agent.is_unlocked() {
+    if !unlocked_for(kind, s, agent) {
         return Some(CommandProcessor::ERR_LOCKED);
     }
     if store_fn().is_none() {
@@ -4062,6 +4099,11 @@ fn status_for_parts(
         return st;
     }
     st.unlock_needs = None;
+    // 0.4.3: MCP and CLI see their own window, not the UI's relock state.
+    st.locked = key_locked || !agent.is_unlocked_for_pipes();
+    if st.locked {
+        st.unlocked_until = None;
+    }
     if lock_error_parts(kind, s, agent, store_fn, keys) == Some(CommandProcessor::ERR_LOCKED) {
         st.store = StoreStats::default();
         st.queue = QueueState { pending: 0 };

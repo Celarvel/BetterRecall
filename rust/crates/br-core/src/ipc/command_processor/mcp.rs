@@ -155,9 +155,11 @@ impl CommandProcessor {
         // Sweep 10 M5: the prompt can stay open for a minute. A lock or panic while it is open
         // (even one already undone by an unlock), a tool switched off meanwhile, or a client that
         // hung up all void the answer; nothing is recorded then.
-        let epoch = self.describe_epoch.load(Ordering::SeqCst);
+        // 0.4.3: only a lock of the pipes voids the answer; the UI relocking in the background
+        // (the prompt itself takes the front) does not.
+        let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
         let locked_since = || {
-            self.describe_epoch.load(Ordering::SeqCst) != epoch
+            self.pipe_lock_epoch.load(Ordering::SeqCst) != epoch
                 || self.lock_error(PipeKind::Mcp).is_some()
         };
         let turned_off = || !self.live().mcp.tool_on(def.name);
