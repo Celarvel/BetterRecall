@@ -673,7 +673,7 @@ impl EncryptedStore {
     /// Lite with no text). The agent calls it in Full, where the image model can embed them; the
     /// embedding space may not have changed (an offline Lite switch keeps the Full embedder).
     pub fn queue_vectorless_screens(&self) -> Result<usize, StoreError> {
-        let mut st = self.wl.lock();
+        let st = self.wl.lock();
         st.check_open()?;
         let now = Utc::now().timestamp_millis();
         let w = st.w()?;
