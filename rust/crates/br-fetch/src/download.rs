@@ -1021,6 +1021,9 @@ pub fn install_components(
         Some(Duration::from_secs(1))
     };
     let _lock = ModelsDirLock::acquire(models_dir, max_wait, cancel)?;
+    // 0.4.3: only what `selection.json` keeps on this PC (all files when there is none).
+    let selected = crate::selection::Selection::load(models_dir).filter(components);
+    let components: Vec<&Component> = selected.iter().collect();
 
     struct PendingFile<'a> {
         component_id: &'a str,
@@ -1035,7 +1038,7 @@ pub fn install_components(
     let mut skipped_files = 0usize;
     let mut bytes_to_fetch = 0u64;
 
-    for comp in components {
+    for comp in &components {
         validate_component_id(&comp.id)?;
         let comp_dir = models_dir.join(&comp.id);
 
@@ -1178,8 +1181,13 @@ pub fn installed_state(models_dir: &Path, catalog: &Catalog) -> Vec<(String, Com
 /// without it the size is enough (cheap enough for every Models page refresh).
 pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -> u64 {
     let comp_dir = models_dir.join(&comp.id);
+    let selection = crate::selection::Selection::load(models_dir);
+    if !selection.wants_component(&comp.id) {
+        return 0;
+    }
     comp.files
         .iter()
+        .filter(|f| selection.wants_file(&comp.id, f))
         .map(|f| {
             let dest = comp_dir.join(&f.path);
             let done = if verify_hash {

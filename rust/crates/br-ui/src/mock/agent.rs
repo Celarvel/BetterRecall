@@ -2278,6 +2278,7 @@ fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
         lite_bytes: 450_000_000,
         free_bytes: 128_000_000_000,
         downloading: false,
+        needed: Vec::new(),
     }
 }
 

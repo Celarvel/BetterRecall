@@ -27,6 +27,7 @@ fn catalog_file(path: &str, data: &[u8]) -> CatalogFile {
         path: path.to_string(),
         size: data.len() as u64,
         sha256: sha256_hex(data),
+        backend: None,
     }
 }
 
@@ -430,6 +431,7 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
         downloading_flag: &downloading_flag,
         update_downloading_flag: Some(&update_flag),
         update_applying: None,
+        needed: None,
     };
 
     let err = match br_agent::host::download_models(
@@ -478,6 +480,7 @@ fn models_download_refused_while_update_applies_s2_9p3() {
         downloading_flag: &downloading_flag,
         update_downloading_flag: None,
         update_applying: Some(&applying),
+        needed: None,
     };
     let res = br_agent::host::download_models(
         &ctx,
@@ -718,4 +721,166 @@ fn empty_component_folders_are_removed_but_partial_files_stay() {
     assert!(!empty.exists());
     assert!(!br_agent::host::models::remove_empty_dir_tree(&partial));
     assert!(partial.join("det").join("model.onnx.part").exists());
+}
+
+// 0.4.3: after a benchmark the agent keeps only what this PC uses (SigLIP 2 only when chosen, the
+// NSFW precision and OCR scripts the worker loaded) and removes models of earlier versions.
+#[test]
+fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
+    let dir = TempDir::new("post-bench-prune");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let file = |p: &str| catalog_file(p, p.as_bytes());
+    let comp = |id: &str, files: &[&str]| Component {
+        id: id.to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 1,
+        files: files.iter().map(|f| file(f)).collect(),
+    };
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            comp("siglip2-base", &["manifest.json", "text.onnx"]),
+            comp(
+                "nsfw-classifier",
+                &[
+                    "manifest.json",
+                    "LICENSE",
+                    "model_int8.onnx",
+                    "model_fp32.onnx",
+                ],
+            ),
+            comp(
+                "ocr",
+                &[
+                    "manifest.json",
+                    "det.onnx",
+                    "rec-main.onnx",
+                    "dict-main.txt",
+                    "rec-th.onnx",
+                    "dict-th.txt",
+                ],
+            ),
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog.clone()));
+    for c in &catalog.components {
+        for f in &c.files {
+            fs::create_dir_all(models.join(&c.id)).unwrap();
+            fs::write(models.join(&c.id).join(&f.path), f.path.as_bytes()).unwrap();
+        }
+    }
+    fs::create_dir_all(models.join("clip-vit")).unwrap();
+    fs::write(models.join("clip-vit").join("manifest.json"), b"{}").unwrap();
+    fs::write(models.join("ocr").join("rec-v3.onnx"), b"old").unwrap();
+    fs::create_dir_all(home.join("cache")).unwrap();
+    fs::write(
+        DataPaths::device_cache(&home),
+        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
+    )
+    .unwrap();
+    let mut used = br_contracts::ModelFileList::default();
+    used.set("nsfw-classifier", &["model_int8.onnx"]);
+    used.set("ocr", &["det.onnx", "rec-main.onnx", "dict-main.txt"]);
+    used.save(&DataPaths::models_used(&home)).unwrap();
+
+    host.prune_stale_models();
+
+    assert!(!models.join("siglip2-base").exists());
+    assert!(!models.join("clip-vit").exists());
+    assert!(!models.join("ocr").join("rec-v3.onnx").exists());
+    assert!(!models.join("ocr").join("rec-th.onnx").exists());
+    assert!(!models.join("ocr").join("dict-th.txt").exists());
+    assert!(
+        !models
+            .join("nsfw-classifier")
+            .join("model_fp32.onnx")
+            .exists()
+    );
+    for keep in [
+        "nsfw-classifier/model_int8.onnx",
+        "nsfw-classifier/LICENSE",
+        "ocr/rec-main.onnx",
+        "ocr/det.onnx",
+        "ocr/manifest.json",
+    ] {
+        assert!(models.join(keep).is_file(), "{keep}");
+    }
+    let sel = br_fetch::Selection::load(&models);
+    assert!(!sel.wants_component("siglip2-base"));
+    assert!(sel.exclude_files["ocr"].contains("rec-th.onnx"));
+    host.shutdown();
+}
+
+// 0.4.3: what the worker wanted but this PC left out is listed with its size and comes only with
+// `models download needed`, which takes it back into the selection.
+#[test]
+fn needed_files_are_listed_and_downloaded_on_request() {
+    let dir = TempDir::new("needed-download");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"ocr"}"#.to_vec();
+    let main = b"rec-main".to_vec();
+    let th = b"rec-th-graph".to_vec();
+    let th_dict = b"th-dict".to_vec();
+    let mut files = HashMap::new();
+    files.insert("/ocr/manifest.json".to_string(), manifest.clone());
+    files.insert("/ocr/rec-main.onnx".to_string(), main.clone());
+    files.insert("/ocr/rec-th.onnx".to_string(), th.clone());
+    files.insert("/ocr/dict-th.txt".to_string(), th_dict.clone());
+    let server = LocalHttpServer::start(files);
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "ocr".to_string(),
+            sets: vec![
+                "full".to_string(),
+                "minimal".to_string(),
+                "lite".to_string(),
+            ],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("rec-main.onnx", &main),
+                catalog_file("rec-th.onnx", &th),
+                catalog_file("dict-th.txt", &th_dict),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
+    fs::write(models.join("ocr").join("rec-main.onnx"), &main).unwrap();
+    let mut sel = br_fetch::Selection::default();
+    sel.exclude(
+        "ocr",
+        Some(&["rec-th.onnx".to_string(), "dict-th.txt".to_string()]),
+    );
+    sel.save(&models).unwrap();
+    assert!(host.models_list().unwrap().needed.is_empty());
+
+    br_contracts::ModelFileList::record(
+        &DataPaths::models_needed(&home),
+        "ocr",
+        &["rec-th.onnx", "dict-th.txt"],
+    )
+    .unwrap();
+    let list = host.models_list().unwrap();
+    assert_eq!(list.needed.len(), 1);
+    assert_eq!(list.needed[0].id, "ocr");
+    assert_eq!(list.needed[0].bytes, (th.len() + th_dict.len()) as u64);
+
+    host.models_download("needed", &mut |_| {}, &CancelToken::none())
+        .expect("download needed");
+    let got: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.contains(&"/ocr/rec-th.onnx".to_string()));
+    assert!(got.contains(&"/ocr/dict-th.txt".to_string()));
+    assert!(models.join("ocr").join("rec-th.onnx").is_file());
+    assert!(!DataPaths::models_needed(&home).exists());
+    assert!(host.models_list().unwrap().needed.is_empty());
+    assert!(br_fetch::Selection::load(&models).exclude_files.is_empty());
+    host.shutdown();
 }

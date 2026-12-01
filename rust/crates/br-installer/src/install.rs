@@ -634,6 +634,9 @@ where
         }
     };
 
+    // 0.4.3: which model files belong on this PC, for this download and every later one.
+    write_model_selection(&ctx.home);
+
     // C1: model download runs after the new agent was started, with SETUP_MUTEX released.
     let models = if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
@@ -649,8 +652,8 @@ where
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
             let closed = close_running_hooked_report(ctx)?;
-            if measure {
-                check_speed(ctx, set, progress);
+            if measure && check_speed(ctx, set, progress) {
+                fetch_siglip_after_stage2(&ctx.home, cat, progress);
             }
             start_agent(ctx)?;
             // Sweep 9 E4: the user opened BetterRecall while the models downloaded; bring the
@@ -658,8 +661,8 @@ where
             if closed.ui_visible {
                 start_ui(ctx);
             }
-        } else if measure {
-            check_speed(ctx, set, progress);
+        } else if measure && check_speed(ctx, set, progress) {
+            fetch_siglip_after_stage2(&ctx.home, cat, progress);
         }
         result
     } else {
@@ -1518,32 +1521,131 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
 ///
 /// Lite (plan 0.4.2 item 9) skips it: the benchmark judges the image embedder, which the Lite set
 /// does not have, and a Lite install is already the answer to a weak verdict.
-fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) {
+/// Runs hardware check stage 2. Returns true when the benchmark rejected EmbeddingGemma 2 on
+/// an Intel NPU and SigLIP 2 is not installed (0.4.3: SigLIP 2 is then downloaded).
+fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> bool {
     use crate::hwcheck::speed;
     if set == ModelSet::Lite {
         log_line(&ctx.home, "hwcheck stage 2 skipped: the Lite set has no image model");
-        return;
+        return false;
     }
     let whisper = set == ModelSet::Full;
     let worker = speed::worker_exe(&ctx.install_dir);
     if !worker.is_file() {
-        return;
+        return false;
     }
     progress.step(Step::CheckingSpeed);
     let tokens = configured_image_tokens(&ctx.home);
     let skip = || progress.stop_models_requested();
     match speed::run_bench(&worker, &ctx.home, speed::BENCH_TIMEOUT, &skip) {
-        Ok(bench) => match speed::evaluate_speed(&bench, tokens, whisper) {
-            Some(check) => {
-                log_line(&ctx.home, &check.log_line());
-                progress.speed_checked(&check);
+        Ok(bench) => {
+            match speed::evaluate_speed(&bench, tokens, whisper) {
+                Some(check) => {
+                    log_line(&ctx.home, &check.log_line());
+                    progress.speed_checked(&check);
+                }
+                None => log_line(
+                    &ctx.home,
+                    &format!(
+                        "hwcheck stage 2: no verdict (chosen={}, tokens={tokens})",
+                        bench.chosen
+                    ),
+                ),
             }
-            None => log_line(
-                &ctx.home,
-                &format!("hwcheck stage 2: no verdict (chosen={}, tokens={tokens})", bench.chosen),
+            let need = speed::npu_rejects_embedder(&bench)
+                && !resolve_models_dir(&ctx.home)
+                    .join(br_fetch::selection::SIGLIP)
+                    .join("manifest.json")
+                    .is_file();
+            if need {
+                log_line(
+                    &ctx.home,
+                    "hwcheck stage 2: EmbeddingGemma 2 failed on the NPU; downloading SigLIP 2",
+                );
+            }
+            need
+        }
+        Err(e) => {
+            log_line(&ctx.home, &format!("hwcheck stage 2 skipped: {e}"));
+            false
+        }
+    }
+}
+
+/// 0.4.3: writes `<models>\selection.json` from this PC's hardware: the graphs of the backends
+/// the worker can pick here, and SigLIP 2 left out unless an Intel NPU may need it. Exclusions
+/// the agent made after a benchmark stay. On an NPU PC an installed SigLIP 2 stays too (the
+/// agent removes it after a benchmark that does not choose it); a fresh one waits for stage 2.
+fn write_model_selection(home: &Path) {
+    let models_dir = resolve_models_dir(home);
+    let hw = crate::hwcheck::probe();
+    let profile = crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu());
+    let had_file = br_fetch::Selection::path(&models_dir).is_file();
+    let mut sel = br_fetch::Selection::load(&models_dir);
+    sel.backends = br_fetch::Selection::for_hardware(&profile).backends;
+    let siglip = br_fetch::selection::SIGLIP;
+    let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
+    if !profile.intel_npu || (!had_file && !siglip_present) {
+        sel.exclude(siglip, None);
+    }
+    match sel.save(&models_dir) {
+        Ok(()) => log_line(
+            home,
+            &format!(
+                "model selection: backends {:?}, intel_npu={}, siglip={}",
+                sel.backends
+                    .as_ref()
+                    .map(|b| b.iter().map(|x| x.as_str()).collect::<Vec<_>>()),
+                profile.intel_npu,
+                if sel.wants_component(siglip) {
+                    "kept"
+                } else {
+                    "left out"
+                }
             ),
-        },
-        Err(e) => log_line(&ctx.home, &format!("hwcheck stage 2 skipped: {e}")),
+        ),
+        Err(e) => log_line(home, &format!("model selection not written: {e}")),
+    }
+}
+
+/// 0.4.3 two-phase NPU fallback: stage 2 showed EmbeddingGemma 2 failing on the Intel NPU, so
+/// SigLIP 2 (the image model that runs there) is taken into the selection and downloaded.
+fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Progress) {
+    let models_dir = resolve_models_dir(home);
+    let siglip = br_fetch::selection::SIGLIP;
+    let Some(comp) = catalog.component(siglip) else {
+        return;
+    };
+    let mut sel = br_fetch::Selection::load(&models_dir);
+    sel.include(catalog, siglip, None);
+    if let Err(e) = sel.save(&models_dir) {
+        log_line(
+            home,
+            &format!("SigLIP 2 not downloaded: selection.json: {e}"),
+        );
+        return;
+    }
+    progress.step(Step::DownloadingModels);
+    let bridge = InstallerFetchProgress {
+        progress,
+        done: AtomicU64::new(0),
+        total: AtomicU64::new(0),
+    };
+    let opts = InstallOptions::for_catalog(catalog).waiting_for_other_download();
+    match install_components(&models_dir, &[comp], &opts, &bridge, &|| {
+        progress.stop_models_requested()
+    }) {
+        Ok(r) => log_line(
+            home,
+            &format!(
+                "SigLIP 2 downloaded: files={}, bytes={}",
+                r.downloaded_files, r.bytes_downloaded
+            ),
+        ),
+        Err(e) => log_line(
+            home,
+            &format!("SigLIP 2 download failed (the Models page offers it): {e}"),
+        ),
     }
 }
 

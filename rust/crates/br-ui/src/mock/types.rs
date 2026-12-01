@@ -791,9 +791,30 @@ pub struct ModelsList {
     pub lite_bytes: i64,
     pub free_bytes: i64,
     pub downloading: bool,
+    /// 0.4.3: model files the worker wanted but this PC left out; `models download needed`.
+    pub needed: Vec<NeededModel>,
+}
+
+/// One component in [`ModelsList::needed`].
+#[derive(Debug, Clone)]
+pub struct NeededModel {
+    pub id: String,
+    pub title: String,
+    pub bytes: i64,
 }
 
 impl ModelsList {
+    /// 0.4.3: what the Home banner and the Models page bar say is needed, e.g.
+    /// `Text recognition (PaddleOCR), 12.4 MB`.
+    pub fn needed_text(&self) -> Option<String> {
+        if self.needed.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = self.needed.iter().map(|n| n.title.as_str()).collect();
+        let bytes: i64 = self.needed.iter().map(|n| n.bytes).sum();
+        Some(format!("{}, {}", names.join(", "), format_bytes(bytes)))
+    }
+
     /// Sweep 12 V39: the list is loaded and no search (embedding) model is complete, so
     /// captures are never indexed and nothing can be found. An empty list (not loaded yet, or
     /// the agent is not running) says nothing.
@@ -1878,6 +1899,7 @@ mod models_missing_tests {
             lite_bytes: 0,
             free_bytes: 0,
             downloading: false,
+            needed: Vec::new(),
         }
     }
 

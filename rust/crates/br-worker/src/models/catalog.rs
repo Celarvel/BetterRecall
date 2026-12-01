@@ -30,9 +30,11 @@ impl ModelCatalog {
         model_dir.join(name)
     }
 
-    /// Manifest when present and every listed file exists with expected size, else `None`.
+    /// Manifest when present and every listed file on disk has its expected size, else `None`.
+    /// Files left out by `selection.json` (0.4.3) are listed in `absent`; whoever needs one of
+    /// them reports it through [`crate::models::needs`].
     pub fn load(model_dir: &Path, name: &str) -> Option<ModelManifest> {
-        let m = match ModelManifest::try_load(&Self::dir(model_dir, name)) {
+        let mut m = match ModelManifest::try_load(&Self::dir(model_dir, name)) {
             Ok(Some(m)) => m,
             Ok(None) => return None,
             Err(e) => {
@@ -40,9 +42,12 @@ impl ModelCatalog {
                 return None;
             }
         };
-        if let Err(missing) = m.files_present() {
-            Log::warn(&format!("model {name}: file {missing} missing or wrong size"));
-            return None;
+        match m.absent_files() {
+            Ok(absent) => m.absent = absent,
+            Err(bad) => {
+                Log::warn(&format!("model {name}: file {bad} has the wrong size"));
+                return None;
+            }
         }
         Some(m)
     }

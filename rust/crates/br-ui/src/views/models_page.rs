@@ -808,6 +808,28 @@ impl Render for ModelsView {
                                     .text_color(t.text_secondary)
                                     .mt(px(-8.0)),
                             )
+                            .when_some(
+                                self.list.needed_text().filter(|_| !self.downloading),
+                                |d, text| {
+                                    d.child(
+                                        FluentInfoBar::new(
+                                            "models-needed-bar",
+                                            InfoBarSeverity::Informational,
+                                            crate::views::home::NEEDED_MODELS_TITLE,
+                                            format!(
+                                                "{text}. Left out because this PC did not use them; BetterRecall needs them now."
+                                            ),
+                                        )
+                                        .closable(false)
+                                        .action(
+                                            "Download",
+                                            cx.listener(|this, _, _, cx| {
+                                                this.start_live_download("needed".to_string(), cx);
+                                            }),
+                                        ),
+                                    )
+                                },
+                            )
                             .when_some(self.result_banner.clone(), |d, (sev, msg)| {
                                 d.child(
                                     FluentInfoBar::new("models-result-bar", sev, "", msg)

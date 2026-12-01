@@ -173,6 +173,15 @@ impl Embedder {
             }
         }
         let key = raw_key.to_ascii_lowercase();
+        if !self.sessions.contains_key(&key) && self.manifest.is_absent(&file) {
+            // 0.4.3: this backend's graphs were left out on this PC; the device fails over and the
+            // agent offers the download.
+            crate::models::needs::need(&self.manifest, &[&file]);
+            return Err(WorkerError::DeviceFailed(format!(
+                "{} graph {file} is not installed on this PC",
+                self.manifest.name
+            )));
+        }
         if !self.sessions.contains_key(&key) {
             let map: Option<HashMap<String, Vec<i64>>> =
                 shapes.map(|sh| sh.iter().map(|(k, v)| (k.clone(), v.clone())).collect());

@@ -1524,3 +1524,48 @@ fn silero_vad_segment_probs_handles_long_audio_without_overflow_s5_7() {
     let segs = SileroVad::segment_probs(&probs, total_samples, 0.5, 250, 100, 30);
     assert_eq!(vec![(143_970, 147_230)], segs);
 }
+
+// 0.4.3: a graph left out on this PC does not hide the model; the device fails over and the file
+// is reported in `cache\models-needed.json` for the Download banner.
+#[test]
+fn absent_graph_is_reported_and_the_model_still_loads() {
+    let dir = ScopedDir::new("absent-graph");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    install_siglip(&models);
+    fs::remove_file(
+        models
+            .join(ModelCatalog::EMBEDDING_GEMMA)
+            .join("vision_70.onnx"),
+    )
+    .unwrap();
+    let m = ModelCatalog::load(&models, ModelCatalog::EMBEDDING_GEMMA)
+        .expect("a left-out file keeps the model installed");
+    assert_eq!(m.absent, vec!["vision_70.onnx".to_string()]);
+
+    let s = test_settings(dir.path(), |x| x.inference.device = "cpu".into());
+    let ort = Arc::new(OnnxBackend::new(true).unwrap());
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        Arc::clone(&ort) as Arc<dyn IInferenceBackend>,
+        ort,
+    );
+    let hello = engine.hello(768).unwrap();
+    assert_eq!("synthetic/siglip2-base", hello.model);
+    let needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(dir.path()));
+    assert!(
+        needed.components[ModelCatalog::EMBEDDING_GEMMA].contains("vision_70.onnx"),
+        "{needed:?}"
+    );
+
+    // A file present with the wrong size is still a broken install.
+    fs::write(
+        models
+            .join(ModelCatalog::EMBEDDING_GEMMA)
+            .join("text_16.onnx"),
+        b"x",
+    )
+    .unwrap();
+    assert!(ModelCatalog::load(&models, ModelCatalog::EMBEDDING_GEMMA).is_none());
+}

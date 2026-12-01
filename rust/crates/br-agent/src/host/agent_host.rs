@@ -2619,6 +2619,9 @@ impl AgentHost {
         let stored = self.core.settings().current();
         let edition = br_contracts::Edition::parse(&stored.inference.edition);
         let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
+        // 0.4.3: what the last benchmark and loads showed this PC does not use, and what earlier
+        // versions left behind.
+        self.prune_after_bench(&models_dir, &catalog);
         let stale = crate::host::models::stale_components(&models_dir, &catalog, edition);
         if stale.is_empty() || self.models_downloading.load(Ordering::Acquire) {
             return;
@@ -2635,6 +2638,104 @@ impl AgentHost {
                 edition.as_str(),
                 stale.join(", ")
             )),
+        }
+    }
+
+    /// 0.4.3 post-benchmark pruning. SigLIP 2 goes when the benchmark (`cache\device.json`)
+    /// chose another model; of the NSFW classifier and OCR, the graphs and dictionaries the
+    /// worker did not load (`cache\models-used.json`) go. Each is written to `selection.json`
+    /// so no download brings it back unasked; when the worker later wants one, the Models page
+    /// offers it. Then [`Self::tidy_models`] deletes.
+    fn prune_after_bench(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
+        if self.models_downloading.load(Ordering::Acquire) {
+            return;
+        }
+        let home = &self.opt.home;
+        let mut sel = br_fetch::Selection::load(models_dir);
+        let before = sel.clone();
+        let chosen = std::fs::read_to_string(DataPaths::device_cache(home))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
+        if let Some(model) = chosen
+            && !model.is_empty()
+            && model != br_fetch::selection::SIGLIP
+            && models_dir.join(br_fetch::selection::SIGLIP).is_dir()
+        {
+            sel.exclude(br_fetch::selection::SIGLIP, None);
+        }
+        let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
+        for id in ["nsfw-classifier", "ocr"] {
+            let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id)) else {
+                continue;
+            };
+            if files.is_empty() {
+                continue;
+            }
+            let drop: Vec<String> = comp
+                .files
+                .iter()
+                .map(|f| f.path.clone())
+                .filter(|p| (p.ends_with(".onnx") || p.ends_with(".txt")) && !files.contains(p))
+                .collect();
+            if !drop.is_empty() {
+                sel.exclude(id, Some(&drop));
+            }
+        }
+        if sel != before
+            && let Err(e) = sel.save(models_dir)
+        {
+            AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+            return;
+        }
+        self.tidy_models(models_dir, catalog);
+    }
+
+    /// Deletes models of earlier versions and files `selection.json` leaves out, with the worker
+    /// held stopped and the folder locked; nothing happens (no worker stop) when there is
+    /// nothing to delete. A failure is retried at the next start.
+    fn tidy_models(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
+        if self.models_downloading.load(Ordering::Acquire) {
+            return;
+        }
+        let sel = br_fetch::Selection::load(models_dir);
+        let old = br_fetch::remove_old_models(models_dir, catalog, true).unwrap_or_default();
+        let unwanted =
+            br_fetch::prune_unwanted(models_dir, catalog, &sel, true).unwrap_or_default();
+        if old.is_empty() && unwanted.is_empty() {
+            return;
+        }
+        let _hold = self.supervisor.hold_stopped();
+        let _lock = match br_fetch::ModelsDirLock::try_acquire(models_dir) {
+            Ok(Some(l)) => l,
+            Ok(None) => {
+                AgentLog::info("models: folder busy, tidying at the next start");
+                return;
+            }
+            Err(e) => {
+                AgentLog::warn(&format!("models: folder lock failed: {e}"));
+                return;
+            }
+        };
+        match br_fetch::remove_old_models(models_dir, catalog, false) {
+            Ok(v) if !v.is_empty() => {
+                AgentLog::info(&format!(
+                    "models: removed from earlier versions: {}",
+                    v.join(", ")
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => AgentLog::warn(&format!("models: removing old models failed: {e}")),
+        }
+        match br_fetch::prune_unwanted(models_dir, catalog, &sel, false) {
+            Ok(v) if !v.is_empty() => {
+                AgentLog::info(&format!(
+                    "models: removed what this PC does not use: {}",
+                    v.join(", ")
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => AgentLog::warn(&format!("models: pruning failed: {e}")),
         }
     }
 
@@ -3186,10 +3287,13 @@ impl AgentControl for AgentHost {
     }
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
-        self.worker.bench(ct).map_err(|e| match e {
+        let res = self.worker.bench(ct).map_err(|e| match e {
             WorkerError::Cancelled => AgentError::Cancelled,
             other => AgentError::Other(other.message().to_string()),
-        })
+        })?;
+        // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
+        self.prune_stale_models();
+        Ok(res)
     }
 
     fn bench_full(&self, ct: &CancelToken) -> Result<BenchReport, AgentError> {
@@ -3232,6 +3336,8 @@ impl AgentControl for AgentHost {
             report.took_ms,
             report.encoders.len()
         ));
+        // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
+        self.prune_stale_models();
         Ok(report)
     }
 
@@ -3242,10 +3348,12 @@ impl AgentControl for AgentHost {
         // Sweep 9 E1: also busy while Setup downloads into the same folder.
         let downloading = self.models_downloading.load(Ordering::Acquire)
             || br_fetch::models_download_running(&models_dir);
+        let needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home));
         Ok(crate::host::models::list_models(
             &models_dir,
             &catalog,
             downloading,
+            &needed,
         ))
     }
 
@@ -3280,6 +3388,44 @@ impl AgentControl for AgentHost {
             ));
         }
         let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        // 0.4.3: an explicit download takes what it names back into `selection.json`: a single
+        // component wholly, `needed` the files the worker asked for. A set keeps what was pruned.
+        let needed_path = DataPaths::models_needed(&self.opt.home);
+        let needed_list = br_contracts::ModelFileList::load(&needed_path);
+        let needed_ids: Vec<String> = if target.eq_ignore_ascii_case("needed") {
+            crate::host::models::needed_models(&models_dir, &catalog, &needed_list)
+                .into_iter()
+                .map(|n| n.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if target.eq_ignore_ascii_case("needed") && needed_ids.is_empty() {
+            let _ = std::fs::remove_file(&needed_path);
+            return Ok(());
+        }
+        {
+            let mut sel = br_fetch::Selection::load(&models_dir);
+            let before = sel.clone();
+            if target.eq_ignore_ascii_case("needed") {
+                for id in &needed_ids {
+                    let files: Vec<String> = needed_list
+                        .components
+                        .get(id)
+                        .map(|s| s.iter().cloned().collect())
+                        .unwrap_or_default();
+                    let whole =
+                        files.is_empty() || !models_dir.join(id).join("manifest.json").is_file();
+                    sel.include(&catalog, id, if whole { None } else { Some(&files) });
+                }
+            } else if catalog.component(target).is_some() {
+                sel.include(&catalog, target, None);
+            }
+            if sel != before {
+                sel.save(&models_dir)
+                    .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
+            }
+        }
         let ctx = crate::host::models::DownloadContext {
             models_dir: &models_dir,
             catalog: &catalog,
@@ -3287,6 +3433,7 @@ impl AgentControl for AgentHost {
             downloading_flag: &self.models_downloading,
             update_downloading_flag: Some(&self.update_downloading),
             update_applying: Some(&|| self.updater.is_applying()),
+            needed: Some(&needed_ids),
         };
         // Sweep 11: the UI reads the model list as soon as it sees "done", so "done" is held back
         // until the edition prune below has run (the Models page showed pruned models before).
@@ -3310,6 +3457,9 @@ impl AgentControl for AgentHost {
                 self.supervisor.request_restart("models");
             })
         };
+        if res.is_ok() && target.eq_ignore_ascii_case("needed") {
+            let _ = std::fs::remove_file(&needed_path);
+        }
         if res.is_ok() {
             // An edition switch deletes the other edition's models once its own set is in.
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {

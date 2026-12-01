@@ -25,6 +25,19 @@ MINIMAL = ["embeddinggemma-2", "nsfw-classifier", "nsfw-detector", "ocr", "ner"]
 FULL_ONLY = ["siglip2-base", "whisper-large-v3-turbo", "silero-vad"]
 LITE = ["embeddinggemma-2-lite", "ocr"]
 LITE_ONLY = ["embeddinggemma-2-lite"]
+# Components shipped as OpenVINO IR plus an ONNX twin of every graph (0.4.3): each file is tagged
+# with its backend, so Setup and the agent download only the graphs the PC's backends load.
+TWIN_GRAPHS = ["embeddinggemma-2", "siglip2-base"]
+
+
+def backend_of(comp: str, rel: str) -> str | None:
+    if comp not in TWIN_GRAPHS:
+        return None
+    if rel.endswith((".xml", ".bin")):
+        return "openvino"
+    if rel.endswith(".onnx"):
+        return "onnx"
+    return None
 
 
 def get(url: str) -> bytes:
@@ -50,7 +63,11 @@ def main(revision: str | None) -> None:
                 if len(data) != e["size"]:
                     raise SystemExit(f"{e['path']}: size {len(data)} != tree {e['size']}")
                 size, sha = len(data), hashlib.sha256(data).hexdigest()
-            files.append({"path": rel, "size": size, "sha256": sha})
+            entry = {"path": rel, "size": size, "sha256": sha}
+            backend = backend_of(comp, rel)
+            if backend:
+                entry["backend"] = backend
+            files.append(entry)
         if not any(f["path"] == "manifest.json" for f in files):
             raise SystemExit(f"{comp}: no manifest.json at {revision}")
         sets = ["lite"] if comp in LITE_ONLY else ["full", "minimal"] if comp in MINIMAL else ["full"]

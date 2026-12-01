@@ -20,6 +20,7 @@ use br_fetch::{
     InstallOptions, ModelSet, NoFetchProgress, install_components, installed_state,
     remove_components, remove_components_from_catalog,
 };
+use br_fetch::{Backend, HardwareProfile, Selection, prune_unwanted, remove_old_models};
 use sha2::{Digest, Sha256};
 
 static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(1);
@@ -352,6 +353,7 @@ fn catalog_file(path: &str, data: &[u8]) -> CatalogFile {
         path: path.to_string(),
         size: data.len() as u64,
         sha256: sha256_hex(data),
+        backend: None,
     }
 }
 
@@ -1155,6 +1157,7 @@ fn models_dir_lock_blocks_second_writer_e1() {
             path: "manifest.json".to_string(),
             size: 1,
             sha256: sha256_hex(b"x"),
+            backend: None,
         }],
     };
     let cat = Catalog {
@@ -1199,11 +1202,13 @@ fn remaining_bytes_counts_part_files_e3() {
                 path: "w.bin".to_string(),
                 size: 1000,
                 sha256: sha256_hex(&big),
+                backend: None,
             },
             CatalogFile {
                 path: "manifest.json".to_string(),
                 size: 10,
                 sha256: sha256_hex(b"0123456789"),
+                backend: None,
             },
         ],
     };
@@ -1273,4 +1278,280 @@ fn models_dir_lock_file_stays_after_release_l11() {
         .expect("lock again");
     assert!(br_fetch::ModelsDirLock::try_acquire(dir.path()).expect("io").is_none());
     drop(again);
+}
+
+fn tagged(path: &str, data: &[u8], backend: Backend) -> CatalogFile {
+    CatalogFile {
+        backend: Some(backend),
+        ..catalog_file(path, data)
+    }
+}
+
+// 0.4.3: OpenVINO wherever an Intel device is seen; ONNX without one, or for a DirectML card next to it.
+#[test]
+fn hardware_profile_picks_backends() {
+    let set = |hw: HardwareProfile| hw.backends().into_iter().collect::<Vec<_>>();
+    let intel = HardwareProfile {
+        intel_cpu: true,
+        ..Default::default()
+    };
+    assert_eq!(set(intel), vec![Backend::Openvino]);
+    assert_eq!(set(HardwareProfile::default()), vec![Backend::Onnx]);
+    let mixed = HardwareProfile {
+        intel_cpu: true,
+        other_gpu: true,
+        ..Default::default()
+    };
+    assert_eq!(set(mixed), vec![Backend::Openvino, Backend::Onnx]);
+    let npu = Selection::for_hardware(&HardwareProfile {
+        intel_npu: true,
+        ..Default::default()
+    });
+    assert!(
+        !npu.wants_component("siglip2-base"),
+        "SigLIP 2 waits for the Stage 2 benchmark"
+    );
+}
+
+// 0.4.3: downloads skip graphs of other backends, excluded files and components; manifest always comes.
+#[test]
+fn install_components_follows_the_selection() {
+    let dir = TestDir::new("install-selection");
+    let models_dir = dir.path().join("models");
+    let manifest = br#"{"id":"emb"}"#.to_vec();
+    let ir = b"ir-graph".to_vec();
+    let onnx = b"onnx-graph".to_vec();
+    let tok = b"tok".to_vec();
+    let extra = b"extra".to_vec();
+    let emb = Component {
+        id: "emb".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: vec![
+            catalog_file("manifest.json", &manifest),
+            tagged("text.xml", &ir, Backend::Openvino),
+            tagged("text.onnx", &onnx, Backend::Onnx),
+            catalog_file("tokenizer.model", &tok),
+            catalog_file("extra.bin", &extra),
+        ],
+    };
+    let skip = Component {
+        id: "skipme".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: vec![catalog_file("manifest.json", &manifest)],
+    };
+    let mut files = HashMap::new();
+    for (p, d) in [
+        ("/emb/manifest.json", &manifest),
+        ("/emb/text.xml", &ir),
+        ("/emb/text.onnx", &onnx),
+        ("/emb/tokenizer.model", &tok),
+        ("/emb/extra.bin", &extra),
+        ("/skipme/manifest.json", &manifest),
+    ] {
+        files.insert(p.to_string(), d.clone());
+    }
+    let server = LocalHttpServer::start(files);
+    let catalog = make_test_catalog(&server.base_url(), vec![emb, skip]);
+
+    let mut sel = Selection::for_hardware(&HardwareProfile {
+        intel_cpu: true,
+        ..Default::default()
+    });
+    sel.exclude("skipme", None);
+    sel.exclude("emb", Some(&["extra.bin".to_string()]));
+    sel.save(&models_dir).unwrap();
+    let comps = catalog.components_for(ModelSet::Full);
+    assert_eq!(
+        br_fetch::remaining_bytes(&models_dir, comps[0], false),
+        (manifest.len() + ir.len() + tok.len()) as u64
+    );
+    assert_eq!(br_fetch::remaining_bytes(&models_dir, comps[1], false), 0);
+    let opts = InstallOptions::for_catalog(&catalog)
+        .with_downloader(Downloader::new().with_retry_delays(vec![]))
+        .with_free_space(|_| Ok(1_000_000));
+    install_components(&models_dir, &comps, &opts, &NoFetchProgress, &|| false).unwrap();
+    let got: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(
+        got,
+        vec![
+            "/emb/text.xml",
+            "/emb/tokenizer.model",
+            "/emb/manifest.json"
+        ]
+    );
+    assert!(!models_dir.join("skipme").exists());
+
+    // After a failover the user downloads the ONNX graph and the pruned file: both come, only they.
+    sel.include(
+        &catalog,
+        "emb",
+        Some(&["text.onnx".to_string(), "extra.bin".to_string()]),
+    );
+    sel.save(&models_dir).unwrap();
+    install_components(&models_dir, &comps, &opts, &NoFetchProgress, &|| false).unwrap();
+    let got: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(&got[3..], &["/emb/text.onnx", "/emb/extra.bin"]);
+    assert_eq!(Selection::load(&models_dir), sel);
+}
+
+// 0.4.3: pruning deletes only what the selection leaves out, including its `.part`.
+#[test]
+fn prune_unwanted_removes_left_out_files_and_components() {
+    let dir = TestDir::new("prune-unwanted");
+    let models = dir.path().join("models");
+    let comp = Component {
+        id: "nsfw".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: vec![
+            catalog_file("manifest.json", b"m"),
+            catalog_file("model_int8.onnx", b"a"),
+            catalog_file("model_fp32.onnx", b"b"),
+        ],
+    };
+    let sig = Component {
+        id: "siglip2-base".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: vec![catalog_file("manifest.json", b"m")],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp, sig]);
+    fs::create_dir_all(models.join("nsfw")).unwrap();
+    for f in [
+        "manifest.json",
+        "model_int8.onnx",
+        "model_fp32.onnx",
+        "model_fp32.onnx.part",
+    ] {
+        fs::write(models.join("nsfw").join(f), b"x").unwrap();
+    }
+    fs::create_dir_all(models.join("siglip2-base")).unwrap();
+    fs::write(models.join("siglip2-base").join("manifest.json"), b"m").unwrap();
+
+    let mut sel = Selection::default();
+    sel.exclude("nsfw", Some(&["model_fp32.onnx".to_string()]));
+    sel.exclude("siglip2-base", None);
+    let dry = prune_unwanted(&models, &catalog, &sel, true).unwrap();
+    assert_eq!(dry.len(), 2);
+    assert!(
+        models.join("siglip2-base").exists(),
+        "dry run deletes nothing"
+    );
+    let mut removed = prune_unwanted(&models, &catalog, &sel, false).unwrap();
+    removed.sort();
+    assert_eq!(removed, vec!["nsfw/model_fp32.onnx", "siglip2-base/"]);
+    assert!(models.join("nsfw").join("model_int8.onnx").is_file());
+    assert!(models.join("nsfw").join("manifest.json").is_file());
+    assert!(!models.join("nsfw").join("model_fp32.onnx.part").exists());
+    assert!(!models.join("siglip2-base").exists());
+}
+
+// 0.4.3: models of earlier versions go; listed files, `.part` of listed files and top-level files stay.
+#[test]
+fn remove_old_models_keeps_only_what_the_catalog_names() {
+    let dir = TestDir::new("old-models");
+    let models = dir.path().join("models");
+    let comp = Component {
+        id: "ocr".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: vec![
+            catalog_file("manifest.json", b"m"),
+            catalog_file("rec-main.onnx", b"r"),
+            catalog_file("sub/dict.txt", b"d"),
+        ],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+    let w = |p: &str| {
+        let f = models.join(p);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, b"x").unwrap();
+    };
+    for p in [
+        "ocr/manifest.json",
+        "ocr/rec-main.onnx.part",
+        "ocr/sub/dict.txt",
+        "ocr/rec-old.onnx",
+        "ocr/rec-old.onnx.part",
+        "ocr/gone/x.bin",
+        "ocr/sub/old.txt",
+        "clip-vit/manifest.json",
+        "user-stuff/notes.txt",
+        "selection.json",
+        ".download.lock",
+        ".hidden/keep",
+    ] {
+        w(p);
+    }
+    assert_eq!(remove_old_models(&models, &catalog, true).unwrap().len(), 5);
+    assert!(models.join("clip-vit").exists(), "dry run deletes nothing");
+    let mut removed = remove_old_models(&models, &catalog, false).unwrap();
+    removed.sort();
+    assert_eq!(
+        removed,
+        vec![
+            "clip-vit/",
+            "ocr/gone/",
+            "ocr/rec-old.onnx",
+            "ocr/rec-old.onnx.part",
+            "ocr/sub/old.txt"
+        ]
+    );
+    for keep in [
+        "ocr/manifest.json",
+        "ocr/rec-main.onnx.part",
+        "ocr/sub/dict.txt",
+        "user-stuff/notes.txt",
+        "selection.json",
+        ".download.lock",
+        ".hidden/keep",
+    ] {
+        assert!(models.join(keep).exists(), "{keep}");
+    }
+    assert!(
+        remove_old_models(&dir.path().join("nope"), &catalog, false)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// 0.4.3: every graph of the two-backend models carries its backend; other models are untagged.
+#[test]
+fn embedded_catalog_tags_both_backends_of_twin_models() {
+    let cat = Catalog::embedded().unwrap();
+    for id in ["embeddinggemma-2", "siglip2-base"] {
+        let c = cat.component(id).unwrap();
+        let count = |b: Backend| c.files.iter().filter(|f| f.backend == Some(b)).count();
+        assert!(
+            count(Backend::Openvino) >= 2 && count(Backend::Onnx) >= 2,
+            "{id}"
+        );
+        for f in &c.files {
+            let want = if f.path.ends_with(".onnx") {
+                Some(Backend::Onnx)
+            } else if f.path.ends_with(".xml") || f.path.ends_with(".bin") {
+                Some(Backend::Openvino)
+            } else {
+                None
+            };
+            assert_eq!(f.backend, want, "{id}/{}", f.path);
+        }
+    }
+    for id in [
+        "embeddinggemma-2-lite",
+        "nsfw-classifier",
+        "ocr",
+        "whisper-large-v3-turbo",
+    ] {
+        assert!(
+            cat.component(id)
+                .unwrap()
+                .files
+                .iter()
+                .all(|f| f.backend.is_none()),
+            "{id}"
+        );
+    }
 }

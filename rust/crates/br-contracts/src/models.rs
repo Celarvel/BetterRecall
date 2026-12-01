@@ -1416,6 +1416,21 @@ pub struct ModelsList {
     pub lite_bytes: u64,
     pub free_bytes: u64,
     pub downloading: bool,
+    /// 0.4.3: model files the worker wanted but this PC left out (`cache\models-needed.json`),
+    /// still not on disk. `models download needed` fetches them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needed: Vec<NeededModel>,
+}
+
+/// One component in [`ModelsList::needed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeededModel {
+    pub id: String,
+    pub title: String,
+    /// Files to fetch; all of the component's when it is not installed at all.
+    pub files: Vec<String>,
+    pub bytes: u64,
 }
 
 /// One streamed line of `models download <target>`.

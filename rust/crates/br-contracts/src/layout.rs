@@ -328,6 +328,16 @@ impl DataPaths {
         home.join("cache").join("device.json")
     }
 
+    /// Model files the worker wanted but the models folder leaves out (0.4.3).
+    pub fn models_needed(home: &Path) -> PathBuf {
+        home.join("cache").join("models-needed.json")
+    }
+
+    /// Model files the worker loaded, per component (0.4.3, post-benchmark pruning).
+    pub fn models_used(home: &Path) -> PathBuf {
+        home.join("cache").join("models-used.json")
+    }
+
     pub fn bench_report(home: &Path) -> PathBuf {
         home.join("cache").join("bench.json")
     }

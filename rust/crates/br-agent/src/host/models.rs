@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use br_contracts::{ModelComponent, ModelsList, ModelsProgress};
+use br_contracts::{ModelComponent, ModelFileList, ModelsList, ModelsProgress, NeededModel};
 use br_core::{AgentError, CancelToken, CommandProcessor};
 use br_contracts::Edition;
 use br_fetch::{
@@ -58,14 +58,22 @@ fn state_str(state: ComponentState) -> &'static str {
 /// Sweep 9 E3: `bytes` of a partly downloaded component and the set totals count only what is
 /// left to download (finished files and `.part` bytes excluded), as Setup and `br-fetch` do, so
 /// the free-space check after Setup's "Stop download" does not ask for the whole size again.
-pub fn list_models(models_dir: &Path, catalog: &Catalog, downloading: bool) -> ModelsList {
+pub fn list_models(
+    models_dir: &Path,
+    catalog: &Catalog,
+    downloading: bool,
+    needed: &ModelFileList,
+) -> ModelsList {
     let states: HashMap<String, ComponentState> = installed_state(models_dir, catalog)
         .into_iter()
         .collect();
+    // 0.4.3: what `selection.json` leaves out on this PC is not counted.
+    let selective = br_fetch::Selection::load(models_dir) != br_fetch::Selection::default();
     let left = |c: &Component| -> u64 {
         match states.get(&c.id).copied() {
             Some(ComponentState::Complete) => 0,
             Some(ComponentState::Partial) => remaining_bytes(models_dir, c, false),
+            _ if selective => remaining_bytes(models_dir, c, false),
             _ => c.bytes,
         }
     };
@@ -111,10 +119,58 @@ pub fn list_models(models_dir: &Path, catalog: &Catalog, downloading: bool) -> M
         lite_bytes: needed_bytes(ModelSet::Lite),
         free_bytes: available_disk_space(models_dir).unwrap_or(0),
         downloading,
+        needed: needed_models(models_dir, catalog, needed),
     }
 }
 
+/// 0.4.3: the entries of `cache\models-needed.json` still missing on disk, with their size.
+pub fn needed_models(
+    models_dir: &Path,
+    catalog: &Catalog,
+    needed: &ModelFileList,
+) -> Vec<NeededModel> {
+    needed
+        .components
+        .iter()
+        .filter_map(|(id, files)| {
+            let comp = catalog.component(id)?;
+            let dir = models_dir.join(id);
+            let installed = dir.join("manifest.json").is_file();
+            let missing: Vec<&br_fetch::CatalogFile> = comp
+                .files
+                .iter()
+                .filter(|f| {
+                    if files.is_empty() || !installed {
+                        true
+                    } else {
+                        files.contains(&f.path)
+                    }
+                })
+                .filter(|f| {
+                    !std::fs::metadata(dir.join(&f.path))
+                        .is_ok_and(|m| m.is_file() && m.len() == f.size)
+                })
+                .collect();
+            if missing.is_empty() {
+                return None;
+            }
+            let (title, _) = component_meta(id);
+            Some(NeededModel {
+                id: id.clone(),
+                title: title.to_string(),
+                files: if files.is_empty() || !installed {
+                    Vec::new()
+                } else {
+                    missing.iter().map(|f| f.path.clone()).collect()
+                },
+                bytes: missing.iter().map(|f| f.size).sum(),
+            })
+        })
+        .collect()
+}
+
 /// Resolves `"full"`, `"minimal"`, `"lite"`, or a single component id against `catalog`.
+/// `"needed"` (0.4.3) is resolved by the caller into [`DownloadContext::needed`].
 fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Component>> {
     for set in [ModelSet::Full, ModelSet::Minimal, ModelSet::Lite] {
         if target.eq_ignore_ascii_case(set.as_str()) {
@@ -305,6 +361,8 @@ pub struct DownloadContext<'a> {
     pub update_downloading_flag: Option<&'a AtomicBool>,
     /// Sweep 8 S2-9 part 3: true while an update is being applied (Setup about to close the agent).
     pub update_applying: Option<&'a dyn Fn() -> bool>,
+    /// 0.4.3: components of `models download needed`.
+    pub needed: Option<&'a [String]>,
 }
 
 /// Runs a single model download against `ctx.catalog` into `ctx.models_dir`, streaming throttled
@@ -317,7 +375,15 @@ pub fn download_models(
     ct: &CancelToken,
     on_fetched: impl FnOnce(),
 ) -> Result<(), AgentError> {
-    let Some(components) = resolve_target(ctx.catalog, target) else {
+    let resolved = match ctx.needed {
+        Some(ids) if target.eq_ignore_ascii_case("needed") => Some(
+            ids.iter()
+                .filter_map(|id| ctx.catalog.component(id))
+                .collect::<Vec<_>>(),
+        ),
+        _ => resolve_target(ctx.catalog, target),
+    };
+    let Some(components) = resolved else {
         return Err(AgentError::InvalidOperation(
             CommandProcessor::USAGE_MODELS.to_string(),
         ));

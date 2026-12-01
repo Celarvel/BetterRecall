@@ -422,6 +422,7 @@ impl Default for CachedState {
                 lite_bytes: 0,
                 free_bytes: 0,
                 downloading: false,
+                needed: Vec::new(),
             },
             update_status: ui::UpdateStatus {
                 current_version: env!("CARGO_PKG_VERSION").to_string(),

@@ -10,6 +10,7 @@ pub mod json;
 pub mod layout;
 pub mod logfiles;
 pub mod mcp_tools;
+pub mod model_files;
 pub mod models;
 pub mod settings;
 pub mod text;
@@ -25,6 +26,7 @@ pub use json::{
     parse_jsonc_object, strip_jsonc, to_json_string, to_pretty_json_string, utc_timestamp,
 };
 pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
+pub use model_files::ModelFileList;
 pub use models::{
     AgentStatus, AiStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
     CaptureBench, CaptureDetail, CaptureKind, CaptureMeta, ChatApprovalItem, ChatDetail, ChatEvent,
@@ -33,13 +35,14 @@ pub use models::{
     FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, McpInputSchema,
     McpOutputProperties, McpOutputProperty, McpOutputSchema, McpSchemaItems, McpSchemaProperties,
     McpSchemaProperty, McpTool, McpToolAnnotations, McpToolList, ModelComponent, ModelsList,
-    ModelsProgress, MonitorInfo, NewAudioCapture, NewReplayFrame, NewScreenCapture, NpuInfo,
-    OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow, OsIntegrityState,
-    PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice, PurgeResult, PurgeScope,
-    PurgedWindowError, QueueState, Recommendation, RecoveryCodeReply, RecoveryStatus, RemovedEvent,
-    ReplayClip, SearchBench, SearchHit, SearchMode, SearchRequest, SearchResponse, StorageUse,
-    StoreStats, ThumbData, TokenBench, TranscribeResult, TranscriptSegment, UnlockReply,
-    UpdateProgress, UpdateStatus, VersionReply, WorkerHello, WorkerRequest, WorkerResponse,
+    ModelsProgress, MonitorInfo, NeededModel, NewAudioCapture, NewReplayFrame, NewScreenCapture,
+    NpuInfo, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
+    OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice,
+    PurgeResult, PurgeScope, PurgedWindowError, QueueState, Recommendation, RecoveryCodeReply,
+    RecoveryStatus, RemovedEvent, ReplayClip, SearchBench, SearchHit, SearchMode, SearchRequest,
+    SearchResponse, StorageUse, StoreStats, ThumbData, TokenBench, TranscribeResult,
+    TranscriptSegment, UnlockReply, UpdateProgress, UpdateStatus, VersionReply, WorkerHello,
+    WorkerRequest, WorkerResponse,
 };
 pub use settings::{
     AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, GovernanceSettings,

@@ -657,6 +657,15 @@ pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
         lite_bytes: m.lite_bytes.min(i64::MAX as u64) as i64,
         free_bytes: m.free_bytes.min(i64::MAX as u64) as i64,
         downloading: m.downloading,
+        needed: m
+            .needed
+            .into_iter()
+            .map(|n| ui::NeededModel {
+                id: n.id,
+                title: n.title,
+                bytes: n.bytes.min(i64::MAX as u64) as i64,
+            })
+            .collect(),
     }
 }
 

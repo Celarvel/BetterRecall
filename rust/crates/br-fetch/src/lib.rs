@@ -6,6 +6,7 @@
 pub mod catalog;
 pub mod download;
 pub mod error;
+pub mod selection;
 
 pub use catalog::{Catalog, CatalogFile, Component, LITE_EMBEDDER, ModelSet};
 pub use download::{
@@ -15,3 +16,6 @@ pub use download::{
     remove_components, remove_components_from_catalog,
 };
 pub use error::FetchError;
+pub use selection::{
+    Backend, HardwareProfile, SELECTION_FILE, Selection, prune_unwanted, remove_old_models,
+};

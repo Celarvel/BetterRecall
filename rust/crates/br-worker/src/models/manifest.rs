@@ -52,6 +52,10 @@ pub struct ModelManifest {
     pub hash: String,
     #[serde(skip)]
     pub dir: PathBuf,
+    /// Set by the loader (0.4.3): listed files the models folder leaves out on this PC
+    /// (`selection.json`: another backend's graphs, a pruned precision or OCR script).
+    #[serde(skip)]
+    pub absent: Vec<String>,
 }
 
 impl ModelManifest {
@@ -94,6 +98,16 @@ impl ModelManifest {
 
     /// Every file the manifest lists exists with the listed size.
     pub fn files_present(&self) -> Result<(), String> {
+        match self.absent_files()? {
+            v if v.is_empty() => Ok(()),
+            v => Err(v[0].clone()),
+        }
+    }
+
+    /// Listed files that are not on disk (0.4.3: left out by `selection.json`). A file present
+    /// with the wrong size is still an error: a broken download, not a choice.
+    pub fn absent_files(&self) -> Result<Vec<String>, String> {
+        let mut absent = Vec::new();
         for f in &self.files {
             let p = self.path_of(&f.file);
             match fs::metadata(&p) {
@@ -102,10 +116,16 @@ impl ModelManifest {
                         return Err(f.file.clone());
                     }
                 }
-                _ => return Err(f.file.clone()),
+                Ok(_) => return Err(f.file.clone()),
+                Err(_) => absent.push(f.file.clone()),
             }
         }
-        Ok(())
+        Ok(absent)
+    }
+
+    /// True when `file` is listed but not on disk.
+    pub fn is_absent(&self, file: &str) -> bool {
+        self.absent.iter().any(|f| f == file)
     }
 }
 

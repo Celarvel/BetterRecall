@@ -605,6 +605,9 @@ pub fn render_home_page(
         .when_some(warning_dialog, |d, dlg| d.child(dlg))
 }
 
+/// Title of the 0.4.3 "files needed" bar on Home and the Models page.
+pub const NEEDED_MODELS_TITLE: &str = "Model files needed on this PC";
+
 /// V6 / V39: Home's own bars (a failed Pause / Lock / switch call, no search models). The shell
 /// puts them in its banner stack under the page, like the app-wide banners, so one that shows up
 /// right after a click never pushes the status card away from the pointer.
@@ -627,6 +630,25 @@ pub fn home_banners(
             .closable(true)
             .available_width(bar_w)
             .on_close(move |_, window, cx| on_dismiss_error(window, cx))
+            .into_any_element(),
+        );
+    }
+    // 0.4.3: files this PC left out that the worker now wants (another backend, a pruned
+    // precision or OCR script, SigLIP 2 for the NPU). Nothing is downloaded without a click.
+    if let Some(text) = agent.models_list().needed_text() {
+        let nav = on_navigate.clone();
+        bars.push(
+            FluentInfoBar::new(
+                "home-needed-bar",
+                InfoBarSeverity::Informational,
+                NEEDED_MODELS_TITLE,
+                format!("{text}. Download them in Settings > Models."),
+            )
+            .closable(false)
+            .available_width(bar_w)
+            .action("Open Models", move |_, window, cx| {
+                nav(Page::Settings, Some("models".to_string()), window, cx)
+            })
             .into_any_element(),
         );
     }

@@ -15,6 +15,8 @@ pub struct NsfwClassifier {
     spec: ClassifierSpec,
     block: Vec<usize>,
     pub manifest: ModelManifest,
+    /// Graph file loaded (0.4.3: recorded for the post-benchmark pruning).
+    pub file: String,
 }
 
 impl NsfwClassifier {
@@ -40,18 +42,34 @@ impl NsfwClassifier {
                 "nsfw manifest names no block label".into(),
             ));
         }
-        let file = Self::file_for(&spec, device.kind);
+        let mut file = Self::file_for(&spec, device.kind).to_string();
+        if manifest.is_absent(&file) {
+            // 0.4.3: the precision for this device was pruned; the other one runs here too.
+            crate::models::needs::need(&manifest, &[&file]);
+            let other = if file == spec.file {
+                spec.accelerator_file.clone().unwrap_or_default()
+            } else {
+                spec.file.clone()
+            };
+            if other.is_empty() || manifest.is_absent(&other) {
+                return Err(WorkerError::DeviceFailed(format!(
+                    "nsfw graph {file} is not installed on this PC"
+                )));
+            }
+            file = other;
+        }
         let mut shapes = HashMap::new();
         shapes.insert(
             spec.input.clone(),
             vec![1, 3, spec.height as i64, spec.width as i64],
         );
-        let session = backend.load(&manifest.path_of(file), device, cache_dir, Some(&shapes))?;
+        let session = backend.load(&manifest.path_of(&file), device, cache_dir, Some(&shapes))?;
         Ok(Self {
             session,
             spec,
             block,
             manifest,
+            file,
         })
     }
 
