@@ -1035,6 +1035,7 @@ impl AgentHost {
                     {
                         AgentLog::warn_err("ending stale pause spans", &e.to_string());
                     }
+                    self.queue_vectorless_screens_in_full();
                     *self
                         .last_tpm_health_check
                         .lock()
@@ -2551,6 +2552,26 @@ impl AgentHost {
             .collect()
     }
 
+    /// Sweep 10 R1: in Full, screens Lite stored without a vector (no text) get embedded by the
+    /// image model. Runs at store open and after a switch to Full.
+    fn queue_vectorless_screens_in_full(&self) {
+        let edition = br_contracts::Edition::parse(&self.core.settings().current().inference.edition);
+        if edition != br_contracts::Edition::Full {
+            return;
+        }
+        let Some(st) = self.store() else { return };
+        match st.queue_vectorless_screens() {
+            Ok(0) => {}
+            Ok(n) => {
+                AgentLog::info(&format!("{n} screens without a vector queued for the image model"));
+                if let Some(sc) = self.scheduler() {
+                    sc.signal();
+                }
+            }
+            Err(e) => AgentLog::warn(&format!("queueing screens without a vector failed: {e}")),
+        }
+    }
+
     /// Deletes models the edition no longer uses (plan 0.4.2 item 9). The worker is stopped
     /// first so no file is open; it starts again on the next request. A failure is retried at
     /// the next agent start.
@@ -3163,6 +3184,9 @@ impl AgentControl for AgentHost {
         // An edition switch deletes the other edition's models once its own set is in.
         if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
             self.prune_stale_models();
+        }
+        if target.eq_ignore_ascii_case("full") {
+            self.queue_vectorless_screens_in_full();
         }
         Ok(())
     }

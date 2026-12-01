@@ -669,6 +669,25 @@ impl EncryptedStore {
         Ok(())
     }
 
+    /// Sweep 10 R1: queues finished screens that kept a keyframe but have no vector (stored in
+    /// Lite with no text). The agent calls it in Full, where the image model can embed them; the
+    /// embedding space may not have changed (an offline Lite switch keeps the Full embedder).
+    pub fn queue_vectorless_screens(&self) -> Result<usize, StoreError> {
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let now = Utc::now().timestamp_millis();
+        let w = st.w()?;
+        let tx = Self::begin_write(w)?;
+        let n = w.execute(
+            "INSERT OR IGNORE INTO jobs(rid, created)
+             SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             WHERE c.state = 1 AND v.rid IS NULL AND c.kind IN (0, 2) AND c.has_keyframe = 1",
+            &[("$now", Value::Int64(now))],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     fn queue_short_vectors(w: &Connection, info: &EmbeddingInfo) -> Result<(), StoreError> {
         let now = Utc::now().timestamp_millis();
         let tx = Self::begin_write(w)?;
@@ -1168,8 +1187,8 @@ impl EncryptedStore {
     }
 
     /// Sweep 10 M2: a screen with nothing to embed (Lite, no OCR text) is kept and shown with no
-    /// vector, instead of failed. Its keyframe is kept (sweep 10 N2), so a later embedding space
-    /// change (Lite -> Full) re-queues it like any vectorless row with a keyframe.
+    /// vector, instead of failed. Its keyframe is kept (sweep 10 N2), so back in Full it is
+    /// re-queued: by an embedding space change, or by [`Self::queue_vectorless_screens`].
     pub fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
         let mut st = self.wl.lock();
         st.check_open()?;

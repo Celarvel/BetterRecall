@@ -1667,3 +1667,27 @@ fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
     let jobs = t.store().take_pending_embeddings(10).expect("take");
     assert!(jobs.iter().any(|j| j.id == id), "re-queued for the image model");
 }
+
+/// Sweep 10 R1: back in Full with the same embedder (an offline Lite switch kept it), screens Lite
+/// stored without a vector are queued again; rows with a vector are not.
+#[test]
+fn vectorless_screens_are_queued_without_a_space_change() {
+    let t = TempStore::new();
+    t.store().ensure_embedding_space(&vec_info()).expect("space");
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let bare = t
+        .store()
+        .add_screen_capture(&screen(ts, "photos.exe", "black", false))
+        .expect("add");
+    let done = t
+        .store()
+        .add_screen_capture(&screen(ts + ChronoDuration::seconds(5), "code.exe", "text", false))
+        .expect("add");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store().settle_without_vector(&bare).expect("settle");
+    t.store().set_embedding(&done, &vec_seeded(1), &vec_info()).expect("embed");
+
+    assert_eq!(1, t.store().queue_vectorless_screens().expect("queue"));
+    let jobs = t.store().take_pending_embeddings(10).expect("take");
+    assert_eq!(vec![bare.clone()], jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>());
+}
