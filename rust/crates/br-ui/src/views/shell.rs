@@ -1064,13 +1064,14 @@ impl Render for MainShell {
                 selected: !self.show_intro_wizard && self.active_page == *page,
             })
             .collect();
-        // WinUI MainWindow leaves the left-rail Settings footer unhighlighted while a Settings
-        // group is open (selection is shown in SettingsShellPage's inner group nav).
+        // V36: the rail shows where you are: the Settings footer item is selected while any
+        // Settings page is open (groups, Models, Update, Benchmark, Help, About). WinUI's
+        // MainWindow left it plain, but then no rail item was selected on those pages.
         let footer_item = Some(NavItemSpec {
             id: "settings",
             label: "Settings",
             glyph: SETTINGS,
-            selected: false,
+            selected: !self.show_intro_wizard && in_settings(self.active_page),
         });
 
         let st = self.agent.status();
@@ -1209,6 +1210,7 @@ impl Render for MainShell {
         // px and a dropdown pick missed). Same rule on every page.
         let banner_stack = v_flex()
             .id("content-banners")
+            .relative()
             .w_full()
             .flex_shrink_0()
             .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
@@ -1441,7 +1443,21 @@ impl Render for MainShell {
                     .when(dim_data_page, |d| d.opacity(0.5))
                     .child(page_body),
             )
-            .child(banner_stack);
+            .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
+            // V9: the status bar belongs to the content area, not the window: the nav pane keeps
+            // its full height on every page, so its footer item no longer moves 41 px between
+            // Home (no status bar) and the other pages.
+            .when(show_status_bar, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .flex_shrink_0()
+                        .child(self.render_status_bar(content_width, &t, cx))
+                        // U6: a page's modal dialog greys out and blocks the status bar too.
+                        .child(crate::fluent::controls::modal_smoke_layer(&t)),
+                )
+            });
 
         let entity_select = cx.entity().downgrade();
         let entity_toggle = cx.entity().downgrade();
@@ -1481,16 +1497,6 @@ impl Render for MainShell {
             .text_color(t.text_primary)
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)
-            .when(show_status_bar, |d| {
-                d.child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .child(self.render_status_bar(viewport_w, &t, cx))
-                        // U6: a page's modal dialog greys out and blocks the status bar too.
-                        .child(crate::fluent::controls::modal_smoke_layer(&t)),
-                )
-            })
             .when(self.recovery_open, |d| {
                 d.child(self.render_recovery_dialog(&t, window, cx))
             })
@@ -1848,6 +1854,15 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn settings_rail_item_covers_every_settings_page_v36() {
+        for page in [Page::Settings, Page::Bench, Page::Help, Page::About] {
+            assert!(in_settings(page), "{page:?}");
+        }
+        assert!(!in_settings(Page::Home));
+        assert!(!in_settings(Page::Mcp));
+    }
 
     #[test]
     fn closed_warning_survives_a_status_without_it_and_expires_after_grace() {
