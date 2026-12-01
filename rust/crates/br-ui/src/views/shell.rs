@@ -264,6 +264,15 @@ impl MainShell {
             )
         });
 
+        // V13: the settings save bar's Unlock opens the unlock screen.
+        let weak_settings_unlock = cx.entity().downgrade();
+        settings_view.update(cx, |v, _| {
+            v.set_on_unlock(Rc::new(move |window, cx| {
+                let _ = weak_settings_unlock
+                    .update(cx, |this, cx| this.show_unlock_overlay(window, cx));
+            }));
+        });
+
         let shortcuts_view =
             cx.new(|cx| ShortcutsView::new(agent.clone(), on_settings_changed_shell.clone(), cx));
 

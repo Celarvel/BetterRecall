@@ -122,6 +122,10 @@ pub struct SettingsShellView {
     overflow_open: bool,
     /// Save/Discard result banner in footer.
     save_bar: Option<(InfoBarSeverity, String)>,
+    /// V13: the last Save failed because the store is locked; the bar offers Unlock.
+    save_locked: bool,
+    /// V13: opens the unlock screen (set by the main shell).
+    on_unlock: Option<SettingsChangedCallback>,
 
     /// Benchmark adapters (cached from last bench report).
     gpu_adapters: Vec<String>,
@@ -211,6 +215,8 @@ impl SettingsShellView {
             combo_bounds: Rc::new(RefCell::new(HashMap::new())),
             overflow_open: false,
             save_bar: None,
+            save_locked: false,
+            on_unlock: None,
             gpu_adapters,
             bench_result: None,
             pw_status,
@@ -679,10 +685,16 @@ impl SettingsShellView {
         .detach();
     }
 
+    /// V13: what the save bar's Unlock button does (the main shell's unlock screen).
+    pub fn set_on_unlock(&mut self, f: SettingsChangedCallback) {
+        self.on_unlock = Some(f);
+    }
+
     fn save_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent_busy {
             return;
         }
+        self.save_locked = false;
         if self.editor.changed_keys().is_empty() {
             return;
         }
@@ -748,6 +760,7 @@ impl SettingsShellView {
                 self.passphrase_input.update(cx, |i, cx| i.focus(window, cx));
             }
             Err(err) => {
+                self.save_locked = is_store_locked(&err);
                 // SettingsEditor.SaveAsync: "Invalid key." lands on that key's field (Editor.Errors) and the bar
                 // says which groups to fix (SaveOutcome.Invalid); any other error is shown in the bar.
                 if let Some(bad) = self.editor.note_agent_error(&err.message) {
@@ -2308,9 +2321,25 @@ impl SettingsShellView {
                         .border_color(t.card_stroke_default)
                         .child(div().flex_1().min_w_0().child(
                             if let Some((sev, msg)) = save_bar {
+                                let unlock = self
+                                    .on_unlock
+                                    .clone()
+                                    .filter(|_| self.save_locked && sev == InfoBarSeverity::Error);
                                 FluentInfoBar::new("settings-save-bar", sev, "", msg)
                                     .compact(true)
                                     .closable(true)
+                                    // V13: a locked store gets its way out next to the message.
+                                    .when_some(unlock, |bar, f| {
+                                        bar.action(
+                                            "Unlock",
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.save_bar = None;
+                                                this.save_locked = false;
+                                                f(window, cx);
+                                                cx.notify();
+                                            }),
+                                        )
+                                    })
                                     .on_close(cx.listener(|this, _, _, cx| {
                                         this.save_bar = None;
                                         cx.notify();
@@ -2720,6 +2749,11 @@ fn action_card_header(title_text: &'static str, description: &'static str, t: &F
         .child(caption(description).text_color(t.text_secondary))
 }
 
+/// V13: a Save refused because the store is locked (kind or wire text).
+fn is_store_locked(err: &crate::mock::AgentError) -> bool {
+    err.kind == crate::mock::AgentErrorKind::Locked || err.message == AgentErrors::STORE_LOCKED
+}
+
 /// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
 fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
     !(key == "security.unlockMethod" && value == "hello" && !hello_available && current != "hello")
@@ -2877,6 +2911,15 @@ mod password_text_tests {
         let fresh = remove_password(&agent, "secret1", false).unwrap();
         assert!(!agent.password_status().set);
         assert_eq!(fresh.unwrap().security.unlock_method, "hello");
+    }
+
+    #[test]
+    fn locked_save_offers_unlock_v13() {
+        use super::is_store_locked;
+        use crate::mock::{AgentError, AgentErrors};
+        assert!(is_store_locked(&AgentError::locked()));
+        assert!(is_store_locked(&AgentError::server(AgentErrors::STORE_LOCKED)));
+        assert!(!is_store_locked(&AgentError::server("Invalid capture.intervalMs.")));
     }
 
     #[test]
