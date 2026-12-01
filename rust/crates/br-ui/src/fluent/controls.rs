@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{Datelike as _, NaiveDate};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
-    ColorExt as _, Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
+    Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div,
@@ -313,17 +313,17 @@ impl RenderOnce for FluentButton {
                     t.subtle_button_border,
                 ),
                 FluentButtonKind::Danger => (
-                    t.system_critical,
-                    t.system_critical.opacity(0.9),
-                    t.system_critical.opacity(0.8),
+                    t.danger_fill,
+                    t.danger_fill_hover,
+                    t.danger_fill_pressed,
                     t.accent_fill_disabled,
-                    t.text_on_accent_primary,
-                    t.text_on_accent_primary,
-                    t.text_on_accent_secondary,
+                    t.text_on_danger,
+                    t.text_on_danger,
+                    t.text_on_danger,
                     t.text_on_accent_disabled,
-                    t.system_critical,
-                    t.system_critical,
-                    t.control_fill_transparent,
+                    t.danger_fill,
+                    t.danger_fill_hover,
+                    t.danger_fill_pressed,
                     t.control_fill_transparent,
                 ),
             };
@@ -1739,6 +1739,27 @@ pub fn note_modal() {
 /// view of the frame has rendered).
 pub fn modal_shown() -> bool {
     MODAL_SHOWN.with(|m| m.get())
+}
+
+/// U6 / V5: smoke for window parts outside the page (nav pane, status bar). A page's modal dialog
+/// covers only its page; WinUI's ContentDialog smoke covers the whole window, so these parts get
+/// an absolute layer that, when a modal is in the frame, paints the same smoke and blocks the mouse.
+/// Pages render before any prepaint, so the decision is made there. Put it last in a `relative()`
+/// parent.
+pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
+    let smoke = t.smoke_fill_default;
+    gpui::canvas(
+        |bounds, window, _cx| {
+            modal_shown().then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse))
+        },
+        move |bounds, hitbox, window, _cx| {
+            if hitbox.is_some() {
+                window.paint_quad(gpui::PaintQuad::new(bounds).background(smoke));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// WinUI 3 `ContentDialog` modal overlay (`SmokeFillColorDefaultBrush` backdrop,

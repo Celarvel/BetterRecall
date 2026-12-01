@@ -1473,31 +1473,13 @@ impl Render for MainShell {
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)
             .when(show_status_bar, |d| {
-                let smoke = t.smoke_fill_default;
                 d.child(
                     div()
                         .relative()
                         .w_full()
                         .child(self.render_status_bar(viewport_w, &t, cx))
-                        // U6: a page's modal dialog greys out and blocks the status bar too (WinUI's
-                        // smoke covers the whole window). Pages render after this shell, so decide
-                        // at prepaint.
-                        .child(
-                            gpui::canvas(
-                                |bounds, window, _cx| {
-                                    crate::fluent::controls::modal_shown().then(|| {
-                                        window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse)
-                                    })
-                                },
-                                move |bounds, hitbox, window, _cx| {
-                                    if hitbox.is_some() {
-                                        window.paint_quad(gpui::PaintQuad::new(bounds).background(smoke));
-                                    }
-                                },
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
+                        // U6: a page's modal dialog greys out and blocks the status bar too.
+                        .child(crate::fluent::controls::modal_smoke_layer(&t)),
                 )
             })
             .when(self.recovery_open, |d| {

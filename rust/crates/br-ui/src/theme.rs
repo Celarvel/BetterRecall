@@ -184,10 +184,10 @@ fn install_fluent(
         c.danger_foreground = fluent.text_on_accent_primary;
         c.danger_hover = fluent.system_critical.opacity(0.9);
         c.danger_active = fluent.system_critical.opacity(0.8);
-        c.button_danger = fluent.system_critical;
-        c.button_danger_foreground = fluent.text_on_accent_primary;
-        c.button_danger_hover = c.danger_hover;
-        c.button_danger_active = c.danger_active;
+        c.button_danger = fluent.danger_fill;
+        c.button_danger_foreground = fluent.text_on_danger;
+        c.button_danger_hover = fluent.danger_fill_hover;
+        c.button_danger_active = fluent.danger_fill_pressed;
 
         c.warning = fluent.system_caution;
         c.warning_foreground = fluent.text_inverse;
