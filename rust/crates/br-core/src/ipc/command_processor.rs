@@ -1477,6 +1477,10 @@ impl CommandProcessor {
         }
     }
 
+    fn password_is_set(&self) -> bool {
+        self.d.password.as_ref().is_some_and(|p| p.is_set())
+    }
+
     fn uses_password(&self) -> bool {
         self.settings().security.unlock_method == "password"
     }
@@ -2618,7 +2622,7 @@ impl CommandProcessor {
             }
         }
         if !rest.is_empty()
-            && (key_needs || (!uses_pw && !self.hello_missing()))
+            && (key_needs || (!uses_pw && (!self.hello_missing() || !self.password_is_set())))
             && keys.would_set_passphrase()
             && !KeyVault::valid_new_passphrase(rest)
         {
@@ -2761,6 +2765,20 @@ impl CommandProcessor {
                     _ => Reply::err(Self::ERR_NO_PASSWORD),
                 }
             };
+        }
+        if !pw_set
+            && !self.uses_password()
+            && self.d.keys.key_loaded()
+            && self.d.keys.would_set_passphrase()
+        {
+            // Sweep 12 V30 (`unlockNeeds: newpassphrase`): no Hello and no password, so the
+            // passphrase chosen here wraps the key and unlocks, like `password setup`.
+            if !self.d.keys.unlock_with_passphrase(rest) {
+                self.audit(s, "unlock passphrase (new)", 0, "");
+                return Reply::err(Self::ERR_INTERNAL);
+            }
+            self.unlocked_with_passphrase.store(true, Ordering::Release);
+            return self.open_verified(s, "unlock passphrase (new, no Hello)");
         }
         let Some(pw) = pw.filter(|p| p.is_set()) else {
             return Reply::err(Self::ERR_NO_PASSWORD);
@@ -4292,6 +4310,20 @@ fn passphrase_in_effect(file_mode: &str, setting: &str, hello_missing: bool) -> 
         || (setting == KeyVault::MODE_PASSPHRASE && !hello_missing)
 }
 
+/// `keyProtection: passphrase` over a key that is not passphrase-wrapped yet: the next unlock
+/// sets the passphrase. With Hello the rewrap follows Hello; without Hello only while no unlock
+/// password exists, as for `password setup` (nothing else can prove who is at the PC).
+fn new_passphrase_pending(
+    file_mode: &str,
+    setting: &str,
+    hello_missing: bool,
+    pw_set: bool,
+) -> bool {
+    file_mode != KeyVault::MODE_PASSPHRASE
+        && setting == KeyVault::MODE_PASSPHRASE
+        && (!hello_missing || !pw_set)
+}
+
 fn unlock_needs_parts(
     key_locked: bool,
     s: &Settings,
@@ -4320,10 +4352,19 @@ fn unlock_needs_parts(
     }
     // S3-1: match `unlock`'s require_passphrase: a key still wrapped by a passphrase (D3 keeps it
     // when keyProtection goes to auto) needs the passphrase, not Hello or the unlock password.
-    if keys.key_loaded()
-        && passphrase_in_effect(keys.protection(), &s.security.key_protection, hello_missing)
-    {
-        return "passphrase";
+    // Sweep 12 V30: the key file decides; a passphrase only in the setting is one to choose.
+    if keys.key_loaded() {
+        if keys.protection() == KeyVault::MODE_PASSPHRASE {
+            return "passphrase";
+        }
+        if new_passphrase_pending(
+            keys.protection(),
+            &s.security.key_protection,
+            hello_missing,
+            pw_set,
+        ) {
+            return "newpassphrase";
+        }
     }
     if s.security.require_unlock && hello_missing && pw_set {
         return "password";
