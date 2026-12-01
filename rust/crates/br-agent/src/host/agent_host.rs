@@ -3457,7 +3457,10 @@ impl AgentControl for AgentHost {
                 self.supervisor.request_restart("models");
             })
         };
-        if res.is_ok() && target.eq_ignore_ascii_case("needed") {
+        // An offline or cancelled download also ends Ok: the list goes only once all of it is in.
+        if target.eq_ignore_ascii_case("needed")
+            && crate::host::models::needed_models(&models_dir, &catalog, &needed_list).is_empty()
+        {
             let _ = std::fs::remove_file(&needed_path);
         }
         if res.is_ok() {

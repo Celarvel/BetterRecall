@@ -849,7 +849,7 @@ fn needed_files_are_listed_and_downloaded_on_request() {
             ],
         }],
     );
-    host.set_catalog_for_test(Some(catalog));
+    host.set_catalog_for_test(Some(catalog.clone()));
     fs::create_dir_all(models.join("ocr")).unwrap();
     fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
     fs::write(models.join("ocr").join("rec-main.onnx"), &main).unwrap();
@@ -867,6 +867,11 @@ fn needed_files_are_listed_and_downloaded_on_request() {
         &["rec-th.onnx", "dict-th.txt"],
     )
     .unwrap();
+    // Offline: the download ends without the files and the list stays.
+    host.set_catalog_for_test(Some(make_test_catalog("http://127.0.0.1:1/", catalog.components.clone())));
+    let _ = host.models_download("needed", &mut |_| {}, &CancelToken::none());
+    assert!(DataPaths::models_needed(&home).exists());
+    host.set_catalog_for_test(Some(catalog.clone()));
     let list = host.models_list().unwrap();
     assert_eq!(list.needed.len(), 1);
     assert_eq!(list.needed[0].id, "ocr");
