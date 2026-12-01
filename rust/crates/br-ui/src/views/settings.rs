@@ -1135,7 +1135,7 @@ impl SettingsShellView {
                     .gap(px(16.0))
                     .items_center()
                     .child(
-                        body("Not sure what to pick? Measure this PC and get recommendations.")
+                        body("Measure this PC to get recommended settings.")
                             .text_color(t.text_primary)
                             .flex_1()
                             .min_w_0(),

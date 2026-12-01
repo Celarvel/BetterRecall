@@ -118,7 +118,7 @@ const SPEECH: Option<(&str, &str)> = Some(("whisper", "speech"));
 pub const PAGES: &[OnboardingPage] = &[
     OnboardingPage {
         title: "Capture",
-        intro: "What BetterRecall keeps. You can pause anytime from the tray.",
+        intro: "What BetterRecall keeps.",
         cards: &[
             card(
                 "Screen capture",
@@ -130,14 +130,14 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Monitors",
                 "Which screens are captured.",
-                "Change it in Settings.",
+                "",
                 Ctl::Info(monitors_text),
                 "capture",
             ),
             card(
                 "Pause in full screen",
                 "Stops capture while a game or video fills the screen.",
-                "Saves battery and keeps games private.",
+                "",
                 Ctl::Toggle("capture.pauseOnFullscreen"),
                 "capture",
             ),
@@ -164,7 +164,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Speech language",
                 "The language of what is said.",
-                "Change it in Settings.",
+                "",
                 Ctl::Info(language_text),
                 "audio",
             ),
@@ -228,7 +228,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Redaction",
                 "Hides these in text and images before anything is saved.",
-                "Hidden before anything is saved.",
+                "",
                 Ctl::Checks(&[
                     ("privacy.redactPasswords", "Passwords"),
                     ("privacy.redactCards", "Card numbers"),
@@ -346,14 +346,14 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "MCP server for AI tools",
                 "Lets Claude, Cursor and other AI tools search your history. Add clients on the MCP page.",
-                "Off by default; AI tools can only search, never change or delete.",
+                "Off by default. Each tool has its own switch.",
                 Ctl::Toggle("mcp.enabled"),
                 "ipc",
             ),
             card(
                 "Automatic update checks",
                 "Checks GitHub for signed updates.",
-                "Nothing installs without you.",
+                "",
                 Ctl::Toggle("update.auto"),
                 "update",
             ),
@@ -361,7 +361,7 @@ pub const PAGES: &[OnboardingPage] = &[
     },
     OnboardingPage {
         title: "Look",
-        intro: "Changes show at once.",
+        intro: "",
         cards: &[
             card(
                 "Theme",
@@ -443,7 +443,7 @@ pub const WHATS_NEW: &[WhatsNew] = &[
         card: card(
             "Panic key",
             "The first press locks at once; a second press within 10 seconds deletes recent history.",
-            "Nothing is deleted by one press.",
+            "",
             Ctl::Info(|s| s.hotkeys.panic.clone()),
             "appearance",
         ),
@@ -743,7 +743,9 @@ impl OnboardingView {
                     }),
             )
             .child(caption(c.what).text_color(t.text_secondary))
-            .child(caption(c.note).text_color(t.text_secondary))
+            .when(!c.note.is_empty(), |d| {
+                d.child(caption(c.note).text_color(t.text_secondary))
+            })
             .when(hello_missing, |d| {
                 d.child(
                     caption("Windows Hello is not set up on this PC.").text_color(t.text_secondary),
@@ -896,16 +898,11 @@ impl Render for OnboardingView {
                 .collect();
             (
                 "What's new".to_string(),
-                "Options added since your last version. Everything else is as you left it."
-                    .to_string(),
+                "Options added since your last version.".to_string(),
                 list,
             )
         } else if on_summary {
-            (
-                "You're set".to_string(),
-                "Change anything later in Settings.".to_string(),
-                Vec::new(),
-            )
+            ("You're set".to_string(), String::new(), Vec::new())
         } else {
             let p = &PAGES[self.page];
             (p.title.to_string(), p.intro.to_string(), p.cards.to_vec())
@@ -948,7 +945,6 @@ impl Render for OnboardingView {
             .id("onboarding-root")
             .track_focus(&self.focus_handle)
             .size_full()
-            .overflow_y_scroll()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
                     this.done(Page::Home, None, cx);
@@ -956,66 +952,76 @@ impl Render for OnboardingView {
                 }
             }))
             .child(
+                // The content scrolls; the button row below stays at the window's bottom edge.
                 v_flex()
-                    .w(px(col_w))
-                    .pt(px(8.0))
-                    .px(px(24.0))
-                    .pb(px(24.0))
-                    .gap(px(12.0))
+                    .id("onboarding-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
                     .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .child(caption(step_text).text_color(t.text_secondary))
-                            .children(dots),
-                    )
-                    .child(title(heading).text_color(t.text_primary).min_h(px(38.0)))
-                    .child(body(intro).text_color(t.text_secondary))
-                    .when_some(blocked.clone(), |d, msg| {
-                        d.child(body(msg).text_color(t.system_critical))
-                    })
-                    .when_some(self.error.clone(), |d, msg| {
-                        d.child(caption(msg).text_color(t.system_critical))
-                    })
-                    .child(body_el)
-                    .child(
-                        h_flex()
-                            .w_full()
+                        v_flex()
+                            .w(px(col_w))
                             .pt(px(8.0))
-                            .gap(px(8.0))
-                            .justify_between()
+                            .px(px(24.0))
+                            .pb(px(24.0))
+                            .gap(px(12.0))
                             .child(
-                                FluentButton::new("onb-skip")
-                                    .label("Skip")
-                                    .accessible_name("Skip the rest and keep the defaults")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.done(Page::Home, None, cx)
-                                    })),
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(caption(step_text).text_color(t.text_secondary))
+                                    .children(dots),
                             )
-                            .when(blocked.is_none(), |d| {
-                                d.child(
-                                    h_flex()
-                                        .gap(px(8.0))
-                                        .child(
-                                            FluentButton::new("onb-back")
-                                                .label("Back")
-                                                .disabled(self.page == 0)
-                                                .on_click(
-                                                    cx.listener(|this, _, _, cx| this.go(-1, cx)),
-                                                ),
-                                        )
-                                        .child(
-                                            FluentButton::new("onb-next")
-                                                .accent()
-                                                .label(next_label)
-                                                .on_click(
-                                                    cx.listener(|this, _, _, cx| this.go(1, cx)),
-                                                ),
-                                        ),
-                                )
-                            }),
+                            .child(title(heading).text_color(t.text_primary).min_h(px(38.0)))
+                            .when(!intro.is_empty(), |d| {
+                                d.child(body(intro).text_color(t.text_secondary))
+                            })
+                            .when_some(blocked.clone(), |d, msg| {
+                                d.child(body(msg).text_color(t.system_critical))
+                            })
+                            .when_some(self.error.clone(), |d, msg| {
+                                d.child(caption(msg).text_color(t.system_critical))
+                            })
+                            .child(body_el),
                     ),
+            )
+            .child(
+                // Skip at the bottom-left edge, Back and Next/Finish at the bottom-right edge.
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .px(px(24.0))
+                    .py(px(16.0))
+                    .gap(px(8.0))
+                    .justify_between()
+                    .child(
+                        FluentButton::new("onb-skip")
+                            .label("Skip")
+                            .accessible_name("Skip the rest and keep the defaults")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.done(Page::Home, None, cx)),
+                            ),
+                    )
+                    .when(blocked.is_none(), |d| {
+                        d.child(
+                            h_flex()
+                                .gap(px(8.0))
+                                .child(
+                                    FluentButton::new("onb-back")
+                                        .label("Back")
+                                        .disabled(self.page == 0)
+                                        .on_click(cx.listener(|this, _, _, cx| this.go(-1, cx))),
+                                )
+                                .child(
+                                    FluentButton::new("onb-next")
+                                        .accent()
+                                        .label(next_label)
+                                        .on_click(cx.listener(|this, _, _, cx| this.go(1, cx))),
+                                ),
+                        )
+                    }),
             )
     }
 }
