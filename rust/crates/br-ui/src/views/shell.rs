@@ -1812,6 +1812,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 false,
                 false,
             ),
+            "capture-stalled" => (
+                "Screen capture gets no images".to_string(),
+                "Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.".to_string(),
+                false,
+                false,
+            ),
             "vc-runtime-missing" => (
                 "Visual C++ runtime missing".to_string(),
                 "Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.".to_string(),

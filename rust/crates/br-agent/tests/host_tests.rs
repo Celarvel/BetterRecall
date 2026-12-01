@@ -1520,3 +1520,14 @@ fn mcp_resume_clears_only_the_mcp_pause() {
     AgentHost::clear_for_resume(&p, "user");
     assert!(!p.has("user") && !p.has("mcp"));
 }
+
+// Sweep 12 V14: running capture whose outputs deliver no frames is not "Capturing"; it raises
+// the capture-stalled warning instead. Paused or off capture raises nothing.
+#[test]
+fn stalled_capture_is_not_reported_as_capturing() {
+    assert_eq!((true, false), AgentHost::capture_state(true, false, true, false));
+    assert_eq!((false, true), AgentHost::capture_state(true, false, true, true));
+    assert_eq!((false, false), AgentHost::capture_state(true, true, true, true));
+    assert_eq!((false, false), AgentHost::capture_state(true, false, false, true));
+    assert_eq!((false, false), AgentHost::capture_state(false, false, true, true));
+}
