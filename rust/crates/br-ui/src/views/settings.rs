@@ -11,15 +11,16 @@
 //!   `BenchLinkCard`, `BenchCard`, `PasswordCard` + dialogs, `ApiKeyCard`, and
 //!   Cloud-describe confirmation dialog.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, ColorExt as _, Context, Div, ElementId, Entity,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
     FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, anchored, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -52,6 +53,9 @@ use crate::views::update_page::{SettingsChangedCallback, UpdateView};
 pub type SettingsNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 
 const SHELL_TOP_BREAKPOINT: f32 = 860.0;
+
+/// V7: space between a combo box and its popup.
+const COMBO_POPUP_GAP: f32 = 4.0;
 
 /// Main nav folded to the compact rail (48 px) plus the content border, while Settings is open.
 const SETTINGS_RAIL_W: f32 = 49.0;
@@ -109,8 +113,11 @@ pub struct SettingsShellView {
     list_add_inputs: HashMap<&'static str, Entity<InputState>>,
     /// StringList selected row index keyed by setting key.
     list_selected: HashMap<&'static str, Option<usize>>,
-    /// Currently open ComboBox dropdown (`key`, `anchor_top_px`).
+    /// Currently open ComboBox dropdown (`key`).
     open_dropdown: Option<&'static str>,
+    /// V7: window bounds of each settings combo box at the last paint, so its popup opens under
+    /// its own box (WinUI ComboBox) instead of the middle of the page.
+    combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     /// Narrow-mode top-strip overflow menu open.
     overflow_open: bool,
     /// Save/Discard result banner in footer.
@@ -201,6 +208,7 @@ impl SettingsShellView {
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
             open_dropdown: None,
+            combo_bounds: Rc::new(RefCell::new(HashMap::new())),
             overflow_open: false,
             save_bar: None,
             gpu_adapters,
@@ -943,6 +951,21 @@ impl SettingsShellView {
                     .child(
                         FluentDropdownButton::new(key_id("set-combo", key), cur_label)
                             .min_w(px(160.0))
+                            // V17: fixed to the widest choice, not the current value.
+                            .fit_choices(
+                                d.choices
+                                    .iter()
+                                    .filter(|c| {
+                                        choice_offered(
+                                            key,
+                                            c.value,
+                                            &cur_val,
+                                            self.pw_status.hello_available,
+                                        )
+                                    })
+                                    .map(|c| SharedString::new_static(c.label))
+                                    .collect(),
+                            )
                             .disabled(!enabled)
                             .open(is_open)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -955,6 +978,7 @@ impl SettingsShellView {
                                 cx.notify();
                             })),
                     )
+                    .child(self.combo_bounds_probe(key))
                     .into_any_element()
             }
             SettingKind::Adapter => {
@@ -966,18 +990,28 @@ impl SettingsShellView {
                 };
                 let is_open = self.open_dropdown == Some(d.key);
                 let key = d.key;
-                FluentDropdownButton::new(key_id("set-adapter", key), cur_label)
-                    .min_w(px(260.0))
-                    .disabled(!enabled)
-                    .open(is_open)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_dropdown = if this.open_dropdown == Some(key) {
-                            None
-                        } else {
-                            Some(key)
-                        };
-                        cx.notify();
-                    }))
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new(key_id("set-adapter", key), cur_label)
+                            .min_w(px(260.0))
+                            .fit_choices(
+                                std::iter::once(SharedString::new_static("Automatic"))
+                                    .chain(self.gpu_adapters.iter().map(|g| g.clone().into()))
+                                    .collect(),
+                            )
+                            .disabled(!enabled)
+                            .open(is_open)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_dropdown = if this.open_dropdown == Some(key) {
+                                    None
+                                } else {
+                                    Some(key)
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.combo_bounds_probe(key))
                     .into_any_element()
             }
             SettingKind::Text => {
@@ -1531,6 +1565,9 @@ impl SettingsShellView {
                 (labels, vals, idx, 180.0)
             };
 
+        // V7: the popup opens under its own box, at least as wide as the box.
+        let anchor = self.combo_bounds.borrow().get(key).copied();
+        let min_w = anchor.map_or(min_w, |b| min_w.max(f32::from(b.size.width)));
         let weak = cx.entity().downgrade();
         let popup = render_dropdown_popup(
             "settings-combo-popup",
@@ -1550,25 +1587,48 @@ impl SettingsShellView {
             },
         );
 
-        Some(
-            div()
-                .id("settings-combo-backdrop")
-                .absolute()
-                .inset_0()
-                .bg(t.smoke_fill_default.opacity(0.25))
+        // A click outside closes it (WinUI light dismiss, no smoke).
+        let backdrop = div()
+            .id("settings-combo-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.open_dropdown = None;
+                    cx.notify();
+                }),
+            );
+        Some(match anchor {
+            Some(b) => backdrop
+                .child(
+                    anchored()
+                        .position(point(b.left(), b.bottom()))
+                        .offset(point(px(0.0), px(COMBO_POPUP_GAP)))
+                        .child(popup),
+                )
+                .into_any_element(),
+            // Not painted yet (first frame): centered, as before.
+            None => backdrop
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.open_dropdown = None;
-                        cx.notify();
-                    }),
-                )
                 .child(popup)
                 .into_any_element(),
+        })
+    }
+
+    /// V7: an invisible layer over a combo box that records its window bounds at prepaint.
+    fn combo_bounds_probe(&self, key: &'static str) -> impl IntoElement {
+        let map = self.combo_bounds.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                map.borrow_mut().insert(key, bounds);
+            },
+            |_, _, _, _| {},
         )
+        .absolute()
+        .inset_0()
     }
 
     /// Hello or the password, then `ai.bypassPermissions` is saved at once (not with Save).

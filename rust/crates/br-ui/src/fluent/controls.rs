@@ -1335,9 +1335,21 @@ pub struct FluentDropdownButton {
     label: SharedString,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
+    /// V17: every choice the box can show; its width is fixed to fit the widest one.
+    choices: Option<Vec<SharedString>>,
     disabled: bool,
     open: bool,
     on_click: Option<ClickHandler>,
+}
+
+/// ComboBox chrome around the label: 12 + 10 padding, 16 gap, 10 chevron, 2 border.
+const COMBO_CHROME_W: f32 = 50.0;
+
+/// V17: fixed ComboBox width for a set of choice widths: the widest label plus the chrome, at
+/// least `min_w`, so the box (and the text beside it) does not move when the value changes.
+pub fn combo_width_for(label_widths: impl IntoIterator<Item = f32>, min_w: f32) -> f32 {
+    let widest = label_widths.into_iter().fold(0.0f32, f32::max);
+    (widest + COMBO_CHROME_W).ceil().max(min_w)
 }
 
 impl FluentDropdownButton {
@@ -1347,10 +1359,17 @@ impl FluentDropdownButton {
             label: label.into(),
             min_width: Some(px(150.0)),
             max_width: None,
+            choices: None,
             disabled: false,
             open: false,
             on_click: None,
         }
+    }
+
+    /// V17: fix the width to the widest of `choices` (at least `min_w`, at most `max_w`).
+    pub fn fit_choices(mut self, choices: Vec<SharedString>) -> Self {
+        self.choices = Some(choices);
+        self
     }
 
     pub fn min_w(mut self, w: Pixels) -> Self {
@@ -1414,12 +1433,23 @@ impl RenderOnce for FluentDropdownButton {
 
         let on_click_mouse = self.on_click.clone();
         let on_click_key = self.on_click;
+        let fixed_w = self.choices.as_ref().map(|choices| {
+            let min_w = self.min_width.map_or(0.0, f32::from);
+            let w = combo_width_for(
+                choices
+                    .iter()
+                    .map(|c| measure_text_px(c, FontWeight::NORMAL, window)),
+                min_w,
+            );
+            px(self.max_width.map_or(w, |m| w.min(f32::from(m))))
+        });
 
         let mut base = h_flex()
             .id(self.id)
             .role(Role::ComboBox)
             .aria_label(self.label.clone())
             .h(px(32.0))
+            .when_some(fixed_w, |d, w| d.w(w).flex_shrink_0())
             .when_some(self.min_width, |d, w| d.min_w(w))
             .when_some(self.max_width, |d, w| d.max_w(w))
             .pl(px(12.0))
@@ -2951,5 +2981,18 @@ impl RenderOnce for FluentCheckBox {
                     t.text_primary
                 }))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::combo_width_for;
+
+    #[test]
+    fn combo_width_follows_the_widest_choice_not_the_value_v17() {
+        // "Use Windows setting" vs "Dark": one width whichever is shown.
+        assert_eq!(combo_width_for([130.4, 30.0, 32.0], 160.0), 181.0);
+        assert_eq!(combo_width_for([30.0, 32.0], 160.0), 160.0);
+        assert_eq!(combo_width_for([], 160.0), 160.0);
     }
 }
