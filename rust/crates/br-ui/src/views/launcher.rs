@@ -2513,7 +2513,7 @@ impl LauncherView {
                 on_click: make_cb(1),
             },
             MenuFlyoutEntry::Separator,
-            MenuFlyoutEntry::Item {
+            MenuFlyoutEntry::DangerItem {
                 id: "menu-delete",
                 label: "Delete".into(),
                 glyph: DELETE,
@@ -2524,7 +2524,7 @@ impl LauncherView {
 
         let mut next_idx = 3usize;
         if !item.app.is_empty() {
-            entries.push(MenuFlyoutEntry::Item {
+            entries.push(MenuFlyoutEntry::DangerItem {
                 id: "menu-delete-app",
                 label: format!("Delete all from {}", app_name(&item.app)).into(),
                 glyph: DELETE,
@@ -2534,7 +2534,7 @@ impl LauncherView {
             next_idx += 1;
         }
         if item.has_site() {
-            entries.push(MenuFlyoutEntry::Item {
+            entries.push(MenuFlyoutEntry::DangerItem {
                 id: "menu-delete-site",
                 label: format!("Delete all from {}", item.site).into(),
                 glyph: GLOBE,

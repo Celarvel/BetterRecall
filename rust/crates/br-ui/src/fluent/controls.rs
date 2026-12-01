@@ -1585,6 +1585,15 @@ pub enum MenuFlyoutEntry {
         accelerator: Option<&'static str>,
         on_click: MenuActionHandler,
     },
+    /// A destructive item (Delete): label and glyph in `SystemFillColorCritical`. Put a
+    /// `Separator` before it, away from the harmless items (sweep 12 V10).
+    DangerItem {
+        id: &'static str,
+        label: SharedString,
+        glyph: &'static str,
+        accelerator: Option<&'static str>,
+        on_click: MenuActionHandler,
+    },
     Separator,
 }
 
@@ -1616,6 +1625,7 @@ fn menu_flyout_div(
     let active_bg = t.subtle_fill_tertiary;
     let text_primary = t.text_primary;
     let text_secondary = t.text_secondary;
+    let text_critical = t.system_critical;
     let focus_outline = t.focus_stroke_outer;
     let transparent = t.subtle_fill_transparent;
     let surface_bg = match t.variant {
@@ -1651,7 +1661,9 @@ fn menu_flyout_div(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .children(entries.into_iter().map(move |entry| match entry {
+        .children(entries.into_iter().map(move |entry| {
+            let danger = matches!(entry, MenuFlyoutEntry::DangerItem { .. });
+            match entry {
             MenuFlyoutEntry::Separator => div()
                 .mx(px(-px_menu))
                 .h(px(1.0))
@@ -1665,7 +1677,15 @@ fn menu_flyout_div(
                 glyph,
                 accelerator,
                 on_click,
+            }
+            | MenuFlyoutEntry::DangerItem {
+                id,
+                label,
+                glyph,
+                accelerator,
+                on_click,
             } => {
+                let item_fg = if danger { text_critical } else { text_primary };
                 let my_idx = item_counter;
                 item_counter += 1;
                 let is_hi = highlighted_item_idx == Some(my_idx);
@@ -1698,10 +1718,10 @@ fn menu_flyout_div(
                         on_click(window, cx);
                         cx.stop_propagation();
                     })
-                    .child(glyph_icon(glyph, 16.0).text_color(text_primary))
+                    .child(glyph_icon(glyph, 16.0).text_color(item_fg))
                     .child(
                         body(label)
-                            .text_color(text_primary)
+                            .text_color(item_fg)
                             .flex_1()
                             .min_w_0()
                             .whitespace_nowrap(),
@@ -1715,6 +1735,7 @@ fn menu_flyout_div(
                         )
                     })
                     .into_any_element()
+            }
             }
         }))
 }
