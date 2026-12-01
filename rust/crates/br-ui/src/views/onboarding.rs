@@ -751,14 +751,18 @@ impl OnboardingView {
                     caption("Windows Hello is not set up on this PC.").text_color(t.text_secondary),
                 )
             })
+            // Left-aligned on every card: a bare child of the column would stretch and centre it
+            // under text of varying width.
             .child(
-                FluentHyperlinkButton::new(("onb-more", idx), "More in Settings")
-                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                    .on_click(move |_, _, cx| {
-                        let _ = link_weak.update(cx, |this, cx| {
-                            this.done(Page::Settings, Some(group.to_string()), cx)
-                        });
-                    }),
+                h_flex().child(
+                    FluentHyperlinkButton::new(("onb-more", idx), "More in Settings")
+                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                        .on_click(move |_, _, cx| {
+                            let _ = link_weak.update(cx, |this, cx| {
+                                this.done(Page::Settings, Some(group.to_string()), cx)
+                            });
+                        }),
+                ),
             );
         let row = if wide {
             v_flex()
@@ -885,7 +889,8 @@ impl Render for OnboardingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let col_w = (viewport_w - 48.0).clamp(320.0, 860.0);
+        // Cards span the window like the button row below them (no narrower column).
+        let col_w = (viewport_w - 48.0).max(320.0);
         let blocked = self.blocked();
         let whats_new = self.mode == OnboardingMode::WhatsNew;
         let last = if whats_new { 0 } else { TOTAL_PAGES - 1 };
