@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use br_contracts::InstallLayout;
 use br_integrity::INTEGRITY_EXIT_CODE;
+use br_mcp::relay::reinit_request;
 use br_mcp::{
     ChildHandles, ChildWaiter, McpServer, PipeAnswer, RelayConfig, RelayDeps, StartError,
     message_id, resolve_install_dir, run_relay,
@@ -624,6 +625,9 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
     let mut client_reader = io::BufReader::new(client_r);
 
     let generation = Arc::new(Mutex::new(0usize));
+    // Sweep 12 Fc4: the `initialize` params child 2 receives from the relay.
+    let reinit_seen = Arc::new(Mutex::new(None::<Value>));
+    let reinit_record = Arc::clone(&reinit_seen);
     let relay_thread = thread::spawn(move || {
         let mut stderr = Vec::new();
         run_relay(RelayDeps {
@@ -639,8 +643,12 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
                 let mut srv = McpServer::new(|_cmd| {
                     PipeAnswer::ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#)
                 });
+                let record = Arc::clone(&reinit_record);
                 Ok(script_child(move |line| {
                     let v: Value = serde_json::from_str(line).unwrap();
+                    if cur == 2 && v["method"] == "initialize" {
+                        *record.lock().unwrap() = Some(v["params"].clone());
+                    }
                     if cur == 1 && v.get("id").and_then(Value::as_i64) == Some(2) {
                         // Simulate upgrade exit 75 right when tools/list arrives on child 1.
                         return (None, Some(InstallLayout::MCP_RESTART_EXIT_CODE));
@@ -669,8 +677,15 @@ fn legacy_protocol_version_preserved_across_relay_restart_s6_3() {
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#
     )
     .unwrap();
+    // Sweep 12 Fc4: before the answer, the client is told to list the tools again.
+    let changed = read_json_line(&mut client_reader);
+    assert_eq!(changed["method"], "notifications/tools/list_changed");
     let list = read_json_line(&mut client_reader);
     assert_eq!(list["id"].as_i64(), Some(2));
+    // The restarted server got the client's own name, not the relay's.
+    let params = reinit_seen.lock().unwrap().clone().expect("reinit initialize");
+    assert_eq!(params["clientInfo"]["name"], "t");
+    assert_eq!(params["protocolVersion"], "2024-11-05");
     for tool in list["result"]["tools"].as_array().unwrap() {
         assert!(
             tool.get("outputSchema").is_none(),
@@ -751,4 +766,28 @@ fn install_record_next_to_relay_wins_over_registry() {
     assert_eq!(dir, PathBuf::from(dev_install));
     assert_eq!(rest, vec!["--x".to_string()]);
     let _ = std::fs::remove_dir_all(&bin);
+}
+
+// Sweep 12 Fc4: the relay's re-initialize keeps the client's params, with the negotiated version.
+#[test]
+fn reinit_request_replays_the_client_params() {
+    let client = serde_json::json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {"roots": {}},
+        "clientInfo": {"name": "Claude Desktop", "version": "1.2"}
+    });
+    let line = reinit_request("2024-11-05", Some(&client));
+    assert_eq!(Some(&b'\n'), line.last());
+    let v: Value = serde_json::from_slice(&line).unwrap();
+    assert_eq!("initialize", v["method"]);
+    assert_eq!("Claude Desktop", v["params"]["clientInfo"]["name"]);
+    assert_eq!("2024-11-05", v["params"]["protocolVersion"]);
+    assert!(v["params"]["capabilities"]["roots"].is_object());
+
+    let fallback: Value = serde_json::from_slice(&reinit_request("2025-06-18", None)).unwrap();
+    assert_eq!(
+        "betterrecall-relay",
+        fallback["params"]["clientInfo"]["name"]
+    );
+    assert_eq!("2025-06-18", fallback["params"]["protocolVersion"]);
 }
