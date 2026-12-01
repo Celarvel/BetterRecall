@@ -684,6 +684,12 @@ impl McpView {
         if key == bypass::MCP_KEY && on {
             self.bypass.open(bypass::MCP_KEY, self.agent.as_ref());
             self.bypass.focus_first(window, cx);
+            BypassFlow::refresh_after_open(
+                self.agent.clone(),
+                |v: &mut Self| &mut v.bypass,
+                window,
+                cx,
+            );
             cx.notify();
             return;
         }

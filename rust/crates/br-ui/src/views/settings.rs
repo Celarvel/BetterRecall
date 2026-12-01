@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, ColorExt as _, Context, ElementId, Entity,
+    AnyElement, AnyView, App, AppContext as _, ColorExt as _, Context, Div, ElementId, Entity,
     FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
@@ -572,11 +572,8 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(body("Recovery code").text_color(t.text_primary))
-                    .child(
-                        caption(RECOVERY_CARD_TEXT)
-                        .text_color(t.text_secondary),
-                    )
+                    // V20: title-to-description gap as in every setting row.
+                    .child(action_card_header("Recovery code", RECOVERY_CARD_TEXT, t))
                     .child(
                         caption(if set {
                             "A recovery code is set."
@@ -780,13 +777,16 @@ impl SettingsShellView {
             } else {
                 t.text_disabled
             }))
-            .when_some(d.description, |col, desc| {
-                col.child(caption(desc).text_color(if enabled {
-                    t.text_secondary
-                } else {
-                    t.text_disabled
-                }))
-            })
+            .when_some(
+                setting_description(d.key, d.description, self.pw_status.hello_available),
+                |col, desc| {
+                    col.child(caption(desc).text_color(if enabled {
+                        t.text_secondary
+                    } else {
+                        t.text_disabled
+                    }))
+                },
+            )
             .when_some(gate_reason, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
@@ -857,6 +857,12 @@ impl SettingsShellView {
                                 this.bypass
                                     .open(crate::views::bypass::AI_KEY, this.agent.as_ref());
                                 this.bypass.focus_first(window, cx);
+                                crate::views::bypass::BypassFlow::refresh_after_open(
+                                    this.agent.clone(),
+                                    |v: &mut Self| &mut v.bypass,
+                                    window,
+                                    cx,
+                                );
                                 cx.notify();
                                 return;
                             }
@@ -1196,13 +1202,12 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(body("Device benchmark").text_color(t.text_primary))
-                    .child(
-                        caption(
-                            "Times each allowed device on the real model and keeps the fastest one whose output matches the CPU. Takes up to a minute.",
-                        )
-                        .text_color(t.text_secondary),
-                    )
+                    // V20: title-to-description gap as in every setting row.
+                    .child(action_card_header(
+                        "Device benchmark",
+                        "Times each allowed device on the real model and keeps the fastest one whose output matches the CPU. Takes up to a minute.",
+                        t,
+                    ))
                     .child(
                         h_flex().gap(px(8.0)).items_center().child(
                             FluentButton::new("settings-run-bench")
@@ -1260,16 +1265,8 @@ impl SettingsShellView {
 
     fn render_password_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let is_set = self.pw_status.set;
-        let mut state_text = if is_set {
-            "A password is set.".to_string()
-        } else {
-            "No password is set.".to_string()
-        };
-        if !self.pw_status.hello_available {
-            state_text.push_str(
-                " Windows Hello is not available on this PC: the unlock screen asks for this password instead.",
-            );
-        }
+        let mut state_text =
+            password_state_text(is_set, self.pw_status.hello_available).to_string();
         if self.pw_status.retry_after_s > 0 {
             state_text.push_str(&format!(
                 " Too many wrong tries. Try again in {} s.",
@@ -1284,13 +1281,12 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(body("Unlock password").text_color(t.text_primary))
-                    .child(
-                        caption(
-                            "Used when the unlock method is Password. Only a slow Argon2id hash is kept; after 5 wrong tries the wait grows up to 15 minutes.",
-                        )
-                        .text_color(t.text_secondary),
-                    )
+                    // V20: title-to-description gap as in every setting row.
+                    .child(action_card_header(
+                        "Unlock password",
+                        "Used when the unlock method is Password. Only a slow Argon2id hash is kept; after 5 wrong tries the wait grows up to 15 minutes.",
+                        t,
+                    ))
                     .child(caption(state_text).text_color(t.text_secondary))
                     .child(
                         h_flex()
@@ -1393,13 +1389,12 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(body("API key").text_color(t.text_primary))
-                    .child(
-                        caption(
-                            "Stored encrypted for your Windows account in its own file, never in settings.json. It is never shown again after saving.",
-                        )
-                        .text_color(t.text_secondary),
-                    )
+                    // V20: title-to-description gap as in every setting row.
+                    .child(action_card_header(
+                        "API key",
+                        "Stored encrypted for your Windows account in its own file, never in settings.json. It is never shown again after saving.",
+                        t,
+                    ))
                     .child(caption(state_text).text_color(t.text_secondary))
                     .when_some(usage_text, |col, u| {
                         col.child(caption(u).text_color(t.text_secondary))
@@ -1999,7 +1994,7 @@ impl SettingsShellView {
                     .min_w(px(320.0))
                     .gap(px(8.0))
                     .child(
-                        body("Enter the current password to remove it.")
+                        body(remove_password_text(self.pw_status.hello_available))
                             .text_color(t.text_primary),
                     )
                     .child(caption("Current password").text_color(t.text_secondary))
@@ -2034,12 +2029,17 @@ impl SettingsShellView {
                         this.pw_current_input.update(cx, |i, cx| {
                             i.set_value(String::new(), window, cx);
                         });
+                        let hello = this.pw_status.hello_available;
                         this.run_agent_call(
-                            move |agent| agent.password_clear(&cur),
-                            |this, res, _, _| match res {
-                                Ok(()) => {
+                            move |agent| remove_password(agent, &cur, hello),
+                            |this, res, window, cx| match res {
+                                Ok(fresh) => {
                                     this.dialog = None;
                                     this.pw_status = this.agent.password_status();
+                                    if let Some(fresh) = fresh {
+                                        this.rebase_on(fresh, window, cx);
+                                        (this.on_settings_changed)(window, cx);
+                                    }
                                 }
                                 Err(err) => {
                                     this.dialog = Some(SettingsDialog::PasswordRemove {
@@ -2140,7 +2140,7 @@ impl SettingsShellView {
                     "settings-sec-note",
                     InfoBarSeverity::Informational,
                     "What the lock protects",
-                    "Windows Hello unlock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.",
+                    "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.",
                 )
                 .closable(false)
                 .available_width(settings_bar_w)
@@ -2153,7 +2153,12 @@ impl SettingsShellView {
         }
 
         for d in descriptors_in_group(group) {
-            if let Some(warn) = setting_warning(d.key, d.warning, self.pw_status.set) {
+            if let Some(warn) = setting_warning(
+                d.key,
+                d.warning,
+                self.pw_status.set,
+                self.pw_status.hello_available,
+            ) {
                 cards.push(
                     div()
                         .mt(px(6.0))
@@ -2299,7 +2304,7 @@ impl SettingsShellView {
     }
 }
 
-const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code can: keep it somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
+const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code still opens it; keep the code somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
 
@@ -2665,17 +2670,98 @@ impl SettingsShellView {
     }
 }
 
+/// V20: title and description of a card with actions (benchmark, password, recovery code, API
+/// key), spaced like `render_setting_card` (2 px), so every settings row has the same rhythm.
+fn action_card_header(title_text: &'static str, description: &'static str, t: &FluentTheme) -> Div {
+    v_flex()
+        .gap(px(2.0))
+        .child(body(title_text).text_color(t.text_primary))
+        .child(caption(description).text_color(t.text_secondary))
+}
+
 /// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
 fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
     !(key == "security.unlockMethod" && value == "hello" && !hello_available && current != "hello")
 }
 
 /// U18: the unlock-method warning drops "Set the password below" once a password is set.
-fn setting_warning(key: &str, warning: Option<&'static str>, password_set: bool) -> Option<&'static str> {
-    if key == "security.unlockMethod" && password_set {
-        return Some("A password is less secure than Windows Hello.");
+/// U17: on a PC without Windows Hello a password is the only method, so no comparison with Hello;
+/// only the "set it first" hint is left while no password exists.
+fn setting_warning(
+    key: &str,
+    warning: Option<&'static str>,
+    password_set: bool,
+    hello_available: bool,
+) -> Option<&'static str> {
+    if key != "security.unlockMethod" {
+        return warning;
     }
-    warning
+    match (hello_available, password_set) {
+        (true, true) => Some("A password is less secure than Windows Hello."),
+        (true, false) => warning,
+        (false, true) => None,
+        (false, false) => Some("Set the password below before choosing it."),
+    }
+}
+
+/// U17: the unlock-method description names Windows Hello only where Hello works.
+fn setting_description(
+    key: &str,
+    description: Option<&'static str>,
+    hello_available: bool,
+) -> Option<&'static str> {
+    if key == "security.unlockMethod" && !hello_available {
+        return Some("How you open your history.");
+    }
+    description
+}
+
+/// Unlock password card state line (U17: no Hello wording where Hello is missing).
+fn password_state_text(is_set: bool, hello_available: bool) -> &'static str {
+    match (is_set, hello_available) {
+        (true, true) => "A password is set.",
+        (true, false) => "A password is set. The unlock screen asks for it.",
+        (false, true) => "No password is set.",
+        (false, false) => "No password is set. Set one to lock your history.",
+    }
+}
+
+/// Remove password dialog text (V2: where Hello is missing, say what unlocking needs afterwards).
+fn remove_password_text(hello_available: bool) -> &'static str {
+    if hello_available {
+        "Enter the current password to remove it."
+    } else {
+        "Enter the current password to remove it. The unlock screen then asks you to set a new password before it opens your history."
+    }
+}
+
+/// V2: remove the unlock password. With Windows Hello the agent refuses while the unlock method is
+/// Password, and the user switches to Hello first. Without Hello, Password is the only method the
+/// dropdown offers, so that refusal is a dead end: switch `security.unlockMethod` to `hello` (the
+/// "no unlock method" state, where the lock screen asks for a new password), clear, and put
+/// Password back if the clear still fails. Returns the fresh settings when the method changed.
+fn remove_password(
+    agent: &dyn AgentApi,
+    current: &str,
+    hello_available: bool,
+) -> Result<Option<crate::mock::Settings>, crate::mock::AgentError> {
+    let err = match agent.password_clear(current) {
+        Ok(()) => return Ok(None),
+        Err(e) => e,
+    };
+    if hello_available
+        || !crate::views::bypass::error_is_one_of(&err.message, &[AgentErrors::PASSWORD_IN_USE])
+    {
+        return Err(err);
+    }
+    agent.set_string_setting("security.unlockMethod", "hello".to_string())?;
+    match agent.password_clear(current) {
+        Ok(()) => Ok(Some(agent.settings())),
+        Err(e) => {
+            let _ = agent.set_string_setting("security.unlockMethod", "password".to_string());
+            Err(e)
+        }
+    }
 }
 
 /// Change/Set password dialog text (U17: the Hello way out only where Hello works).
@@ -2699,9 +2785,57 @@ mod password_text_tests {
         assert!(choice_offered("security.unlockMethod", "hello", "password", true));
         assert!(choice_offered("security.unlockMethod", "password", "hello", false));
         let w = Some("A password is less secure than Windows Hello. Set the password below before choosing it.");
-        assert_eq!(setting_warning("security.unlockMethod", w, false), w);
-        assert!(!setting_warning("security.unlockMethod", w, true).unwrap().contains("Set the password"));
-        assert_eq!(setting_warning("x", None, true), None);
+        assert_eq!(setting_warning("security.unlockMethod", w, false, true), w);
+        assert!(
+            !setting_warning("security.unlockMethod", w, true, true)
+                .unwrap()
+                .contains("Set the password")
+        );
+        assert_eq!(setting_warning("x", None, true, true), None);
+    }
+
+    #[test]
+    fn no_hello_wording_on_a_pc_without_hello_u17() {
+        use super::{
+            password_state_text, remove_password_text, setting_description, setting_warning,
+        };
+        let w = Some(
+            "A password is less secure than Windows Hello. Set the password below before choosing it.",
+        );
+        for set in [true, false] {
+            let warn = setting_warning("security.unlockMethod", w, set, false);
+            assert!(!warn.unwrap_or("").contains("Hello"), "{warn:?}");
+            assert!(!password_state_text(set, false).contains("Hello"));
+        }
+        assert_eq!(
+            setting_warning("security.unlockMethod", w, true, false),
+            None
+        );
+        let d = setting_description("security.unlockMethod", Some("x Windows Hello"), false);
+        assert!(!d.unwrap().contains("Hello"));
+        assert!(!remove_password_text(false).contains("Hello"));
+    }
+
+    #[test]
+    fn remove_password_without_hello_is_not_a_dead_end_v2() {
+        use super::remove_password;
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let agent = MockAgent::new(MockOptions {
+            password_unlock: true,
+            ..Default::default()
+        });
+        assert!(!agent.password_status().hello_available);
+        agent
+            .set_string_setting("security.unlockMethod", "password".into())
+            .unwrap();
+        // Wrong password: refused, and the method stays Password.
+        assert!(remove_password(&agent, "", false).is_err());
+        assert_eq!(agent.settings().security.unlock_method, "password");
+        assert!(agent.password_status().set);
+        // Right password: removed, method moved off Password.
+        let fresh = remove_password(&agent, "secret1", false).unwrap();
+        assert!(!agent.password_status().set);
+        assert_eq!(fresh.unwrap().security.unlock_method, "hello");
     }
 
     #[test]
