@@ -82,6 +82,11 @@ pub trait AgentControl: Send + Sync {
         Err(AgentError::NotSupported)
     }
 
+    /// Deletes one downloaded (or partly downloaded) model component (0.4.3 Uninstall button).
+    fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
     /// Tries text recognition again now (0.4.3): clears the OCR failure state and restarts the
     /// worker when idle, unless the OCR model is not installed.
     fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {

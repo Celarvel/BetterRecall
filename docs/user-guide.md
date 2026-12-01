@@ -17,7 +17,7 @@ Lite does what Windows Recall does: it takes screen snapshots, reads the text on
 
 Lite leaves out instant replay and the Replays page, mic and PC sound transcription, search by what a screen looked like (a screen is found by its text, app, site or time), the explicit-content filter, name and address redaction, and the screenshot tools for AI clients and chat. Their settings stay visible, greyed, with the reason "Not in BetterRecall Lite".
 
-To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models only once all the Lite ones are in, so a switch made offline or cancelled keeps them; switching to Full downloads the full models, and screens Lite stored without text get searchable by look after the switch. The full edition needs Windows 11.
+To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models only once all the Lite ones are in, so a switch made offline or cancelled keeps them; switching to Full downloads the full models, and screens Lite stored without text get searchable by look after the switch. The full edition needs Windows 11. Settings > Models also lists each model on its own: Download fetches it, Uninstall deletes an installed or partly downloaded one (what it does stops working until you download it again; your history stays).
 
 On a PC without a TPM both editions run, but BetterRecall says there is no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. Set a passphrase in Settings > Security to close that gap.
 

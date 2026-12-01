@@ -2586,21 +2586,8 @@ impl AgentHost {
         if stale.is_empty() || self.models_downloading.load(Ordering::Acquire) {
             return;
         }
-        // Sweep 10 L10: no worker restart and no download while the folders go.
-        let _hold = self.supervisor.hold_stopped();
-        let _lock = match br_fetch::ModelsDirLock::try_acquire(&models_dir) {
-            Ok(Some(l)) => l,
-            Ok(None) => {
-                AgentLog::info("edition prune: models folder busy, retried at next start");
-                return;
-            }
-            Err(e) => {
-                AgentLog::warn(&format!("edition prune: models folder lock failed: {e}"));
-                return;
-            }
-        };
         let ids: Vec<&str> = stale.iter().map(String::as_str).collect();
-        match br_fetch::remove_components_from_catalog(&models_dir, &catalog, &ids) {
+        match self.remove_models_held(&models_dir, &catalog, &ids) {
             Ok(()) => AgentLog::info(&format!(
                 "edition {}: removed models {}",
                 edition.as_str(),
@@ -2612,6 +2599,23 @@ impl AgentHost {
                 stale.join(", ")
             )),
         }
+    }
+
+    /// Deletes model components with the worker held stopped and the models folder locked
+    /// (sweep 10 L10: no worker restart and no download while the folders go).
+    fn remove_models_held(
+        &self,
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+        ids: &[&str],
+    ) -> Result<(), String> {
+        let _hold = self.supervisor.hold_stopped();
+        let _lock = match br_fetch::ModelsDirLock::try_acquire(models_dir) {
+            Ok(Some(l)) => l,
+            Ok(None) => return Err("the models folder is busy".to_string()),
+            Err(e) => return Err(format!("models folder lock failed: {e}")),
+        };
+        br_fetch::remove_components_from_catalog(models_dir, catalog, ids).map_err(|e| e.to_string())
     }
 
     fn effective_catalog(&self) -> Result<(br_fetch::Catalog, bool), AgentError> {
@@ -3189,6 +3193,42 @@ impl AgentControl for AgentHost {
             self.queue_vectorless_screens_in_full();
         }
         Ok(())
+    }
+
+    fn models_remove(&self, id: &str) -> Result<ModelsList, AgentError> {
+        let busy = || {
+            Err(AgentError::InvalidOperation(
+                "Wait until the model download ends.".to_string(),
+            ))
+        };
+        if self.models_downloading.load(Ordering::Acquire) {
+            return busy();
+        }
+        let (catalog, _) = self.effective_catalog()?;
+        if catalog.component(id).is_none() {
+            return Err(AgentError::InvalidOperation("Unknown model.".to_string()));
+        }
+        let live_settings = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        if br_fetch::models_download_running(&models_dir) {
+            return busy();
+        }
+        let installed = br_fetch::installed_state(&models_dir, &catalog)
+            .into_iter()
+            .any(|(cid, st)| cid == id && st != br_fetch::ComponentState::Missing);
+        if !installed {
+            return Err(AgentError::InvalidOperation("This model is not installed.".to_string()));
+        }
+        match self.remove_models_held(&models_dir, &catalog, &[id]) {
+            Ok(()) => AgentLog::info(&format!("models remove: {id}")),
+            Err(e) => {
+                AgentLog::warn(&format!("models remove {id} failed: {e}"));
+                return Err(AgentError::InvalidOperation(format!(
+                    "The model could not be removed: {e}."
+                )));
+            }
+        }
+        self.models_list()
     }
 
     fn update_status(&self) -> Result<UpdateStatus, AgentError> {

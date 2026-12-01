@@ -28,6 +28,15 @@ use crate::views::settings_schema::{
 use crate::views::templates::TransferRate;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
 
+/// 0.4.3: the Uninstall confirmation (component id, title, size, what it does).
+#[derive(Debug, Clone)]
+struct RemoveConfirm {
+    id: String,
+    title: String,
+    bytes: i64,
+    description: String,
+}
+
 #[derive(Debug, Clone)]
 struct DownloadConfirm {
     target: String,
@@ -47,6 +56,7 @@ pub struct ModelsView {
     /// Live: the last `models list` failed (WinUI `LoadAsync` error path); downloads stay disabled.
     load_failed: bool,
     confirm_dialog: Option<DownloadConfirm>,
+    remove_dialog: Option<RemoveConfirm>,
     /// Plan 0.4.2 item 9: the edition switch's warning dialog (the edition switched to).
     edition_dialog: Option<Edition>,
     edition_error: Option<String>,
@@ -100,6 +110,7 @@ impl ModelsView {
             result_banner: None,
             load_failed: false,
             confirm_dialog: None,
+            remove_dialog: None,
             edition_dialog: None,
             edition_error: None,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -299,6 +310,103 @@ impl ModelsView {
             }
         }
         cx.notify();
+    }
+
+    /// Deletes one model component off the UI thread (`models remove <id>`).
+    fn execute_remove(&mut self, id: String, title: String, cx: &mut Context<Self>) {
+        self.remove_dialog = None;
+        self.result_banner = None;
+        if !self.agent.is_live() {
+            match self.agent.models_remove(&id) {
+                Ok(list) => {
+                    self.list = list;
+                    self.result_banner =
+                        Some((InfoBarSeverity::Success, format!("{title} was uninstalled.")));
+                }
+                Err(e) => {
+                    self.result_banner = Some((
+                        InfoBarSeverity::Error,
+                        format!("Uninstall failed: {}", e.message),
+                    ));
+                }
+            }
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.models_remove(&id) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(list) => {
+                        this.list = list;
+                        this.result_banner =
+                            Some((InfoBarSeverity::Success, format!("{title} was uninstalled.")));
+                    }
+                    Err(e) => {
+                        this.result_banner = Some((
+                            InfoBarSeverity::Error,
+                            format!(
+                                "Uninstall failed: {}",
+                                friendly_error_text(e.kind, Some(&e.message))
+                            ),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_remove_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let r = self.remove_dialog.as_ref()?;
+        let body_el = v_flex()
+            .gap(px(6.0))
+            .child(
+                body(format!(
+                    "Deletes {} ({}) from {}.",
+                    r.title,
+                    format_decimal_size(r.bytes),
+                    self.list.models_dir
+                ))
+                .text_color(t.text_primary),
+            )
+            .child(
+                body(format!(
+                    "Stops working until you download it again: {}",
+                    r.description
+                ))
+                .text_color(t.text_primary),
+            )
+            .child(
+                caption("Your history and settings stay. You can download the model again here.")
+                    .text_color(t.text_secondary),
+            )
+            .into_any_element();
+        let (id, title) = (r.id.clone(), r.title.clone());
+        Some(render_content_dialog(
+            "models-remove-confirm",
+            format!("Uninstall {}?", r.title),
+            body_el,
+            "Uninstall",
+            "Cancel",
+            true,
+            false,
+            t,
+            cx.listener(move |this, _, _, cx| {
+                this.execute_remove(id.clone(), title.clone(), cx);
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.remove_dialog = None;
+                cx.notify();
+            }),
+        ))
     }
 
     fn render_confirm_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -530,8 +638,16 @@ impl Render for ModelsView {
                     meta
                 };
                 let show_dl = c.state != "complete" && !out_of_edition;
+                // 0.4.3: an installed or partly downloaded model can be uninstalled.
+                let show_rm = c.state == "complete" || c.state == "partial";
                 let cid = c.id.clone();
                 let ctitle = c.title.clone();
+                let remove = RemoveConfirm {
+                    id: c.id.clone(),
+                    title: c.title.clone(),
+                    bytes: c.bytes,
+                    description: c.description.clone(),
+                };
 
                 fluent_card(&t)
                     .py(px(12.0))
@@ -564,6 +680,17 @@ impl Render for ModelsView {
                                         .disabled(is_busy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.request_download(cid.clone(), ctitle.clone(), cx);
+                                        })),
+                                )
+                            })
+                            .when(show_rm, |d| {
+                                d.child(
+                                    FluentButton::new(("models-comp-rm", i))
+                                        .label("Uninstall")
+                                        .disabled(is_busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_dialog = Some(remove.clone());
+                                            cx.notify();
                                         })),
                                 )
                             }),
@@ -627,6 +754,7 @@ impl Render for ModelsView {
 
         let dialog_overlay = self
             .render_confirm_dialog(&t, cx)
+            .or_else(|| self.render_remove_dialog(&t, cx))
             .or_else(|| self.render_edition_dialog(&t, cx));
 
         div()
@@ -636,9 +764,12 @@ impl Render for ModelsView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key.as_str() == "escape"
-                    && (this.confirm_dialog.is_some() || this.edition_dialog.is_some())
+                    && (this.confirm_dialog.is_some()
+                        || this.remove_dialog.is_some()
+                        || this.edition_dialog.is_some())
                 {
                     this.confirm_dialog = None;
+                    this.remove_dialog = None;
                     this.edition_dialog = None;
                     cx.notify();
                     cx.stop_propagation();

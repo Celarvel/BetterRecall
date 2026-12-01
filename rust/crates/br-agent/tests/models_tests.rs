@@ -655,3 +655,51 @@ fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_wit
 
     host.shutdown();
 }
+
+/// 0.4.3 Uninstall: an installed or partly downloaded component is deleted; an unknown or
+/// missing one is refused.
+#[test]
+fn models_remove_deletes_one_component() {
+    let dir = TempDir::new("models-remove");
+    let host = make_test_host(&dir);
+    let m_a = br#"{"id":"ocr"}"#.to_vec();
+    let m_b = br#"{"id":"silero-vad"}"#.to_vec();
+    let w_c = b"partial-weights".to_vec();
+    let m_c = br#"{"id":"ner"}"#.to_vec();
+    let comp = |id: &str, files: Vec<CatalogFile>| Component {
+        id: id.to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 1,
+        files,
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            comp("ocr", vec![catalog_file("manifest.json", &m_a)]),
+            comp("silero-vad", vec![catalog_file("manifest.json", &m_b)]),
+            comp(
+                "ner",
+                vec![catalog_file("weights.bin", &w_c), catalog_file("manifest.json", &m_c)],
+            ),
+        ],
+    )));
+    let models_dir = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    fs::create_dir_all(models_dir.join("silero-vad")).unwrap();
+    fs::write(models_dir.join("silero-vad").join("manifest.json"), &m_b).unwrap();
+    fs::create_dir_all(models_dir.join("ner")).unwrap();
+    fs::write(models_dir.join("ner").join("weights.bin"), &w_c).unwrap();
+
+    let list = host.models_remove("silero-vad").expect("remove complete");
+    let state = |id: &str| list.components.iter().find(|c| c.id == id).unwrap().state.clone();
+    assert_eq!("missing", state("silero-vad"));
+    assert!(!models_dir.join("silero-vad").exists());
+    let list = host.models_remove("ner").expect("remove partial");
+    assert_eq!(
+        "missing",
+        list.components.iter().find(|c| c.id == "ner").unwrap().state
+    );
+
+    assert!(matches!(host.models_remove("ocr"), Err(AgentError::InvalidOperation(_))));
+    assert!(matches!(host.models_remove("nope"), Err(AgentError::InvalidOperation(_))));
+    host.shutdown();
+}

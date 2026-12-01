@@ -527,6 +527,10 @@ pub trait AgentApi: Send + Sync {
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;
     fn models_list(&self) -> ModelsList;
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError>;
+    /// `models remove <id>` (0.4.3 Uninstall button).
+    fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn models_download_stream(
         &self,
         target: &str,

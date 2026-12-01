@@ -1574,6 +1574,16 @@ impl AgentApi for PipeAgent {
         self.state.read().unwrap().models_list.clone()
     }
 
+    fn models_remove(&self, id: &str) -> Result<ui::ModelsList, AgentError> {
+        let line = format!("models remove {}", crate::agent::convert::one_line(id));
+        let m = self.send_main_raw(&line).into_typed(|d| {
+            let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_models_list(m))
+        })?;
+        self.state.write().unwrap().models_list = m.clone();
+        Ok(m)
+    }
+
     fn models_download(&self, target: &str) -> Result<ui::ModelsList, AgentError> {
         let ct = self.ct();
         self.models_download_stream(target, &|_| {}, &ct)

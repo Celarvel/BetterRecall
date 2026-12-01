@@ -399,7 +399,7 @@ impl CommandProcessor {
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
     pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat clear";
     pub const USAGE_MODELS: &'static str =
-        "Usage: models list | models download <full|minimal|lite|<id>>";
+        "Usage: models list | models download <full|minimal|lite|<id>> | models remove <id>";
     pub const ERR_MODELS_BUSY: &'static str = "A model download is already running.";
     pub const USAGE_UPDATE: &'static str =
         "Usage: update status | update check | update download | update apply";
@@ -3889,6 +3889,15 @@ impl CommandProcessor {
                 Err(AgentError::NotSupported) => Reply::err("Not supported."),
                 Err(e) => {
                     Log::error_err("models list failed", &e.to_string());
+                    Reply::err(Self::ERR_INTERNAL)
+                }
+            },
+            "remove" if args.len() == 2 => match self.d.agent.models_remove(args[1]) {
+                Ok(list) => Reply::ok(CoreJson::to_string(&list).unwrap()),
+                Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+                Err(AgentError::NotSupported) => Reply::err("Not supported."),
+                Err(e) => {
+                    Log::error_err("models remove failed", &e.to_string());
                     Reply::err(Self::ERR_INTERNAL)
                 }
             },

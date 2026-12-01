@@ -2142,6 +2142,12 @@ impl AgentApi for MockAgent {
         Ok(build_models_list(&st.models_downloaded))
     }
 
+    fn models_remove(&self, id: &str) -> Result<ModelsList, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.models_downloaded.remove(id);
+        Ok(build_models_list(&st.models_downloaded))
+    }
+
     fn update_status(&self) -> UpdateStatus {
         let st = self.state.lock().unwrap();
         build_update_status(&st)
