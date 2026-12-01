@@ -100,6 +100,7 @@ pub struct SettingsShellView {
     /// Recheck W6: the group list scrolls the open group into view when it changes.
     nav_scroll: gpui::ScrollHandle,
     nav_scrolled_to: String,
+    nav_scrolled_h: f32,
     editor: SettingsEditor,
     on_navigate: SettingsNavigateCb,
     on_settings_changed: SettingsChangedCallback,
@@ -206,6 +207,7 @@ impl SettingsShellView {
             active_group,
             nav_scroll: gpui::ScrollHandle::new(),
             nav_scrolled_to: String::new(),
+            nav_scrolled_h: 0.0,
             editor: SettingsEditor::new(settings),
             on_navigate,
             on_settings_changed,
@@ -2613,7 +2615,12 @@ impl Render for SettingsShellView {
                 .into_any_element()
         } else {
             // Wide mode (`settings_appearance.png`): 240px left group pane + right content pane
-            if self.nav_scrolled_to != self.active_group {
+            // The list's height changes when a banner shows up below the page; scroll again then.
+            let nav_h = f32::from(self.nav_scroll.bounds().size.height);
+            if self.nav_scrolled_to != self.active_group
+                || (nav_h - self.nav_scrolled_h).abs() > 0.5
+            {
+                self.nav_scrolled_h = nav_h;
                 if let Some(i) = SETTINGS_NAV_GROUPS
                     .iter()
                     .position(|g| g.id == self.active_group)
