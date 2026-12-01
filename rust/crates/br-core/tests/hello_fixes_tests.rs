@@ -515,9 +515,11 @@ fn logon_hello_probe_retries_once() {
     assert!(v.hello_available() && v.hello_checked());
 }
 
-/// Hello fix 8 with an unlock password: no typed-DELETE window, the password opens it.
+/// Hello fix 8 with an unlock password: before any unlock attempt nothing opens the wipe; the
+/// password opens it, and so does the typed DELETE after an empty unlock (sweep 12 V30: a
+/// forgotten password must not block the wipe; the typed DELETE is the confirmation).
 #[test]
-fn no_hello_purge_window_needs_password_when_set() {
+fn no_hello_purge_window_password_or_typed_delete() {
     let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
         key_protection: "passphrase",
         hello_available: false,
@@ -577,15 +579,22 @@ fn no_hello_purge_window_needs_password_when_set() {
         Envelope::parse(&r.line).unwrap()
     };
 
-    // Empty unlock does not open a typed-DELETE window when a password exists.
-    let (ok, _, err) = call(&mut ui, "unlock");
-    assert!(!ok);
-    assert_eq!(CommandProcessor::ERR_HELLO_MISSING, err.unwrap());
     for line in ["purge all", "purge all DELETE"] {
         let (ok, _, err) = call(&mut ui, line);
         assert!(!ok, "{line}");
         assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap(), "{line}");
     }
+    // Empty unlock opens the typed-DELETE window even with a password set.
+    let (ok, _, err) = call(&mut ui, "unlock");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_HELLO_MISSING, err.unwrap());
+    let (ok, _, err) = call(&mut ui, "purge all");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_PURGE_CONFIRM_DELETE, err.unwrap());
+    let (ok, data, err) = call(&mut ui, "purge all DELETE");
+    assert!(ok, "{err:?}");
+    assert!(data.unwrap()["confirm"].is_string());
+    assert_eq!(0, purged.load(Ordering::Acquire), "the token alone wipes nothing");
 
     let (ok, _, err) = call(&mut ui, "purge all password wrong-password-1");
     assert!(!ok);
