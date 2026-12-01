@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use br_contracts::InstallLayout;
-use br_core::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalRequest, McpClientInfo};
+use br_core::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalRequest, McpClientCheck, McpClientInfo};
 use br_osintegrity::{SigState, SystemProvider, WindowsProvider};
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, S_OK, WPARAM};
@@ -192,12 +192,14 @@ fn describe(path: &Path) -> McpClientInfo {
         .unwrap_or_default();
     if is_script_host(&file) {
         info.key = None;
+        info.check = McpClientCheck::ScriptHost;
         info.display = format!("{} (a script host)", info.display);
     } else if file.eq_ignore_ascii_case(InstallLayout::MCP_EXE) {
         // Sweep 12 Fc2: a copy of our relay outside the install is a shared signed identity any
         // program can start; it gets no standing grants.
         info.key = None;
-        info.display = "A copy of the BetterRecall MCP relay".to_string();
+        info.check = McpClientCheck::RelayCopy;
+        info.display = format!("A copy of the BetterRecall MCP relay ({})", path.display());
     }
     info
 }
@@ -220,28 +222,33 @@ fn describe_signed(path: &Path) -> McpClientInfo {
             )),
             display: format!("{name} ({shown}, signed by Microsoft Corporation)"),
             claim: None,
+            check: McpClientCheck::Signed,
         },
         Ok(SigState::OtherSigned(signer)) => McpClientInfo {
             key: Some(format!("signer:{signer}|{}", file.to_lowercase())),
             display: format!("{name} ({shown}, signed by {signer})"),
             claim: None,
+            check: McpClientCheck::Signed,
         },
         Ok(SigState::Unsigned) => match file_sha256(path) {
             Some(hash) => McpClientInfo {
                 key: Some(format!("sha256:{hash}")),
                 display: format!("{name} ({shown}, not signed)"),
                 claim: None,
+                check: McpClientCheck::Unsigned,
             },
             None => McpClientInfo {
                 key: None,
                 display: format!("{name} ({shown}, not signed)"),
                 claim: None,
+                check: McpClientCheck::Unsigned,
             },
         },
         _ => McpClientInfo {
             key: None,
             display: format!("{name} ({shown})"),
             claim: None,
+            check: McpClientCheck::Unknown,
         },
     }
 }
@@ -293,19 +300,42 @@ unsafe extern "system" fn prompt_callback(
     S_OK
 }
 
+/// What the check of the program showed, in the words of the prompt. Only a signature is called
+/// checked; nothing is called verified that was not (sweep 12 V3).
+fn check_note(client: &McpClientInfo) -> Option<&'static str> {
+    match client.check {
+        McpClientCheck::Signed if client.claim.is_some() => {
+            Some("BetterRecall checked the program's signature, not the name it gives.")
+        }
+        McpClientCheck::Signed => None,
+        McpClientCheck::Unsigned if client.key.is_some() => {
+            Some("The program is not signed, so BetterRecall cannot tell who made it.")
+        }
+        McpClientCheck::Unsigned => Some(
+            "The program is not signed and too large to identify, so BetterRecall asks every time.",
+        ),
+        McpClientCheck::ScriptHost => Some(
+            "This program runs scripts for other programs, so BetterRecall asks every time.",
+        ),
+        McpClientCheck::RelayCopy => Some(
+            "This copy is outside the BetterRecall folder and any program can start it, so BetterRecall asks every time.",
+        ),
+        McpClientCheck::Unknown => {
+            Some("BetterRecall could not check this program, so it asks every time.")
+        }
+    }
+}
+
 /// Main line and body of the prompt (also used by tests).
 pub fn prompt_text(req: &McpApprovalRequest) -> (String, String) {
     let main = format!("{} wants to {}", req.client.label(), req.action);
     let mut body = format!("Program: {}", req.client.display);
     if let Some(claim) = &req.client.claim {
-        body.push_str(&format!(
-            "\nIt says it is \"{claim}\". Only the program above is verified."
-        ));
+        body.push_str(&format!("\nIt calls itself \"{claim}\"."));
     }
-    if req.client.key.is_none() {
-        body.push_str(
-            "\nBetterRecall could not verify this program, or it runs scripts for other programs, so it asks every time.",
-        );
+    if let Some(note) = check_note(&req.client) {
+        body.push('\n');
+        body.push_str(note);
     }
     if let Some(detail) = &req.detail {
         body.push_str("\n\n");

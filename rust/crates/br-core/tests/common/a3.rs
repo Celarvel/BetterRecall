@@ -522,6 +522,7 @@ impl AgentControl for FakeAgent {
             display: if key.is_some() { "Claude (Claude.exe, signed by Anthropic, PBC)".to_string() } else { "An unknown program".to_string() },
             key,
             claim: None,
+            ..Default::default()
         }
     }
 

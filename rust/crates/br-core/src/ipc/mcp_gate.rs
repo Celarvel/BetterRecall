@@ -23,6 +23,24 @@ pub struct McpClientInfo {
     pub display: String,
     /// The name the client gave in its handshake: only a claim.
     pub claim: Option<String>,
+    /// What the agent could check about the program; the prompt text follows it (sweep 12 V3).
+    pub check: McpClientCheck,
+}
+
+/// The result of the agent's check of an MCP client program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum McpClientCheck {
+    /// The process chain or the signature could not be checked.
+    #[default]
+    Unknown,
+    /// A valid signature; `display` names the signer.
+    Signed,
+    /// No signature; identified by its file hash only (`key` is `None` when it was too big to hash).
+    Unsigned,
+    /// A shell or script host: every script it runs shares its identity.
+    ScriptHost,
+    /// A copy of the BetterRecall MCP relay outside the install folder: any program can start it.
+    RelayCopy,
 }
 
 impl McpClientInfo {
@@ -31,6 +49,7 @@ impl McpClientInfo {
             key: None,
             display: "An unknown program".to_string(),
             claim: None,
+            check: McpClientCheck::Unknown,
         }
     }
 

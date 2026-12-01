@@ -543,7 +543,7 @@ fn lock_voids_open_prompt_and_ends_grants() {
         tool: "get_images",
         action: "x",
         approval: McpApproval::AskImages,
-        client: McpClientInfo { key: key.map(str::to_string), display: String::new(), claim: None },
+        client: McpClientInfo { key: key.map(str::to_string), display: String::new(), claim: None, ..Default::default() },
         detail: None,
     };
     assert!(!req(None).answers().contains(&McpApprovalAnswer::For15Minutes));
