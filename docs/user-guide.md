@@ -1,6 +1,6 @@
 # BetterRecall user guide
 
-For BetterRecall 0.4.2-dev on Windows 11 (BetterRecall Lite also on Windows 10 2004 or later). Checkpoint 4b of the 0.4 plan extends this guide with the first-start tutorial.
+For BetterRecall 0.4.3 on Windows 11 (BetterRecall Lite also on Windows 10 2004 or later). Checkpoint 4b of the 0.4 plan extends this guide with the first-start tutorial.
 
 ## Install
 
@@ -17,7 +17,7 @@ Lite does what Windows Recall does: it takes screen snapshots, reads the text on
 
 Lite leaves out instant replay and the Replays page, mic and PC sound transcription, search by what a screen looked like (a screen is found by its text, app, site or time), the explicit-content filter, name and address redaction, and the screenshot tools for AI clients and chat. Their settings stay visible, greyed, with the reason "Not in BetterRecall Lite".
 
-To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models once the Lite ones are in; switching to Full downloads the full models. The full edition needs Windows 11.
+To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models only once all the Lite ones are in, so a switch made offline or cancelled keeps them; switching to Full downloads the full models, and screens Lite stored without text get searchable by look after the switch. The full edition needs Windows 11.
 
 On a PC without a TPM both editions run, but BetterRecall says there is no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. Set a passphrase in Settings > Security to close that gap.
 
@@ -41,9 +41,10 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 
 - **Pause:** from the tray, Home or `Ctrl+Alt+P`. Pauses can end on their own after a set time.
 - **Exclusions:** Settings > Privacy lists apps, folders and window titles that are never captured. Private browser windows are always skipped.
-- **Lock:** lock the history from Home or with a lock hotkey you assign on the Shortcuts page, or let it lock with Windows (Settings > Security). Panic locks it too. Reading it again needs Windows Hello or your unlock password.
+- **Lock:** lock the history from Home or with a lock hotkey you assign on the Shortcuts page, or let it lock with Windows (Settings > Security). Panic locks it too, and capture stays paused ("after panic") until you unlock. Reading it again needs Windows Hello or your unlock password.
 - **Key protection:** a TPM key, a passphrase or Windows (DPAPI) protects the key that encrypts your history. Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. Create a recovery code in Settings > Security and keep it outside this PC; the locked screen then offers "Use a recovery code". If the TPM stops working while BetterRecall runs, a banner offers to protect the key with a passphrase at once.
 - **Delete:** the Danger zone page deletes a time range, one app or everything. A result's menu in search deletes that capture, or everything from its app or website.
+- **OS Integrity:** an optional check (Settings > Security > OS Integrity, off by default) that looks for common Windows backdoors and weak settings when BetterRecall starts. It only reports: each finding says what you can do yourself, and you can Ignore it or Ignore all. BetterRecall never changes Windows settings and never asks for admin rights for it. A finding it could not read is shown as "not checked".
 - **Cloud AI:** off by default. BetterRecall makes no network connections of its own except the ones you start: update checks (automatic checks are off by default) and model downloads.
 
 ## MCP (AI tools on your PC)
@@ -57,7 +58,7 @@ The CLI lives at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd` and is n
 & "$env:LOCALAPPDATA\BetterRecall\app\bin\betterrecall.cmd" mcp add <client>
 ```
 
-`betterrecall mcp snippet <client>` prints the config to paste by hand. The tools are read-only and return text only.
+`betterrecall mcp snippet <client>` prints the config to paste by hand. Each tool has its own switch in the Tools list on the MCP page; change settings is off by default. An AI tool's request asks you first in a Windows dialog (Allow once, Allow for 15 minutes when BetterRecall can identify the program by its path, signer or file hash, or Deny); script hosts such as PowerShell only get Allow once. Image, pause and settings requests always ask, even with Bypass Permissions on; a settings request lists what it will change and can only make BetterRecall more private. Locking or panic ends every standing approval and cancels an open request.
 
 ## Updates and uninstall
 
