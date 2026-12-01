@@ -75,6 +75,16 @@ impl ConsentView {
     }
 }
 
+/// "The limit" names the unlock method this PC actually uses (sweep 12 V31, U17 family): no
+/// Windows Hello talk on a PC without Hello.
+fn limit_text(hello_available: bool, unlock_method: &str) -> &'static str {
+    if hello_available && unlock_method != "password" {
+        "Windows Hello unlock protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in."
+    } else {
+        "The unlock password protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in."
+    }
+}
+
 impl Render for ConsentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
@@ -170,7 +180,10 @@ impl Render for ConsentView {
                             "consent-limit-bar",
                             InfoBarSeverity::Warning,
                             "The limit",
-                            "Windows Hello unlock protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in.",
+                            limit_text(
+                                self.agent.password_status().hello_available,
+                                &self.agent.settings().security.unlock_method,
+                            ),
                         )
                         .closable(false)
                         .available_width(inner_card_w),
@@ -279,5 +292,18 @@ impl Render for ConsentView {
                                 ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::limit_text;
+
+    #[test]
+    fn limit_names_the_real_unlock_method() {
+        assert!(limit_text(true, "hello").contains("Windows Hello"));
+        assert!(!limit_text(false, "hello").contains("Hello"));
+        assert!(!limit_text(true, "password").contains("Hello"));
+        assert!(limit_text(false, "hello").contains("password"));
     }
 }

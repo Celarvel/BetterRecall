@@ -21,8 +21,8 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentHyperlinkButton, FluentToggleButton, FluentToggleSwitch,
-    fluent_card, render_fluent_text_box,
+    FluentButton, FluentCheckBox, FluentHyperlinkButton, FluentToggleSwitch, fluent_card,
+    focus_visual_shadows, render_fluent_text_box,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
@@ -100,7 +100,7 @@ fn language_text(s: &Settings) -> String {
 
 fn excluded_text(s: &Settings) -> String {
     format!(
-        "{} apps and {} window titles are never captured",
+        "{} apps, {} window titles",
         s.privacy.deny_processes.len(),
         s.privacy.deny_title_patterns.len()
     )
@@ -108,9 +108,10 @@ fn excluded_text(s: &Settings) -> String {
 
 fn key_protection_text(s: &Settings) -> String {
     match s.security.key_protection.as_str() {
-        "passphrase" => "Passphrase: you can open your history on another PC with it.".to_string(),
-        "dpapi" => "Windows: only this Windows account on this PC can open your history.".to_string(),
-        _ => "TPM when this PC has one: only this PC can open your history. Create a recovery code to keep a way back.".to_string(),
+        "passphrase" => "Passphrase".to_string(),
+        "dpapi" => "Windows account".to_string(),
+        "tpm" => "TPM".to_string(),
+        _ => "Automatic".to_string(),
     }
 }
 
@@ -214,15 +215,15 @@ pub const PAGES: &[OnboardingPage] = &[
         cards: &[
             card(
                 "Excluded apps and sites",
-                "Password managers, remote desktops and private windows are excluded.",
-                "Never captured.",
+                "Password managers, remote desktops and private windows are not captured.",
+                "",
                 Ctl::Info(excluded_text),
                 "privacy",
             ),
             card(
                 "Private windows",
-                "Detects private browser windows by their badge.",
-                "Never captured.",
+                "Detects private browser windows by their badge and skips them.",
+                "",
                 Ctl::Toggle("privacy.browserBadgeDetection"),
                 "privacy",
             ),
@@ -275,7 +276,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Stay unlocked while you use it",
                 "Locks again after this long with no input while BetterRecall is in front.",
-                "Shorter is safer.",
+                "",
                 Ctl::IntChips(
                     "security.foregroundRelockMin",
                     &[(15, "15 min"), (30, "30 min"), (60, "1 hour")],
@@ -285,7 +286,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Lock when you switch away",
                 "Locks again after this long once BetterRecall is behind other windows.",
-                "Instant is safest.",
+                "",
                 Ctl::IntChips(
                     "security.backgroundRelockMin",
                     &[(0, "Instant"), (5, "5 min"), (15, "15 min"), (60, "1 hour")],
@@ -296,7 +297,7 @@ pub const PAGES: &[OnboardingPage] = &[
                 recommended: true,
                 ..card(
                     "Key and recovery",
-                    "Where the key that opens your history is kept.",
+                    "Where the key that opens your history is kept. Automatic uses the TPM when this PC has one.",
                     "Create a recovery code in Settings so you can still open it after a TPM clear or a Windows reinstall.",
                     Ctl::Info(key_protection_text),
                     "security",
@@ -328,7 +329,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Cloud describe and chat",
                 "Sends captures you approve to an AI provider.",
-                "Off. Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
+                "Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
                 Ctl::Info(|s| {
                     if s.ai.enabled {
                         "On".to_string()
@@ -399,6 +400,17 @@ pub const PAGES: &[OnboardingPage] = &[
         ],
     },
 ];
+
+/// Left and right padding of the scrolling card column and of the button row, so cards and
+/// buttons share both edges.
+pub const PAGE_PAD_X: f32 = 24.0;
+
+/// Outer width of the card column. Its `PAGE_PAD_X` padding is inside this width (border box),
+/// like the button row's, so the column takes the whole window. Sweep 12 V34: c595833 used
+/// `viewport - 48` and then padded inside it again, so cards ended 48 px before the buttons.
+pub fn column_width(viewport_w: f32) -> f32 {
+    viewport_w.max(360.0)
+}
 
 /// The last page (summary) comes after `PAGES`.
 pub const TOTAL_PAGES: usize = PAGES.len() + 1;
@@ -761,7 +773,9 @@ impl OnboardingView {
             .and_then(|k| crate::views::edition::key_reason(k, s));
 
         let control: AnyElement = if let Some(why) = gated {
-            caption(why).text_color(t.text_secondary).into_any_element()
+            value_box()
+                .child(caption(why).text_color(t.text_secondary).text_right())
+                .into_any_element()
         } else if let Some((_, name)) = missing_model {
             let weak = weak.clone();
             v_flex()
@@ -792,19 +806,15 @@ impl OnboardingView {
                         })
                         .into_any_element()
                 }
+                // One of a few values: radio buttons, so the page keeps one accent button (Next).
                 Ctl::Chips(key, options) => {
                     let cur = crate::views::settings_schema::get_string(s, key);
-                    h_flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(px(4.0))
+                    value_box()
                         .children(options.iter().enumerate().map(|(i, (value, label))| {
                             let weak = weak.clone();
                             let disabled = blocked || (hello_missing && *value == "hello");
-                            FluentToggleButton::new(("onb-chip", idx * 16 + i), cur == *value)
-                                .label(*label)
-                                .disabled(disabled)
-                                .on_toggle(move |_, _, cx| {
+                            Radio::new(("onb-chip", idx * 16 + i), *label, cur == *value, disabled)
+                                .on_select(move |_, cx| {
                                     let _ = weak.update(cx, |this, cx| {
                                         this.write(Write::Str(key, value), cx)
                                     });
@@ -814,17 +824,12 @@ impl OnboardingView {
                 }
                 Ctl::IntChips(key, options) => {
                     let cur = crate::views::settings_schema::get_int(s, key);
-                    h_flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(px(4.0))
+                    value_box()
                         .children(options.iter().enumerate().map(|(i, (value, label))| {
                             let weak = weak.clone();
                             let value = *value;
-                            FluentToggleButton::new(("onb-int", idx * 16 + i), cur == value)
-                                .label(*label)
-                                .disabled(blocked)
-                                .on_toggle(move |_, _, cx| {
+                            Radio::new(("onb-int", idx * 16 + i), *label, cur == value, blocked)
+                                .on_select(move |_, cx| {
                                     let _ = weak.update(cx, |this, cx| {
                                         this.write(Write::Int(key, value), cx)
                                     });
@@ -854,12 +859,16 @@ impl OnboardingView {
                         })
                     }))
                     .into_any_element(),
-                Ctl::Info(f) => body(f(s)).text_color(t.text_primary).into_any_element(),
+                Ctl::Info(f) => value_box()
+                    .child(body(f(s)).text_color(t.text_secondary).text_right())
+                    .into_any_element(),
             }
         };
 
         let group = c.group;
-        let wide = matches!(c.ctl, Ctl::Checks(_)) || matches!(c.ctl, Ctl::Info(_));
+        // Values sit in the right column on every card; only the check box list (eight boxes)
+        // goes under the text.
+        let wide = matches!(c.ctl, Ctl::Checks(_));
         let text_col = v_flex()
             .flex_1()
             .min_w_0()
@@ -1009,6 +1018,128 @@ impl OnboardingView {
     }
 }
 
+/// Widest a card's value column gets; a longer value or radio row wraps inside it.
+pub const VALUE_MAX_W: f32 = 360.0;
+
+/// Right column of a card: every value, switch and radio row sits here, right-aligned.
+fn value_box() -> gpui::Div {
+    h_flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap_x(px(16.0))
+        .gap_y(px(4.0))
+        .max_w(px(VALUE_MAX_W))
+}
+
+type SelectHandler = std::rc::Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
+/// WinUI 3 `RadioButton`: 20 px circle (`ControlStrongStroke` ring at rest; `AccentFill` with a
+/// 12 px `TextOnAccent` dot when checked), 8 px to the label, 32 px row.
+#[derive(IntoElement)]
+struct Radio {
+    id: gpui::ElementId,
+    label: &'static str,
+    checked: bool,
+    disabled: bool,
+    on_select: Option<SelectHandler>,
+}
+
+impl Radio {
+    fn new(id: impl Into<gpui::ElementId>, label: &'static str, checked: bool, disabled: bool) -> Self {
+        Self {
+            id: id.into(),
+            label,
+            checked,
+            disabled,
+            on_select: None,
+        }
+    }
+
+    fn on_select(mut self, f: impl Fn(&mut Window, &mut gpui::App) + 'static) -> Self {
+        self.on_select = Some(std::rc::Rc::new(f));
+        self
+    }
+}
+
+impl gpui::RenderOnce for Radio {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(Arc::new(self.id.clone()), "onb-radio-focus".into()),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+        let (checked, disabled) = (self.checked, self.disabled);
+        let (ring_bg, ring_bd) = match (checked, disabled) {
+            (true, false) => (t.accent_fill_default, t.accent_fill_default),
+            (true, true) => (t.accent_fill_disabled, t.accent_fill_disabled),
+            (false, false) => (t.control_alt_fill_secondary, t.control_strong_stroke_default),
+            (false, true) => (t.control_fill_disabled, t.control_stroke_default),
+        };
+        let shadows = focus_visual_shadows(&t);
+        let on_click = self.on_select.clone();
+        let on_key = self.on_select;
+        h_flex()
+            .id(self.id)
+            .role(gpui::Role::RadioButton)
+            .aria_toggled(if checked {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .aria_label(self.label)
+            .aria_disabled(disabled)
+            .min_h(px(32.0))
+            .gap(px(8.0))
+            .items_center()
+            .rounded(px(4.0))
+            .when(!disabled, |d| {
+                d.cursor_pointer()
+                    .track_focus(&focus)
+                    .focus_visible(move |s| s.shadow(shadows.clone()))
+                    .when_some(on_click.filter(|_| !checked), |d, cb| {
+                        d.on_click(move |_, window, cx| cb(window, cx))
+                    })
+                    .when_some(on_key.filter(|_| !checked), |d, cb| {
+                        d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                                cb(window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+            })
+            .child(
+                div()
+                    .size(px(20.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ring_bd)
+                    .bg(ring_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |d| {
+                        d.child(div().size(px(12.0)).rounded_full().bg(if disabled {
+                            t.text_on_accent_disabled
+                        } else {
+                            t.text_on_accent_primary
+                        }))
+                    }),
+            )
+            .child(body(self.label).text_color(if disabled {
+                t.text_disabled
+            } else {
+                t.text_primary
+            }))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Write {
     Bool(&'static str, bool),
@@ -1021,7 +1152,7 @@ impl Render for OnboardingView {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         // Cards span the window like the button row below them (no narrower column).
-        let col_w = (viewport_w - 48.0).max(320.0);
+        let col_w = column_width(viewport_w);
         let blocked = self.blocked();
         let whats_new = self.mode == OnboardingMode::WhatsNew;
         let last = if whats_new { 0 } else { TOTAL_PAGES - 1 };
@@ -1125,7 +1256,7 @@ impl Render for OnboardingView {
                         v_flex()
                             .w(px(col_w))
                             .pt(px(8.0))
-                            .px(px(24.0))
+                            .px(px(PAGE_PAD_X))
                             .pb(px(24.0))
                             .gap(px(12.0))
                             .child(
@@ -1154,7 +1285,7 @@ impl Render for OnboardingView {
                 h_flex()
                     .w_full()
                     .flex_none()
-                    .px(px(24.0))
+                    .px(px(PAGE_PAD_X))
                     .py(px(16.0))
                     .gap(px(8.0))
                     .justify_between()
@@ -1170,12 +1301,17 @@ impl Render for OnboardingView {
                         d.child(
                             h_flex()
                                 .gap(px(8.0))
-                                .child(
-                                    FluentButton::new("onb-back")
-                                        .label("Back")
-                                        .disabled(self.page == 0)
-                                        .on_click(cx.listener(|this, _, _, cx| this.go(-1, cx))),
-                                )
+                                // A one-step "What's new" has nowhere to go back to.
+                                .when(!whats_new, |d| {
+                                    d.child(
+                                        FluentButton::new("onb-back")
+                                            .label("Back")
+                                            .disabled(self.page == 0)
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.go(-1, cx)),
+                                            ),
+                                    )
+                                })
                                 .child(
                                     FluentButton::new("onb-next")
                                         .accent()
@@ -1256,6 +1392,46 @@ mod tests {
                 }
                 Ctl::Chips(k, _) | Ctl::IntChips(k, _) => panic!("no validation test for {k}"),
                 _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn cards_and_buttons_share_both_edges() {
+        for vw in [360.0_f32, 800.0, 1196.0, 1920.0] {
+            // Border box: the column's right content edge is its width minus its own padding.
+            let cards_right = column_width(vw) - PAGE_PAD_X;
+            let buttons_right = vw - PAGE_PAD_X;
+            assert_eq!(cards_right, buttons_right, "viewport {vw}");
+        }
+    }
+
+    #[test]
+    fn no_filler_lines_and_state_neutral_notes() {
+        let fillers = ["Never captured.", "Shorter is safer.", "Instant is safest.", "Hidden before anything is saved."];
+        for c in PAGES
+            .iter()
+            .flat_map(|p| p.cards.iter())
+            .chain(WHATS_NEW.iter().map(|w| &w.card))
+        {
+            assert!(!fillers.contains(&c.note), "{}: {}", c.title, c.note);
+            // A note under a value that can change must not state the value (V4).
+            if matches!(c.ctl, Ctl::Info(_) | Ctl::Toggle(_)) {
+                assert!(!c.note.starts_with("Off.") && !c.note.starts_with("On."), "{}", c.title);
+            }
+        }
+    }
+
+    #[test]
+    fn info_values_fit_the_value_column() {
+        let s = Settings::default();
+        for c in PAGES
+            .iter()
+            .flat_map(|p| p.cards.iter())
+            .chain(WHATS_NEW.iter().map(|w| &w.card))
+        {
+            if let Ctl::Info(f) = c.ctl {
+                assert!(f(&s).chars().count() <= 40, "{}: {}", c.title, f(&s));
             }
         }
     }
