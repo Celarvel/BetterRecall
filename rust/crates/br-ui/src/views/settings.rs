@@ -31,6 +31,7 @@ use crate::fluent::controls::{
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
 use crate::fluent::icons::{MORE, glyph_icon};
+use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
@@ -51,6 +52,22 @@ use crate::views::update_page::{SettingsChangedCallback, UpdateView};
 pub type SettingsNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 
 const SHELL_TOP_BREAKPOINT: f32 = 860.0;
+
+/// Main nav folded to the compact rail (48 px) plus the content border, while Settings is open.
+const SETTINGS_RAIL_W: f32 = 49.0;
+/// Settings sub-nav (240 px) plus the page border in the wide layout.
+const SETTINGS_SUBNAV_W: f32 = 241.0;
+
+/// Width of the page area right of the Settings sub-nav (or under the top tabs when narrow);
+/// V8 / V33: every Settings page lays out in it with `page_column`.
+pub fn settings_page_width(viewport_w: f32) -> f32 {
+    let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
+    if shell_w < SHELL_TOP_BREAKPOINT {
+        shell_w
+    } else {
+        shell_w - SETTINGS_SUBNAV_W
+    }
+}
 
 fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
     ElementId::NamedChild(Arc::new(ElementId::Name(prefix.into())), key.into())
@@ -2078,13 +2095,7 @@ impl SettingsShellView {
         );
 
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let settings_bar_w = (match group {
-            "ai" => 985.0,
-            "security" => 987.0,
-            _ => 960.0,
-        } as f32)
-            .min((viewport_w - 290.0).max(320.0))
-            - 48.0;
+        let settings_bar_w = row_width(settings_page_width(viewport_w));
 
         // Plan 0.4.2 item 9: a group BetterRecall Lite drops (or Windows is too old for).
         if let Some((red, head, msg)) =
@@ -2205,31 +2216,6 @@ impl SettingsShellView {
             String::new()
         };
 
-        // WinUI `PageStackStyle` sets `HorizontalAlignment="Left"` and `MaxWidth="1000"`
-        // (`Padding="24,20,24,32"`), so each group's stack sizes to the natural width of its
-        // widest row (capped at 1000px including 48px horizontal padding). Matching those
-        // measured group widths lines up the right-hand control column with WinUI to the pixel
-        // while still shrinking smoothly on narrow viewports via `.w_full().max_w(...)`.
-        let stack_max_w = match group {
-            "appearance" => 689.0,
-            "capture" => 954.0,
-            "keyframes" => 856.0,
-            "replay" => 965.0,
-            "audio" => 558.0,
-            "privacy" => 982.0,
-            "ocr" => 990.0,
-            "index" => 986.0,
-            "inference" => 998.0,
-            "governance" => 530.0,
-            "security" => 987.0,
-            "ipc" => 960.0,
-            "storage" => 944.0,
-            "retention" => 972.0,
-            "log" => 314.0,
-            "ai" => 985.0,
-            _ => 1000.0,
-        };
-
         v_flex()
             .size_full()
             .min_w_0()
@@ -2242,12 +2228,7 @@ impl SettingsShellView {
                     .w_full()
                     .overflow_y_scroll()
                     .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(stack_max_w))
-                            .pt(px(9.0))
-                            .px(px(24.0))
-                            .pb(px(24.0))
+                        page_column()
                             .gap(px(4.0))
                             .children(cards),
                     ),
@@ -2337,7 +2318,7 @@ impl Render for SettingsShellView {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         // Main nav pane is folded to 48px compact rail when Settings is active.
-        let shell_w = (viewport_w - 49.0).max(320.0);
+        let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
         let top_mode = shell_w < SHELL_TOP_BREAKPOINT;
 
         let active_body: AnyElement = match self.active_group.as_str() {

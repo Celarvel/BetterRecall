@@ -21,6 +21,7 @@ use crate::fluent::controls::{
     render_content_dialog,
 };
 use crate::fluent::icons::{DELETE, WARNING, glyph_icon};
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, title};
 use crate::mock::{AgentApi, Settings, friendly_error_text};
@@ -319,17 +320,8 @@ impl ShortcutsView {
 }
 
 impl Render for ShortcutsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let nav_w = if viewport_w >= 1008.0 {
-            261.0
-        } else if viewport_w >= 641.0 {
-            49.0
-        } else {
-            28.0
-        };
-        let col_w = (viewport_w - nav_w).clamp(320.0, 692.0);
 
         let rows: Vec<AnyElement> = SHORTCUT_SPECS
             .iter()
@@ -421,12 +413,7 @@ impl Render for ShortcutsView {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .child(
-                        v_flex()
-                            .w(px(col_w))
-                            .min_w_0()
-                            .pt(px(8.0))
-                            .px(px(24.0))
-                            .pb(px(24.0))
+                        page_column()
                             .gap(px(12.0))
                             .child(
                                 title("Shortcuts")

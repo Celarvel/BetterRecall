@@ -21,6 +21,7 @@ use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, ROBOT, glyph_icon};
 use crate::mock::{AgentApi, McpStandingApproval};
 use crate::views::bypass::{self, BypassFlow};
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::platform;
@@ -1059,12 +1060,7 @@ impl Render for McpView {
                 }
             }))
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(900.0))
-                    .pt(px(8.0))
-                    .px(px(24.0))
-                    .pb(px(24.0))
+                page_column()
                     .gap(px(12.0))
                     .children(self.tip_visible.then(|| {
                         render_tip(

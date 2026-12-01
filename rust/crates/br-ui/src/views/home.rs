@@ -21,6 +21,7 @@ use crate::fluent::icons::{
     CHEVRON_RIGHT, CODE_PROMPT, DIAGNOSTIC, HISTORY, MICROPHONE, MONITOR, PHOTO, ROBOT, SEARCH,
     SETTINGS, SHIELD, SPEED_HIGH, VIDEO, VOLUME, WARNING, glyph_icon,
 };
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
@@ -584,12 +585,7 @@ pub fn render_home_page(
         .size_full()
         .overflow_y_scroll()
         .child(
-            v_flex()
-                .w_full()
-                .pt(px(8.0))
-                .pr(px(24.0))
-                .pb(px(24.0))
-                .pl(px(24.0))
+            page_column()
                 .gap(px(16.0))
                 .child(
                     title("Home")

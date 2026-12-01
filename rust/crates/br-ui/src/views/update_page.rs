@@ -20,6 +20,7 @@ use crate::fluent::controls::{
     FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar, FluentProgressRing,
     FluentToggleSwitch, InfoBarSeverity, fluent_card, render_content_dialog,
 };
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
@@ -375,7 +376,7 @@ impl UpdateView {
 }
 
 impl Render for UpdateView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let st = &self.status;
         let busy = self.checking
@@ -617,12 +618,7 @@ impl Render for UpdateView {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .child(
-                        v_flex()
-                            .w(px((f32::from(window.viewport_size().width) - 290.0).clamp(320.0, 920.0)))
-                            .min_w_0()
-                            .pt(px(8.0))
-                            .px(px(24.0))
-                            .pb(px(24.0))
+                        page_column()
                             .gap(px(12.0))
                             .child(
                                 title("Update")

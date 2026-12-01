@@ -20,6 +20,7 @@ use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressRing, FluentToggleSwitch, InfoBarSeverity,
     fluent_card,
 };
+use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::AgentApi;
@@ -201,7 +202,7 @@ impl Render for OsIntegrityView {
         let t = FluentTheme::of(cx);
         let st = self.state.clone();
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let bar_w = 960.0f32.min((viewport_w - 290.0).max(320.0)) - 48.0;
+        let bar_w = row_width(crate::views::settings::settings_page_width(viewport_w));
         let mut cards: Vec<AnyElement> = Vec::new();
 
         cards.push(
@@ -427,12 +428,7 @@ impl Render for OsIntegrityView {
                     .size_full()
                     .overflow_y_scroll()
                     .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(1000.0))
-                            .pt(px(9.0))
-                            .px(px(24.0))
-                            .pb(px(24.0))
+                        page_column()
                             .gap(px(4.0))
                             .children(cards),
                     ),

@@ -19,6 +19,7 @@ use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressBar, FluentProgressRing, InfoBarSeverity,
     fluent_card, render_content_dialog,
 };
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{AgentApi, ModelsList, friendly_error_text};
@@ -485,7 +486,7 @@ impl ModelsView {
 }
 
 impl Render for ModelsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         if self.edition_error_locked && !self.agent.status().locked {
             self.edition_error = None;
@@ -794,12 +795,7 @@ impl Render for ModelsView {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .child(
-                        v_flex()
-                            .w(px((f32::from(window.viewport_size().width) - 290.0).clamp(320.0, 920.0)))
-                            .min_w_0()
-                            .pt(px(8.0))
-                            .px(px(24.0))
-                            .pb(px(24.0))
+                        page_column()
                             .gap(px(12.0))
                             .child(
                                 title("Models")
