@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -21,6 +21,7 @@ use crate::fluent::icons::{
     CHEVRON_RIGHT, CODE_PROMPT, DIAGNOSTIC, HISTORY, MICROPHONE, MONITOR, PHOTO, ROBOT, SEARCH,
     SETTINGS, SHIELD, SPEED_HIGH, VIDEO, VOLUME, WARNING, glyph_icon,
 };
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
@@ -106,7 +107,6 @@ pub struct HomeCallbacks {
     pub on_navigate: NavigateFn,
     pub on_show_launcher: WindowFn,
     pub on_show_unlock: WindowFn,
-    pub on_dismiss_error: WindowFn,
     /// Runs a Pause / Resume / Lock / feature switch call and refreshes when it answers.
     pub on_agent_call: AgentCallFn,
 }
@@ -116,7 +116,6 @@ pub struct HomeCallbacks {
 pub fn render_home_page(
     agent: &Arc<dyn AgentApi>,
     content_width: f32,
-    error_message: Option<&str>,
     call_busy: bool,
     callbacks: HomeCallbacks,
     window: &mut Window,
@@ -285,24 +284,32 @@ pub fn render_home_page(
                                 ),
                         ),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .children(stats.into_iter().map(|(label, value)| {
-                            v_flex()
-                                .w(px(150.0))
-                                .min_h(px(48.0))
-                                .gap(px(2.0))
-                                .child(caption(label).text_color(t.text_secondary))
-                                .child(
-                                    body_strong(value)
-                                        .text_color(t.text_primary)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap(),
-                                )
-                        })),
-                ),
+                .child({
+                    // V25: rows of equal length (6 stats at 5 per row became 5 + 1, "Kept for"
+                    // alone); the same number of columns on every row.
+                    let cols = stat_columns(stats.len(), stats_width(content_width), STAT_W);
+                    let mut rows = v_flex().w_full();
+                    let mut stats = stats.into_iter().peekable();
+                    while stats.peek().is_some() {
+                        let row: Vec<_> = stats.by_ref().take(cols).collect();
+                        rows = rows.child(h_flex().w_full().children(row.into_iter().map(
+                            |(label, value)| {
+                                v_flex()
+                                    .w(px(STAT_W))
+                                    .min_h(px(48.0))
+                                    .gap(px(2.0))
+                                    .child(caption(label).text_color(t.text_secondary))
+                                    .child(
+                                        body_strong(value)
+                                            .text_color(t.text_primary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap(),
+                                    )
+                            },
+                        )));
+                    }
+                    rows
+                }),
         );
 
     // ---- Quick Access Card (Padding="16,12,16,16", Spacing=8, Tile 124x92 with 8px right/bottom margin -> 116x84 button) ----
@@ -539,7 +546,6 @@ pub fn render_home_page(
             .into_any_element()
     };
 
-    let dismiss_err = callbacks.on_dismiss_error;
 
     // WarningKey confirm (WindowHelpers.Dialog: label as title, warning as body, "Turn on" / "Cancel").
     let warning_dialog = PENDING_WARNING
@@ -584,12 +590,7 @@ pub fn render_home_page(
         .size_full()
         .overflow_y_scroll()
         .child(
-            v_flex()
-                .w_full()
-                .pt(px(8.0))
-                .pr(px(24.0))
-                .pb(px(24.0))
-                .pl(px(24.0))
+            page_column()
                 .gap(px(16.0))
                 .child(
                     title("Home")
@@ -597,27 +598,93 @@ pub fn render_home_page(
                         .min_h(px(38.0))
                         .mb(px(12.0)),
                 )
-                .when_some(error_message, |d, msg| {
-                    d.child(
-                        FluentInfoBar::new(
-                            "home-error-bar",
-                            InfoBarSeverity::Warning,
-                            "",
-                            msg.to_string(),
-                        )
-                        .closable(true)
-                        .on_close(move |_, window, cx| dismiss_err(window, cx)),
-                    )
-                })
                 .child(status_card)
                 .child(lower_section),
         )
         .when_some(warning_dialog, |d, dlg| d.child(dlg))
 }
 
+/// V6 / V39: Home's own bars (a failed Pause / Lock / switch call, no search models). The shell
+/// puts them in its banner stack under the page, like the app-wide banners, so one that shows up
+/// right after a click never pushes the status card away from the pointer.
+pub fn home_banners(
+    agent: &Arc<dyn AgentApi>,
+    error_message: Option<&str>,
+    on_dismiss_error: WindowFn,
+    on_navigate: NavigateFn,
+    bar_w: f32,
+) -> Vec<AnyElement> {
+    let mut bars = Vec::new();
+    if let Some(msg) = error_message {
+        bars.push(
+            FluentInfoBar::new(
+                "home-error-bar",
+                InfoBarSeverity::Warning,
+                "",
+                msg.to_string(),
+            )
+            .closable(true)
+            .available_width(bar_w)
+            .on_close(move |_, window, cx| on_dismiss_error(window, cx))
+            .into_any_element(),
+        );
+    }
+    // V39: with no search model nothing is ever indexed; say why and where to fix it.
+    if agent.models_list().search_models_missing() {
+        bars.push(
+            FluentInfoBar::new(
+                "home-models-bar",
+                InfoBarSeverity::Warning,
+                crate::mock::SEARCH_MODELS_MISSING_TITLE,
+                crate::mock::SEARCH_MODELS_MISSING_TEXT,
+            )
+            .closable(false)
+            .available_width(bar_w)
+            .action("Open Models", move |_, window, cx| {
+                on_navigate(Page::Settings, Some("models".to_string()), window, cx)
+            })
+            .into_any_element(),
+        );
+    }
+    bars
+}
+
+/// Width of one Home status stat.
+const STAT_W: f32 = 150.0;
+
+/// Room for the stats inside the status card: page padding (2 x 24), card padding (2 x 20) and
+/// its border.
+fn stats_width(content_width: f32) -> f32 {
+    content_width - 2.0 * crate::fluent::page::PAGE_PAD_X - 40.0 - 2.0
+}
+
+/// V25: columns for `n` stats of `item_w` in `avail_w`: as many rows as needed, then the fewest
+/// columns that still fill them evenly, so no row ends with one item alone.
+fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
+    let fit = ((avail_w / item_w).floor() as usize).max(1);
+    if n == 0 {
+        return 1;
+    }
+    let rows = n.div_ceil(fit);
+    n.div_ceil(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_rows_are_balanced_v25() {
+        // 6 stats, room for 5: 3 + 3, not 5 + 1.
+        assert_eq!(stat_columns(6, 760.0, 150.0), 3);
+        assert_eq!(stat_columns(6, 900.0, 150.0), 6);
+        // Locked: 2 stats.
+        assert_eq!(stat_columns(2, 760.0, 150.0), 2);
+        // Room for 4: 6 -> 3 + 3; room for 2: 2 + 2 + 2.
+        assert_eq!(stat_columns(6, 620.0, 150.0), 3);
+        assert_eq!(stat_columns(6, 310.0, 150.0), 2);
+        assert_eq!(stat_columns(6, 100.0, 150.0), 1);
+    }
 
     #[test]
     fn mcp_feature_chevron_opens_the_mcp_page() {

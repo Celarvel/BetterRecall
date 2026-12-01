@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{Datelike as _, NaiveDate};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
-    ColorExt as _, Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
+    Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div,
@@ -72,6 +72,10 @@ pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
         },
     ]
 }
+
+/// V18 / U32: space between a toggle switch row's edge and its track / On-Off text, so the 3 px
+/// inset focus ring has 3 px of clearance and never touches or cuts them.
+pub const TOGGLE_FOCUS_PAD: f32 = 6.0;
 
 /// Sweep 11: the same two rings drawn inside the element, for controls whose outer ring would
 /// cover a neighbouring label (toggle switch rows).
@@ -313,17 +317,17 @@ impl RenderOnce for FluentButton {
                     t.subtle_button_border,
                 ),
                 FluentButtonKind::Danger => (
-                    t.system_critical,
-                    t.system_critical.opacity(0.9),
-                    t.system_critical.opacity(0.8),
+                    t.danger_fill,
+                    t.danger_fill_hover,
+                    t.danger_fill_pressed,
                     t.accent_fill_disabled,
-                    t.text_on_accent_primary,
-                    t.text_on_accent_primary,
-                    t.text_on_accent_secondary,
+                    t.text_on_danger,
+                    t.text_on_danger,
+                    t.text_on_danger,
                     t.text_on_accent_disabled,
-                    t.system_critical,
-                    t.system_critical,
-                    t.control_fill_transparent,
+                    t.danger_fill,
+                    t.danger_fill_hover,
+                    t.danger_fill_pressed,
                     t.control_fill_transparent,
                 ),
             };
@@ -712,14 +716,19 @@ impl RenderOnce for FluentToggleSwitch {
 
         // WinUI ToggleSwitch hit container: 40px tall; 52px min width when no on/off text
         // (HomePage UIA 52x40), 72px min width with "On"/"Off" text (Settings UIA 72x40).
+        // V18 / U32: the inset focus ring needs room of its own: TOGGLE_FOCUS_PAD inside the row
+        // keeps the 3 px ring clear of the track and the On/Off text, and the same negative
+        // margin keeps the switch where it was in its column.
         let switch_row = h_flex()
             .id(self.id)
             .role(Role::Switch)
             .when_some(self.accessible_name.clone().or_else(|| self.header.clone()), |d, n| d.aria_label(n))
             .aria_toggled(if checked { Toggled::True } else { Toggled::False })
             .h(px(40.0))
-            .when(state_label.is_none(), |d| d.min_w(px(52.0)))
-            .when(state_label.is_some(), |d| d.min_w(px(72.0)))
+            .px(px(TOGGLE_FOCUS_PAD))
+            .mx(px(-TOGGLE_FOCUS_PAD))
+            .when(state_label.is_none(), |d| d.min_w(px(52.0 + 2.0 * TOGGLE_FOCUS_PAD)))
+            .when(state_label.is_some(), |d| d.min_w(px(72.0 + 2.0 * TOGGLE_FOCUS_PAD)))
             .items_center()
             .rounded(px(4.0))
             .when(!disabled, |d| {
@@ -1335,9 +1344,21 @@ pub struct FluentDropdownButton {
     label: SharedString,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
+    /// V17: every choice the box can show; its width is fixed to fit the widest one.
+    choices: Option<Vec<SharedString>>,
     disabled: bool,
     open: bool,
     on_click: Option<ClickHandler>,
+}
+
+/// ComboBox chrome around the label: 12 + 10 padding, 16 gap, 10 chevron, 2 border.
+const COMBO_CHROME_W: f32 = 50.0;
+
+/// V17: fixed ComboBox width for a set of choice widths: the widest label plus the chrome, at
+/// least `min_w`, so the box (and the text beside it) does not move when the value changes.
+pub fn combo_width_for(label_widths: impl IntoIterator<Item = f32>, min_w: f32) -> f32 {
+    let widest = label_widths.into_iter().fold(0.0f32, f32::max);
+    (widest + COMBO_CHROME_W).ceil().max(min_w)
 }
 
 impl FluentDropdownButton {
@@ -1347,10 +1368,17 @@ impl FluentDropdownButton {
             label: label.into(),
             min_width: Some(px(150.0)),
             max_width: None,
+            choices: None,
             disabled: false,
             open: false,
             on_click: None,
         }
+    }
+
+    /// V17: fix the width to the widest of `choices` (at least `min_w`, at most `max_w`).
+    pub fn fit_choices(mut self, choices: Vec<SharedString>) -> Self {
+        self.choices = Some(choices);
+        self
     }
 
     pub fn min_w(mut self, w: Pixels) -> Self {
@@ -1414,12 +1442,23 @@ impl RenderOnce for FluentDropdownButton {
 
         let on_click_mouse = self.on_click.clone();
         let on_click_key = self.on_click;
+        let fixed_w = self.choices.as_ref().map(|choices| {
+            let min_w = self.min_width.map_or(0.0, f32::from);
+            let w = combo_width_for(
+                choices
+                    .iter()
+                    .map(|c| measure_text_px(c, FontWeight::NORMAL, window)),
+                min_w,
+            );
+            px(self.max_width.map_or(w, |m| w.min(f32::from(m))))
+        });
 
         let mut base = h_flex()
             .id(self.id)
             .role(Role::ComboBox)
             .aria_label(self.label.clone())
             .h(px(32.0))
+            .when_some(fixed_w, |d, w| d.w(w).flex_shrink_0())
             .when_some(self.min_width, |d, w| d.min_w(w))
             .when_some(self.max_width, |d, w| d.max_w(w))
             .pl(px(12.0))
@@ -1741,6 +1780,27 @@ pub fn modal_shown() -> bool {
     MODAL_SHOWN.with(|m| m.get())
 }
 
+/// U6 / V5: smoke for window parts outside the page (nav pane, status bar). A page's modal dialog
+/// covers only its page; WinUI's ContentDialog smoke covers the whole window, so these parts get
+/// an absolute layer that, when a modal is in the frame, paints the same smoke and blocks the mouse.
+/// Pages render before any prepaint, so the decision is made there. Put it last in a `relative()`
+/// parent.
+pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
+    let smoke = t.smoke_fill_default;
+    gpui::canvas(
+        |bounds, window, _cx| {
+            modal_shown().then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse))
+        },
+        move |bounds, hitbox, window, _cx| {
+            if hitbox.is_some() {
+                window.paint_quad(gpui::PaintQuad::new(bounds).background(smoke));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// WinUI 3 `ContentDialog` modal overlay (`SmokeFillColorDefaultBrush` backdrop,
 /// `CornerRadius=8`, `24px` content padding, split footer bar with Primary + Close buttons).
 #[allow(clippy::too_many_arguments)]
@@ -1782,7 +1842,8 @@ pub fn render_content_dialog(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(motion::enter(
+        // B1: the 16 px rise is visible: the fade ends after 83 ms, the rise runs the full 250 ms.
+        .child(motion::rise_in(
             v_flex()
                 .min_w(px(340.0))
                 .max_w(px(548.0))
@@ -1814,6 +1875,7 @@ pub fn render_content_dialog(
             (id_prefix, 8usize),
             16.0,
             motion::NORMAL,
+            0.0,
         ));
     // 0.4.3: the smoke fades in while the dialog rises into place.
     motion::fade_in(backdrop, (id_prefix, 9usize), motion::FAST).into_any_element()
@@ -2930,5 +2992,18 @@ impl RenderOnce for FluentCheckBox {
                     t.text_primary
                 }))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::combo_width_for;
+
+    #[test]
+    fn combo_width_follows_the_widest_choice_not_the_value_v17() {
+        // "Use Windows setting" vs "Dark": one width whichever is shown.
+        assert_eq!(combo_width_for([130.4, 30.0, 32.0], 160.0), 181.0);
+        assert_eq!(combo_width_for([30.0, 32.0], 160.0), 160.0);
+        assert_eq!(combo_width_for([], 160.0), 160.0);
     }
 }

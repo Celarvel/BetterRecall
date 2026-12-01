@@ -11,15 +11,16 @@
 //!   `BenchLinkCard`, `BenchCard`, `PasswordCard` + dialogs, `ApiKeyCard`, and
 //!   Cloud-describe confirmation dialog.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, ColorExt as _, Context, ElementId, Entity,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
     FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, anchored, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -31,6 +32,7 @@ use crate::fluent::controls::{
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
 use crate::fluent::icons::{MORE, glyph_icon};
+use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
@@ -51,6 +53,25 @@ use crate::views::update_page::{SettingsChangedCallback, UpdateView};
 pub type SettingsNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 
 const SHELL_TOP_BREAKPOINT: f32 = 860.0;
+
+/// V7: space between a combo box and its popup.
+const COMBO_POPUP_GAP: f32 = 4.0;
+
+/// Main nav folded to the compact rail (48 px) plus the content border, while Settings is open.
+const SETTINGS_RAIL_W: f32 = 49.0;
+/// Settings sub-nav (240 px) plus the page border in the wide layout.
+const SETTINGS_SUBNAV_W: f32 = 241.0;
+
+/// Width of the page area right of the Settings sub-nav (or under the top tabs when narrow);
+/// V8 / V33: every Settings page lays out in it with `page_column`.
+pub fn settings_page_width(viewport_w: f32) -> f32 {
+    let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
+    if shell_w < SHELL_TOP_BREAKPOINT {
+        shell_w
+    } else {
+        shell_w - SETTINGS_SUBNAV_W
+    }
+}
 
 fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
     ElementId::NamedChild(Arc::new(ElementId::Name(prefix.into())), key.into())
@@ -92,12 +113,19 @@ pub struct SettingsShellView {
     list_add_inputs: HashMap<&'static str, Entity<InputState>>,
     /// StringList selected row index keyed by setting key.
     list_selected: HashMap<&'static str, Option<usize>>,
-    /// Currently open ComboBox dropdown (`key`, `anchor_top_px`).
+    /// Currently open ComboBox dropdown (`key`).
     open_dropdown: Option<&'static str>,
+    /// V7: window bounds of each settings combo box at the last paint, so its popup opens under
+    /// its own box (WinUI ComboBox) instead of the middle of the page.
+    combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     /// Narrow-mode top-strip overflow menu open.
     overflow_open: bool,
     /// Save/Discard result banner in footer.
     save_bar: Option<(InfoBarSeverity, String)>,
+    /// V13: the last Save failed because the store is locked; the bar offers Unlock.
+    save_locked: bool,
+    /// V13: opens the unlock screen (set by the main shell).
+    on_unlock: Option<SettingsChangedCallback>,
 
     /// Benchmark adapters (cached from last bench report).
     gpu_adapters: Vec<String>,
@@ -184,8 +212,11 @@ impl SettingsShellView {
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
             open_dropdown: None,
+            combo_bounds: Rc::new(RefCell::new(HashMap::new())),
             overflow_open: false,
             save_bar: None,
+            save_locked: false,
+            on_unlock: None,
             gpu_adapters,
             bench_result: None,
             pw_status,
@@ -204,6 +235,17 @@ impl SettingsShellView {
             bypass: crate::views::bypass::BypassFlow::new(window, cx),
         };
         view.ensure_group_inputs(window, cx);
+        // V29: Enter in the Remove password box submits, like the button.
+        let enter = cx.subscribe_in(
+            &view.pw_current_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.submit_password_remove(window, cx);
+                }
+            },
+        );
+        view._subscriptions.push(enter);
         view
     }
 
@@ -572,11 +614,8 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(body("Recovery code").text_color(t.text_primary))
-                    .child(
-                        caption(RECOVERY_CARD_TEXT)
-                        .text_color(t.text_secondary),
-                    )
+                    // V20: title-to-description gap as in every setting row.
+                    .child(action_card_header("Recovery code", RECOVERY_CARD_TEXT, t))
                     .child(
                         caption(if set {
                             "A recovery code is set."
@@ -657,10 +696,16 @@ impl SettingsShellView {
         .detach();
     }
 
+    /// V13: what the save bar's Unlock button does (the main shell's unlock screen).
+    pub fn set_on_unlock(&mut self, f: SettingsChangedCallback) {
+        self.on_unlock = Some(f);
+    }
+
     fn save_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent_busy {
             return;
         }
+        self.save_locked = false;
         if self.editor.changed_keys().is_empty() {
             return;
         }
@@ -726,6 +771,7 @@ impl SettingsShellView {
                 self.passphrase_input.update(cx, |i, cx| i.focus(window, cx));
             }
             Err(err) => {
+                self.save_locked = is_store_locked(&err);
                 // SettingsEditor.SaveAsync: "Invalid key." lands on that key's field (Editor.Errors) and the bar
                 // says which groups to fix (SaveOutcome.Invalid); any other error is shown in the bar.
                 if let Some(bad) = self.editor.note_agent_error(&err.message) {
@@ -780,13 +826,16 @@ impl SettingsShellView {
             } else {
                 t.text_disabled
             }))
-            .when_some(d.description, |col, desc| {
-                col.child(caption(desc).text_color(if enabled {
-                    t.text_secondary
-                } else {
-                    t.text_disabled
-                }))
-            })
+            .when_some(
+                setting_description(d.key, d.description, self.pw_status.hello_available),
+                |col, desc| {
+                    col.child(caption(desc).text_color(if enabled {
+                        t.text_secondary
+                    } else {
+                        t.text_disabled
+                    }))
+                },
+            )
             .when_some(gate_reason, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
@@ -857,6 +906,12 @@ impl SettingsShellView {
                                 this.bypass
                                     .open(crate::views::bypass::AI_KEY, this.agent.as_ref());
                                 this.bypass.focus_first(window, cx);
+                                crate::views::bypass::BypassFlow::refresh_after_open(
+                                    this.agent.clone(),
+                                    |v: &mut Self| &mut v.bypass,
+                                    window,
+                                    cx,
+                                );
                                 cx.notify();
                                 return;
                             }
@@ -920,6 +975,21 @@ impl SettingsShellView {
                     .child(
                         FluentDropdownButton::new(key_id("set-combo", key), cur_label)
                             .min_w(px(160.0))
+                            // V17: fixed to the widest choice, not the current value.
+                            .fit_choices(
+                                d.choices
+                                    .iter()
+                                    .filter(|c| {
+                                        choice_offered(
+                                            key,
+                                            c.value,
+                                            &cur_val,
+                                            self.pw_status.hello_available,
+                                        )
+                                    })
+                                    .map(|c| SharedString::new_static(c.label))
+                                    .collect(),
+                            )
                             .disabled(!enabled)
                             .open(is_open)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -932,6 +1002,7 @@ impl SettingsShellView {
                                 cx.notify();
                             })),
                     )
+                    .child(self.combo_bounds_probe(key))
                     .into_any_element()
             }
             SettingKind::Adapter => {
@@ -943,18 +1014,28 @@ impl SettingsShellView {
                 };
                 let is_open = self.open_dropdown == Some(d.key);
                 let key = d.key;
-                FluentDropdownButton::new(key_id("set-adapter", key), cur_label)
-                    .min_w(px(260.0))
-                    .disabled(!enabled)
-                    .open(is_open)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_dropdown = if this.open_dropdown == Some(key) {
-                            None
-                        } else {
-                            Some(key)
-                        };
-                        cx.notify();
-                    }))
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new(key_id("set-adapter", key), cur_label)
+                            .min_w(px(260.0))
+                            .fit_choices(
+                                std::iter::once(SharedString::new_static("Automatic"))
+                                    .chain(self.gpu_adapters.iter().map(|g| g.clone().into()))
+                                    .collect(),
+                            )
+                            .disabled(!enabled)
+                            .open(is_open)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_dropdown = if this.open_dropdown == Some(key) {
+                                    None
+                                } else {
+                                    Some(key)
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.combo_bounds_probe(key))
                     .into_any_element()
             }
             SettingKind::Text => {
@@ -1196,13 +1277,12 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(body("Device benchmark").text_color(t.text_primary))
-                    .child(
-                        caption(
-                            "Times each allowed device on the real model and keeps the fastest one whose output matches the CPU. Takes up to a minute.",
-                        )
-                        .text_color(t.text_secondary),
-                    )
+                    // V20: title-to-description gap as in every setting row.
+                    .child(action_card_header(
+                        "Device benchmark",
+                        "Times each allowed device on the real model and keeps the fastest one whose output matches the CPU. Takes up to a minute.",
+                        t,
+                    ))
                     .child(
                         h_flex().gap(px(8.0)).items_center().child(
                             FluentButton::new("settings-run-bench")
@@ -1260,16 +1340,8 @@ impl SettingsShellView {
 
     fn render_password_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let is_set = self.pw_status.set;
-        let mut state_text = if is_set {
-            "A password is set.".to_string()
-        } else {
-            "No password is set.".to_string()
-        };
-        if !self.pw_status.hello_available {
-            state_text.push_str(
-                " Windows Hello is not available on this PC: the unlock screen asks for this password instead.",
-            );
-        }
+        let mut state_text =
+            password_state_text(is_set, self.pw_status.hello_available).to_string();
         if self.pw_status.retry_after_s > 0 {
             state_text.push_str(&format!(
                 " Too many wrong tries. Try again in {} s.",
@@ -1284,13 +1356,12 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(body("Unlock password").text_color(t.text_primary))
-                    .child(
-                        caption(
-                            "Used when the unlock method is Password. Only a slow Argon2id hash is kept; after 5 wrong tries the wait grows up to 15 minutes.",
-                        )
-                        .text_color(t.text_secondary),
-                    )
+                    // V20: title-to-description gap as in every setting row.
+                    .child(action_card_header(
+                        "Unlock password",
+                        "Used when the unlock method is Password. Only a slow Argon2id hash is kept; after 5 wrong tries the wait grows up to 15 minutes.",
+                        t,
+                    ))
                     .child(caption(state_text).text_color(t.text_secondary))
                     .child(
                         h_flex()
@@ -1393,13 +1464,12 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(body("API key").text_color(t.text_primary))
-                    .child(
-                        caption(
-                            "Stored encrypted for your Windows account in its own file, never in settings.json. It is never shown again after saving.",
-                        )
-                        .text_color(t.text_secondary),
-                    )
+                    // V20: title-to-description gap as in every setting row.
+                    .child(action_card_header(
+                        "API key",
+                        "Stored encrypted for your Windows account in its own file, never in settings.json. It is never shown again after saving.",
+                        t,
+                    ))
                     .child(caption(state_text).text_color(t.text_secondary))
                     .when_some(usage_text, |col, u| {
                         col.child(caption(u).text_color(t.text_secondary))
@@ -1519,6 +1589,9 @@ impl SettingsShellView {
                 (labels, vals, idx, 180.0)
             };
 
+        // V7: the popup opens under its own box, at least as wide as the box.
+        let anchor = self.combo_bounds.borrow().get(key).copied();
+        let min_w = anchor.map_or(min_w, |b| min_w.max(f32::from(b.size.width)));
         let weak = cx.entity().downgrade();
         let popup = render_dropdown_popup(
             "settings-combo-popup",
@@ -1538,25 +1611,48 @@ impl SettingsShellView {
             },
         );
 
-        Some(
-            div()
-                .id("settings-combo-backdrop")
-                .absolute()
-                .inset_0()
-                .bg(t.smoke_fill_default.opacity(0.25))
+        // A click outside closes it (WinUI light dismiss, no smoke).
+        let backdrop = div()
+            .id("settings-combo-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.open_dropdown = None;
+                    cx.notify();
+                }),
+            );
+        Some(match anchor {
+            Some(b) => backdrop
+                .child(
+                    anchored()
+                        .position(point(b.left(), b.bottom()))
+                        .offset(point(px(0.0), px(COMBO_POPUP_GAP)))
+                        .child(popup),
+                )
+                .into_any_element(),
+            // Not painted yet (first frame): centered, as before.
+            None => backdrop
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.open_dropdown = None;
-                        cx.notify();
-                    }),
-                )
                 .child(popup)
                 .into_any_element(),
+        })
+    }
+
+    /// V7: an invisible layer over a combo box that records its window bounds at prepaint.
+    fn combo_bounds_probe(&self, key: &'static str) -> impl IntoElement {
+        let map = self.combo_bounds.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                map.borrow_mut().insert(key, bounds);
+            },
+            |_, _, _, _| {},
         )
+        .absolute()
+        .inset_0()
     }
 
     /// Hello or the password, then `ai.bypassPermissions` is saved at once (not with Save).
@@ -1999,7 +2095,7 @@ impl SettingsShellView {
                     .min_w(px(320.0))
                     .gap(px(8.0))
                     .child(
-                        body("Enter the current password to remove it.")
+                        body(remove_password_text(self.pw_status.hello_available))
                             .text_color(t.text_primary),
                     )
                     .child(caption("Current password").text_color(t.text_secondary))
@@ -2026,31 +2122,7 @@ impl SettingsShellView {
                     true,
                     false,
                     t,
-                    cx.listener(|this, _, window, cx| {
-                        if this.agent_busy {
-                            return;
-                        }
-                        let cur = this.pw_current_input.read(cx).value().to_string();
-                        this.pw_current_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        this.run_agent_call(
-                            move |agent| agent.password_clear(&cur),
-                            |this, res, _, _| match res {
-                                Ok(()) => {
-                                    this.dialog = None;
-                                    this.pw_status = this.agent.password_status();
-                                }
-                                Err(err) => {
-                                    this.dialog = Some(SettingsDialog::PasswordRemove {
-                                        error: Some(err.message),
-                                    });
-                                }
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
+                    cx.listener(|this, _, window, cx| this.submit_password_remove(window, cx)),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         cx.notify();
@@ -2058,6 +2130,38 @@ impl SettingsShellView {
                 ))
             }
         }
+    }
+
+    /// Remove password dialog: the button, or Enter in its password box (V29).
+    fn submit_password_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy || !matches!(self.dialog, Some(SettingsDialog::PasswordRemove { .. })) {
+            return;
+        }
+        let cur = self.pw_current_input.read(cx).value().to_string();
+        self.pw_current_input.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+        });
+        let hello = self.pw_status.hello_available;
+        self.run_agent_call(
+            move |agent| remove_password(agent, &cur, hello),
+            |this, res, window, cx| match res {
+                Ok(fresh) => {
+                    this.dialog = None;
+                    this.pw_status = this.agent.password_status();
+                    if let Some(fresh) = fresh {
+                        this.rebase_on(fresh, window, cx);
+                        (this.on_settings_changed)(window, cx);
+                    }
+                }
+                Err(err) => {
+                    this.dialog = Some(SettingsDialog::PasswordRemove {
+                        error: Some(err.message),
+                    });
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn render_settings_group(
@@ -2078,13 +2182,7 @@ impl SettingsShellView {
         );
 
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let settings_bar_w = (match group {
-            "ai" => 985.0,
-            "security" => 987.0,
-            _ => 960.0,
-        } as f32)
-            .min((viewport_w - 290.0).max(320.0))
-            - 48.0;
+        let settings_bar_w = row_width(settings_page_width(viewport_w));
 
         // Plan 0.4.2 item 9: a group BetterRecall Lite drops (or Windows is too old for).
         if let Some((red, head, msg)) =
@@ -2140,7 +2238,7 @@ impl SettingsShellView {
                     "settings-sec-note",
                     InfoBarSeverity::Informational,
                     "What the lock protects",
-                    "Windows Hello unlock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.",
+                    "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.",
                 )
                 .closable(false)
                 .available_width(settings_bar_w)
@@ -2153,7 +2251,12 @@ impl SettingsShellView {
         }
 
         for d in descriptors_in_group(group) {
-            if let Some(warn) = setting_warning(d.key, d.warning, self.pw_status.set) {
+            if let Some(warn) = setting_warning(
+                d.key,
+                d.warning,
+                self.pw_status.set,
+                self.pw_status.hello_available,
+            ) {
                 cards.push(
                     div()
                         .mt(px(6.0))
@@ -2200,31 +2303,6 @@ impl SettingsShellView {
             String::new()
         };
 
-        // WinUI `PageStackStyle` sets `HorizontalAlignment="Left"` and `MaxWidth="1000"`
-        // (`Padding="24,20,24,32"`), so each group's stack sizes to the natural width of its
-        // widest row (capped at 1000px including 48px horizontal padding). Matching those
-        // measured group widths lines up the right-hand control column with WinUI to the pixel
-        // while still shrinking smoothly on narrow viewports via `.w_full().max_w(...)`.
-        let stack_max_w = match group {
-            "appearance" => 689.0,
-            "capture" => 954.0,
-            "keyframes" => 856.0,
-            "replay" => 965.0,
-            "audio" => 558.0,
-            "privacy" => 982.0,
-            "ocr" => 990.0,
-            "index" => 986.0,
-            "inference" => 998.0,
-            "governance" => 530.0,
-            "security" => 987.0,
-            "ipc" => 960.0,
-            "storage" => 944.0,
-            "retention" => 972.0,
-            "log" => 314.0,
-            "ai" => 985.0,
-            _ => 1000.0,
-        };
-
         v_flex()
             .size_full()
             .min_w_0()
@@ -2237,12 +2315,7 @@ impl SettingsShellView {
                     .w_full()
                     .overflow_y_scroll()
                     .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(stack_max_w))
-                            .pt(px(9.0))
-                            .px(px(24.0))
-                            .pb(px(24.0))
+                        page_column()
                             .gap(px(4.0))
                             .children(cards),
                     ),
@@ -2262,9 +2335,25 @@ impl SettingsShellView {
                         .border_color(t.card_stroke_default)
                         .child(div().flex_1().min_w_0().child(
                             if let Some((sev, msg)) = save_bar {
+                                let unlock = self
+                                    .on_unlock
+                                    .clone()
+                                    .filter(|_| self.save_locked && sev == InfoBarSeverity::Error);
                                 FluentInfoBar::new("settings-save-bar", sev, "", msg)
                                     .compact(true)
                                     .closable(true)
+                                    // V13: a locked store gets its way out next to the message.
+                                    .when_some(unlock, |bar, f| {
+                                        bar.action(
+                                            "Unlock",
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.save_bar = None;
+                                                this.save_locked = false;
+                                                f(window, cx);
+                                                cx.notify();
+                                            }),
+                                        )
+                                    })
                                     .on_close(cx.listener(|this, _, _, cx| {
                                         this.save_bar = None;
                                         cx.notify();
@@ -2299,7 +2388,7 @@ impl SettingsShellView {
     }
 }
 
-const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code can: keep it somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
+const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code still opens it; keep the code somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
 
@@ -2332,7 +2421,7 @@ impl Render for SettingsShellView {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         // Main nav pane is folded to 48px compact rail when Settings is active.
-        let shell_w = (viewport_w - 49.0).max(320.0);
+        let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
         let top_mode = shell_w < SHELL_TOP_BREAKPOINT;
 
         let active_body: AnyElement = match self.active_group.as_str() {
@@ -2665,17 +2754,103 @@ impl SettingsShellView {
     }
 }
 
+/// V20: title and description of a card with actions (benchmark, password, recovery code, API
+/// key), spaced like `render_setting_card` (2 px), so every settings row has the same rhythm.
+fn action_card_header(title_text: &'static str, description: &'static str, t: &FluentTheme) -> Div {
+    v_flex()
+        .gap(px(2.0))
+        .child(body(title_text).text_color(t.text_primary))
+        .child(caption(description).text_color(t.text_secondary))
+}
+
+/// V13: a Save refused because the store is locked (kind or wire text).
+fn is_store_locked(err: &crate::mock::AgentError) -> bool {
+    err.kind == crate::mock::AgentErrorKind::Locked || err.message == AgentErrors::STORE_LOCKED
+}
+
 /// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
 fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
     !(key == "security.unlockMethod" && value == "hello" && !hello_available && current != "hello")
 }
 
 /// U18: the unlock-method warning drops "Set the password below" once a password is set.
-fn setting_warning(key: &str, warning: Option<&'static str>, password_set: bool) -> Option<&'static str> {
-    if key == "security.unlockMethod" && password_set {
-        return Some("A password is less secure than Windows Hello.");
+/// U17: on a PC without Windows Hello a password is the only method, so no comparison with Hello;
+/// only the "set it first" hint is left while no password exists.
+fn setting_warning(
+    key: &str,
+    warning: Option<&'static str>,
+    password_set: bool,
+    hello_available: bool,
+) -> Option<&'static str> {
+    if key != "security.unlockMethod" {
+        return warning;
     }
-    warning
+    match (hello_available, password_set) {
+        (true, true) => Some("A password is less secure than Windows Hello."),
+        (true, false) => warning,
+        (false, true) => None,
+        (false, false) => Some("Set the password below before choosing it."),
+    }
+}
+
+/// U17: the unlock-method description names Windows Hello only where Hello works.
+fn setting_description(
+    key: &str,
+    description: Option<&'static str>,
+    hello_available: bool,
+) -> Option<&'static str> {
+    if key == "security.unlockMethod" && !hello_available {
+        return Some("How you open your history.");
+    }
+    description
+}
+
+/// Unlock password card state line (U17: no Hello wording where Hello is missing).
+fn password_state_text(is_set: bool, hello_available: bool) -> &'static str {
+    match (is_set, hello_available) {
+        (true, true) => "A password is set.",
+        (true, false) => "A password is set. The unlock screen asks for it.",
+        (false, true) => "No password is set.",
+        (false, false) => "No password is set. Set one to lock your history.",
+    }
+}
+
+/// Remove password dialog text (V2: where Hello is missing, say what unlocking needs afterwards).
+fn remove_password_text(hello_available: bool) -> &'static str {
+    if hello_available {
+        "Enter the current password to remove it."
+    } else {
+        "Enter the current password to remove it. The unlock screen then asks you to set a new password before it opens your history."
+    }
+}
+
+/// V2: remove the unlock password. With Windows Hello the agent refuses while the unlock method is
+/// Password, and the user switches to Hello first. Without Hello, Password is the only method the
+/// dropdown offers, so that refusal is a dead end: switch `security.unlockMethod` to `hello` (the
+/// "no unlock method" state, where the lock screen asks for a new password), clear, and put
+/// Password back if the clear still fails. Returns the fresh settings when the method changed.
+fn remove_password(
+    agent: &dyn AgentApi,
+    current: &str,
+    hello_available: bool,
+) -> Result<Option<crate::mock::Settings>, crate::mock::AgentError> {
+    let err = match agent.password_clear(current) {
+        Ok(()) => return Ok(None),
+        Err(e) => e,
+    };
+    if hello_available
+        || !crate::views::bypass::error_is_one_of(&err.message, &[AgentErrors::PASSWORD_IN_USE])
+    {
+        return Err(err);
+    }
+    agent.set_string_setting("security.unlockMethod", "hello".to_string())?;
+    match agent.password_clear(current) {
+        Ok(()) => Ok(Some(agent.settings())),
+        Err(e) => {
+            let _ = agent.set_string_setting("security.unlockMethod", "password".to_string());
+            Err(e)
+        }
+    }
 }
 
 /// Change/Set password dialog text (U17: the Hello way out only where Hello works).
@@ -2699,9 +2874,66 @@ mod password_text_tests {
         assert!(choice_offered("security.unlockMethod", "hello", "password", true));
         assert!(choice_offered("security.unlockMethod", "password", "hello", false));
         let w = Some("A password is less secure than Windows Hello. Set the password below before choosing it.");
-        assert_eq!(setting_warning("security.unlockMethod", w, false), w);
-        assert!(!setting_warning("security.unlockMethod", w, true).unwrap().contains("Set the password"));
-        assert_eq!(setting_warning("x", None, true), None);
+        assert_eq!(setting_warning("security.unlockMethod", w, false, true), w);
+        assert!(
+            !setting_warning("security.unlockMethod", w, true, true)
+                .unwrap()
+                .contains("Set the password")
+        );
+        assert_eq!(setting_warning("x", None, true, true), None);
+    }
+
+    #[test]
+    fn no_hello_wording_on_a_pc_without_hello_u17() {
+        use super::{
+            password_state_text, remove_password_text, setting_description, setting_warning,
+        };
+        let w = Some(
+            "A password is less secure than Windows Hello. Set the password below before choosing it.",
+        );
+        for set in [true, false] {
+            let warn = setting_warning("security.unlockMethod", w, set, false);
+            assert!(!warn.unwrap_or("").contains("Hello"), "{warn:?}");
+            assert!(!password_state_text(set, false).contains("Hello"));
+        }
+        assert_eq!(
+            setting_warning("security.unlockMethod", w, true, false),
+            None
+        );
+        let d = setting_description("security.unlockMethod", Some("x Windows Hello"), false);
+        assert!(!d.unwrap().contains("Hello"));
+        assert!(!remove_password_text(false).contains("Hello"));
+    }
+
+    #[test]
+    fn remove_password_without_hello_is_not_a_dead_end_v2() {
+        use super::remove_password;
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let agent = MockAgent::new(MockOptions {
+            password_unlock: true,
+            ..Default::default()
+        });
+        assert!(!agent.password_status().hello_available);
+        agent
+            .set_string_setting("security.unlockMethod", "password".into())
+            .unwrap();
+        // Wrong password: refused, and the method stays Password.
+        assert!(remove_password(&agent, "", false).is_err());
+        assert_eq!(agent.settings().security.unlock_method, "password");
+        assert!(agent.password_status().set);
+        // Right password: removed, method moved off Password.
+        let fresh = remove_password(&agent, "secret1", false).unwrap();
+        assert!(!agent.password_status().set);
+        assert_eq!(fresh.unwrap().security.unlock_method, "hello");
+    }
+
+    #[test]
+    fn locked_save_offers_unlock_v13() {
+        use super::is_store_locked;
+        use crate::mock::{AgentError, AgentErrors};
+        assert!(is_store_locked(&AgentError::locked()));
+        assert!(is_store_locked(&AgentError::server(AgentErrors::STORE_LOCKED)));
+        assert!(!is_store_locked(&AgentError::server("Invalid capture.intervalMs.")));
     }
 
     #[test]

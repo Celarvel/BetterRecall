@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
@@ -46,7 +46,7 @@ use crate::views::danger::DangerZoneView;
 use crate::views::consent::ConsentEvent;
 use crate::views::onboarding::{OnboardingEvent, OnboardingMode, OnboardingView};
 use crate::views::help::{HelpEvent, HelpView};
-use crate::views::home::{HomeAgentCall, HomeCallbacks, render_home_page};
+use crate::views::home::{HomeAgentCall, HomeCallbacks, home_banners, render_home_page};
 use crate::views::templates::{flush_retired_images, flush_retired_images_later};
 use crate::views::mcp::McpView;
 use crate::views::player::PlayerView;
@@ -58,6 +58,9 @@ use crate::views::unlock::UnlockPanelView;
 use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// U27: the banner stack under the page takes at most this share of the content height.
+const BANNER_STACK_MAX_FRACTION: f32 = 0.34;
 
 const NAV_MENU: [(Page, &str, &str, &str); 8] = [
     (Page::Home, "home", "Home", HOME),
@@ -117,6 +120,9 @@ pub struct MainShell {
     home_error: Option<String>,
     start_busy: bool,
     reset_confirm_open: bool,
+    /// U33: whether the last frame had a page dialog, and when the last one closed (its smoke
+    /// fades out over the window instead of vanishing).
+    modal_exit: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>>,
     /// Hello fix 3: "Use a recovery code" dialog on the keylost bar.
     recovery_open: bool,
     recovery_input: Entity<InputState>,
@@ -262,6 +268,15 @@ impl MainShell {
                 window,
                 cx,
             )
+        });
+
+        // V13: the settings save bar's Unlock opens the unlock screen.
+        let weak_settings_unlock = cx.entity().downgrade();
+        settings_view.update(cx, |v, _| {
+            v.set_on_unlock(Rc::new(move |window, cx| {
+                let _ = weak_settings_unlock
+                    .update(cx, |this, cx| this.show_unlock_overlay(window, cx));
+            }));
         });
 
         let shortcuts_view =
@@ -420,6 +435,7 @@ impl MainShell {
             home_error: None,
             start_busy: false,
             reset_confirm_open: false,
+            modal_exit: Rc::new(std::cell::Cell::new((false, None))),
             recovery_open: false,
             recovery_input: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX")
@@ -1004,6 +1020,43 @@ impl MainShell {
     }
 }
 
+impl MainShell {
+    /// U33: WinUI ContentDialog fades out when it closes. Page dialogs are plain elements that are
+    /// simply not rendered once closed, so the shell notes the frame a modal disappears in and
+    /// paints the dialog smoke over the window, fading out over `motion::FAST`. Reduced motion
+    /// skips it. It never takes the mouse.
+    fn modal_exit_layer(&self, t: &FluentTheme, reduced: bool) -> impl IntoElement {
+        let state = self.modal_exit.clone();
+        let smoke = t.smoke_fill_default;
+        gpui::canvas(
+            move |_, _, _| {
+                let now_modal = crate::fluent::controls::modal_shown();
+                let (was_modal, start) = state.get();
+                let start = if now_modal {
+                    None
+                } else if was_modal && !reduced {
+                    Some(std::time::Instant::now())
+                } else {
+                    start
+                };
+                state.set((now_modal, start));
+                start
+            },
+            move |bounds, start, window, _| {
+                let Some(start) = start else { return };
+                if let Some(f) = crate::motion::exit_fade(start.elapsed(), reduced) {
+                    let mut c = smoke;
+                    c.alpha *= f;
+                    window.paint_quad(gpui::PaintQuad::new(bounds).background(c));
+                    window.request_animation_frame();
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A1: free atlas tiles of images nothing holds any more (before this frame paints).
@@ -1064,13 +1117,14 @@ impl Render for MainShell {
                 selected: !self.show_intro_wizard && self.active_page == *page,
             })
             .collect();
-        // WinUI MainWindow leaves the left-rail Settings footer unhighlighted while a Settings
-        // group is open (selection is shown in SettingsShellPage's inner group nav).
+        // V36: the rail shows where you are: the Settings footer item is selected while any
+        // Settings page is open (groups, Models, Update, Benchmark, Help, About). WinUI's
+        // MainWindow left it plain, but then no rail item was selected on those pages.
         let footer_item = Some(NavItemSpec {
             id: "settings",
             label: "Settings",
             glyph: SETTINGS,
-            selected: false,
+            selected: !self.show_intro_wizard && in_settings(self.active_page),
         });
 
         let st = self.agent.status();
@@ -1149,7 +1203,6 @@ impl Render for MainShell {
                 Page::Home => {
                     let entity_nav = cx.entity().downgrade();
                     let entity_unlock = cx.entity().downgrade();
-                    let entity_dismiss = cx.entity().downgrade();
                     let entity_call = cx.entity().downgrade();
                     let show_launcher = self.on_show_launcher.clone();
                     let callbacks = HomeCallbacks {
@@ -1164,12 +1217,6 @@ impl Render for MainShell {
                                 this.show_unlock_overlay(window, cx);
                             });
                         }),
-                        on_dismiss_error: Rc::new(move |_window, cx| {
-                            let _ = entity_dismiss.update(cx, |this, cx| {
-                                this.home_error = None;
-                                cx.notify();
-                            });
-                        }),
                         on_agent_call: Rc::new(move |call, window, cx| {
                             let _ = entity_call.update(cx, |this, cx| {
                                 this.run_home_call(call, window, cx);
@@ -1179,7 +1226,6 @@ impl Render for MainShell {
                     render_home_page(
                         &self.agent,
                         content_width,
-                        self.home_error.as_deref(),
                         self.agent_call_busy,
                         callbacks,
                         window,
@@ -1203,11 +1249,19 @@ impl Render for MainShell {
         };
 
         let bar_avail_w = (content_width - 48.0).max(240.0);
-        let content_host = v_flex()
-            .id("content-host")
-            .size_full()
-            .min_w_0()
-            .min_h_0()
+        // V6: app-wide banners sit in a stack under the page, not above it. A banner that shows up
+        // mid-interaction then only shortens the page from below; the page title, sub-nav and the
+        // control under the pointer stay where they are (above, it pushed everything down 129-148
+        // px and a dropdown pick missed). Same rule on every page.
+        // U27: however many there are, the stack takes at most a third of the content height
+        // and scrolls inside it, so stacked banners never squeeze the page away.
+        let banner_stack = v_flex()
+            .id("content-banners")
+            .relative()
+            .w_full()
+            .flex_shrink_0()
+            .max_h(gpui::relative(BANNER_STACK_MAX_FRACTION))
+            .overflow_y_scroll()
             .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
@@ -1256,7 +1310,7 @@ impl Render for MainShell {
                         }),
                     );
                 }
-                d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
+                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
             .when_some(store_reason.filter(|_| !self.store_bar_closed), |d, reason| {
                 let lost = reason == "keylost";
@@ -1295,7 +1349,7 @@ impl Render for MainShell {
                         }),
                     );
                 }
-                d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
+                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
             .when(!warnings.is_empty(), |d| {
                 d.children(warnings.into_iter().enumerate().map(|(idx, w)| {
@@ -1380,12 +1434,40 @@ impl Render for MainShell {
                             }),
                         );
                     }
-                    div().pt(px(9.0)).px(px(24.0)).child(bar)
+                    div().pb(px(9.0)).px(px(24.0)).child(bar)
                 }))
             })
+            // V6 / V39: Home's own bars go in the same stack.
+            .when(
+                self.active_page == Page::Home && show_banners && !show_unlock,
+                |d| {
+                    let entity_dismiss = cx.entity().downgrade();
+                    let entity_nav = cx.entity().downgrade();
+                    d.children(
+                        home_banners(
+                            &self.agent,
+                            self.home_error.as_deref(),
+                            Rc::new(move |_window, cx| {
+                                let _ = entity_dismiss.update(cx, |this, cx| {
+                                    this.home_error = None;
+                                    cx.notify();
+                                });
+                            }),
+                            Rc::new(move |page, group, window, cx| {
+                                let _ = entity_nav.update(cx, |this, cx| {
+                                    this.navigate(page, group, window, cx);
+                                });
+                            }),
+                            bar_avail_w,
+                        )
+                        .into_iter()
+                        .map(|bar| div().pb(px(9.0)).px(px(24.0)).child(bar)),
+                    )
+                },
+            )
             .when(show_storage_bar, |d| {
                 d.child(
-                    div().pt(px(9.0)).px(px(24.0)).child(
+                    div().pb(px(9.0)).px(px(24.0)).child(
                         FluentInfoBar::new(
                             "main-storage-bar",
                             InfoBarSeverity::Warning,
@@ -1414,7 +1496,7 @@ impl Render for MainShell {
             })
             .when_some(action_bar, |d, (sev, msg)| {
                 d.child(
-                    div().pt(px(9.0)).px(px(24.0)).child(
+                    div().pb(px(9.0)).px(px(24.0)).child(
                         FluentInfoBar::new("main-action-bar", sev, "", msg)
                             .closable(true)
                             .available_width(bar_avail_w)
@@ -1424,7 +1506,12 @@ impl Render for MainShell {
                             })),
                     ),
                 )
-            })
+            });
+        let content_host = v_flex()
+            .id("content-host")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
             .child(
                 div()
                     .flex_1()
@@ -1432,7 +1519,22 @@ impl Render for MainShell {
                     .min_h_0()
                     .when(dim_data_page, |d| d.opacity(0.5))
                     .child(page_body),
-            );
+            )
+            .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
+            // V9: the status bar belongs to the content area, not the window: the nav pane keeps
+            // its full height on every page, so its footer item no longer moves 41 px between
+            // Home (no status bar) and the other pages.
+            .when(show_status_bar, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .flex_shrink_0()
+                        .child(self.render_status_bar(content_width, &t, cx))
+                        // U6: a page's modal dialog greys out and blocks the status bar too.
+                        .child(crate::fluent::controls::modal_smoke_layer(&t)),
+                )
+            });
 
         let entity_select = cx.entity().downgrade();
         let entity_toggle = cx.entity().downgrade();
@@ -1472,34 +1574,7 @@ impl Render for MainShell {
             .text_color(t.text_primary)
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)
-            .when(show_status_bar, |d| {
-                let smoke = t.smoke_fill_default;
-                d.child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .child(self.render_status_bar(viewport_w, &t, cx))
-                        // U6: a page's modal dialog greys out and blocks the status bar too (WinUI's
-                        // smoke covers the whole window). Pages render after this shell, so decide
-                        // at prepaint.
-                        .child(
-                            gpui::canvas(
-                                |bounds, window, _cx| {
-                                    crate::fluent::controls::modal_shown().then(|| {
-                                        window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse)
-                                    })
-                                },
-                                move |bounds, hitbox, window, _cx| {
-                                    if hitbox.is_some() {
-                                        window.paint_quad(gpui::PaintQuad::new(bounds).background(smoke));
-                                    }
-                                },
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                )
-            })
+            .child(self.modal_exit_layer(&t, crate::motion::is_reduced(cx)))
             .when(self.recovery_open, |d| {
                 d.child(self.render_recovery_dialog(&t, window, cx))
             })
@@ -1857,6 +1932,15 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn settings_rail_item_covers_every_settings_page_v36() {
+        for page in [Page::Settings, Page::Bench, Page::Help, Page::About] {
+            assert!(in_settings(page), "{page:?}");
+        }
+        assert!(!in_settings(Page::Home));
+        assert!(!in_settings(Page::Mcp));
+    }
 
     #[test]
     fn closed_warning_survives_a_status_without_it_and_expires_after_grace() {

@@ -24,7 +24,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::motion;
 
-use super::controls::focus_visual_shadows;
+use super::controls::{focus_visual_shadows, modal_smoke_layer};
 use super::icons::{GLOBAL_NAV, glyph_icon};
 use super::tokens::FluentTheme;
 use super::typography::body;
@@ -464,6 +464,7 @@ impl RenderOnce for FluentNavigationView {
             Some(
                 div()
                     .id("fluent-nav-pane")
+                    .relative()
                     .w(px(inline_width))
                     .h_full()
                     .flex_shrink_0()
@@ -475,7 +476,10 @@ impl RenderOnce for FluentNavigationView {
                         &self.footer_item,
                         window,
                         cx,
-                    )),
+                    ))
+                    // V5: a page's modal dialog dims and blocks the pane too (WinUI ContentDialog
+                    // smoke covers the whole window).
+                    .child(modal_smoke_layer(&t)),
             )
         } else {
             None
@@ -504,15 +508,17 @@ impl RenderOnce for FluentNavigationView {
                 d.border_l_1().rounded_tl(px(8.0))
             })
             .border_color(t.nav_content_border)
-            .child(motion::enter(
+            .child(motion::rise_in(
                 div()
                     .size_full()
                     .when(is_minimal, |d| d.pl(px(MINIMAL_CONTENT_INDENT)))
                     .child(self.content),
-                // 0.4.3: a new page fades in and rises 28 px (WinUI entrance navigation).
+                // 0.4.3: a new page fades in and rises 28 px (WinUI entrance navigation). B1: the
+                // fade starts part-way, so the first frame shows the new page, not a blank area.
                 ("fluent-nav-page", page_key),
                 28.0,
                 motion::NORMAL,
+                motion::PAGE_ENTER_FROM_OPACITY,
             ));
 
         let overlay_layer = if show_overlay {
@@ -522,7 +528,7 @@ impl RenderOnce for FluentNavigationView {
                     .id("fluent-nav-overlay-root")
                     .absolute()
                     .inset_0()
-                    .child(motion::slide_in(
+                    .child(motion::slide_in_solid(
                         div()
                             .id("fluent-nav-overlay-pane")
                             .w(px(OPEN_PANE_LENGTH))
@@ -549,11 +555,11 @@ impl RenderOnce for FluentNavigationView {
                                 window,
                                 cx,
                             )),
-                        // 0.4.3: the overlay pane slides in from the left.
+                        // U30: the overlay pane slides in its full width from the left, no fade
+                        // (WinUI NavigationView overlay).
                         "fluent-nav-overlay-enter",
-                        -24.0,
-                        0.0,
-                        motion::FAST,
+                        -OPEN_PANE_LENGTH,
+                        motion::NORMAL,
                     ))
                     .child(
                         div()
@@ -584,7 +590,8 @@ impl RenderOnce for FluentNavigationView {
                         self.on_toggle_pane,
                         window,
                         cx,
-                    )),
+                    ))
+                    .child(modal_smoke_layer(&t)),
             )
         } else {
             None

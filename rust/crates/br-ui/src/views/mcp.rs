@@ -21,6 +21,7 @@ use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, ROBOT, glyph_icon};
 use crate::mock::{AgentApi, McpStandingApproval};
 use crate::views::bypass::{self, BypassFlow};
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::platform;
@@ -684,6 +685,12 @@ impl McpView {
         if key == bypass::MCP_KEY && on {
             self.bypass.open(bypass::MCP_KEY, self.agent.as_ref());
             self.bypass.focus_first(window, cx);
+            BypassFlow::refresh_after_open(
+                self.agent.clone(),
+                |v: &mut Self| &mut v.bypass,
+                window,
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -975,9 +982,11 @@ impl Render for McpView {
                                     h_flex()
                                         .gap(px(8.0))
                                         .items_center()
+                                        // V37: one accent button per screen; every client row has
+                                        // its own Add, so they are standard buttons (like list
+                                        // rows in Windows Settings).
                                         .children(add_label.map(|label| {
                                             FluentButton::new(("mcp-primary", idx))
-                                                .accent()
                                                 .disabled(primary_disabled || primary_loading)
                                                 .label(if primary_loading { "..." } else { label })
                                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1053,12 +1062,7 @@ impl Render for McpView {
                 }
             }))
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(900.0))
-                    .pt(px(8.0))
-                    .px(px(24.0))
-                    .pb(px(24.0))
+                page_column()
                     .gap(px(12.0))
                     .children(self.tip_visible.then(|| {
                         render_tip(
