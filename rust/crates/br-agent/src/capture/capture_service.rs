@@ -917,6 +917,10 @@ impl CaptureService {
     }
 
     pub fn panic(&self) {
+        // Sweep 12 Bc2: a request queued (or a grab staged) before the press is not stored.
+        for o in &self.outputs.lock().unwrap_or_else(|e| e.into_inner()).outputs {
+            o.discard_pending_keyframe();
+        }
         if let Some(eng) = self.engine() {
             eng.panic();
         }

@@ -440,13 +440,20 @@ impl WorkerServer {
             ct: &self.ct,
         };
         BinaryFrame::write(&mut io, &header, payload).map_err(frame_err)?;
-        let (h, p) = BinaryFrame::read(&mut io)
-            .map_err(frame_err)?
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::UnexpectedEof, "worker closed the pipe")
-            })?;
-        let resp: WorkerResponse = serde_json::from_slice(&h).map_err(io::Error::other)?;
-        Ok((resp, p))
+        loop {
+            let (h, p) = BinaryFrame::read(&mut io)
+                .map_err(frame_err)?
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "worker closed the pipe")
+                })?;
+            let resp: WorkerResponse = serde_json::from_slice(&h).map_err(io::Error::other)?;
+            // The worker sends id-0 keepalives every 20 s while a request runs (worker_loop.rs);
+            // the agent matches replies by id, so skip them here as well.
+            if resp.id == 0 && req.id != 0 {
+                continue;
+            }
+            return Ok((resp, p));
+        }
     }
 
     pub fn close(&self) {

@@ -1785,6 +1785,8 @@ impl AgentHost {
     /// Everything a panic does except deleting: stop capture, clear memory, lock.
     fn panic_lock(&self) {
         let sw = Instant::now();
+        // Sweep 12 Bc2: pause first, so nothing new is taken while the queues are cleared.
+        self.pause.set("panic", None);
         if let Some(c) = self.capture() {
             c.panic();
         }
@@ -1796,8 +1798,8 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
-        // Sweep 10 M3: capture stays stopped until the user unlocks (spec 0.4.2 item 8).
-        self.pause.set("panic", None);
+        // Sweep 10 M3: capture stays stopped until the user unlocks (spec 0.4.2 item 8); the
+        // pause is set at the top.
         // 0.4.2 item 7.2: a panic turns Bypass Permissions off until the user turns it on again.
         let s = self.settings();
         if s.ai.bypass_permissions || s.mcp.bypass_permissions {

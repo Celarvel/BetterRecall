@@ -2879,3 +2879,58 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(!pending_bench.force);
     assert!(!pending_bench.replay_sample);
 }
+
+// Sweep 12 Bc2: a panic drops the keyframe request each output still holds.
+#[test]
+fn bc2_panic_drops_pending_keyframe_requests() {
+    let guard = make_guard();
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard.clone(),
+        None,
+        None,
+        false,
+    );
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        cs.devices().clone(),
+        Arc::new(|_| {}),
+    ));
+    cs.set_outputs_for_test(vec![out.clone()], true);
+    out.set_pending_keyframe(Some(KeyframeRequest {
+        ts: Utc::now(),
+        app: "notepad".to_string(),
+        exe_path: String::new(),
+        title: "doc".to_string(),
+        context: String::new(),
+        force: true,
+        max_width: 1280,
+        dirty_min_percent: 0.0,
+        site: String::new(),
+        keyframe: true,
+        replay_sample: false,
+        trigger: false,
+        secrets: None,
+        bounds: Rect::new(0, 0, 1920, 1080),
+        mask_only: false,
+        bench: false,
+    }));
+    assert!(out.pending_keyframe().is_some());
+    cs.panic();
+    assert!(out.pending_keyframe().is_none());
+}
+

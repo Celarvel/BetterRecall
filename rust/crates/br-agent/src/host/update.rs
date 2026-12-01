@@ -645,6 +645,12 @@ impl UpdateManager {
         let _flag_guard = FlagGuard {
             flag: &self.update_downloading,
         };
+        // Sweep 12 Cc5: never overwrite `applying` (apply refuses while this flag is set).
+        if self.is_applying() {
+            return Err(AgentError::InvalidOperation(
+                "Update is already being installed.".to_string(),
+            ));
+        }
         if self.models_downloading.load(Ordering::Acquire) {
             return Err(AgentError::InvalidOperation(
                 CommandProcessor::ERR_MODELS_RUNNING_FOR_UPDATE.to_string(),
@@ -969,6 +975,12 @@ impl UpdateManager {
             if rt.state == "applying" {
                 return Err(AgentError::InvalidOperation(
                     "Update is already being installed.".to_string(),
+                ));
+            }
+            // Sweep 12 Cc5: a running download would overwrite `applying` and the files.
+            if self.update_downloading.load(Ordering::Acquire) {
+                return Err(AgentError::InvalidOperation(
+                    CommandProcessor::ERR_UPDATE_BUSY.to_string(),
                 ));
             }
             let Some(dl) = rt.persisted.downloaded.clone() else {

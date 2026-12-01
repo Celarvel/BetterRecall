@@ -86,6 +86,12 @@ impl GpuDevice {
 /// DXGI enumeration and D3D11 device creation (`GpuDevices`).
 pub struct GpuDevices;
 
+/// Sweep 12 Bc4: one rule for "integrated GPU", shared by the live encoder order and the
+/// bench hardware report. APUs report their UMA carve-out (often 512 MB) as dedicated memory.
+pub fn is_integrated_adapter(dedicated_vram_bytes: u64, software: bool) -> bool {
+    !software && dedicated_vram_bytes / 1_048_576 <= 1024
+}
+
 impl GpuDevices {
     pub const VENDOR_INTEL: u32 = 0x8086;
     pub const VENDOR_AMD: u32 = 0x1002;
@@ -118,7 +124,7 @@ impl GpuDevices {
                     vendor_id: d.VendorId,
                     name: wide_z_to_string(&d.Description),
                     software,
-                    integrated: !software && vram <= 1024,
+                    integrated: is_integrated_adapter(d.DedicatedVideoMemory as u64, software),
                     vram_mb: vram,
                     device_id: d.DeviceId,
                 });
@@ -370,3 +376,19 @@ fn wide_z_to_string(buf: &[u16]) -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_integrated_adapter;
+
+    #[test]
+    fn apu_carve_outs_up_to_1_gb_are_integrated_bc4() {
+        const MB: u64 = 1_048_576;
+        assert!(is_integrated_adapter(128 * MB, false));
+        assert!(is_integrated_adapter(512 * MB, false));
+        assert!(is_integrated_adapter(1024 * MB, false));
+        assert!(!is_integrated_adapter(2048 * MB, false));
+        assert!(!is_integrated_adapter(0, true));
+    }
+}
+

@@ -222,6 +222,8 @@ struct SharedCapture {
     grab_ticks: AtomicU64,
     grab_count: AtomicU64,
     skipped_no_change: AtomicU64,
+    /// Sweep 12 Bc2: bumped by a panic; grabs staged under an older value are dropped.
+    panic_epoch: AtomicU64,
 }
 
 unsafe impl Send for SharedCapture {}
@@ -262,6 +264,7 @@ impl OutputCapture {
                 access_lost: AtomicU64::new(0),
                 grab_ticks: AtomicU64::new(0),
                 grab_count: AtomicU64::new(0),
+                panic_epoch: AtomicU64::new(0),
                 skipped_no_change: AtomicU64::new(0),
             }),
             thread: Mutex::new(None),
@@ -310,6 +313,16 @@ impl OutputCapture {
             }
             (_, req) => req,
         };
+    }
+
+    /// Sweep 12 Bc2 (panic): drops the queued request and any grab already staged from it.
+    pub fn discard_pending_keyframe(&self) {
+        self.shared.panic_epoch.fetch_add(1, Ordering::AcqRel);
+        *self
+            .shared
+            .pending_keyframe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub fn pending_keyframe(&self) -> Option<KeyframeRequest> {
@@ -502,6 +515,7 @@ fn qpc_frequency() -> i64 {
 
 struct PendingGrab {
     req: KeyframeRequest,
+    epoch: u64,
     w: i32,
     h: i32,
     stamp: i64,
@@ -653,6 +667,7 @@ impl CaptureWorker {
                 }
             }
 
+            let epoch = self.shared.panic_epoch.load(Ordering::Acquire);
             let req = self
                 .shared
                 .pending_keyframe
@@ -660,7 +675,7 @@ impl CaptureWorker {
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
             if let Some(req) = req
-                && let Err(e) = self.grab(req)
+                && let Err(e) = self.grab(req, epoch)
             {
                 self.handle_error(&e);
             }
@@ -1129,7 +1144,7 @@ impl CaptureWorker {
         (union_rect, dirty_pct)
     }
 
-    fn grab(&mut self, req: KeyframeRequest) -> Result<(), String> {
+    fn grab(&mut self, req: KeyframeRequest, epoch: u64) -> Result<(), String> {
         let Some(latest) = self.latest.clone() else {
             return Ok(());
         };
@@ -1199,7 +1214,13 @@ impl CaptureWorker {
         if req.replay_sample || req.force {
             self.sample_gate.reset();
         }
-        self.pending_grab = Some(PendingGrab { req, w, h, stamp });
+        self.pending_grab = Some(PendingGrab {
+            req,
+            epoch,
+            w,
+            h,
+            stamp,
+        });
         self.shared
             .grab_ticks
             .fetch_add((qpc() - t0).max(0) as u64, Ordering::Relaxed);
@@ -1210,6 +1231,9 @@ impl CaptureWorker {
         let Some(pg) = self.pending_grab.take() else {
             return;
         };
+        if pg.epoch != self.shared.panic_epoch.load(Ordering::Acquire) {
+            return;
+        }
         let Some(ref dev) = self.dev else {
             return;
         };

@@ -556,13 +556,21 @@ impl WorkerSupervisor {
                 let _ = thread::Builder::new()
                     .name("BetterRecall.WorkerStart".to_string())
                     .spawn(move || {
-                        let res = sup.start_shared();
+                        let mut res = sup.start_shared();
                         {
                             let mut g = sup
                                 .inner
                                 .start_gate
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
+                            // Sweep 12 Cc4: a hold taken while this start ran (it waits at most
+                            // 30 s) means the models folder is going: do not publish the worker.
+                            if let Ok(ref conn) = res
+                                && sup.inner.holds.load(Ordering::Acquire) > 0
+                            {
+                                conn.dispose();
+                                res = Err(WorkerError::Transport(MODELS_REMOVED_PAUSE.to_string()));
+                            }
                             if let Ok(ref conn) = res
                                 && !sup.inner.disposed.load(Ordering::Acquire)
                             {

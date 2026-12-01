@@ -1585,6 +1585,48 @@ fn d3_check_at_keeps_applying_state() {
     host.shutdown();
 }
 
+// Sweep 12 Cc5: `update download` during an apply neither overwrites `applying` nor runs.
+#[test]
+fn cc5_download_during_apply_keeps_applying_state() {
+    let dir = TempDir::new("upd-cc5-applying");
+    let host = make_test_host(&dir);
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    let rel = make_signed_release(
+        "0.3.0",
+        "BetterRecall-Setup-0.3.0.exe",
+        vec![0x42u8; 1024],
+        &priv_pem,
+    );
+    let gh_rel = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+    server.set_file("/releases", serde_json::to_vec(&vec![gh_rel]).unwrap());
+
+    let (_launches, hook) = make_launcher();
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.2.0".to_string()),
+        fast_retries: true,
+        launcher: Some(hook),
+        now_override: None,
+    }));
+
+    host.update_check(&CancelToken::none()).unwrap();
+    host.update_download(&mut |_| {}, &CancelToken::none())
+        .unwrap();
+    assert_eq!(host.update_apply().unwrap().state, "applying");
+
+    assert!(
+        host.update_download(&mut |_| {}, &CancelToken::none())
+            .is_err()
+    );
+    let after = host.update_check(&CancelToken::none()).unwrap();
+    assert_eq!(after.state, "applying");
+
+    host.shutdown();
+}
+
 // D3: Two concurrent apply calls with the launcher seam produce exactly one launch.
 #[test]
 fn d3_concurrent_apply_calls_launch_once() {

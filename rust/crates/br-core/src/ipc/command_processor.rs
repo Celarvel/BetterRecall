@@ -863,9 +863,17 @@ impl CommandProcessor {
             id: session.id,
         };
         let key = format!("{}|{}", session.pipe_label(), session.image);
-        let merged = self.connect_audit.admit(&key, self.monotonic_now());
-        if merged > 0 {
-            self.audit(&session, "connect", merged, "");
+        // Sweep 12 Fc5: the MCP server's idle `tools` poll (every 5 s, one connection each) is
+        // not a connect worth an audit row; MCP connections are audited at their first other verb.
+        let audit_connect = |session: &ClientSession| {
+            let merged = self.connect_audit.admit(&key, self.monotonic_now());
+            if merged > 0 {
+                self.audit(session, "connect", merged, "");
+            }
+        };
+        let mut connect_audited = conn.kind != PipeKind::Mcp;
+        if connect_audited {
+            audit_connect(&session);
         }
         let stream = conn.stream;
         let mut reader = Some(PipeLineReader::new(stream.clone(), 8192));
@@ -918,6 +926,10 @@ impl CommandProcessor {
                 }
                 Err(LineError::Io(_)) => return,
             };
+            if !connect_audited && line.trim() != "tools" {
+                audit_connect(&session);
+                connect_audited = true;
+            }
 
             let reply = if Self::is_long_running(conn.kind, &line) {
                 // Sweep 12 Ac1: work the user started finishes before a background relock.
