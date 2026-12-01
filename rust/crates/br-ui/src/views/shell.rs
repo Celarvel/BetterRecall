@@ -24,8 +24,7 @@ use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
 };
 use crate::fluent::icons::{
-    CHAT, DIAGNOSTIC, HELP, HISTORY, HOME, INFO, KEYBOARD, ROBOT, SETTINGS, SPEED_HIGH, VIDEO,
-    WARNING,
+    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, ROBOT, SETTINGS, VIDEO, WARNING,
 };
 use crate::fluent::nav_view::{
     COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
@@ -60,20 +59,23 @@ use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-const NAV_MENU: [(Page, &str, &str, &str); 11] = [
+const NAV_MENU: [(Page, &str, &str, &str); 8] = [
     (Page::Home, "home", "Home", HOME),
     (Page::Timeline, "timeline", "Timeline", HISTORY),
     (Page::Chat, "chat", "Ask", CHAT),
     (Page::Replays, "replays", "Replays", VIDEO),
-    (Page::Bench, "bench", "Benchmark", SPEED_HIGH),
     (Page::Danger, "danger", "Danger zone", WARNING),
     (Page::Audit, "audit", "Audit log", DIAGNOSTIC),
     (Page::Shortcuts, "shortcuts", "Shortcuts", KEYBOARD),
-    // U2: MCP, Help and About were reachable only through `--page`.
+    // U2: MCP was reachable only through `--page`. Benchmark, Help and About are Settings
+    // groups since 0.4.3 (`settings_schema::PAGE_GROUPS`).
     (Page::Mcp, "mcp", "MCP", ROBOT),
-    (Page::Help, "help", "Help", HELP),
-    (Page::About, "about", "About", INFO),
 ];
+
+/// Pages shown inside the Settings frame (main pane folded to icons).
+fn in_settings(page: Page) -> bool {
+    page == Page::Settings || crate::views::settings_schema::group_of_page(page).is_some()
+}
 
 fn is_data_page(page: Page) -> bool {
     matches!(
@@ -137,11 +139,9 @@ pub struct MainShell {
     shortcuts_view: Entity<ShortcutsView>,
     consent_view: Entity<ConsentView>,
     unlock_view: Entity<UnlockPanelView>,
-    // Extra views reachable via --page player|mcp|about|help and Help -> Show introduction
+    // Extra views reachable via --page player|mcp (About and Help live in `settings_view`)
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
-    about_view: Entity<AboutView>,
-    help_view: Entity<HelpView>,
     onboarding_view: Entity<OnboardingView>,
     /// "What's new" was checked once this session (plan 0.4.2 item 4).
     whats_new_checked: bool,
@@ -319,6 +319,11 @@ impl MainShell {
         let about_agent = agent.clone();
         let about_view = cx.new(|_| AboutView::new(no_shell, about_agent));
         let help_view = cx.new(|_| HelpView::new(no_shell));
+        settings_view.update(cx, |v, _| {
+            v.set_page_view("bench", bench_view.clone().into());
+            v.set_page_view("help", help_view.clone().into());
+            v.set_page_view("about", about_view.clone().into());
+        });
         let _ = assets_dir;
         let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
 
@@ -381,7 +386,10 @@ impl MainShell {
         };
         window.focus(&initial_focus, cx);
 
-        let initial_pane_open = initial_page != Page::Settings;
+        let initial_pane_open = !in_settings(initial_page);
+        if let Some(g) = crate::views::settings_schema::group_of_page(initial_page) {
+            settings_view.update(cx, |v, cx| v.show_page_group(g, cx));
+        }
 
         let mock_onboarding_page = args
             .mock_onboarding
@@ -435,8 +443,6 @@ impl MainShell {
             unlock_view,
             player_view,
             mcp_view,
-            about_view,
-            help_view,
             onboarding_view,
             whats_new_checked: false,
             focus_handle,
@@ -760,6 +766,14 @@ impl MainShell {
         } else {
             page
         };
+        // A Settings link to a page group (`--page settings` with group bench) opens that page.
+        let (page, param) = match param
+            .as_deref()
+            .and_then(crate::views::settings_schema::page_of_group)
+        {
+            Some(p) if page == Page::Settings => (p, None),
+            _ => (page, param),
+        };
         let prev = self.active_page;
         if prev == Page::Player && page != Page::Player {
             self.player_view.update(cx, |p, cx| {
@@ -781,11 +795,15 @@ impl MainShell {
         }
 
         self.active_page = page;
+        if let Some(g) = crate::views::settings_schema::group_of_page(page) {
+            self.settings_view
+                .update(cx, |v, cx| v.show_page_group(g, cx));
+        }
         self.explicit_unlock_overlay = false;
         self.danger_wipe_mode =
             page == Page::Danger && param.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("wipe"));
 
-        if page == Page::Settings {
+        if in_settings(page) {
             // MainWindow.xaml.cs: fold the main pane to compact icons when entering Settings.
             self.pane_open = false;
         } else {
@@ -1002,7 +1020,7 @@ impl Render for MainShell {
         if self.last_display_mode != Some(display_mode) {
             self.last_display_mode = Some(display_mode);
             self.pane_open = match display_mode {
-                NavDisplayMode::Expanded => self.active_page != Page::Settings,
+                NavDisplayMode::Expanded => !in_settings(self.active_page),
                 NavDisplayMode::Compact | NavDisplayMode::Minimal => false,
             };
         }
@@ -1172,16 +1190,15 @@ impl Render for MainShell {
                 Page::Timeline => self.timeline_view.clone().into_any_element(),
                 Page::Chat => self.chat_view.clone().into_any_element(),
                 Page::Replays => self.replays_view.clone().into_any_element(),
-                Page::Bench => self.bench_view.clone().into_any_element(),
                 Page::Danger => self.danger_view.clone().into_any_element(),
                 Page::Audit => self.audit_view.clone().into_any_element(),
-                Page::Settings => self.settings_view.clone().into_any_element(),
+                Page::Settings | Page::Bench | Page::Help | Page::About => {
+                    self.settings_view.clone().into_any_element()
+                }
                 Page::Shortcuts => self.shortcuts_view.clone().into_any_element(),
                 Page::Consent => self.consent_view.clone().into_any_element(),
                 Page::Player => self.player_view.clone().into_any_element(),
                 Page::Mcp => self.mcp_view.clone().into_any_element(),
-                Page::About => self.about_view.clone().into_any_element(),
-                Page::Help => self.help_view.clone().into_any_element(),
             }
         };
 
@@ -1859,11 +1876,28 @@ mod warning_banner_tests {
     }
 
     #[test]
-    fn nav_menu_reaches_mcp_help_and_about() {
-        for (page, id) in [(Page::Mcp, "mcp"), (Page::Help, "help"), (Page::About, "about")] {
-            let item = NAV_MENU.iter().find(|(p, ..)| *p == page).expect("in nav menu");
-            assert_eq!(item.1, id);
-            assert_eq!(Page::from_nav_id(item.1), Some(page));
+    fn nav_menu_reaches_mcp_and_settings_reaches_bench_help_and_about() {
+        let item = NAV_MENU
+            .iter()
+            .find(|(p, ..)| *p == Page::Mcp)
+            .expect("in nav menu");
+        assert_eq!(Page::from_nav_id(item.1), Some(Page::Mcp));
+        for (page, id) in [(Page::Bench, "bench"), (Page::Help, "help"), (Page::About, "about")] {
+            assert!(
+                NAV_MENU.iter().all(|(p, ..)| *p != page),
+                "{id} left the main nav"
+            );
+            assert_eq!(crate::views::settings_schema::group_of_page(page), Some(id));
+            assert_eq!(crate::views::settings_schema::page_of_group(id), Some(page));
+            assert!(
+                crate::views::settings_schema::SETTINGS_NAV_GROUPS
+                    .iter()
+                    .any(|g| g.id == id),
+                "{id} in the Settings group list"
+            );
+            assert!(in_settings(page));
+            // `--page bench|help|about` deep links keep working.
+            assert_eq!(Page::from_nav_id(id), Some(page));
         }
     }
 

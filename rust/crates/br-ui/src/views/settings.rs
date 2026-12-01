@@ -16,10 +16,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ColorExt as _, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, ColorExt as _, Context, ElementId, Entity,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -83,6 +83,8 @@ pub struct SettingsShellView {
     models_view: Entity<ModelsView>,
     update_view: Entity<UpdateView>,
     os_integrity_view: Entity<OsIntegrityView>,
+    /// Benchmark, Help and About views, owned by the shell (`PAGE_GROUPS`).
+    page_views: Vec<(&'static str, AnyView)>,
 
     /// Text/Number/Path/IntList input states keyed by setting key.
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -177,6 +179,7 @@ impl SettingsShellView {
             models_view,
             update_view,
             os_integrity_view,
+            page_views: Vec::new(),
             inputs: HashMap::new(),
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
@@ -206,6 +209,41 @@ impl SettingsShellView {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// The shell hands over the views shown by the `PAGE_GROUPS` groups.
+    pub fn set_page_view(&mut self, group: &'static str, view: AnyView) {
+        self.page_views.retain(|(g, _)| *g != group);
+        self.page_views.push((group, view));
+    }
+
+    /// The shell shows a `PAGE_GROUPS` page inside Settings.
+    pub fn show_page_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
+        self.active_group = group.to_string();
+        self.open_dropdown = None;
+        self.overflow_open = false;
+        cx.notify();
+    }
+
+    /// A click in the group list. Pages owned by the shell (and leaving one) go through
+    /// navigation so the page's enter and leave steps run; deferred, as the shell updates this
+    /// view while navigating.
+    fn pick_group(&mut self, gid: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let route = match crate::views::settings_schema::page_of_group(gid) {
+            Some(page) => Some((page, None)),
+            None if crate::views::settings_schema::page_of_group(&self.active_group).is_some() => {
+                Some((Page::Settings, Some(gid.to_string())))
+            }
+            None => None,
+        };
+        match route {
+            Some((page, param)) => {
+                self.overflow_open = false;
+                let nav = self.on_navigate.clone();
+                window.defer(cx, move |window, cx| nav(page, param, window, cx));
+            }
+            None => self.show_group(Some(gid), window, cx),
+        }
     }
 
     pub fn show_group(
@@ -247,7 +285,7 @@ impl SettingsShellView {
             self.update_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
-        } else {
+        } else if crate::views::settings_schema::page_of_group(&self.active_group).is_none() {
             self.ensure_group_inputs(window, cx);
         }
         cx.notify();
@@ -2301,7 +2339,10 @@ impl Render for SettingsShellView {
             "models" => self.models_view.clone().into_any_element(),
             "update" => self.update_view.clone().into_any_element(),
             "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
-            _ => self.render_settings_group(&t, window, cx),
+            g => match self.page_views.iter().find(|(id, _)| *id == g) {
+                Some((_, view)) => view.clone().into_any_element(),
+                None => self.render_settings_group(&t, window, cx),
+            },
         };
 
         let hover_bg = t.subtle_fill_secondary;
@@ -2345,7 +2386,7 @@ impl Render for SettingsShellView {
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.show_group(Some(gid), window, cx);
+                            this.pick_group(gid, window, cx);
                         }))
                         .child(glyph_icon(g.glyph, 15.0).text_color(t.text_primary))
                         .child(
@@ -2389,7 +2430,7 @@ impl Render for SettingsShellView {
                             accelerator: None,
                             on_click: Rc::new(move |window, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.show_group(Some(gid), window, cx);
+                                    this.pick_group(gid, window, cx);
                                 });
                             }),
                         }
@@ -2486,7 +2527,7 @@ impl Render for SettingsShellView {
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.show_group(Some(gid), window, cx);
+                            this.pick_group(gid, window, cx);
                         }))
                         .when(is_sel, |r| {
                             r.child(

@@ -11,12 +11,13 @@ use std::path::Path;
 use gpui::Keystroke;
 
 use crate::fluent::icons::{
-    CLOCK, CLOUD, COLOR_PALETTE, DOCUMENT, DOWNLOAD, FONT_SIZE, LIGHTNING, LINK, LOCK, MONITOR,
-    PHOTO, SEARCH, SHIELD, STOPWATCH, STORAGE, SYNC, VIDEO, VOLUME,
+    CLOCK, CLOUD, COLOR_PALETTE, DOCUMENT, DOWNLOAD, FONT_SIZE, HELP, INFO, LIGHTNING, LINK, LOCK,
+    MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH, STORAGE, SYNC, VIDEO, VOLUME,
 };
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
-/// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`).
+/// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`,
+/// then the Benchmark, Help and About pages, which moved here from the main nav in 0.4.3).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsNavGroup {
     pub id: &'static str,
@@ -44,7 +45,29 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
     SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
     SettingsNavGroup { id: "update", label: "Update", glyph: SYNC },
+    SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
+    SettingsNavGroup { id: "help", label: "Help", glyph: HELP },
+    SettingsNavGroup { id: "about", label: "About", glyph: INFO },
 ];
+
+/// Settings groups that show a whole page owned by the main shell (its own lifecycle: Benchmark
+/// stops its run on leave, and so on). Picking one navigates to that page.
+pub const PAGE_GROUPS: [(&str, crate::args::Page); 3] = [
+    ("bench", crate::args::Page::Bench),
+    ("help", crate::args::Page::Help),
+    ("about", crate::args::Page::About),
+];
+
+pub fn page_of_group(id: &str) -> Option<crate::args::Page> {
+    PAGE_GROUPS.iter().find(|(g, _)| *g == id).map(|(_, p)| *p)
+}
+
+pub fn group_of_page(page: crate::args::Page) -> Option<&'static str> {
+    PAGE_GROUPS
+        .iter()
+        .find(|(_, p)| *p == page)
+        .map(|(g, _)| *g)
+}
 
 pub fn group_label(id: &str) -> &'static str {
     SETTINGS_NAV_GROUPS
@@ -2061,10 +2084,9 @@ mod tests {
 
     #[test]
     fn all_sixteen_schema_groups_have_descriptors() {
-        for g in SETTINGS_NAV_GROUPS
-            .iter()
-            .filter(|g| !matches!(g.id, "osIntegrity" | "models" | "update"))
-        {
+        for g in SETTINGS_NAV_GROUPS.iter().filter(|g| {
+            !matches!(g.id, "osIntegrity" | "models" | "update") && page_of_group(g.id).is_none()
+        }) {
             assert!(
                 descriptors_in_group(g.id).next().is_some(),
                 "group {} should have descriptors",
