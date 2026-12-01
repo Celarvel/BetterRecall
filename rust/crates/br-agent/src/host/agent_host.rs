@@ -2969,7 +2969,7 @@ impl AgentControl for AgentHost {
     fn mcp_capture_app(
         &self,
         app: &str,
-        _ct: &CancelToken,
+        ct: &CancelToken,
     ) -> Result<br_contracts::ThumbData, AgentError> {
         let s = self.settings();
         if !s.capture.consented || !s.capture.enabled {
@@ -2980,7 +2980,30 @@ impl AgentControl for AgentHost {
                 "Capture is paused.".to_string(),
             ));
         }
-        crate::host::capture_app::capture_app(app, &s.privacy).map_err(AgentError::InvalidOperation)
+        let mut shot = crate::host::capture_app::capture_app(app, &s.privacy)
+            .map_err(AgentError::InvalidOperation)?;
+        // Sweep 12 Fc6: the same NSFW check stored captures get, before the image leaves.
+        let p = &s.privacy;
+        let gate = crate::host::capture_app::nsfw_gate(p.nsfw_filter, || {
+            let detector = p.nsfw_detector.then_some(p.nsfw_detector_threshold);
+            self.worker
+                .embed_image(
+                    &shot.bytes,
+                    &shot.mime,
+                    Some(p.nsfw_threshold),
+                    p.nsfw_grid,
+                    detector,
+                    ct,
+                )
+                .map(|r| r.dropped_nsfw)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(why) = gate {
+            shot.bytes.zeroize();
+            AgentLog::info(&format!("mcp capture_app_now: {why}"));
+            return Err(AgentError::InvalidOperation(why.to_string()));
+        }
+        Ok(shot)
     }
 
     fn mcp_approve(
