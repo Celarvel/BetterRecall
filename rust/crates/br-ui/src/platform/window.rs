@@ -10,7 +10,8 @@ use gpui::{App, DisplayId, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -317,6 +318,20 @@ where
         .into_iter()
         .flatten()
         .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
+/// 0.4.3: turn Windows' own window open/close/show/hide animations on or off for `hwnd`
+/// (`DWMWA_TRANSITIONS_FORCEDISABLED`). Windows still skips them when its Animation effects are off.
+pub fn set_window_transitions(hwnd: HWND, enabled: bool) {
+    let disabled: i32 = if enabled { 0 } else { 1 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&disabled as *const i32) as *const c_void,
+            size_of::<i32>() as u32,
+        );
+    }
 }
 
 /// Query Windows "Animation effects" (`SPI_GETCLIENTAREAANIMATION`).

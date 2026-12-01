@@ -644,6 +644,7 @@ impl Render for ChatPageView {
                     .when(is_sel, |r| r.bg(sel_bg))
                     .when(ai_on, |r| {
                         r.cursor_pointer()
+                            .transitions(crate::motion::brushes)
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_chat(&id_click, window, cx);

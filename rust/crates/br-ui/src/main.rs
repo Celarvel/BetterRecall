@@ -185,6 +185,8 @@ fn main() {
                         platform::configure_launcher_hwnd(hwnd);
                         platform::apply_display_affinity(hwnd, initial_capturable);
                     }
+                    // 0.4.3: Windows' show/hide window animations follow the motion setting.
+                    motion::apply_to_window(window, cx);
                     let view = cx.new(|cx| {
                         LauncherView::new(
                             agent_for_launcher.clone(),
@@ -332,6 +334,8 @@ fn main() {
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
                         platform::apply_display_affinity(hwnd, initial_capturable);
                     }
+                    // 0.4.3: Windows' show/hide window animations follow the motion setting.
+                    motion::apply_to_window(window, cx);
                     let shell = cx.new(|cx| {
                         MainShell::new(
                             agent_for_main.clone(),

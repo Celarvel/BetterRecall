@@ -653,6 +653,7 @@ impl DangerZoneView {
                     .border_color(t.control_stroke_default)
                     .bg(t.control_fill_default)
                     .cursor_pointer()
+                    .transitions(crate::motion::brushes)
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(on_click)
                     .child(body(sel.format_date()).text_color(t.text_primary))
@@ -691,6 +692,7 @@ impl DangerZoneView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
+                            .transitions(crate::motion::brushes)
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(on_bump_hour)
                             .child(body(sel.hour.to_string()).text_color(t.text_primary)),
@@ -705,6 +707,7 @@ impl DangerZoneView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
+                            .transitions(crate::motion::brushes)
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(on_bump_min)
                             .child(body(format!("{:02}", sel.minute)).text_color(t.text_primary)),

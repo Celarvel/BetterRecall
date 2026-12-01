@@ -182,6 +182,7 @@ fn render_toggle_button(
         .track_focus(&focus_handle)
         .when(force_ring, |d| d.shadow(shadows_now))
         .focus_visible(move |s| s.shadow(shadows.clone()))
+        .transitions(motion::brushes)
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg).text_color(hover_fg))
         .when_some(on_toggle, |d, cb| {
@@ -263,6 +264,7 @@ fn render_nav_item(
         .text_color(rest_fg)
         .track_focus(&focus_handle)
         .focus_visible(move |s| s.shadow(shadows.clone()))
+        .transitions(motion::brushes)
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg).text_color(active_fg))
         .when_some(on_select, |d, cb| {
@@ -471,6 +473,13 @@ impl RenderOnce for FluentNavigationView {
         // Content container (NavigationViewContentGrid):
         // Expanded/Compact: BorderThickness="1,1,0,0", CornerRadius="8,0,0,0"
         // Minimal / pane hidden: BorderThickness="0,1,0,0", CornerRadius="0"
+        let page_key = selected_idx.unwrap_or_else(|| {
+            if self.footer_item.as_ref().is_some_and(|f| f.selected) {
+                usize::MAX - 1
+            } else {
+                usize::MAX
+            }
+        });
         let content_grid = div()
             .id("fluent-nav-content")
             .flex_1()
@@ -484,12 +493,16 @@ impl RenderOnce for FluentNavigationView {
                 d.border_l_1().rounded_tl(px(8.0))
             })
             .border_color(t.nav_content_border)
-            .child(
+            .child(motion::enter(
                 div()
                     .size_full()
                     .when(is_minimal, |d| d.pl(px(MINIMAL_CONTENT_INDENT)))
                     .child(self.content),
-            );
+                // 0.4.3: a new page fades in and rises 28 px (WinUI entrance navigation).
+                ("fluent-nav-page", page_key),
+                28.0,
+                motion::NORMAL,
+            ));
 
         let overlay_layer = if show_overlay {
             let on_dismiss = self.on_toggle_pane.clone();
@@ -498,7 +511,7 @@ impl RenderOnce for FluentNavigationView {
                     .id("fluent-nav-overlay-root")
                     .absolute()
                     .inset_0()
-                    .child(
+                    .child(motion::slide_in(
                         div()
                             .id("fluent-nav-overlay-pane")
                             .w(px(OPEN_PANE_LENGTH))
@@ -525,7 +538,12 @@ impl RenderOnce for FluentNavigationView {
                                 window,
                                 cx,
                             )),
-                    )
+                        // 0.4.3: the overlay pane slides in from the left.
+                        "fluent-nav-overlay-enter",
+                        -24.0,
+                        0.0,
+                        motion::FAST,
+                    ))
                     .child(
                         div()
                             .id("fluent-nav-overlay-scrim")

@@ -986,6 +986,7 @@ impl SettingsShellView {
                             .when(is_sel, |r| r.bg(sel_bg))
                             .when(enabled, |r| {
                                 r.cursor_pointer()
+                                    .transitions(crate::motion::brushes)
                                     .hover(move |s| s.bg(hover_bg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.list_selected.insert(key, Some(i));
@@ -2267,6 +2268,7 @@ impl Render for SettingsShellView {
                         .items_center()
                         .rounded(px(4.0))
                         .cursor_pointer()
+                        .transitions(crate::motion::brushes)
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -2406,6 +2408,7 @@ impl Render for SettingsShellView {
                         .rounded(px(4.0))
                         .cursor_pointer()
                         .when(is_sel, |r| r.bg(sel_bg))
+                        .transitions(crate::motion::brushes)
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {

@@ -36,6 +36,7 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 - **Timeline:** browse a day hour by hour.
 - **Replays:** saved replay clips. Play them, export them or delete them.
 - **Home:** what is running, with switches for each feature.
+- **Animations:** windows, pages, dialogs, menus and buttons animate at your screen's refresh rate (up to 120 Hz and above). Turn off **Animation effects** in Windows (Settings > Accessibility > Visual effects) and BetterRecall stops animating too.
 
 ## Privacy controls
 

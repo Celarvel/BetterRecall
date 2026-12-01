@@ -1002,6 +1002,7 @@ impl Render for ReplaysView {
                         .gap(px(16.0))
                         .items_center()
                         .rounded(px(4.0))
+                        .transitions(crate::motion::brushes)
                         .hover(move |s| s.bg(hover_bg))
                         .on_mouse_down(
                             MouseButton::Right,

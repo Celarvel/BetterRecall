@@ -1435,7 +1435,7 @@ impl Render for MainShell {
                 d.child(self.render_recovery_dialog(&t, window, cx))
             })
             .when(self.reset_confirm_open, |d| {
-                d.child(
+                d.child(crate::motion::fade_in(
                     div()
                         .id("shell-reset-backdrop")
                         .absolute()
@@ -1502,7 +1502,9 @@ impl Render for MainShell {
                                         ),
                                 ),
                         ),
-                )
+                    "shell-reset-enter",
+                    crate::motion::FAST,
+                ))
             })
     }
 }
@@ -1515,7 +1517,7 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        div()
+        let backdrop = div()
             .id("shell-recovery-backdrop")
             .absolute()
             .inset_0()
@@ -1605,8 +1607,8 @@ impl MainShell {
                                 ),
                         ),
                 ),
-            )
-            .into_any_element()
+            );
+        crate::motion::fade_in(backdrop, "shell-recovery-enter", crate::motion::FAST).into_any_element()
     }
 }
 

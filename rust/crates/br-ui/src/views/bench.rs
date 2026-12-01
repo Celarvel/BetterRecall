@@ -1011,6 +1011,7 @@ impl Render for BenchView {
                                 .items_center()
                                 .justify_between()
                                 .cursor_pointer()
+                                .transitions(crate::motion::brushes)
                                 .hover(move |s| s.bg(hover_bg))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.raw_expanded = !this.raw_expanded;

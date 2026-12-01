@@ -671,6 +671,7 @@ pub fn render_result_card(
             d.border_1().border_color(t.card_stroke_default).p(px(1.0))
         })
         .cursor_pointer()
+        .transitions(crate::motion::brushes)
         .hover(move |s| s.bg(hover_bg))
         .on_click(on_click)
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
@@ -747,6 +748,7 @@ pub fn render_capture_tile(
         })
         .overflow_hidden()
         .cursor_pointer()
+        .transitions(crate::motion::brushes)
         .hover(move |s| s.bg(hover_bg))
         .on_click(on_click)
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {

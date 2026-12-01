@@ -2231,6 +2231,7 @@ impl LauncherView {
                         .rounded(px(4.0))
                         .cursor_pointer()
                         .when(is_hi, |d| d.bg(hover_bg))
+                        .transitions(crate::motion::brushes)
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {

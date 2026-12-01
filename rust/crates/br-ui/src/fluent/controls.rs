@@ -348,6 +348,7 @@ impl RenderOnce for FluentButton {
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover).text_color(fg_hover))
                 .active(move |s| {
                     let s = s.bg(bg_active).border_color(bd_active).text_color(fg_active);
@@ -453,6 +454,7 @@ impl RenderOnce for FluentHyperlinkButton {
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .active(move |s| s.bg(active_bg).text_color(active_fg))
                 .when_some(on_click_mouse, |d, cb| {
@@ -667,7 +669,7 @@ impl RenderOnce for FluentToggleSwitch {
             .border_color(track_border)
             .bg(track_bg)
             .when(!disabled, |d| {
-                d.hover(move |s| s.bg(track_bg_hover).border_color(track_border_hover))
+                d.transitions(motion::brushes).hover(move |s| s.bg(track_bg_hover).border_color(track_border_hover))
                     .active(move |s| s.bg(track_bg_pressed))
             })
             .child(knob_el);
@@ -1060,7 +1062,8 @@ impl RenderOnce for FluentInfoBar {
                 .into_any_element()
         };
 
-        h_flex()
+        let enter_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-infobar-enter".into());
+        let bar = h_flex()
             .id(self.id.clone())
             .role(Role::Status)
             .aria_label(a11y_text)
@@ -1102,8 +1105,9 @@ impl RenderOnce for FluentInfoBar {
                         .flex_shrink_0()
                         .child(close_btn),
                 )
-            })
-            .into_any_element()
+            });
+        // 0.4.3: banners fade in and slide down from above when they appear.
+        motion::enter(bar, enter_id, -8.0, motion::FAST).into_any_element()
     }
 }
 
@@ -1411,6 +1415,7 @@ impl RenderOnce for FluentDropdownButton {
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
                 .active(move |s| s.bg(bg_active))
                 .when_some(on_click_mouse, |d, cb| {
@@ -1441,6 +1446,20 @@ impl RenderOnce for FluentDropdownButton {
 /// WinUI 3 `ComboBox` popup list (`SolidBackgroundFillColorTertiary`, `CornerRadius=8`,
 /// `SurfaceStrokeColorFlyout` border, 3×16 accent indicator pill on selected item).
 pub fn render_dropdown_popup(
+    id: &'static str,
+    items: &[SharedString],
+    selected_idx: usize,
+    highlighted_idx: Option<usize>,
+    min_w_px: f32,
+    t: &FluentTheme,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let popup = dropdown_popup_div(id, items, selected_idx, highlighted_idx, min_w_px, t, on_select);
+    // 0.4.3: flyouts fade in and slide down 6 px (WinUI popup open).
+    motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
+}
+
+fn dropdown_popup_div(
     id: &'static str,
     items: &[SharedString],
     selected_idx: usize,
@@ -1487,6 +1506,7 @@ pub fn render_dropdown_popup(
                             .when(is_selected || is_highlighted, |d| {
                                 d.bg(t.subtle_fill_secondary)
                             })
+                            .transitions(motion::brushes)
                             .hover(move |s| s.bg(hover_bg))
                             .active(move |s| s.bg(active_bg))
                             .on_click(move |_, window, cx| {
@@ -1548,6 +1568,17 @@ pub enum MenuFlyoutEntry {
 /// `32px` row height (`2px` keyboard focus rectangle with transparent fill — no grey fill),
 /// `16px` icon, `12px` icon-to-text gap, full-width `1px` separator, right-aligned `Caption` accelerator.
 pub fn render_menu_flyout(
+    entries: Vec<MenuFlyoutEntry>,
+    highlighted_item_idx: Option<usize>,
+    show_focus_ring: bool,
+    compact: bool,
+    t: &FluentTheme,
+) -> AnyElement {
+    let menu = menu_flyout_div(entries, highlighted_item_idx, show_focus_ring, compact, t);
+    motion::enter(menu, "fluent-menu-flyout-enter", -6.0, motion::FAST).into_any_element()
+}
+
+fn menu_flyout_div(
     entries: Vec<MenuFlyoutEntry>,
     highlighted_item_idx: Option<usize>,
     show_focus_ring: bool,
@@ -1633,6 +1664,7 @@ pub fn render_menu_flyout(
                     })
                     .cursor_pointer()
                     .when(is_hi && !show_focus_ring, |d| d.bg(hover_bg))
+                    .transitions(motion::brushes)
                     .hover(move |s| s.bg(hover_bg))
                     .active(move |s| s.bg(active_bg))
                     .on_click(move |_, window, cx| {
@@ -1691,7 +1723,7 @@ pub fn render_content_dialog(
         .label(close_label)
         .on_click(on_close);
 
-    div()
+    let backdrop = div()
         .id((id_prefix, 0usize))
         .absolute()
         .inset_0()
@@ -1702,7 +1734,7 @@ pub fn render_content_dialog(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(
+        .child(motion::enter(
             v_flex()
                 .min_w(px(340.0))
                 .max_w(px(548.0))
@@ -1731,8 +1763,12 @@ pub fn render_content_dialog(
                         .child(div().flex_1().child(primary_btn))
                         .child(div().flex_1().child(close_btn)),
                 ),
-        )
-        .into_any_element()
+            (id_prefix, 8usize),
+            16.0,
+            motion::NORMAL,
+        ));
+    // 0.4.3: the smoke fades in while the dialog rises into place.
+    motion::fade_in(backdrop, (id_prefix, 9usize), motion::FAST).into_any_element()
 }
 
 // ---------------- FluentSlider (WinUI 3 Slider) ----------------
@@ -1742,6 +1778,8 @@ struct SliderInteractionState {
     dragging: bool,
     hovered: bool,
     last_value: f32,
+    /// 0.4.3: inner thumb size eases between 12 / 14 / 10 px (WinUI 83 ms).
+    thumb: motion::Tween,
 }
 
 /// WinUI 3 horizontal `Slider` (`generic.xaml` Slider metrics):
@@ -1839,6 +1877,7 @@ impl RenderOnce for FluentSlider {
                 dragging: false,
                 hovered: false,
                 last_value: self.value,
+                thumb: motion::Tween::new(12.0, motion::FASTER),
             },
         );
         let (bounds_cell, dragging, hovered) = state.update(cx, |st, _| {
@@ -1884,7 +1923,7 @@ impl RenderOnce for FluentSlider {
         } else {
             t.accent_fill_default
         };
-        let inner_diameter: f32 = if disabled {
+        let inner_target: f32 = if disabled {
             12.0
         } else if dragging {
             10.0
@@ -1893,6 +1932,14 @@ impl RenderOnce for FluentSlider {
         } else {
             12.0
         };
+        let reduced_thumb = motion::is_reduced(cx);
+        let (inner_diameter, thumb_running) = state.update(cx, |st, _| {
+            st.thumb
+                .step(inner_target, std::time::Instant::now(), reduced_thumb)
+        });
+        if thumb_running {
+            window.request_animation_frame();
+        }
         let tick_color = t.control_strong_fill_default;
 
         let bounds_for_canvas = bounds_cell.clone();
@@ -2202,6 +2249,7 @@ impl RenderOnce for FluentCalendarDatePicker {
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
                 .active(move |s| s.bg(bg_active))
                 .when_some(on_click_mouse, |d, cb| {
@@ -2225,6 +2273,24 @@ impl RenderOnce for FluentCalendarDatePicker {
 /// WinUI 3 `CalendarView` flyout for `CalendarDatePicker`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_calendar_popup(
+    id: &'static str,
+    view_year: i32,
+    view_month: u32,
+    selected: NaiveDate,
+    today: NaiveDate,
+    t: &FluentTheme,
+    on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let popup = calendar_popup_div(
+        id, view_year, view_month, selected, today, t, on_prev_month, on_next_month, on_select,
+    );
+    motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn calendar_popup_div(
     id: &'static str,
     view_year: i32,
     view_month: u32,
@@ -2301,7 +2367,7 @@ pub fn render_calendar_popup(
                 cell = cell
                     .cursor_pointer()
                     .when(!is_today, |d| {
-                        d.hover(move |s| s.bg(hover_bg))
+                        d.transitions(motion::brushes).hover(move |s| s.bg(hover_bg))
                             .active(move |s| s.bg(active_bg))
                     })
                     .on_click(move |_, window, cx| {
@@ -2627,6 +2693,7 @@ pub fn render_fluent_number_box(
                         .h(px(15.0))
                         .when(!disabled, |d| {
                             d.cursor_pointer()
+                                .transitions(motion::brushes)
                                 .hover(move |s| s.bg(hover_bg))
                                 .active(move |s| s.bg(active_bg))
                                 .on_click(on_increment)
@@ -2639,6 +2706,7 @@ pub fn render_fluent_number_box(
                         .h(px(15.0))
                         .when(!disabled, |d| {
                             d.cursor_pointer()
+                                .transitions(motion::brushes)
                                 .hover(move |s| s.bg(hover_bg))
                                 .active(move |s| s.bg(active_bg))
                                 .on_click(on_decrement)
