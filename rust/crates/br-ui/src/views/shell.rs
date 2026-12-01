@@ -120,6 +120,9 @@ pub struct MainShell {
     home_error: Option<String>,
     start_busy: bool,
     reset_confirm_open: bool,
+    /// U33: whether the last frame had a page dialog, and when the last one closed (its smoke
+    /// fades out over the window instead of vanishing).
+    modal_exit: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>>,
     /// Hello fix 3: "Use a recovery code" dialog on the keylost bar.
     recovery_open: bool,
     recovery_input: Entity<InputState>,
@@ -432,6 +435,7 @@ impl MainShell {
             home_error: None,
             start_busy: false,
             reset_confirm_open: false,
+            modal_exit: Rc::new(std::cell::Cell::new((false, None))),
             recovery_open: false,
             recovery_input: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX")
@@ -1016,6 +1020,43 @@ impl MainShell {
     }
 }
 
+impl MainShell {
+    /// U33: WinUI ContentDialog fades out when it closes. Page dialogs are plain elements that are
+    /// simply not rendered once closed, so the shell notes the frame a modal disappears in and
+    /// paints the dialog smoke over the window, fading out over `motion::FAST`. Reduced motion
+    /// skips it. It never takes the mouse.
+    fn modal_exit_layer(&self, t: &FluentTheme, reduced: bool) -> impl IntoElement {
+        let state = self.modal_exit.clone();
+        let smoke = t.smoke_fill_default;
+        gpui::canvas(
+            move |_, _, _| {
+                let now_modal = crate::fluent::controls::modal_shown();
+                let (was_modal, start) = state.get();
+                let start = if now_modal {
+                    None
+                } else if was_modal && !reduced {
+                    Some(std::time::Instant::now())
+                } else {
+                    start
+                };
+                state.set((now_modal, start));
+                start
+            },
+            move |bounds, start, window, _| {
+                let Some(start) = start else { return };
+                if let Some(f) = crate::motion::exit_fade(start.elapsed(), reduced) {
+                    let mut c = smoke;
+                    c.alpha *= f;
+                    window.paint_quad(gpui::PaintQuad::new(bounds).background(c));
+                    window.request_animation_frame();
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A1: free atlas tiles of images nothing holds any more (before this frame paints).
@@ -1533,6 +1574,7 @@ impl Render for MainShell {
             .text_color(t.text_primary)
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)
+            .child(self.modal_exit_layer(&t, crate::motion::is_reduced(cx)))
             .when(self.recovery_open, |d| {
                 d.child(self.render_recovery_dialog(&t, window, cx))
             })

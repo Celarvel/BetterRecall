@@ -1842,7 +1842,8 @@ pub fn render_content_dialog(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(motion::enter(
+        // B1: the 16 px rise is visible: the fade ends after 83 ms, the rise runs the full 250 ms.
+        .child(motion::rise_in(
             v_flex()
                 .min_w(px(340.0))
                 .max_w(px(548.0))
@@ -1874,6 +1875,7 @@ pub fn render_content_dialog(
             (id_prefix, 8usize),
             16.0,
             motion::NORMAL,
+            0.0,
         ));
     // 0.4.3: the smoke fades in while the dialog rises into place.
     motion::fade_in(backdrop, (id_prefix, 9usize), motion::FAST).into_any_element()

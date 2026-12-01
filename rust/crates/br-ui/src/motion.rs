@@ -253,6 +253,68 @@ where
     )
 }
 
+/// Page entrance starts at this opacity, so the first frame of a page change already shows the
+/// new page instead of a blank content area (sweep 11 B1).
+pub const PAGE_ENTER_FROM_OPACITY: f32 = 0.4;
+
+/// WinUI entrance timing for dialogs and pages (sweep 11 B1): the element rises `dy` px over the
+/// whole `duration` on the decelerate curve, while the fade runs linearly over the first third
+/// only (83 of 250 ms), from `from_opacity`. With fade and rise on the same curve the element was
+/// still nearly transparent while it moved, so only the last 2 px of a 16 px rise were seen.
+pub fn rise_in<E>(
+    el: E,
+    id: impl Into<ElementId>,
+    dy: f32,
+    duration: Duration,
+    from_opacity: f32,
+) -> AnimationElement<E>
+where
+    E: IntoElement + Styled + 'static,
+{
+    let ease = decelerate();
+    el.with_animation(id, Animation::new(duration), move |el, p| {
+        let (offset, opacity) = rise_in_frame(p, dy, from_opacity, &ease);
+        el.opacity(opacity).top(px(offset))
+    })
+}
+
+/// `(top offset, opacity)` of [`rise_in`] at linear progress `p` (0..=1).
+pub fn rise_in_frame(p: f32, dy: f32, from_opacity: f32, ease: &impl Fn(f32) -> f32) -> (f32, f32) {
+    let p = p.clamp(0.0, 1.0);
+    let fade = (p * 3.0).min(1.0);
+    (
+        dy * (1.0 - ease(p)),
+        from_opacity + (1.0 - from_opacity) * fade,
+    )
+}
+
+/// Overlay pane entrance (sweep 11 U30): slides in from `dx` px on the decelerate curve without a
+/// fade, as the WinUI NavigationView overlay pane does.
+pub fn slide_in_solid<E>(
+    el: E,
+    id: impl Into<ElementId>,
+    dx: f32,
+    duration: Duration,
+) -> AnimationElement<E>
+where
+    E: IntoElement + Styled + 'static,
+{
+    el.with_animation(
+        id,
+        Animation::new(duration).with_easing(decelerate()),
+        move |el, d| el.left(px(dx * (1.0 - d))),
+    )
+}
+
+/// Dialog exit (sweep 11 U33): smoke opacity factor `elapsed` after the dialog closed, `None`
+/// once the fade is over. Reduced motion has no exit fade.
+pub fn exit_fade(elapsed: Duration, reduced: bool) -> Option<f32> {
+    if reduced || elapsed >= FAST {
+        return None;
+    }
+    Some(1.0 - decelerate()(elapsed.as_secs_f32() / FAST.as_secs_f32()))
+}
+
 /// Entrance with a fade only (window content, dialog backdrops).
 pub fn fade_in<E>(el: E, id: impl Into<ElementId>, duration: Duration) -> AnimationElement<E>
 where
@@ -268,6 +330,32 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rise_in_shows_the_rise_and_never_starts_blank_b1() {
+        let e = decelerate();
+        // Fully opaque after a third of the time, with most of the rise still to come.
+        let (offset, opacity) = rise_in_frame(1.0 / 3.0, 16.0, 0.0, &e);
+        assert_eq!(opacity, 1.0);
+        assert!(offset > 0.5, "{offset}");
+        // A page's first frame is already visible.
+        assert_eq!(
+            rise_in_frame(0.0, 28.0, PAGE_ENTER_FROM_OPACITY, &e),
+            (28.0, PAGE_ENTER_FROM_OPACITY)
+        );
+        assert_eq!(
+            rise_in_frame(1.0, 28.0, PAGE_ENTER_FROM_OPACITY, &e),
+            (0.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn dialog_exit_fades_unless_reduced_u33() {
+        assert_eq!(exit_fade(Duration::ZERO, false), Some(1.0));
+        assert!(exit_fade(Duration::from_millis(80), false).is_some_and(|f| f < 1.0));
+        assert_eq!(exit_fade(FAST, false), None);
+        assert_eq!(exit_fade(Duration::ZERO, true), None);
+    }
 
     #[test]
     fn cubic_bezier_hits_its_end_points() {
