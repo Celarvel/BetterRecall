@@ -813,7 +813,7 @@ impl OnboardingView {
                         .children(options.iter().enumerate().map(|(i, (value, label))| {
                             let weak = weak.clone();
                             let disabled = blocked || (hello_missing && *value == "hello");
-                            Radio::new(("onb-chip", idx * 16 + i), *label, cur == *value, disabled)
+                            Radio::new(("onb-chip", idx * 16 + i), label, cur == *value, disabled)
                                 .on_select(move |_, cx| {
                                     let _ = weak.update(cx, |this, cx| {
                                         this.write(Write::Str(key, value), cx)
@@ -828,7 +828,7 @@ impl OnboardingView {
                         .children(options.iter().enumerate().map(|(i, (value, label))| {
                             let weak = weak.clone();
                             let value = *value;
-                            Radio::new(("onb-int", idx * 16 + i), *label, cur == value, blocked)
+                            Radio::new(("onb-int", idx * 16 + i), label, cur == value, blocked)
                                 .on_select(move |_, cx| {
                                     let _ = weak.update(cx, |this, cx| {
                                         this.write(Write::Int(key, value), cx)
@@ -1046,7 +1046,12 @@ struct Radio {
 }
 
 impl Radio {
-    fn new(id: impl Into<gpui::ElementId>, label: &'static str, checked: bool, disabled: bool) -> Self {
+    fn new(
+        id: impl Into<gpui::ElementId>,
+        label: &'static str,
+        checked: bool,
+        disabled: bool,
+    ) -> Self {
         Self {
             id: id.into(),
             label,
@@ -1077,7 +1082,10 @@ impl gpui::RenderOnce for Radio {
         let (ring_bg, ring_bd) = match (checked, disabled) {
             (true, false) => (t.accent_fill_default, t.accent_fill_default),
             (true, true) => (t.accent_fill_disabled, t.accent_fill_disabled),
-            (false, false) => (t.control_alt_fill_secondary, t.control_strong_stroke_default),
+            (false, false) => (
+                t.control_alt_fill_secondary,
+                t.control_strong_stroke_default,
+            ),
             (false, true) => (t.control_fill_disabled, t.control_stroke_default),
         };
         let shadows = focus_visual_shadows(&t);
@@ -1408,7 +1416,12 @@ mod tests {
 
     #[test]
     fn no_filler_lines_and_state_neutral_notes() {
-        let fillers = ["Never captured.", "Shorter is safer.", "Instant is safest.", "Hidden before anything is saved."];
+        let fillers = [
+            "Never captured.",
+            "Shorter is safer.",
+            "Instant is safest.",
+            "Hidden before anything is saved.",
+        ];
         for c in PAGES
             .iter()
             .flat_map(|p| p.cards.iter())
@@ -1417,7 +1430,11 @@ mod tests {
             assert!(!fillers.contains(&c.note), "{}: {}", c.title, c.note);
             // A note under a value that can change must not state the value (V4).
             if matches!(c.ctl, Ctl::Info(_) | Ctl::Toggle(_)) {
-                assert!(!c.note.starts_with("Off.") && !c.note.starts_with("On."), "{}", c.title);
+                assert!(
+                    !c.note.starts_with("Off.") && !c.note.starts_with("On."),
+                    "{}",
+                    c.title
+                );
             }
         }
     }

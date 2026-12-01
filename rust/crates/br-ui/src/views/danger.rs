@@ -1480,7 +1480,10 @@ mod tests {
 
     #[test]
     fn refused_wipe_is_recognised_and_never_asks_for_a_passphrase() {
-        let e = AgentError::from_wire(crate::mock::AgentErrorKind::Server, Some(AgentErrors::UNLOCK_REQUIRED));
+        let e = AgentError::from_wire(
+            crate::mock::AgentErrorKind::Server,
+            Some(AgentErrors::UNLOCK_REQUIRED),
+        );
         assert!(wipe_needs_unlock(&e));
         for pw in [false, true] {
             assert!(!wipe_refused_text(pw).contains("Unlock again"));

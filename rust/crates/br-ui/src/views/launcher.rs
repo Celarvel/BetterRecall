@@ -1992,7 +1992,8 @@ impl LauncherView {
                                 this.query_text.clear();
                                 this.search_input
                                     .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
-                                this.chat_view.update(cx, |v, cx| v.prefill_input(&q, window, cx));
+                                this.chat_view
+                                    .update(cx, |v, cx| v.prefill_input(&q, window, cx));
                             }
                             this.chat_view.update(cx, |v, cx| v.refresh_ai_status(cx));
                         }
@@ -2041,7 +2042,11 @@ impl LauncherView {
             .unwrap_or_else(|| "All apps".to_string());
         let app_enabled = !self.facets.apps.is_empty() || !self.app_filter.is_empty();
         // Sweep 12 V26: a greyed filter says why: nothing to pick in this period.
-        let app_sel_label = if app_enabled { app_sel_label } else { "No apps".to_string() };
+        let app_sel_label = if app_enabled {
+            app_sel_label
+        } else {
+            "No apps".to_string()
+        };
 
         let site_opts = self.site_options();
         let site_sel_label = site_opts
@@ -2443,12 +2448,12 @@ impl LauncherView {
                 } else {
                     status_line
                 })
-                    .text_color(t.text_secondary)
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis(),
+                .text_color(t.text_secondary)
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis(),
             )
             .child(
                 h_flex()
@@ -2973,7 +2978,12 @@ impl Render for LauncherView {
                             .action(
                                 "Open Models",
                                 cx.listener(move |this, _, window, cx| {
-                                    show_main(Page::Settings, Some("models".to_string()), window, cx);
+                                    show_main(
+                                        Page::Settings,
+                                        Some("models".to_string()),
+                                        window,
+                                        cx,
+                                    );
                                     this.hide_launcher(window, cx);
                                 }),
                             ),

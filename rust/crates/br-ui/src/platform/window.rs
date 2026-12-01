@@ -170,7 +170,15 @@ pub fn center_launcher_on_cursor_monitor(
         // Sweep 12 V16: the measured non-client size is not the same on every show (21 px more
         // on some), which moved the window by a third of it (7 px). Size first, then place it
         // from the size the window really has.
-        let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+        );
         let (w, h) = if GetWindowRect(hwnd, &mut wr).is_ok() {
             (wr.right - wr.left, wr.bottom - wr.top)
         } else {

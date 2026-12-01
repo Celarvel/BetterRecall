@@ -807,8 +807,7 @@ impl ModelsList {
 
 /// Banner text for `ModelsList::search_models_missing` (Timeline and Search).
 pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
-pub const SEARCH_MODELS_MISSING_TEXT: &str =
-    "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Models.";
+pub const SEARCH_MODELS_MISSING_TEXT: &str = "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Models.";
 
 #[derive(Debug, Clone)]
 pub struct UpdateStatus {
@@ -1885,7 +1884,9 @@ mod models_missing_tests {
     #[test]
     fn search_models_missing_only_when_no_embedder_is_complete() {
         assert!(!list(&[]).search_models_missing(), "not loaded yet");
-        assert!(list(&[("embeddinggemma-2", "missing"), ("ocr", "complete")]).search_models_missing());
+        assert!(
+            list(&[("embeddinggemma-2", "missing"), ("ocr", "complete")]).search_models_missing()
+        );
         assert!(list(&[("embeddinggemma-2", "partial")]).search_models_missing());
         assert!(!list(&[("embeddinggemma-2-lite", "complete")]).search_models_missing());
         assert!(!list(&[("embedder", "complete")]).search_models_missing());

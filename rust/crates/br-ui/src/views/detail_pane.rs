@@ -325,7 +325,7 @@ fn is_junk_char(c: char) -> bool {
             | 0xFFFD | 0xFFFC      // replacement / object
             | 0x2500..=0x25FF      // box drawing, block elements, geometric shapes
             | 0x200B..=0x200F      // zero-width and direction marks
-            | 0xFE00..=0xFE0F)     // variation selectors
+            | 0xFE00..=0xFE0F) // variation selectors
 }
 
 /// OCR boxes (one per line from the agent) as readable paragraphs (sweep 12 V22, sweep 11 U25):

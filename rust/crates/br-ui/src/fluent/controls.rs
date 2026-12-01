@@ -1664,78 +1664,78 @@ fn menu_flyout_div(
         .children(entries.into_iter().map(move |entry| {
             let danger = matches!(entry, MenuFlyoutEntry::DangerItem { .. });
             match entry {
-            MenuFlyoutEntry::Separator => div()
-                .mx(px(-px_menu))
-                .h(px(1.0))
-                .mt(px(sep_mt))
-                .mb(px(sep_mb))
-                .bg(divider_color)
-                .into_any_element(),
-            MenuFlyoutEntry::Item {
-                id,
-                label,
-                glyph,
-                accelerator,
-                on_click,
-            }
-            | MenuFlyoutEntry::DangerItem {
-                id,
-                label,
-                glyph,
-                accelerator,
-                on_click,
-            } => {
-                let item_fg = if danger { text_critical } else { text_primary };
-                let my_idx = item_counter;
-                item_counter += 1;
-                let is_hi = highlighted_item_idx == Some(my_idx);
-                let is_focused = is_hi && show_focus_ring;
+                MenuFlyoutEntry::Separator => div()
+                    .mx(px(-px_menu))
+                    .h(px(1.0))
+                    .mt(px(sep_mt))
+                    .mb(px(sep_mb))
+                    .bg(divider_color)
+                    .into_any_element(),
+                MenuFlyoutEntry::Item {
+                    id,
+                    label,
+                    glyph,
+                    accelerator,
+                    on_click,
+                }
+                | MenuFlyoutEntry::DangerItem {
+                    id,
+                    label,
+                    glyph,
+                    accelerator,
+                    on_click,
+                } => {
+                    let item_fg = if danger { text_critical } else { text_primary };
+                    let my_idx = item_counter;
+                    item_counter += 1;
+                    let is_hi = highlighted_item_idx == Some(my_idx);
+                    let is_focused = is_hi && show_focus_ring;
 
-                // Use border_2() instead of BoxShadow so focused item has a crisp 2px rounded
-                // outline with transparent interior (no grey shadow fill). Unfocused items reserve
-                // the same 2px transparent border so icon/text columns align identically.
-                h_flex()
-                    .id(id)
-                    .bg(motion::clear_of(hover_bg))
-                    .w_full()
-                    .h(px(row_h))
-                    .px(px(10.0))
-                    .gap(px(12.0))
-                    .items_center()
-                    .rounded(px(4.0))
-                    .border_2()
-                    .border_color(if is_focused {
-                        focus_outline
-                    } else {
-                        transparent
-                    })
-                    .cursor_pointer()
-                    .when(is_hi && !show_focus_ring, |d| d.bg(hover_bg))
-                    .transitions(motion::brushes)
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
-                    .on_click(move |_, window, cx| {
-                        on_click(window, cx);
-                        cx.stop_propagation();
-                    })
-                    .child(glyph_icon(glyph, 16.0).text_color(item_fg))
-                    .child(
-                        body(label)
-                            .text_color(item_fg)
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_nowrap(),
-                    )
-                    .when_some(accelerator, |d, accel| {
-                        d.child(
-                            caption(accel)
-                                .text_color(text_secondary)
-                                .ml(px(16.0))
-                                .flex_shrink_0(),
+                    // Use border_2() instead of BoxShadow so focused item has a crisp 2px rounded
+                    // outline with transparent interior (no grey shadow fill). Unfocused items reserve
+                    // the same 2px transparent border so icon/text columns align identically.
+                    h_flex()
+                        .id(id)
+                        .bg(motion::clear_of(hover_bg))
+                        .w_full()
+                        .h(px(row_h))
+                        .px(px(10.0))
+                        .gap(px(12.0))
+                        .items_center()
+                        .rounded(px(4.0))
+                        .border_2()
+                        .border_color(if is_focused {
+                            focus_outline
+                        } else {
+                            transparent
+                        })
+                        .cursor_pointer()
+                        .when(is_hi && !show_focus_ring, |d| d.bg(hover_bg))
+                        .transitions(motion::brushes)
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
+                        .on_click(move |_, window, cx| {
+                            on_click(window, cx);
+                            cx.stop_propagation();
+                        })
+                        .child(glyph_icon(glyph, 16.0).text_color(item_fg))
+                        .child(
+                            body(label)
+                                .text_color(item_fg)
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap(),
                         )
-                    })
-                    .into_any_element()
-            }
+                        .when_some(accelerator, |d, accel| {
+                            d.child(
+                                caption(accel)
+                                    .text_color(text_secondary)
+                                    .ml(px(16.0))
+                                    .flex_shrink_0(),
+                            )
+                        })
+                        .into_any_element()
+                }
             }
         }))
 }

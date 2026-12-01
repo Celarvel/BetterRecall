@@ -63,7 +63,9 @@ fn body_line(mode: EffectiveUnlockMode, hello_missing: bool) -> &'static str {
         EffectiveUnlockMode::Password => {
             "Enter your unlock password to search and view your history."
         }
-        EffectiveUnlockMode::Passphrase => "Enter your BetterRecall passphrase to open your history.",
+        EffectiveUnlockMode::Passphrase => {
+            "Enter your BetterRecall passphrase to open your history."
+        }
         EffectiveUnlockMode::NewPassphrase => {
             "Choose a passphrase for your history. Windows Hello confirms it is you."
         }
@@ -616,8 +618,14 @@ mod tests {
     fn errors_sit_next_to_their_field() {
         assert_eq!(ErrField::Code, error_field("Wrong recovery code."));
         assert_eq!(ErrField::Code, error_field("Enter your recovery code."));
-        assert_eq!(ErrField::Confirm, error_field(new_password_problem("abcdef", "abcdeg").unwrap()));
-        assert_eq!(ErrField::New, error_field(new_password_problem("abc", "abc").unwrap()));
+        assert_eq!(
+            ErrField::Confirm,
+            error_field(new_password_problem("abcdef", "abcdeg").unwrap())
+        );
+        assert_eq!(
+            ErrField::New,
+            error_field(new_password_problem("abc", "abc").unwrap())
+        );
         assert_eq!(ErrField::Panel, error_field("BetterRecall is not running."));
     }
 
@@ -638,7 +646,10 @@ mod tests {
             EffectiveUnlockMode::NewPassphrase,
         ] {
             for hm in [false, true] {
-                assert!(!body_line(mode, hm).to_lowercase().contains("is locked"), "{mode:?}");
+                assert!(
+                    !body_line(mode, hm).to_lowercase().contains("is locked"),
+                    "{mode:?}"
+                );
             }
         }
     }
