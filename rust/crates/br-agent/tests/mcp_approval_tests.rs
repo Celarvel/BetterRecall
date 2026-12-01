@@ -4,7 +4,8 @@
 //! MCP client identity walk on real processes, and the approval prompt text.
 
 use br_agent::host::mcp_approval::{
-    McpIdentity, PROMPT_FOOTER, answer_label, prompt_content, prompt_text,
+    McpIdentity, PROMPT_FOOTER, ProcFact, answer_label, prompt_content, prompt_text,
+    script_host_key, script_of, split_command_line, verified_parent_of, walk_to_client,
 };
 use br_contracts::mcp_tools::{McpApproval, mcp_tool};
 use br_core::ipc::mcp_gate::{
@@ -16,8 +17,14 @@ use br_core::ipc::mcp_gate::{
 #[test]
 fn prompt_buttons_and_content_match_the_in_app_dialogs() {
     assert_eq!("Allow once", answer_label(McpApprovalAnswer::Once));
-    assert_eq!("Always allow this program", answer_label(McpApprovalAnswer::Always));
-    assert_eq!("Allow for 15 minutes", answer_label(McpApprovalAnswer::For15Minutes));
+    assert_eq!(
+        "Always allow this program",
+        answer_label(McpApprovalAnswer::Always)
+    );
+    assert_eq!(
+        "Allow for 15 minutes",
+        answer_label(McpApprovalAnswer::For15Minutes)
+    );
     assert_eq!("Don't allow", answer_label(McpApprovalAnswer::Deny));
     assert!(PROMPT_FOOTER.contains("Don't allow"));
     assert_eq!(
@@ -138,4 +145,160 @@ fn prompt_text_follows_the_check_result() {
     for body in [unsigned, big, relay, host, signed_no_claim] {
         assert!(!body.contains("verif"), "{body}");
     }
+}
+
+fn args(line: &str) -> Vec<String> {
+    split_command_line(line)
+}
+
+// Sweep 10 M10: one identity per script under a shared interpreter.
+#[test]
+fn script_hosts_get_one_identity_per_script() {
+    let node = r"C:\Program Files\nodejs\node.exe";
+    let a = script_of(
+        "node.exe",
+        &args(r#""C:\Program Files\nodejs\node.exe" C:\mcp\a.js --port 1"#),
+    );
+    let b = script_of("node.exe", &args(r#"node.exe --require x C:\mcp\b.js"#));
+    assert_eq!(Some(r"c:\mcp\a.js".to_string()), a);
+    assert_eq!(Some(r"c:\mcp\b.js".to_string()), b);
+    let host = std::path::Path::new(node);
+    assert_ne!(
+        script_host_key(host, a.as_deref().unwrap()),
+        script_host_key(host, b.as_deref().unwrap())
+    );
+    // The same script under another interpreter copy is another identity too.
+    assert_ne!(
+        script_host_key(host, "c:\\mcp\\a.js"),
+        script_host_key(std::path::Path::new(r"D:\node\node.exe"), "c:\\mcp\\a.js")
+    );
+    assert_eq!(
+        script_host_key(host, "c:\\mcp\\a.js"),
+        script_host_key(std::path::Path::new(&node.to_uppercase()), "c:\\mcp\\a.js")
+    );
+
+    assert_eq!(
+        Some("module:mcp_server".to_string()),
+        script_of("python.exe", &args("python.exe -u -m mcp_server --stdio"))
+    );
+    assert_eq!(
+        Some(r"c:\s\server.py".to_string()),
+        script_of(
+            "python3.12.exe",
+            &args(r"python3.12.exe -X utf8 C:\s\server.py")
+        )
+    );
+    assert_eq!(
+        Some("cmd:npx -y @scope/server".to_string()),
+        script_of("cmd.exe", &args("cmd.exe /c npx -y @scope/server"))
+    );
+    assert_eq!(
+        Some(r"c:\t\a.ps1".to_string()),
+        script_of("pwsh.exe", &args(r"pwsh.exe -NoProfile -File C:\t\a.ps1"))
+    );
+    assert_eq!(
+        Some("server.ts".to_string()),
+        script_of("bun.exe", &args("bun.exe run server.ts"))
+    );
+    let inline_a = script_of("node.exe", &args(r#"node.exe -e "run(1)""#)).unwrap();
+    let inline_b = script_of("node.exe", &args(r#"node.exe -e "run(2)""#)).unwrap();
+    assert!(inline_a.starts_with("inline:"));
+    assert_ne!(inline_a, inline_b);
+    // Nothing to tell scripts apart: no identity, so no standing grants.
+    assert_eq!(None, script_of("node.exe", &args("node.exe")));
+    assert_eq!(None, script_of("cmd.exe", &args("cmd.exe")));
+    assert_eq!(None, script_of("wsl.exe", &args("wsl.exe -e x")));
+}
+
+fn fact(parent: u32, image: &str, created: u64) -> ProcFact {
+    ProcFact {
+        parent,
+        exe: image.rsplit('\\').next().unwrap().to_string(),
+        image: image.to_string(),
+        created,
+    }
+}
+
+// Sweep 10 M10: a parent PID counts only when the parent started before the child and its handle
+// shows the program the snapshot named.
+#[test]
+fn parent_pid_reuse_and_mismatch_are_rejected() {
+    use std::collections::HashMap;
+    let relay = std::path::Path::new(r"C:\br\app\bin\betterrecall-mcp.exe");
+    let chain = |client_created: u64, client_exe: &str| {
+        let mut m = HashMap::new();
+        m.insert(30, fact(20, r"C:\br\app\bin\BetterRecall.Mcp.exe", 300));
+        m.insert(20, fact(10, r"C:\br\app\bin\betterrecall-mcp.exe", 200));
+        let mut client = fact(1, r"C:\Apps\Claude.exe", client_created);
+        client.exe = client_exe.to_string();
+        m.insert(10, client);
+        m
+    };
+
+    let ok = chain(100, "Claude.exe");
+    let found = walk_to_client(30, relay, &|pid| ok.get(&pid).cloned());
+    assert_eq!(Some(10), found.as_ref().map(|f| f.0));
+    assert_eq!(r"C:\Apps\Claude.exe", found.unwrap().1.image);
+
+    // PID 10 now belongs to a process started after the relay: the old client is gone.
+    let reused = chain(250, "Claude.exe");
+    assert_eq!(
+        None,
+        walk_to_client(30, relay, &|pid| reused.get(&pid).cloned())
+    );
+
+    // The handle shows another program than the snapshot entry.
+    let swapped = chain(100, "notepad.exe");
+    assert_eq!(
+        None,
+        walk_to_client(30, relay, &|pid| swapped.get(&pid).cloned())
+    );
+
+    // A parent that cannot be opened is not trusted.
+    let mut gone = chain(100, "Claude.exe");
+    gone.remove(&10);
+    assert_eq!(
+        None,
+        verified_parent_of(20, 200, &|pid| gone.get(&pid).cloned())
+    );
+}
+
+// Sweep 10 M10: an unknown or unverified client is asked every time; "Always" and 15 minutes
+// are offered only with an identity.
+#[test]
+fn unknown_clients_get_per_request_prompts_only() {
+    for name in ["save_replay", "get_images", "pause_capture"] {
+        let def = mcp_tool(name).unwrap();
+        let req = McpApprovalRequest {
+            tool: def.name,
+            action: def.action,
+            approval: if def.approval == McpApproval::None {
+                McpApproval::Ask
+            } else {
+                def.approval
+            },
+            client: McpClientInfo::unknown(),
+            detail: None,
+        };
+        assert_eq!(
+            vec![McpApprovalAnswer::Once, McpApprovalAnswer::Deny],
+            req.answers(),
+            "{name}"
+        );
+    }
+    let host_without_script = McpClientInfo {
+        key: None,
+        display: "node (C:\\n\\node.exe, signed by X) (a script host)".into(),
+        claim: None,
+        check: McpClientCheck::ScriptHost,
+    };
+    let def = mcp_tool("get_images").unwrap();
+    let req = McpApprovalRequest {
+        tool: def.name,
+        action: def.action,
+        approval: McpApproval::AskImages,
+        client: host_without_script,
+        detail: None,
+    };
+    assert!(!req.answers().contains(&McpApprovalAnswer::For15Minutes));
 }
