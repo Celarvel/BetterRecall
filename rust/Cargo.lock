@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "br-agent"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "br-cli"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "br-conformance"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "br-contracts"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "chrono",
  "serde",
@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "br-core"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "br-fetch"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "serde",
  "serde_json",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "br-installer"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "br-fetch",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "br-integrity"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "br-trust",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "br-mcp"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "br-mcp-clients"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "jsonc-parser",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "br-osintegrity"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "serde",
  "serde_json",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "br-sign"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "br-installer",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "br-trust"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "p256",
  "rand_core 0.6.4",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "br-ui"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "async-channel",
  "br-contracts",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "br-worker"
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 dependencies = [
  "br-contracts",
  "br-integrity",

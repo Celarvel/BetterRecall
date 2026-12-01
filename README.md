@@ -22,7 +22,7 @@ BetterRecall is a local alternative to Windows Recall. It keeps an encrypted his
 
 Screenshots show the real app running on demo data (`--mock`).
 
-**Status:** pre-release (0.4.3-Prerelease), Windows 11 x64 only. Linux is planned; macOS is not.
+**Status:** beta (0.4.3-beta), Windows 11 x64 only. Linux is planned; macOS is not.
 
 ## Privacy
 

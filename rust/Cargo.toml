@@ -19,7 +19,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.4.3-Prerelease"
+version = "0.4.3-beta"
 edition = "2024"
 authors = ["BetterRecall contributors"]
 
