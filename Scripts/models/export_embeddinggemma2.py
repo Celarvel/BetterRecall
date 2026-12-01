@@ -16,7 +16,7 @@ Layout written to <models>/embeddinggemma-2/:
                          image's soft tokens; the worker does resize + patchify and keeps those n. One static graph per
                          budget serves every aspect ratio. The sqrt(768) pooler scale is folded into the following
                          RMSNorm (scale-invariant), which keeps fp16 devices (NPU) from overflowing there.
-  manifest.json          what the worker reads (see src/BetterRecall.Worker/Models/ModelManifest.cs)
+  manifest.json          what the worker reads (see rust/crates/br-worker/src/models/manifest.rs)
   export_report.json     cosine vs the PyTorch / sentence-transformers reference, NaN check, compile and run times
 
 Checks: every graph on OpenVINO CPU against the PyTorch float32 reference (cosine >= 0.999), then each --devices

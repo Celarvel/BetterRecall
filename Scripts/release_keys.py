@@ -204,7 +204,7 @@ def sign(a: argparse.Namespace, extra: list[str]) -> None:
     sys.path.insert(0, str(ROOT / "Scripts"))
     import build_installer as bi
     # The key must also be allowed on this version's channel and the trust file current (M16).
-    pw = check_passphrase(br_sign, key, trust, bi.read_props_version())
+    pw = check_passphrase(br_sign, key, trust, bi.read_cargo_version())
     out = out_dir_of(extra)
     if "--skip-build" in extra:
         reason = "re-sign (--skip-build given)"
@@ -216,7 +216,7 @@ def sign(a: argparse.Namespace, extra: list[str]) -> None:
     else:
         stamp = bi.read_build_stamp(out)
         inputs = bi.build_inputs_id(trust)
-        version = bi.read_props_version()
+        version = bi.read_cargo_version()
         if inputs and stamp.get("inputs") == inputs and stamp.get("version") == version \
                 and stamp.get("signedLayout") and (out / "layout").is_dir():
             extra = [*extra, "--skip-build"]

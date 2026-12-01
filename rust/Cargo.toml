@@ -14,6 +14,7 @@ members = [
     "crates/br-mcp",
     "crates/br-mcp-clients",
     "crates/br-ui",
+    "crates/br-conformance",
 ]
 resolver = "3"
 

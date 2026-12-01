@@ -4,13 +4,10 @@
 
 - Never shipped: .pdb, .lib (import libraries such as worker/onnxruntime.lib), createdump.exe (can write full memory
   dumps of processes holding decrypted data) and the .devbuild marker (the agent would refuse the real data folder).
-- Third-party notices: every NuGet package a published project resolved (obj/project.assets.json) and every Rust
-  crate the agent or the worker links (normal dependencies of br-agent and br-worker from cargo metadata) contributes its licence and notice
-  files to LICENSES/third-party/<id>-<version>/, and LICENSES/third-party/README.txt lists each package and crate
-  with the licence its metadata declares. Native pieces in the repo (src/**/Native/*LICENSE*) are copied too.
-  So do the runtime packs a self-contained or AOT publish downloads (project.frameworks.*.downloadDependencies) when
-  the build ships them: the .NET runtime (NETCore.App, NativeAOT, ILCompiler) and the Windows SDK projection
-  (Windows.SDK.NET.Ref). AspNetCore and WindowsDesktop packs are downloaded but not framework-referenced, so not shipped.
+- Third-party notices: every pinned NuGet package whose native DLLs ship (Scripts/native_deps.py) and every Rust
+  crate the shipped exes link (normal dependencies from cargo metadata) contributes its licence and notice files to
+  LICENSES/third-party/<id>-<version>/, and LICENSES/third-party/README.txt lists each package and crate with the
+  licence its metadata declares. Native pieces in the repo (native/*LICENSE*) are copied too.
 - Visual C++ runtime, app-local: the worker (OpenVINO, ONNX Runtime), the agent and its libvpl.dll import the VC++ 2015-2022
   runtime, which a clean Windows lacks (the worker then cannot start). The DLLs they import are copied from the Visual
   Studio redist folder (VCToolsRedistDir, else the newest Microsoft.VC14*.CRT under Program Files) next to them, in the
@@ -19,13 +16,13 @@
 Self-test: python Scripts/release_layout.py --self-test
 """
 import json
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # native_deps, dev_build (also under python -I)
 ROOT = Path(__file__).resolve().parent.parent
 DEV_MARKER = ".devbuild"  # InstallLayout.DevBuildMarker
 JUNK_NAMES = {"createdump.exe", DEV_MARKER}
@@ -35,7 +32,7 @@ THIRD_PARTY = Path("LICENSES") / "third-party"
 # Imported by worker/*.dll (msvcp140_1 and _codecvt_ids by OpenVINO GenAI), the Rust exes and the agent's libvpl.dll (dumpbin /dependents).
 VC_RUNTIME_DLLS = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_codecvt_ids.dll")
 VC_RUNTIME_DIRS = (".", "worker")
-# src/BetterRecall.<name> projects published into a release layout (dev_build.py LAYOUT).
+# Projects built into a release layout (dev_build.py LAYOUT).
 SHIPPED_PROJECTS = ("Agent", "Cli", "Mcp", "Worker", "UI")
 
 
@@ -53,66 +50,6 @@ def prune(layout: Path) -> list[Path]:
             p.unlink()
             removed.append(p.relative_to(layout))
     return removed
-
-
-def _is_notice(file: str) -> bool:
-    """Top-level or docs-level licence/notice file of a package (not code that happens to contain the word)."""
-    p = Path(file)
-    if len(p.parts) > 2 or p.suffix.lower() in {".dll", ".exe", ".so", ".dylib", ".xml", ".json", ".targets", ".props", ".ps1", ".cs"}:
-        return False
-    return any(w in p.name.lower() for w in NOTICE_WORDS)
-
-
-def _nuspec_info(pkg_dir: Path) -> dict:
-    info = {}
-    for spec in pkg_dir.glob("*.nuspec"):
-        text = spec.read_text(encoding="utf-8", errors="replace")
-        for tag in ("license", "licenseUrl", "copyright", "projectUrl", "authors"):
-            m = re.search(rf"<{tag}(?:\s[^>]*)?>(.*?)</{tag}>", text, re.S)
-            if m:
-                info[tag] = " ".join(m.group(1).split())
-        break
-    return info
-
-
-def packages(assets_files: list[Path]) -> dict[tuple[str, str], tuple[Path, list[str]]]:
-    """(id, version) -> (package folder, notice files) for every package in the given project.assets.json files."""
-    found: dict[tuple[str, str], tuple[Path, list[str]]] = {}
-    for assets in assets_files:
-        data = json.loads(assets.read_text(encoding="utf-8"))
-        folders = [Path(f) for f in data.get("packageFolders", {})]
-        for key, lib in data.get("libraries", {}).items():
-            if lib.get("type") != "package" or "/" not in key:
-                continue
-            pid, ver = key.split("/", 1)
-            if (pid, ver) in found:
-                continue
-            rel = lib.get("path") or f"{pid.lower()}/{ver.lower()}"
-            pkg_dir = next((f / rel for f in folders if (f / rel).is_dir()), None)
-            if pkg_dir is None:
-                continue
-            found[(pid, ver)] = (pkg_dir, [f for f in lib.get("files", []) if _is_notice(f)])
-        for fw in data.get("project", {}).get("frameworks", {}).values():
-            refs = list(fw.get("frameworkReferences", {}))
-            for dep in fw.get("downloadDependencies", []):
-                pid = dep.get("name", "")
-                ver = dep.get("version", "").strip("[]() ").split(",")[0].strip()
-                if not pid or not ver or (pid, ver) in found or not _shipped_pack(pid, refs):
-                    continue
-                pkg_dir = next((f / pid.lower() / ver.lower() for f in folders if (f / pid.lower() / ver.lower()).is_dir()), None)
-                if pkg_dir is None:
-                    continue
-                found[(pid, ver)] = (pkg_dir, sorted(p.name for p in pkg_dir.iterdir() if p.is_file() and _is_notice(p.name)))
-    return found
-
-
-def _shipped_pack(pack: str, framework_refs: list[str]) -> bool:
-    """A downloaded pack whose files end up in the build: the runtime pack of a referenced framework (NETCore.App ->
-    Microsoft.NETCore.App.Runtime.win-x64 and .NativeAOT), a referenced targeting/projection pack
-    (Microsoft.Windows.SDK.NET.Ref.Windows -> Microsoft.Windows.SDK.NET.Ref), or the AOT compiler's runtime."""
-    if "ILCompiler" in pack:
-        return True
-    return any(pack.startswith(ref + ".Runtime.") or ref.startswith(pack) for ref in framework_refs)
 
 
 def _is_crate_notice(name: str) -> bool:
@@ -192,7 +129,7 @@ def rust_crates(roots: tuple[str, ...] = RUST_BINARIES) -> dict[tuple[str, str],
 
 def write_notices(
     layout: Path,
-    assets_files: list[Path],
+    package_notices,
     native_notices: list[Path],
     crates: dict[tuple[str, str], tuple[str, Path, list[str], str]] | None = None,
 ) -> int:
@@ -209,19 +146,11 @@ def write_notices(
         "source have their licence files in native/.",
         "",
     ]
-    pkgs = packages(assets_files)
-    for (pid, ver), (pkg_dir, files) in sorted(pkgs.items(), key=lambda kv: kv[0][0].lower()):
-        info = _nuspec_info(pkg_dir)
-        licence = info.get("license") or info.get("licenseUrl") or "see package"
-        lines.append(f"{pid} {ver}: {licence}" + (f"; {info['copyright']}" if info.get("copyright") else "")
-                     + (f"; {info['projectUrl']}" if info.get("projectUrl") else ""))
-        for f in files:
-            src = pkg_dir / f
-            if src.is_file():
-                target = dest / f"{pid}-{ver}" / Path(f).name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, target)
-                lines.append(f"    {target.relative_to(dest).as_posix()}")
+    # package_notices(dest) copies each NuGet package's notices and returns its README lines
+    # (native_deps.write_package_notices in a real build).
+    pkg_lines = package_notices(dest)
+    lines += pkg_lines
+    n_pkgs = sum(1 for line in pkg_lines if not line.startswith(" "))
     if crates:
         lines += ["", "Rust crates:"]
         for (cname, ver), (licence, crate_dir, files, url) in sorted(crates.items(), key=lambda kv: (kv[0][0].lower(), kv[0][1])):
@@ -240,7 +169,7 @@ def write_notices(
             shutil.copy2(src, dest / "native" / src.name)
             lines.append(f"    native/{src.name}")
     (dest / "README.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return len(pkgs) + len(crates or {})
+    return n_pkgs + len(crates or {})
 
 
 def write_installer_notices(
@@ -260,27 +189,6 @@ def write_installer_notices(
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return len(resolved)
-
-
-def assets_for(projects: list[str]) -> list[Path]:
-    """obj/project.assets.json of the given src projects (UseArtifactsOutput puts obj under artifacts/obj)."""
-    out = []
-    for p in projects:
-        for cand in (ROOT / "artifacts" / "obj" / f"BetterRecall.{p}" / "project.assets.json",
-                     ROOT / "src" / f"BetterRecall.{p}" / "obj" / "project.assets.json"):
-            if cand.is_file():
-                out.append(cand)
-                break
-    return out
-
-
-def native_notice_files() -> list[Path]:
-    """Licence files of native pieces kept in the repo (codecs, libvpl) and staged runtimes under artifacts/native."""
-    found = sorted(p for p in (ROOT / "src").glob("*/Native/*") if p.is_file() and _is_notice(p.name))
-    staged = ROOT / "artifacts" / "native"
-    if staged.is_dir():
-        found += sorted(p for p in staged.rglob("*") if p.is_file() and _is_notice(p.name))
-    return found
 
 
 def vc_runtime_dir() -> Path:
@@ -312,7 +220,7 @@ def copy_vc_runtime(layout: Path, src: Path) -> list[Path]:
     return out
 
 
-def finish(layout: Path, projects: list[str]) -> None:
+def finish(layout: Path) -> None:
     """Release layout: own licences, third-party notices, junk removed."""
     for f in ("LICENSE", "LICENSING.md"):
         shutil.copy2(ROOT / f, layout / f)
@@ -320,7 +228,8 @@ def finish(layout: Path, projects: list[str]) -> None:
     if lic.exists():
         shutil.rmtree(lic)
     shutil.copytree(ROOT / "LICENSES", lic)
-    n = write_notices(layout, assets_for(projects), native_notice_files(), rust_crates())
+    import native_deps
+    n = write_notices(layout, native_deps.write_package_notices, native_deps.repo_notice_files(), rust_crates())
     vc = vc_runtime_dir()
     copied = copy_vc_runtime(layout, vc)
     with open(layout / THIRD_PARTY / "README.txt", "a", encoding="utf-8") as f:
@@ -338,42 +247,20 @@ def _self_test() -> None:
     assert not is_shipped(Path("worker/onnxruntime.lib")) and not is_shipped(Path("BetterRecall.Agent.pdb"))
     assert not is_shipped(Path(DEV_MARKER))
     assert is_shipped(Path("worker/onnxruntime.dll")) and is_shipped(Path("LICENSES/third-party/README.txt"))
-    assert _is_notice("LICENSE.txt") and _is_notice("THIRD-PARTY-NOTICES.TXT") and not _is_notice("lib/net8.0/License.dll")
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
-        pkg = t / "pkgs" / "demo.pkg" / "1.0.0"
-        pkg.mkdir(parents=True)
-        (pkg / "LICENSE.txt").write_text("MIT demo", encoding="utf-8")
-        (pkg / "demo.pkg.nuspec").write_text("<package><metadata><license type=\"expression\">MIT</license>"
-                                             "<copyright>(c) Demo</copyright></metadata></package>", encoding="utf-8")
-        assets = t / "project.assets.json"
-        assets.write_text(json.dumps({"packageFolders": {str(t / "pkgs") + "\\": {}}, "libraries": {
-            "Demo.Pkg/1.0.0": {"type": "package", "path": "demo.pkg/1.0.0", "files": ["LICENSE.txt", "lib/x.dll"]},
-            "BetterRecall.Core/1.0.0": {"type": "project", "path": "../x.csproj"}}}), encoding="utf-8")
+        def demo_notices(dest: Path) -> list[str]:
+            (dest / "Demo.Pkg-1.0.0").mkdir(parents=True, exist_ok=True)
+            (dest / "Demo.Pkg-1.0.0" / "LICENSE.txt").write_text("MIT demo", encoding="utf-8")
+            return ["Demo.Pkg 1.0.0: MIT; (c) Demo", "    Demo.Pkg-1.0.0/LICENSE.txt"]
+
         layout = t / "layout"
         (layout / "worker").mkdir(parents=True)
         for f in ("worker/createdump.exe", "worker/onnxruntime.lib", "worker/a.dll", DEV_MARKER, "x.pdb"):
             (layout / f).write_bytes(b"x")
-        assert write_notices(layout, [assets], []) == 1
+        assert write_notices(layout, demo_notices, []) == 1
         readme = (layout / THIRD_PARTY / "README.txt").read_text(encoding="utf-8")
         assert "Demo.Pkg 1.0.0: MIT; (c) Demo" in readme, readme
-        # runtime packs from downloadDependencies (C16): shipped ones listed with their notices, unreferenced ones not
-        for pack in ("microsoft.netcore.app.runtime.win-x64", "microsoft.windows.sdk.net.ref", "microsoft.aspnetcore.app.runtime.win-x64"):
-            d = t / "pkgs" / pack / "10.0.1"
-            d.mkdir(parents=True)
-            (d / "LICENSE.TXT").write_text(pack, encoding="utf-8")
-            (d / "THIRD-PARTY-NOTICES.TXT").write_text("notices", encoding="utf-8")
-        data = json.loads(assets.read_text(encoding="utf-8"))
-        data["project"] = {"frameworks": {"net10.0-windows": {
-            "frameworkReferences": {"Microsoft.NETCore.App": {}, "Microsoft.Windows.SDK.NET.Ref.Windows": {}},
-            "downloadDependencies": [{"name": n, "version": "[10.0.1, 10.0.1]"} for n in (
-                "Microsoft.NETCore.App.Runtime.win-x64", "Microsoft.Windows.SDK.NET.Ref", "Microsoft.AspNetCore.App.Runtime.win-x64")]}}}
-        assets.write_text(json.dumps(data), encoding="utf-8")
-        assert write_notices(layout, [assets], []) == 3
-        readme = (layout / THIRD_PARTY / "README.txt").read_text(encoding="utf-8")
-        assert "Microsoft.NETCore.App.Runtime.win-x64 10.0.1" in readme and "Microsoft.Windows.SDK.NET.Ref 10.0.1" in readme, readme
-        assert "AspNetCore" not in readme, readme
-        assert (layout / THIRD_PARTY / "Microsoft.NETCore.App.Runtime.win-x64-10.0.1" / "THIRD-PARTY-NOTICES.TXT").is_file()
         assert (layout / THIRD_PARTY / "Demo.Pkg-1.0.0" / "LICENSE.txt").read_text(encoding="utf-8") == "MIT demo"
         removed = {r.as_posix() for r in prune(layout)}
         assert removed == {"worker/createdump.exe", "worker/onnxruntime.lib", DEV_MARKER, "x.pdb"}, removed
@@ -420,7 +307,7 @@ def _self_test() -> None:
         assert all(r in [p["name"] for p in json.loads(subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT / "rust", capture_output=True,
             text=True, encoding="utf-8", check=True).stdout)["packages"]] for r in RUST_BINARIES)
-        assert write_notices(layout, [assets], [], crates) == 4
+        assert write_notices(layout, demo_notices, [], crates) == 2
         readme = (layout / THIRD_PARTY / "README.txt").read_text(encoding="utf-8")
         assert "demo-crate 1.2.3: MIT; https://example.test/demo" in readme, readme
         assert (layout / THIRD_PARTY / "demo-crate-1.2.3" / "LICENSE-MIT").read_text(encoding="utf-8") == "MIT crate"

@@ -1,0 +1,47 @@
+[package]
+name = "br-conformance"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license = "AGPL-3.0-only"
+publish = false
+description = "Black-box conformance tests that run the built BetterRecall exes (replaces the C# test projects, 0.4.3)."
+
+[lib]
+name = "br_conformance"
+path = "src/lib.rs"
+
+# Headless UI stand-in, staged as ui\BetterRecall.UI.exe by the agent harness.
+[[bin]]
+name = "br-ui-driver"
+path = "src/bin/br_ui_driver.rs"
+
+# Fake agent for the worker tests (pipe server the worker connects to).
+[[bin]]
+name = "br-fake-agent"
+path = "src/bin/br_fake_agent.rs"
+
+# Retrieval benchmark harness (Scripts/retrieval), staged as BetterRecall.Agent.exe.
+[[bin]]
+name = "br-retrieval-harness"
+path = "src/bin/br_retrieval_harness.rs"
+
+[dependencies]
+br-contracts = { path = "../br-contracts" }
+br-core = { path = "../br-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  "Win32_System_IO",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_ProcessStatus",
+]

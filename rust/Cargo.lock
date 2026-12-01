@@ -844,6 +844,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "br-conformance"
+version = "0.4.2-Prerelease.hotfix1"
+dependencies = [
+ "br-contracts",
+ "br-core",
+ "chrono",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "br-contracts"
 version = "0.4.2-Prerelease.hotfix1"
 dependencies = [

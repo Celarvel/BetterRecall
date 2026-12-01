@@ -73,7 +73,7 @@ impl Drop for ScopedDir {
 
 pub fn data_path(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../tests/BetterRecall.Worker.Tests/TestData")
+        .join("../../../tests/fixtures/worker")
         .join(file)
 }
 

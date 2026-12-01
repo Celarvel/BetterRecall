@@ -5,7 +5,7 @@ How a BetterRecall release is built, checked and published. Written for 0.4.0-de
 ## 1. Before the build
 
 1. `main` is green: `python Scripts/dev_build.py --test` and `cargo clippy --workspace --all-targets -- -D warnings` in `rust\`.
-2. The version is set in `Directory.Build.props` and `rust\Cargo.toml` (they must match). Pre-release parts that carry a number are written with a dot (`hotfix.10`, not `hotfix10`, which would sort below `hotfix9`); `build_installer.py` refuses the second form.
+2. The version is set in `rust\Cargo.toml` (`[workspace.package]`, the only version source since 0.4.3). Pre-release parts that carry a number are written with a dot (`hotfix.10`, not `hotfix10`, which would sort below `hotfix9`); `build_installer.py` refuses the second form.
 3. The architecture docs and `docs\rust-port.md` describe the release commit.
 4. Open GitHub issues labelled `release-blocker` are closed.
 

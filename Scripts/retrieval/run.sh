@@ -1,4 +1,5 @@
 # Usage: Scripts/retrieval/run.sh <tokens>. WORK: scratch folder (img/, install/, outputs); PY: python with the main venv.
+# INS: install folder = br-retrieval-harness.exe (rust/crates/br-conformance) copied as BetterRecall.Agent.exe, plus worker\.
 WORK=${WORK:-${BETTERRECALL_DEV:-$LOCALAPPDATA/BetterRecall-dev}/retrieval}
 INS=${INS:-$WORK/install}
 PY=${PY:-${BETTERRECALL_DEV:-$LOCALAPPDATA/BetterRecall-dev}/venv/Scripts/python.exe}

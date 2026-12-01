@@ -995,13 +995,17 @@ pub struct McpSchemaProperty {
     pub items: Option<McpSchemaItems>,
     #[serde(rename = "enum", default, skip_serializing_if = "Option::is_none")]
     pub enum_values: Option<Vec<String>>,
-    pub description: String,
+    /// Optional: several 0.4.x tool properties carry no description (sweep 12 purge port).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_length: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

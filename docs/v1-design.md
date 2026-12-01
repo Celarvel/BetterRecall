@@ -35,17 +35,17 @@ Written 2026-11-10. `docs\design.md` is the user's design. This file turns it in
 
 | Path | Owner | What it is |
 |---|---|---|
-| `src/BetterRecall.Contracts` | lead | Shared records, interfaces, settings, framing, pipe names. Frozen for sub-agents: request changes in your report, do not edit |
-| `rust/crates/br-core` | backend | Settings store, key vault, blob cipher, encrypted store, vector index, hybrid search, command processor, pipe servers, retention, audit (the C# `src/BetterRecall.Core` was removed in sweep 6) |
-| `src/BetterRecall.Cli` | backend | `betterrecall.exe ipc <words...>` |
-| `src/BetterRecall.Mcp` | backend | `betterrecall-mcp.exe`, MCP over stdio, client of the MCP pipe |
-| `src/BetterRecall.Agent` | agent | Always-on process: capture, replay buffer and encoder, guardrails, audio capture, scheduler, worker supervisor, thumbnailer, tray, hotkeys, panic flush |
-| `src/BetterRecall.Worker` (`rust/crates/br-worker`) | worker | Rust inference worker (`BetterRecall.Worker.exe`, built through the `.csproj` wrapper): EmbeddingGemma 2, SigLIP 2 fallback, Whisper, Silero VAD, PaddleOCR/Windows OCR, NER, NSFW classifier and detector, device selection |
-| `src/BetterRecall.UI` | ui | WinUI 3: launcher, results, home page, timeline, replay list, settings, audit, first-run consent |
-| `tests/BetterRecall.<Project>.Tests` | owner of the project | xUnit tests |
+| `rust/crates/br-contracts` | lead | Shared records, settings, framing, pipe names, install layout. Frozen for sub-agents: request changes in your report, do not edit |
+| `rust/crates/br-core` | backend | Settings store, key vault, blob cipher, encrypted store, vector index, hybrid search, command processor, pipe servers, retention, audit |
+| `rust/crates/br-cli` | backend | `betterrecall.exe ipc <words...>` |
+| `rust/crates/br-mcp` | backend | `betterrecall-mcp.exe`, MCP over stdio, client of the MCP pipe |
+| `rust/crates/br-agent` | agent | `BetterRecall.Agent.exe`, always-on process: capture, replay buffer and encoder, guardrails, audio capture, scheduler, worker supervisor, thumbnailer, tray, hotkeys, panic flush |
+| `rust/crates/br-worker` | worker | `BetterRecall.Worker.exe`, inference worker: EmbeddingGemma 2, SigLIP 2 fallback, Whisper, Silero VAD, PaddleOCR/Windows OCR, NER, NSFW classifier and detector, device selection |
+| `rust/crates/br-ui` | ui | GPUI interface: launcher, results, home page, timeline, replay list, settings, audit, first-run consent |
+| `rust/crates/br-conformance` | lead | Black-box conformance tests against a built layout (agent pipes, worker, retrieval harness) |
 | `Scripts/` | lead; worker owns `Scripts/models/` | Python build and model-prep scripts, listed in `Scripts/Scripts.md` |
 
-Only the lead edits `BetterRecall.slnx`, `Directory.Build.props` and `.gitignore`.
+Only the lead edits `rust/Cargo.toml` (workspace, version) and `.gitignore`.
 
 Install layout (also the dev output layout):
 
@@ -447,12 +447,11 @@ Vector search needs no ANN library at v1 sizes: 30 days of 2 s keyframes after d
 
 ## 9. Build
 
-- .NET SDK 10.0.403, Rust toolchain via `rustup` (pinned to 1.100.1 in `rust\rust-toolchain.toml`, `x86_64-pc-windows-msvc` target), `BetterRecall.slnx`, `Directory.Build.props` (nullable on, artifacts output under `artifacts\`, `win-x64`).
-- CLI, MCP and Stub publish Native AOT. Agent and Worker are Rust binaries built by their wrapper projects: `BetterRecall.Agent.csproj` runs `cargo build -p br-agent` and ships `BetterRecall.Agent.exe` (icon, version information and `app.manifest` embedded by `build.rs` through `rc.exe`) with `sqlite3mc.dll`, `libSkiaSharp.dll`, `libvpl.dll` and the codec DLLs; `BetterRecall.Worker.csproj` runs `cargo build -p br-worker` and ships `BetterRecall.Worker.exe` next to the OpenVINO and ONNX Runtime native DLLs. UI publishes unpackaged and self-contained (`WindowsPackageType=None`, `WindowsAppSDKSelfContained=true`).
-- Contracts is AOT and trim compatible: System.Text.Json source generation only. The agent, CLI and MCP all run `br-core`; the C# Core library is gone.
-- Build one project without rebuilding Contracts: `dotnet build src/<Project> -p:BuildProjectReferences=false`.
+- Rust toolchain via `rustup` (pinned to 1.100.1 in `rust\rust-toolchain.toml`, `x86_64-pc-windows-msvc` target) and Python; no .NET SDK since 0.4.3. The workspace is `rust\Cargo.toml`, which also holds the version.
+- Since 0.4.3 every program is Rust and `Scripts\dev_build.py` builds them with one cargo run: `BetterRecall.Agent.exe` (icon, version information and `app.manifest` embedded by `build.rs` through `rc.exe`) ships with `sqlite3mc.dll`, `libSkiaSharp.dll`, `libvpl.dll` and the codec DLLs; `BetterRecall.Worker.exe` ships next to the OpenVINO, ONNX Runtime and DirectML native DLLs. `Scripts\native_deps.py` takes those DLLs from pinned, SHA-512-checked NuGet packages and the repo's `native\` folder. UI publishes unpackaged and self-contained (`WindowsPackageType=None`, `WindowsAppSDKSelfContained=true`).
+- Contracts live in `br-contracts`; the agent, CLI and MCP all run `br-core`. The C# Contracts and Core libraries are gone (0.4.3).
 - Model files are never committed. Model download needs the user's go-ahead; until then use `inference.fake`.
-- Image codecs: `src\BetterRecall.Agent\Native\` holds prebuilt x64 DLLs, copied next to the agent exe: `avif.dll` (libavif 1.4.2 with aom 3.15.3 encode, dav1d 1.5.4 decode, libyuv), `jxl.dll`, `jxl_cms.dll`, `jxl_threads.dll` (libjxl 0.12.0). Built with vcpkg, custom triplet `x64-windows-br` (static dependencies, static CRT, release only, only libavif and libjxl dynamic); the DLLs import KERNEL32 only. Licences in `codecs.LICENSE.txt` (BSD-2/BSD-3, aom and libjxl patent grants, dav1d, libyuv, libjpeg-turbo, brotli, highway, Little CMS). Loaded with `libloading` from the agent directory only (`br-agent` `codecs` module). `BetterRecall.Agent.exe --selftest-codec` round-trips a synthetic frame in every format.
+- Image codecs: `native\` holds prebuilt x64 DLLs, copied next to the agent exe: `avif.dll` (libavif 1.4.2 with aom 3.15.3 encode, dav1d 1.5.4 decode, libyuv), `jxl.dll`, `jxl_cms.dll`, `jxl_threads.dll` (libjxl 0.12.0). Built with vcpkg, custom triplet `x64-windows-br` (static dependencies, static CRT, release only, only libavif and libjxl dynamic); the DLLs import KERNEL32 only. Licences in `codecs.LICENSE.txt` (BSD-2/BSD-3, aom and libjxl patent grants, dav1d, libyuv, libjpeg-turbo, brotli, highway, Little CMS). Loaded with `libloading` from the agent directory only (`br-agent` `codecs` module). `BetterRecall.Agent.exe --selftest-codec` round-trips a synthetic frame in every format.
 
 ## 10. Benchmark and recommendations
 

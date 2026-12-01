@@ -4,6 +4,9 @@ r"""Build every BetterRecall process into the install layout (docs/v1-design.md 
 
 Usage: python Scripts/dev_build.py [--out DIR] [--config Release|Debug] [--test] [--only Agent,UI,...] [--run] [--release] [--trust-root DIR]
 Default output: artifacts/dev. Run from anywhere; paths resolve from the repo root.
+Needs only Rust (rustup, rust/rust-toolchain.toml) and Python: since 0.4.3 there is no .NET build. One cargo run
+builds br-agent, br-cli, br-mcp and br-worker; the native DLLs they load come from pinned NuGet packages and the
+repo's native/ folder (Scripts/native_deps.py).
 --run starts the built agent afterwards with its own data folder (BETTERRECALL_DEV_HOME, default
 K:\scratch\betterrecall-dev-home) and --no-autostart; --run-only starts it without building.
 The output folder gets a .devbuild marker: an agent started from it refuses the real data folder
@@ -20,13 +23,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_deps  # noqa: E402
 import release_layout  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 VSWHERE_DIR = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer"
 
-# project -> subfolder of the install dir. UI is the Rust crate br-ui (GPUI), built by build_ui(); the others are
-# src/BetterRecall.<name> projects that ship Rust exes (one cargo run, rust/cargo.proj) with their NuGet native DLLs.
+# project -> subfolder of the install dir. UI is the Rust crate br-ui (GPUI) with a static CRT, built by build_ui();
+# the others come from one cargo run (build_rust) plus their native DLLs (native_deps).
 LAYOUT = {
     "Agent": "",
     "Cli": "",
@@ -34,10 +38,14 @@ LAYOUT = {
     "Worker": "worker",
     "UI": "ui",
 }
-TESTS = [
-    "tests/BetterRecall.Worker.Tests",
-    "tests/BetterRecall.Agent.Conformance",
-]
+# project -> (cargo package, exe cargo builds, exe name in the layout: InstallLayout in br-contracts)
+RUST_EXES = {
+    "Agent": ("br-agent", "br-agent.exe", "BetterRecall.Agent.exe"),
+    "Cli": ("br-cli", "betterrecall.exe", "betterrecall.exe"),
+    "Mcp": ("br-mcp", "betterrecall-mcp.exe", "betterrecall-mcp.exe"),
+    "Worker": ("br-worker", "br-worker.exe", "BetterRecall.Worker.exe"),
+}
+TRAY_ICONS = ("tray-dark.ico", "tray-light.ico")
 UI_EXE = "BetterRecall.UI.exe"  # InstallLayout.UiExe; the agent trusts and starts ui\BetterRecall.UI.exe
 DEV_MARKER = release_layout.DEV_MARKER  # InstallLayout.DevBuildMarker
 
@@ -82,6 +90,12 @@ def _self_test() -> None:
         "BetterRecallReleasePubKey": "k.pem",
     })
     assert list(cleaned.keys()) == ["PATH"], f"unexpected keys: {cleaned}"
+
+    # 0.4.3: every non-UI project has a cargo exe, and the layout names match br-contracts InstallLayout.
+    assert set(RUST_EXES) == set(LAYOUT) - {"UI"}, sorted(RUST_EXES)
+    layout_rs = (ROOT / "rust" / "crates" / "br-contracts" / "src" / "layout.rs").read_text(encoding="utf-8")
+    for _, _, name in RUST_EXES.values():
+        assert f'"{name}"' in layout_rs or f'\\{name}"' in layout_rs, f"{name} not in br-contracts layout.rs"
 
     # Sweep 9 F1: the UI build gets the trust root when one is given, and never an ambient one.
     ambient = {"PATH": "x", "BR_TRUST_ROOT": "ambient-dir", "BR_RELEASE_PUBKEY": "ambient.pem"}
@@ -132,6 +146,37 @@ def build_ui(dest: Path, config: str, env: dict[str, str], trust_root: Path | No
     shutil.copy2(target / ("release" if release else "debug") / "br-ui.exe", dest / UI_EXE)
 
 
+def cargo_target_dir(env: dict[str, str]) -> Path:
+    return (Path(env["CARGO_TARGET_DIR"]) if env.get("CARGO_TARGET_DIR") else (ROOT / "artifacts" / "cargo")).resolve()
+
+
+def build_rust(projects: list[str], dest_root: Path, config: str, env: dict[str, str]) -> None:
+    """One cargo run for every selected non-UI exe, then each exe, its native DLLs and the tray icons into the layout."""
+    selected = [p for p in projects if p in RUST_EXES]
+    if not selected:
+        return
+    if not shutil.which("cargo"):
+        sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
+    release = config.lower() == "release"
+    target = cargo_target_dir(env)
+    pkgs = [arg for p in selected for arg in ("-p", RUST_EXES[p][0])]
+    run(["cargo", "build", *pkgs, "-j", "4", "--target-dir", str(target), *(["--release"] if release else [])],
+        env, cwd=ROOT / "rust")
+    built = target / ("release" if release else "debug")
+    for p in selected:
+        _, exe, name = RUST_EXES[p]
+        dest = dest_root / LAYOUT[p] if LAYOUT[p] else dest_root
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(built / exe, dest / name)
+    subdirs = {LAYOUT[p] for p in selected if p in ("Agent", "Worker")}
+    if subdirs:
+        native_deps.stage(dest_root, subdirs)
+    if "Agent" in selected:
+        (dest_root / "icons").mkdir(exist_ok=True)
+        for ico in TRAY_ICONS:
+            shutil.copy2(ROOT / "assets" / "icons" / ico, dest_root / "icons" / ico)
+
+
 def run(cmd: list[str], env: dict, cwd: Path = ROOT) -> None:
     print(">", " ".join(cmd), flush=True)
     r = subprocess.run(cmd, cwd=cwd, env=env)
@@ -176,9 +221,6 @@ def main() -> None:
         if not rust_env.get("CARGO_TARGET_DIR"):
             rust_env["CARGO_TARGET_DIR"] = str(ROOT / "artifacts" / "cargo")
         run(["cargo", "test", "--workspace", "-j", "4"], rust_env, cwd=ROOT / "rust")
-        test_env = strip_trust_root_env(env)
-        for t in TESTS:
-            run(["dotnet", "test", t, "-c", a.config], test_env)
 
     publish_env = strip_trust_root_env(env)
     trust_root: Path | None = None
@@ -195,15 +237,14 @@ def main() -> None:
         if LAYOUT[p] and dest.exists():
             shutil.rmtree(dest)  # subfolder belongs to one project only
         dest.mkdir(parents=True, exist_ok=True)
-        if p == "UI":
-            build_ui(dest, a.config, env, trust_root)
-            continue
-        run(["dotnet", "publish", f"src/BetterRecall.{p}", "-c", a.config, "-o", str(dest)], publish_env)
+    build_rust(only, out, a.config, publish_env)
+    if "UI" in only:
+        build_ui(out / LAYOUT["UI"], a.config, env, trust_root)
 
     if a.release or (ROOT / "artifacts" / "release") in out.parents:
         if a.run:
             sys.exit("--run needs a dev build (a release layout has no .devbuild marker)")
-        release_layout.finish(out, list(LAYOUT))
+        release_layout.finish(out)
         print(f"\nrelease layout: {out}")
         return
 
