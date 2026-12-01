@@ -59,26 +59,53 @@ pub fn open_url(url: &str, no_shell: bool) -> Result<(), String> {
     }
 }
 
+/// What the diagnostics block reports about the running agent (sweep 12 Dc10: the real state,
+/// not mock text). States and warning codes only: no paths, titles or secrets.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticsState {
+    /// False while BetterRecall's agent is not connected.
+    pub connected: bool,
+    pub device: String,
+    /// Capture and lock state, as the status bar says it.
+    pub capture: String,
+    pub instant_replay: bool,
+    pub warnings: Vec<String>,
+}
+
 /// Format a short, safe diagnostics block with no secrets, no paths, and no window titles.
 pub fn format_diagnostics(
     version: &str,
     windows_build: &str,
     theme_mode: &str,
     motion_mode: &str,
+    state: &DiagnosticsState,
 ) -> String {
-    format!(
+    let mut out = format!(
         "BetterRecall Diagnostics\n\
          Version: {version}\n\
          Windows: {windows_build}\n\
          Theme: {theme_mode}\n\
-         Motion: {motion_mode}\n\
-         Worker device: NPU (mock)\n\
-         Capture: On\n\
-         Instant replay: On\n\
-         Recent errors:\n\
-         - [WARN] capture: frame skipped while encoder busy\n\
-         - [WARN] worker: audio queue reached high-water mark\n"
-    )
+         Motion: {motion_mode}\n"
+    );
+    if !state.connected {
+        out.push_str("Agent: not connected\n");
+        return out;
+    }
+    let device = if state.device.is_empty() { "unknown" } else { state.device.as_str() };
+    let _ = writeln!(out, "Worker device: {device}");
+    let _ = writeln!(out, "Capture: {}", state.capture);
+    let _ = writeln!(out, "Instant replay: {}", if state.instant_replay { "On" } else { "Off" });
+    if state.warnings.is_empty() {
+        out.push_str("Warnings: none\n");
+    } else {
+        let _ = writeln!(out, "Warnings: {}", state.warnings.join(", "));
+    }
+    out
+}
+
+/// False while `SUPPORT` is still a placeholder; the Support link is then not shown.
+pub fn support_link_ready() -> bool {
+    !SUPPORT.contains("PLACEHOLDER")
 }
 
 #[cfg(test)]
@@ -115,12 +142,26 @@ mod tests {
 
     #[test]
     fn diagnostics_contains_no_paths_or_drive_letters() {
-        let text = format_diagnostics("0.4.0-dev", "10.0.26100.2314", "Dark", "System");
+        let state = DiagnosticsState {
+            connected: true,
+            device: "CPU".to_string(),
+            capture: "Paused: by you".to_string(),
+            instant_replay: false,
+            warnings: vec!["ocr-failing".to_string()],
+        };
+        let text = format_diagnostics("0.4.0-dev", "10.0.26100.2314", "Dark", "System", &state);
         assert!(!text.contains('\\'), "diagnostics must not contain backslashes");
         assert!(!text.contains("C:"), "diagnostics must not contain C:");
         assert!(!text.contains("c:"), "diagnostics must not contain c:");
         assert!(text.contains("0.4.0-dev"));
         assert!(text.contains("10.0.26100.2314"));
-        assert!(text.contains("NPU (mock)"));
+        // Dc10: the real state, no mock text.
+        assert!(!text.contains("mock") && !text.contains("[WARN]"), "{text}");
+        assert!(text.contains("Worker device: CPU"));
+        assert!(text.contains("Capture: Paused: by you"));
+        assert!(text.contains("Instant replay: Off"));
+        assert!(text.contains("Warnings: ocr-failing"));
+        let off = format_diagnostics("v", "w", "t", "m", &DiagnosticsState::default());
+        assert!(off.contains("Agent: not connected") && !off.contains("Capture:"));
     }
 }

@@ -45,6 +45,8 @@ impl AgentErrors {
     pub const INVALID_JSON: &'static str = "Invalid JSON.";
     pub const WRONG_PASSWORD: &'static str = "Wrong password.";
     pub const NO_PASSWORD: &'static str = "No unlock password is set.";
+    pub const HELLO_NOT_CONFIGURED: &'static str = "Windows Hello is not set up.";
+    pub const HELLO_DISABLED_BY_POLICY: &'static str = "Windows Hello is disabled by policy.";
     pub const HELLO_MISSING: &'static str =
         "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
     pub const PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
@@ -125,6 +127,20 @@ pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize
                 FreshPurge::More(rows)
             }
         }
+    }
+}
+
+impl AgentErrors {
+    /// Sweep 12 Dc3: the `unlock` answers that mean "no Hello and no password", after which the
+    /// agent accepts `purge all DELETE` (store closed, Delete everything escape hatch).
+    pub fn is_no_unlock_method(error: Option<&str>) -> bool {
+        matches!(
+            error,
+            Some(Self::NO_PASSWORD)
+                | Some(Self::HELLO_MISSING)
+                | Some(Self::HELLO_NOT_CONFIGURED)
+                | Some(Self::HELLO_DISABLED_BY_POLICY)
+        )
     }
 }
 

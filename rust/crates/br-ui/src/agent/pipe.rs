@@ -355,6 +355,8 @@ struct CachedState {
     agent_exited: bool,
     password_fallback: bool,
     subscription_connects: u32,
+    /// Agent PID the status subscription is connected to (sweep 12 Dc12).
+    subscription_pid: i32,
     /// 0.4.3: the last `presence` sent, re-sent after an unlock (the agent assumes "in front"
     /// at an unlock, the Hello prompt may have taken the front meanwhile).
     last_presence: Option<&'static str>,
@@ -445,6 +447,7 @@ impl Default for CachedState {
             agent_exited: false,
             password_fallback: false,
             subscription_connects: 0,
+            subscription_pid: 0,
             last_presence: None,
         }
     }
@@ -699,6 +702,7 @@ impl PipeAgent {
                 let should_reload = {
                     let mut st = self.state.write().unwrap();
                     st.subscription_connects = st.subscription_connects.saturating_add(1);
+                    st.subscription_pid = server_pid;
                     st.subscription_connects > 1 || !st.settings_loaded
                 };
                 if should_reload {
@@ -716,7 +720,11 @@ impl PipeAgent {
             }
             SubscriptionEvent::Status(status) => {
                 self.set_connection(AgentErrorKind::None);
-                self.apply_status(status, self.main_client.server_pid());
+                // Dc12: the PID of the agent that sent it; `main_client` may still hold the old
+                // agent's PID until it reconnects, and watching that raised a false AgentExited.
+                let pid = self.state.read().unwrap().subscription_pid;
+                let pid = if pid > 0 { pid } else { self.main_client.server_pid() };
+                self.apply_status(status, pid);
             }
             SubscriptionEvent::Removed(rem) => {
                 self.emit(PipeUiEvent::Removed(rem));
@@ -1209,10 +1217,7 @@ impl AgentApi for PipeAgent {
         let u_raw = self.send_main_raw(&u_line);
         let no_hello_no_password = !u_raw.ok
             && secret.is_none_or(str::is_empty)
-            && matches!(
-                u_raw.error.as_deref(),
-                Some(AgentErrors::NO_PASSWORD) | Some(AgentErrors::HELLO_MISSING)
-            );
+            && AgentErrors::is_no_unlock_method(u_raw.error.as_deref());
         if !u_raw.ok && !no_hello_no_password {
             return Err(AgentError::from_wire(u_raw.kind, u_raw.error.as_deref()));
         }

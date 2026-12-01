@@ -499,6 +499,9 @@ impl RenderOnce for FluentHyperlinkButton {
 
 struct ToggleAnimState {
     last_checked: bool,
+    /// Sweep 12 Dc16: the state the running knob animation started from (kept for every frame
+    /// of that animation, not only the first).
+    from_checked: bool,
     generation: u64,
     hovered: bool,
 }
@@ -580,17 +583,18 @@ impl RenderOnce for FluentToggleSwitch {
             cx,
             |_, _| ToggleAnimState {
                 last_checked: checked,
+                from_checked: checked,
                 generation: 0,
                 hovered: false,
             },
         );
         let (prev_checked, anim_gen, hovered) = anim_state.update(cx, |st, _| {
-            let prev = st.last_checked;
             if st.last_checked != checked {
+                st.from_checked = st.last_checked;
                 st.last_checked = checked;
                 st.generation = st.generation.wrapping_add(1);
             }
-            (prev, st.generation, st.hovered)
+            (st.from_checked, st.generation, st.hovered)
         });
 
         let (track_bg, track_bg_hover, track_bg_pressed, track_border, track_border_hover, knob_bg) =
@@ -1516,6 +1520,7 @@ fn dropdown_popup_div(
                         let active_bg = t.subtle_fill_tertiary;
                         h_flex()
                             .id((id, i))
+                            .bg(motion::clear_of(hover_bg))
                             .relative()
                             .w_full()
                             .h(px(32.0))
@@ -1671,6 +1676,7 @@ fn menu_flyout_div(
                 // the same 2px transparent border so icon/text columns align identically.
                 h_flex()
                     .id(id)
+                    .bg(motion::clear_of(hover_bg))
                     .w_full()
                     .h(px(row_h))
                     .px(px(10.0))
@@ -1715,6 +1721,26 @@ fn menu_flyout_div(
 
 // ---------------- FluentContentDialog (WinUI 3 ContentDialog) ----------------
 
+thread_local! {
+    static MODAL_SHOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// U6: start of a main-window frame; modal dialogs rendered after this mark the frame modal.
+pub fn begin_modal_frame() {
+    MODAL_SHOWN.with(|m| m.set(false));
+}
+
+/// A modal dialog (smoke backdrop) is part of the frame being drawn.
+pub fn note_modal() {
+    MODAL_SHOWN.with(|m| m.set(true));
+}
+
+/// Whether a modal dialog was rendered since `begin_modal_frame` (read at prepaint, after every
+/// view of the frame has rendered).
+pub fn modal_shown() -> bool {
+    MODAL_SHOWN.with(|m| m.get())
+}
+
 /// WinUI 3 `ContentDialog` modal overlay (`SmokeFillColorDefaultBrush` backdrop,
 /// `CornerRadius=8`, `24px` content padding, split footer bar with Primary + Close buttons).
 #[allow(clippy::too_many_arguments)]
@@ -1743,6 +1769,7 @@ pub fn render_content_dialog(
     let close_btn = FluentButton::new((id_prefix, 2usize))
         .label(close_label)
         .on_click(on_close);
+    note_modal();
 
     let backdrop = div()
         .id((id_prefix, 0usize))
@@ -2381,7 +2408,7 @@ fn calendar_popup_div(
                 } else {
                     t.subtle_fill_transparent
                 })
-                .when(is_today, |d| d.bg(accent_bg))
+                .bg(if is_today { accent_bg } else { motion::clear_of(hover_bg) })
                 .child(body(day.day().to_string()).text_color(text_col));
 
             if !is_future {
@@ -2710,6 +2737,7 @@ pub fn render_fluent_number_box(
                 .child(
                     div()
                         .id((id_prefix, 1usize))
+                        .bg(motion::clear_of(hover_bg))
                         .w_full()
                         .h(px(15.0))
                         .when(!disabled, |d| {
@@ -2723,6 +2751,7 @@ pub fn render_fluent_number_box(
                 .child(
                     div()
                         .id((id_prefix, 2usize))
+                        .bg(motion::clear_of(hover_bg))
                         .w_full()
                         .h(px(15.0))
                         .when(!disabled, |d| {
@@ -2811,6 +2840,11 @@ impl FluentCheckBox {
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 

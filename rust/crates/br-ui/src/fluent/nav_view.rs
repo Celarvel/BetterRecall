@@ -69,8 +69,13 @@ type TogglePaneCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct PillAnimState {
     last_index: Option<usize>,
+    /// Sweep 12 Dc16: where the running pill slide started and when, kept for all its frames.
+    from_index: Option<usize>,
+    started: Option<std::time::Instant>,
     generation: u64,
 }
+
+const PILL_SLIDE: Duration = Duration::from_millis(180);
 
 #[derive(IntoElement)]
 pub struct FluentNavigationView {
@@ -169,6 +174,7 @@ fn render_toggle_button(
 
     div()
         .id(id)
+        .bg(motion::clear_of(hover_bg))
         .role(gpui::Role::Button)
         .aria_label("Open Navigation")
         .w(px(40.0))
@@ -324,18 +330,23 @@ impl RenderOnce for FluentNavigationView {
         let selected_idx = self.items.iter().position(|it| it.selected);
         let pill_state = window.use_keyed_state("fluent-nav-pill-anim", cx, |_, _| PillAnimState {
             last_index: selected_idx,
+            from_index: selected_idx,
+            started: None,
             generation: 0,
         });
-        let (prev_idx, pill_gen) = pill_state.update(cx, |st, _| {
-            let prev = st.last_index;
+        let (prev_idx, pill_gen, sliding) = pill_state.update(cx, |st, _| {
             if st.last_index != selected_idx {
+                st.from_index = st.last_index;
                 st.last_index = selected_idx;
+                st.started = Some(std::time::Instant::now());
                 st.generation = st.generation.wrapping_add(1);
             }
-            (prev, st.generation)
+            let sliding = st.started.is_some_and(|t| t.elapsed() < PILL_SLIDE);
+            (st.from_index, st.generation, sliding)
         });
 
         let animate_top_pill = !reduced
+            && sliding
             && pill_gen > 0
             && prev_idx.is_some()
             && selected_idx.is_some()
@@ -362,7 +373,7 @@ impl RenderOnce for FluentNavigationView {
                         .bg(pill_color)
                         .with_animation(
                             ("fluent-nav-pill", pill_gen),
-                            Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                            Animation::new(PILL_SLIDE).with_easing(ease_out_quint()),
                             move |el, delta| el.top(px(from_y + (to_y - from_y) * delta)),
                         )
                         .into_any_element(),

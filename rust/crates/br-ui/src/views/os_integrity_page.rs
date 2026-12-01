@@ -263,7 +263,7 @@ impl Render for OsIntegrityView {
         // Status line and actions.
         let last = match (&st.last_run, st.running || self.busy) {
             (_, true) => "Checking…".to_string(),
-            (Some(when), false) => format!("Last check: {when} ({} ms)", st.elapsed_ms),
+            (Some(when), false) => format!("Last check: {}", last_check_text(when)),
             (None, false) => "Not checked yet.".to_string(),
         };
         let any_open = self.open_findings().next().is_some();
@@ -437,5 +437,25 @@ impl Render for OsIntegrityView {
                             .children(cards),
                     ),
             )
+    }
+}
+
+/// U24: the agent's ISO 8601 UTC time as local `M/d/yyyy h:mm AM/PM`; unparsable text stays as is.
+fn last_check_text(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|t| crate::mock::types::format_date_time_g(t.with_timezone(&chrono::Utc)))
+        .unwrap_or_else(|_| iso.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::last_check_text;
+
+    #[test]
+    fn last_check_is_local_short_time() {
+        let s = last_check_text("2026-12-01T14:05:03.123Z");
+        assert!(!s.contains('T') && !s.contains(".123"), "{s}");
+        assert!(s.contains("2026") && (s.ends_with("AM") || s.ends_with("PM")), "{s}");
+        assert_eq!(last_check_text("garbage"), "garbage");
     }
 }

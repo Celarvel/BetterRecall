@@ -227,6 +227,35 @@ fn install_fluent(
         high_contrast,
         label,
     });
+    // U1: the window frame and Mica follow the app theme, not the Windows app mode.
+    crate::platform::set_dark_frame_all(is_dark);
+}
+
+fn app_is_dark(cx: &App) -> bool {
+    cx.try_global::<NativeThemeInfo>().is_some_and(|t| t.is_dark)
+}
+
+/// U1: give a new window the app theme's frame and Mica, and keep it after a Windows light/dark switch
+/// (GPUI resets the frame to the Windows mode right after its appearance callback, so re-apply a tick later).
+pub fn follow_app_theme(window: &mut gpui::Window, cx: &mut App) {
+    if let Some(hwnd) = crate::platform::hwnd_from_window(window) {
+        crate::platform::set_dark_frame(hwnd, app_is_dark(cx));
+    }
+    window
+        .observe_window_appearance(|window, cx| {
+            let Some(hwnd) = crate::platform::hwnd_from_window(window) else {
+                return;
+            };
+            let hwnd_raw = hwnd.0 as isize;
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut std::ffi::c_void);
+                    crate::platform::set_dark_frame(hwnd, app_is_dark(cx));
+                });
+            })
+            .detach();
+        })
+        .detach();
 }
 
 struct ThemeWatcherGuard(#[allow(dead_code)] native_theme::watch::ThemeSubscription);

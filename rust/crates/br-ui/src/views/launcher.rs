@@ -110,6 +110,9 @@ pub struct LauncherView {
     capturable: bool,
     pending_open_menu: bool,
     search_seq: u64,
+    /// U9: query and filters of the search running or shown, so Enter on the same query does
+    /// not start it again (the spinner then turned on next to finished results).
+    search_key: Option<String>,
     detail_seq: u64,
     facets_seq: u64,
     start_busy: bool,
@@ -222,7 +225,9 @@ impl LauncherView {
                         }
                         cx.notify();
                     } else if !this.agent.status().locked {
-                        this.run_search(cx);
+                        if !same_search(this.search_key.as_deref(), &this.current_search_key()) {
+                            this.run_search(cx);
+                        }
                         this.commit_history(cx);
                         cx.notify();
                     }
@@ -317,6 +322,7 @@ impl LauncherView {
             capturable,
             pending_open_menu: false,
             search_seq: 0,
+            search_key: None,
             detail_seq: 0,
             facets_seq: 0,
             start_busy: false,
@@ -413,6 +419,8 @@ impl LauncherView {
     ) {
         if locked {
             self.drop_data();
+            // U8: a lock or Panic also drops the typed query (it showed greyed in the locked box).
+            self.clear_query(window, cx);
             flush_retired_images_later(cx);
             if self.is_shown {
                 self.hide_launcher(window, cx);
@@ -551,6 +559,7 @@ impl LauncherView {
 
         if self.agent.status().locked {
             self.drop_data();
+            self.clear_query(window, cx);
             // S8-9: Focus root so Tab visits the top-right Close button first, then Unlock.
             window.focus(&self.root_focus, cx);
             cx.notify();
@@ -610,6 +619,7 @@ impl LauncherView {
             platform::exclude_before_hide(hwnd);
         }
         window.set_visible(false);
+        platform::schedule_hover_check(window, cx);
         self.chat_view.update(cx, |v, cx| v.reset(window, cx));
         self.drop_data();
         flush_retired_images_later(cx);
@@ -632,6 +642,9 @@ impl LauncherView {
         self.card_menu = None;
         self.close_modal_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
+        // Sweep 12 Dc4: a search answered after the drop is discarded, not kept in memory.
+        self.search_seq = self.search_seq.wrapping_add(1);
+        self.search_key = None;
         self.clear_results();
         self.history.clear();
         self.history_selected = None;
@@ -643,6 +656,13 @@ impl LauncherView {
         self.thumbs.clear();
         self.message_text.clear();
         self.is_busy = false;
+    }
+
+    /// Empty the search box and the query it holds.
+    fn clear_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query_text.clear();
+        self.search_input
+            .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -736,11 +756,26 @@ impl LauncherView {
         self.groups.iter().map(ResultGroup::total).sum()
     }
 
+    /// The query and filters a search runs with.
+    fn current_search_key(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.query_text.trim(),
+                self.range,
+                self.kind,
+                self.app_filter.trim(),
+                self.site_filter.trim(),
+            )
+        )
+    }
+
     fn run_search(&mut self, cx: &mut Context<Self>) {
         self.search_seq = self.search_seq.wrapping_add(1);
         let seq = self.search_seq;
         let trimmed = self.query_text.trim();
         if trimmed.is_empty() {
+            self.search_key = None;
             self.clear_results();
             self.detail.clear();
             self.message_text = "Type to search. Arrow keys move, Esc hides.".to_string();
@@ -750,6 +785,7 @@ impl LauncherView {
         }
 
         let q_text: String = trimmed.chars().take(1024).collect();
+        self.search_key = Some(self.current_search_key());
         let now = self.agent.now();
         let (from, to) = self.range.bounds(now);
         let query = SearchQuery {
@@ -830,6 +866,7 @@ impl LauncherView {
                         this.clear_results();
                         this.detail.clear();
                         this.message_text = err.message;
+                        this.search_key = None;
                     }
                 }
                 this.is_busy = false;
@@ -2209,6 +2246,11 @@ impl LauncherView {
                 .into_any_element();
         }
 
+        // U9: no "Type what you remember" hint while a search for the typed query runs.
+        if self.is_busy && !self.query_text.trim().is_empty() {
+            return div().id("launcher-searching").size_full().into_any_element();
+        }
+
         if self.show_history() {
             let hover_bg = t.subtle_fill_secondary;
             let active_bg = t.subtle_fill_tertiary;
@@ -2223,6 +2265,7 @@ impl LauncherView {
 
                     h_flex()
                         .id(("history-row", idx))
+                        .bg(crate::motion::clear_of(hover_bg))
                         .w(px(420.0))
                         .h(px(40.0))
                         .pl(px(16.0))
@@ -2336,6 +2379,10 @@ impl LauncherView {
     }
 
     fn render_footer_bar(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let replays_on = crate::views::edition::is_on(
+            br_contracts::Feature::InstantReplay,
+            &self.agent.settings(),
+        );
         let st = self.agent.status();
         let conn = self.agent.connection_state();
         let status_line = if matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted)
@@ -2385,10 +2432,13 @@ impl LauncherView {
                         FluentHyperlinkButton::new("launcher-link-timeline", "Timeline")
                             .on_click(open_main(Page::Timeline, None)),
                     )
-                    .child(
-                        FluentHyperlinkButton::new("launcher-link-replays", "Replays")
-                            .on_click(open_main(Page::Replays, None)),
-                    )
+                    // Sweep 12 Dc15: Lite has no Replays page.
+                    .when(replays_on, |d| {
+                        d.child(
+                            FluentHyperlinkButton::new("launcher-link-replays", "Replays")
+                                .on_click(open_main(Page::Replays, None)),
+                        )
+                    })
                     .child(
                         FluentHyperlinkButton::new("launcher-link-settings", "Settings")
                             .on_click(open_main(Page::Settings, Some("capture"))),
@@ -2669,6 +2719,10 @@ impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A1: free atlas tiles of images nothing holds any more (before this frame paints).
         flush_retired_images(Some(window), cx);
+        // U21/U12: drop hover colours the pointer left behind when it left or the window hid.
+        if !window.is_window_hovered() {
+            platform::schedule_hover_check(window, cx);
+        }
         let t = FluentTheme::of(cx);
         let vp = window.viewport_size();
         self.last_viewport_w = f32::from(vp.width).max(1.0);
@@ -2873,5 +2927,22 @@ impl Render for LauncherView {
             .when_some(dropdown_overlay, |d, ov| d.child(ov))
             .when_some(menu_overlay, |d, ov| d.child(ov))
             .when_some(modal_overlay, |d, ov| d.child(ov))
+    }
+}
+
+/// U9: Enter repeats a search only when the query or a filter changed since the one running or shown.
+fn same_search(running_or_shown: Option<&str>, next: &str) -> bool {
+    running_or_shown == Some(next)
+}
+
+#[cfg(test)]
+mod search_key_tests {
+    use super::same_search;
+
+    #[test]
+    fn enter_repeats_only_a_changed_search() {
+        assert!(same_search(Some("a"), "a"));
+        assert!(!same_search(Some("a"), "b"));
+        assert!(!same_search(None, "a"));
     }
 }

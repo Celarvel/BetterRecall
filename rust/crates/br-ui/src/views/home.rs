@@ -54,8 +54,29 @@ const FEATURES: [(&str, &str, &str, &str); 8] = [
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
     ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "privacy"),
     ("ipc.enabled", CODE_PROMPT, "Allow scripts (IPC)", "ipc"),
-    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", "ipc"),
+    // U2: the MCP row's chevron opens the MCP page (tools, approvals), not Settings > IPC.
+    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_TARGET),
 ];
+
+/// `FEATURES` group that means "the MCP page" instead of a Settings group.
+const MCP_TARGET: &str = "mcp";
+
+/// Where a Features row's chevron goes: the MCP page, or its Settings group.
+fn feature_target(group: &str) -> (Page, Option<String>) {
+    if group == MCP_TARGET {
+        (Page::Mcp, None)
+    } else {
+        (Page::Settings, Some(group.to_string()))
+    }
+}
+
+fn feature_target_name(group: &str) -> String {
+    if group == MCP_TARGET {
+        "Open MCP".to_string()
+    } else {
+        format!("Open {} settings", crate::views::settings_schema::group_label(group))
+    }
+}
 
 const SHORTCUT_ACTIONS: [(&str, &str, bool); 7] = [
     ("search", "Search", true),
@@ -480,10 +501,7 @@ pub fn render_home_page(
                             )
                             .child(
                                 FluentButton::new(("home-feat-open", idx))
-                                    .accessible_name(format!(
-                                        "Open {} settings",
-                                        crate::views::settings_schema::group_label(group)
-                                    ))
+                                    .accessible_name(feature_target_name(group))
                                     .subtle()
                                     .size(px(34.0), px(30.0))
                                     .padding(px(8.0), px(10.0), px(8.0), px(10.0))
@@ -491,12 +509,8 @@ pub fn render_home_page(
                                         glyph_icon(CHEVRON_RIGHT, 12.0).text_color(t.text_primary),
                                     )
                                     .on_click(move |_, window, cx| {
-                                        nav_group(
-                                            Page::Settings,
-                                            Some(group_owned.clone()),
-                                            window,
-                                            cx,
-                                        );
+                                        let (page, param) = feature_target(&group_owned);
+                                        nav_group(page, param, window, cx);
                                     }),
                             )
                     },
@@ -599,4 +613,17 @@ pub fn render_home_page(
                 .child(lower_section),
         )
         .when_some(warning_dialog, |d, dlg| d.child(dlg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_feature_chevron_opens_the_mcp_page() {
+        let (_, _, _, group) = FEATURES.iter().find(|f| f.0 == "mcp.enabled").unwrap();
+        assert_eq!(feature_target(group), (Page::Mcp, None));
+        assert_eq!(feature_target("ipc"), (Page::Settings, Some("ipc".to_string())));
+        assert_eq!(feature_target_name(group), "Open MCP");
+    }
 }

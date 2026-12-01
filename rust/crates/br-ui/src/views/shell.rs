@@ -24,7 +24,8 @@ use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
 };
 use crate::fluent::icons::{
-    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING,
+    CHAT, DIAGNOSTIC, HELP, HISTORY, HOME, INFO, KEYBOARD, ROBOT, SETTINGS, SPEED_HIGH, VIDEO,
+    WARNING,
 };
 use crate::fluent::nav_view::{
     COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
@@ -59,7 +60,7 @@ use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-const NAV_MENU: [(Page, &str, &str, &str); 8] = [
+const NAV_MENU: [(Page, &str, &str, &str); 11] = [
     (Page::Home, "home", "Home", HOME),
     (Page::Timeline, "timeline", "Timeline", HISTORY),
     (Page::Chat, "chat", "Ask", CHAT),
@@ -68,6 +69,10 @@ const NAV_MENU: [(Page, &str, &str, &str); 8] = [
     (Page::Danger, "danger", "Danger zone", WARNING),
     (Page::Audit, "audit", "Audit log", DIAGNOSTIC),
     (Page::Shortcuts, "shortcuts", "Shortcuts", KEYBOARD),
+    // U2: MCP, Help and About were reachable only through `--page`.
+    (Page::Mcp, "mcp", "MCP", ROBOT),
+    (Page::Help, "help", "Help", HELP),
+    (Page::About, "about", "About", INFO),
 ];
 
 fn is_data_page(page: Page) -> bool {
@@ -96,9 +101,11 @@ pub struct MainShell {
     offline_bar_closed: bool,
     /// Store-error bar closed (not the lost-key bar); shows again when the reason comes back.
     store_bar_closed: bool,
-    /// Warning codes whose banner the user closed this session. A code leaves the list when the
-    /// agent stops reporting it, so a warning that goes away and comes back shows again.
-    closed_warnings: Vec<String>,
+    /// Warning codes whose banner the user closed this session, with when the agent last reported
+    /// them. A code leaves the list once the agent has not reported it for `CLOSED_WARNING_GRACE`,
+    /// so a warning that really goes away and comes back shows again (U11: a status without the
+    /// code, as around a page change, no longer brings a closed banner back).
+    closed_warnings: Vec<(String, std::time::Instant)>,
     /// Retry on a text recognition banner is running (0.4.3).
     ocr_retry_busy: bool,
     /// The last Retry found the OCR or NER model missing: the banners offer Settings > Models.
@@ -458,6 +465,8 @@ impl MainShell {
                 .danger_view
                 .update(cx, |v, cx| v.reload(self.danger_wipe_mode, window, cx)),
             Page::Audit => self.audit_view.update(cx, |v, cx| v.reload(cx)),
+            // U5: the approvals list loads on unlock and reconnect too, not only on navigation.
+            Page::Mcp => self.mcp_view.update(cx, |v, cx| v.refresh(cx)),
             _ => {}
         }
     }
@@ -715,6 +724,9 @@ impl MainShell {
                 .update(cx, |v, cx| v.on_settings_loaded(window, cx));
         } else if self.active_page == Page::Shortcuts {
             self.shortcuts_view.update(cx, |v, cx| v.on_settings_loaded(cx));
+        } else if self.active_page == Page::Mcp {
+            // U5: MCP as the start page never ran `navigate`, so its approvals were never read.
+            self.mcp_view.update(cx, |v, cx| v.refresh(cx));
         }
         // Sweep 10 M11: Chat and MCP read Bypass from the cache at render; repaint them.
         self.chat_view.update(cx, |_, cx| cx.notify());
@@ -939,7 +951,13 @@ impl MainShell {
                     .items_center()
                     .child(
                         FluentButton::new("status-pause-btn")
-                            .disabled(is_offline || is_connecting || call_busy)
+                            // Sweep 12 Dc7: like Home, Resume is greyed during the panic pause (unlock resumes).
+                            .disabled(
+                                is_offline
+                                    || is_connecting
+                                    || call_busy
+                                    || crate::mock::types::is_panic_paused(&st),
+                            )
                             .label(pause_button_label(&st))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.toggle_pause_from_status_bar(user_paused, window, cx);
@@ -972,6 +990,11 @@ impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A1: free atlas tiles of images nothing holds any more (before this frame paints).
         flush_retired_images(Some(window), cx);
+        crate::fluent::controls::begin_modal_frame();
+        // U21/U12: drop hover colours the pointer left behind when it left or the window hid.
+        if !window.is_window_hovered() {
+            crate::platform::schedule_hover_check(window, cx);
+        }
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(1.0);
         let display_mode = NavDisplayMode::from_width(viewport_w);
@@ -1072,9 +1095,9 @@ impl Render for MainShell {
         if store_reason.as_deref() != Some("storeerror") {
             self.store_bar_closed = false;
         }
+        update_closed_warnings(&mut self.closed_warnings, &st.warnings, std::time::Instant::now());
         if st.warnings != self.last_warning_codes {
             self.last_warning_codes = st.warnings.clone();
-            self.closed_warnings.retain(|c| st.warnings.contains(c));
             if !st.warnings.iter().any(|c| is_text_recognition_warning(c)) {
                 self.ocr_models_missing = false;
             }
@@ -1082,7 +1105,7 @@ impl Render for MainShell {
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
             warning_banners(&st.warnings)
                 .into_iter()
-                .filter(|w| !self.closed_warnings.contains(&w.code))
+                .filter(|w| !self.closed_warnings.iter().any(|(c, _)| *c == w.code))
                 .collect()
         } else {
             Vec::new()
@@ -1275,7 +1298,7 @@ impl Render for MainShell {
                             cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
                                 .detach();
                         }
-                        this.closed_warnings.push(code.clone());
+                        this.closed_warnings.push((code.clone(), std::time::Instant::now()));
                         cx.notify();
                     }));
                     if w.code == "os-integrity" {
@@ -1433,7 +1456,32 @@ impl Render for MainShell {
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)
             .when(show_status_bar, |d| {
-                d.child(self.render_status_bar(viewport_w, &t, cx))
+                let smoke = t.smoke_fill_default;
+                d.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(self.render_status_bar(viewport_w, &t, cx))
+                        // U6: a page's modal dialog greys out and blocks the status bar too (WinUI's
+                        // smoke covers the whole window). Pages render after this shell, so decide
+                        // at prepaint.
+                        .child(
+                            gpui::canvas(
+                                |bounds, window, _cx| {
+                                    crate::fluent::controls::modal_shown().then(|| {
+                                        window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse)
+                                    })
+                                },
+                                move |bounds, hitbox, window, _cx| {
+                                    if hitbox.is_some() {
+                                        window.paint_quad(gpui::PaintQuad::new(bounds).background(smoke));
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                )
             })
             .when(self.recovery_open, |d| {
                 d.child(self.render_recovery_dialog(&t, window, cx))
@@ -1688,6 +1736,23 @@ pub struct WarningBanner {
     pub can_reset: bool,
 }
 
+/// How long a closed warning stays closed after the agent stopped reporting it.
+const CLOSED_WARNING_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Refresh when each closed warning was last reported and forget the ones gone for the grace time.
+fn update_closed_warnings(
+    closed: &mut Vec<(String, std::time::Instant)>,
+    reported: &[String],
+    now: std::time::Instant,
+) {
+    for (code, seen) in closed.iter_mut() {
+        if reported.contains(code) {
+            *seen = now;
+        }
+    }
+    closed.retain(|(_, seen)| now.saturating_duration_since(*seen) < CLOSED_WARNING_GRACE);
+}
+
 pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
@@ -1775,6 +1840,32 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn closed_warning_survives_a_status_without_it_and_expires_after_grace() {
+        let t0 = std::time::Instant::now();
+        let mut closed = vec![("ocr-failing".to_string(), t0)];
+        // U11: a status that briefly lacks the code (page change) keeps the banner closed.
+        update_closed_warnings(&mut closed, &[], t0 + std::time::Duration::from_secs(2));
+        assert_eq!(closed.len(), 1);
+        // Reported again: the clock restarts.
+        let t1 = t0 + std::time::Duration::from_secs(50);
+        update_closed_warnings(&mut closed, &["ocr-failing".to_string()], t1);
+        update_closed_warnings(&mut closed, &[], t1 + std::time::Duration::from_secs(30));
+        assert_eq!(closed.len(), 1);
+        // Gone for the whole grace time: it may show again when it comes back.
+        update_closed_warnings(&mut closed, &[], t1 + CLOSED_WARNING_GRACE);
+        assert!(closed.is_empty());
+    }
+
+    #[test]
+    fn nav_menu_reaches_mcp_help_and_about() {
+        for (page, id) in [(Page::Mcp, "mcp"), (Page::Help, "help"), (Page::About, "about")] {
+            let item = NAV_MENU.iter().find(|(p, ..)| *p == page).expect("in nav menu");
+            assert_eq!(item.1, id);
+            assert_eq!(Page::from_nav_id(item.1), Some(page));
+        }
+    }
 
     #[test]
     fn text_recognition_codes_get_retry_and_retry_results_read_right() {

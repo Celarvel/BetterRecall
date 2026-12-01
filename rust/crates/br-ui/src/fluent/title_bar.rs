@@ -79,6 +79,7 @@ impl RenderOnce for FluentTitleBar {
             };
             div()
                 .id(id)
+                .bg(motion::clear_of(h_bg))
                 .w(px(48.0))
                 .h(px(FLUENT_TITLE_BAR_HEIGHT))
                 .flex_shrink_0()

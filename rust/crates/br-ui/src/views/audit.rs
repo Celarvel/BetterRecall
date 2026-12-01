@@ -103,6 +103,7 @@ impl Render for AuditView {
 
                 h_flex()
                     .id(("audit-row", i))
+                    .bg(crate::motion::clear_of(hover_bg))
                     .relative()
                     .w_full()
                     .h(px(43.0))

@@ -32,7 +32,8 @@ use crate::fluent::icons::{
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{
-    AgentApi, AgentErrorKind, CaptureItem, DescribePreview, PurgeScope, app_name,
+    AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FreshPurge, PURGE_CONFIRM_ROUNDS,
+    PurgeScope, app_name, purge_confirm_fresh,
     format_hour_label, format_int_commas, format_short_naive_date, provider_display_name,
 };
 use crate::platform::clipboard;
@@ -66,7 +67,11 @@ enum TimelineDialog {
     DeleteConfirm {
         title: String,
         body: String,
-        token: String,
+        scope: PurgeScope,
+        label: String,
+        /// Rows the dialog shows; Delete purges with a fresh token only if no more match now.
+        rows: usize,
+        round: u8,
     },
     DescribeConfirm {
         preview: DescribePreview,
@@ -640,38 +645,15 @@ impl TimelineView {
                 match res {
                     Ok((scope, preview)) => {
                         let count = preview.rows.unwrap_or(1);
-                        let (title_s, body_s) = match &scope {
-                            PurgeScope::Id(_) => (
-                                "Delete this capture?".to_string(),
-                                "This capture will be permanently removed from your history."
-                                    .to_string(),
-                            ),
-                            PurgeScope::App(_) => (
-                                format!("Delete all captures from {label}?"),
-                                format!(
-                                    "This will permanently delete {} captures from {label}. This cannot be undone.",
-                                    format_int_commas(count as i64)
-                                ),
-                            ),
-                            PurgeScope::Site(_) => (
-                                format!("Delete all captures from {label}?"),
-                                format!(
-                                    "This will permanently delete {} captures from {label}. This cannot be undone.",
-                                    format_int_commas(count as i64)
-                                ),
-                            ),
-                            _ => (
-                                "Delete captures?".to_string(),
-                                format!(
-                                    "This will permanently delete {} captures.",
-                                    format_int_commas(count as i64)
-                                ),
-                            ),
-                        };
+                        let (title_s, body_s) = delete_texts(&scope, &label, count);
+                        // Sweep 12 Dc11: the 30 s preview token is not kept; Delete asks a fresh one.
                         this.dialog = Some(TimelineDialog::DeleteConfirm {
                             title: title_s,
                             body: body_s,
-                            token: preview.confirm,
+                            scope,
+                            label: label.clone(),
+                            rows: count,
+                            round: 1,
                         });
                     }
                     Err(err) => {
@@ -684,15 +666,41 @@ impl TimelineView {
         .detach();
     }
 
-    fn confirm_delete(&mut self, token: &str, cx: &mut Context<Self>) {
+    fn confirm_delete(
+        &mut self,
+        scope: PurgeScope,
+        label: String,
+        rows: usize,
+        round: u8,
+        cx: &mut Context<Self>,
+    ) {
         self.dialog = None;
-        let tok = token.to_string();
         let agent = self.agent.clone();
+        let api_scope = scope.clone();
         cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.purge_confirm(&tok) })
+            let fresh = cx
+                .background_spawn(async move { purge_confirm_fresh(&*agent, api_scope, rows) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                let res = match fresh {
+                    FreshPurge::Done(r) => r,
+                    FreshPurge::More(more) => {
+                        // More captures match now: confirm that count before anything is deleted.
+                        if round < PURGE_CONFIRM_ROUNDS {
+                            let (title, body) = delete_texts(&scope, &label, more);
+                            this.dialog = Some(TimelineDialog::DeleteConfirm {
+                                title,
+                                body,
+                                scope,
+                                label,
+                                rows: more,
+                                round: round + 1,
+                            });
+                        }
+                        cx.notify();
+                        return;
+                    }
+                };
                 if let Err(err) = res {
                     this.error_message = Some(err.message);
                 }
@@ -1023,10 +1031,12 @@ impl TimelineView {
             TimelineDialog::DeleteConfirm {
                 title: dlg_title,
                 body: dlg_body,
-                token,
-                ..
+                scope,
+                label,
+                rows,
+                round,
             } => {
-                let token = token.clone();
+                let (scope, label, rows, round) = (scope.clone(), label.clone(), *rows, *round);
                 Some(render_content_dialog(
                     "tl-del-dlg",
                     dlg_title.clone(),
@@ -1039,7 +1049,7 @@ impl TimelineView {
                     false,
                     t,
                     cx.listener(move |this, _, _, cx| {
-                        this.confirm_delete(&token, cx);
+                        this.confirm_delete(scope.clone(), label.clone(), rows, round, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -1844,6 +1854,27 @@ impl Render for TimelineView {
             .when_some(menu_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
             .into_any_element()
+    }
+}
+
+/// Title and text of the Delete dialog for `count` captures of `scope`.
+fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, String) {
+    match scope {
+        PurgeScope::Id(_) => (
+            "Delete this capture?".to_string(),
+            "This capture will be permanently removed from your history.".to_string(),
+        ),
+        PurgeScope::App(_) | PurgeScope::Site(_) => (
+            format!("Delete all captures from {label}?"),
+            format!(
+                "This will permanently delete {} captures from {label}. This cannot be undone.",
+                format_int_commas(count as i64)
+            ),
+        ),
+        _ => (
+            "Delete captures?".to_string(),
+            format!("This will permanently delete {} captures.", format_int_commas(count as i64)),
+        ),
     }
 }
 

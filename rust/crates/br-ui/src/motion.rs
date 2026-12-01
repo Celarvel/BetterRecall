@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt, App, ElementId, Global, IntoElement, Motion,
+    Animation, AnimationElement, AnimationExt, App, ElementId, Global, Hsla, IntoElement, Motion,
     StyleTransitions, Styled, Window, px,
 };
 
@@ -157,6 +157,15 @@ pub fn brushes(t: StyleTransitions) -> StyleTransitions {
     t.bg(brush()).border_color(brush()).text_color(brush())
 }
 
+/// Resting background for an element whose hover or press colour is `hover`: the same colour at zero
+/// alpha. GPUI starts an unset background from palette's `Hsla::default()`, which is opaque black, so a
+/// hover transition from no background flashed black (sweep 11 U3/B5). Set it before any conditional `bg`.
+pub fn clear_of(hover: Hsla) -> Hsla {
+    let mut c = hover;
+    c.alpha = 0.0;
+    c
+}
+
 /// A number that eases to each new target (sizes drawn on a canvas, like the slider thumb).
 #[derive(Debug, Clone, Copy)]
 pub struct Tween {
@@ -305,6 +314,17 @@ mod tests {
         let (v, running) = tw.step(10.0, t0 + Duration::from_millis(20), false);
         assert!((v - mid).abs() < 1e-4, "{v} vs {mid}");
         assert!(running);
+    }
+
+    #[test]
+    fn hover_from_clear_never_passes_through_black() {
+        use gpui::Lerp as _;
+        let hover = crate::fluent::tokens::hex_argb(0x0FFFFFFF);
+        let mid = clear_of(hover).lerp(&hover, 0.5);
+        let rgba = gpui::hsla_to_rgba(mid);
+        assert_eq!(clear_of(hover).alpha, 0.0);
+        assert!(rgba.red > 0.99 && rgba.green > 0.99, "{rgba:?}");
+        assert!(mid.alpha < hover.alpha);
     }
 
     #[test]

@@ -686,6 +686,7 @@ impl DangerZoneView {
                     .child(
                         div()
                             .id((id, 0usize))
+                            .bg(crate::motion::clear_of(hover_bg))
                             .flex_1()
                             .h_full()
                             .flex()
@@ -701,6 +702,7 @@ impl DangerZoneView {
                     .child(
                         div()
                             .id((id, 1usize))
+                            .bg(crate::motion::clear_of(hover_bg))
                             .flex_1()
                             .h_full()
                             .flex()

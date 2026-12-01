@@ -191,6 +191,7 @@ fn main() {
                     }
                     // 0.4.3: Windows' show/hide window animations follow the motion setting.
                     motion::apply_to_window(window, cx);
+                    theme::follow_app_theme(window, cx);
                     let view = cx.new(|cx| {
                         LauncherView::new(
                             agent_for_launcher.clone(),
@@ -340,6 +341,7 @@ fn main() {
                     }
                     // 0.4.3: Windows' show/hide window animations follow the motion setting.
                     motion::apply_to_window(window, cx);
+                    theme::follow_app_theme(window, cx);
                     let shell = cx.new(|cx| {
                         MainShell::new(
                             agent_for_main.clone(),
@@ -368,6 +370,7 @@ fn main() {
                             platform::exclude_before_hide(hwnd);
                         }
                         window.set_visible(false);
+                        platform::schedule_hover_check(window, cx);
                         shell_close.update(cx, |s, cx| s.on_hidden(window, cx));
                         if UiExitPolicy::should_exit(agent_close.is_agent_dead(), lv.get(), false) {
                             if let Some(ref pipe) = pipe_close {
@@ -636,16 +639,6 @@ fn main() {
                             PipeUiEvent::ConsentNeeded => {
                                 // App.ShowMain("consent"): a restarted agent reset capture.consented (D2), so the
                                 // consent page comes up even when the UI was hidden; the launcher goes away.
-                                if let Some(handle) = launcher_window
-                                    && lv_vis.get()
-                                {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.hide_launcher(window, cx));
-                                        }
-                                    });
-                                }
                                 if let Some(handle) = main_window {
                                     let s_opt = ms_slot.borrow().clone();
                                     let cap = cap_fn();
@@ -660,6 +653,18 @@ fn main() {
                                             s.update(cx, |s, cx| {
                                                 s.navigate(Page::Consent, None, window, cx)
                                             });
+                                        }
+                                    });
+                                }
+                                // Sweep 12 Dc13: hide the launcher after the main window is shown, as the
+                                // footer links do: a show after the hide cancelled its capture-exclusion check.
+                                if let Some(handle) = launcher_window
+                                    && lv_vis.get()
+                                {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.hide_launcher(window, cx));
                                         }
                                     });
                                 }

@@ -683,6 +683,7 @@ impl McpView {
     fn set_switch(&mut self, key: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if key == bypass::MCP_KEY && on {
             self.bypass.open(bypass::MCP_KEY, self.agent.as_ref());
+            self.bypass.focus_first(window, cx);
             cx.notify();
             return;
         }

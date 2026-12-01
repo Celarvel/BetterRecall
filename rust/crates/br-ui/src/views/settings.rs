@@ -141,12 +141,18 @@ impl SettingsShellView {
         let os_integrity_view =
             cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), cx));
 
-        let gpu_adapters = agent
-            .bench_last()
-            .ok()
-            .flatten()
-            .map(|r| adapter_choices(&r.hardware.gpus))
-            .unwrap_or_default();
+        // Sweep 12 Dc9: the GPU list loads off the GPUI thread (`load_gpu_adapters`), on open and
+        // each time Settings is shown, so a benchmark run later fills it.
+        let gpu_adapters = if agent.is_live() {
+            Vec::new()
+        } else {
+            agent
+                .bench_last()
+                .ok()
+                .flatten()
+                .map(|r| adapter_choices(&r.hardware.gpus))
+                .unwrap_or_default()
+        };
         let pw_status = agent.password_status();
         let ai_status = agent.ai_status();
 
@@ -257,7 +263,31 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    fn load_gpu_adapters(&mut self, cx: &mut Context<Self>) {
+        if !self.agent.is_live() {
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let gpus = cx
+                .background_spawn(async move {
+                    agent.bench_last().ok().flatten().map(|r| adapter_choices(&r.hardware.gpus))
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(g) = gpus
+                    && g != this.gpu_adapters
+                {
+                    this.gpu_adapters = g;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn reload_from_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_gpu_adapters(cx);
         // Rebase original from agent while preserving pending edits when any exist.
         let fresh = self.agent.settings();
         self.rebase_on(fresh, window, cx);
@@ -490,6 +520,8 @@ impl SettingsShellView {
         self.pw_again_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.dialog = Some(SettingsDialog::PassphraseRescue { error: None });
+        // U7: typing right after the dialog opens goes into its first box.
+        self.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
         cx.notify();
     }
 
@@ -653,6 +685,7 @@ impl SettingsShellView {
             Err(err) if is_passphrase_needed(&err.message) => {
                 // SettingsSaveFlow.SaveWithPassphraseAsync: ask, verify, then the same Save again.
                 self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
+                self.passphrase_input.update(cx, |i, cx| i.focus(window, cx));
             }
             Err(err) => {
                 // SettingsEditor.SaveAsync: "Invalid key." lands on that key's field (Editor.Errors) and the bar
@@ -780,11 +813,12 @@ impl SettingsShellView {
                     .accessible_name(d.label)
                     .disabled(!enabled)
                     .on_off_content("On", "Off")
-                    .on_toggle(move |next, _window, cx| {
+                    .on_toggle(move |next, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             if key == crate::views::bypass::AI_KEY && next {
                                 this.bypass
                                     .open(crate::views::bypass::AI_KEY, this.agent.as_ref());
+                                this.bypass.focus_first(window, cx);
                                 cx.notify();
                                 return;
                             }
@@ -944,20 +978,36 @@ impl SettingsShellView {
                             .label("Browse")
                             .disabled(!enabled)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                // Mock folder selection
-                                let sample = match key {
-                                    "inference.modelDir" => {
-                                        r"C:\Users\you\AppData\Local\BetterRecall\models"
-                                    }
-                                    _ => r"C:\Users\you\Videos\BetterRecall",
-                                };
-                                this.editor.set_raw_text(key, sample.to_string());
-                                if let Some(ent) = this.inputs.get(key) {
-                                    ent.update(cx, |inp, cx| {
-                                        inp.set_value(sample.to_string(), window, cx);
-                                    });
+                                if !this.agent.is_live() {
+                                    // Mock: a fixed sample path (PARITY: no folder picker in mock mode).
+                                    let sample = match key {
+                                        "inference.modelDir" => {
+                                            r"C:\Users\you\AppData\Local\BetterRecall\models"
+                                        }
+                                        _ => r"C:\Users\you\Videos\BetterRecall",
+                                    };
+                                    this.set_path_value(key, sample.to_string(), window, cx);
+                                    return;
                                 }
-                                cx.notify();
+                                // Sweep 12 Dc5: the real app picks a real folder (Cancel changes nothing).
+                                let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: None,
+                                });
+                                cx.spawn_in(window, async move |weak, cx| {
+                                    let Ok(Ok(Some(paths))) = picked.await else {
+                                        return;
+                                    };
+                                    let Some(dir) = paths.into_iter().next() else {
+                                        return;
+                                    };
+                                    let _ = weak.update_in(cx, |this, window, cx| {
+                                        this.set_path_value(key, dir.display().to_string(), window, cx);
+                                    });
+                                })
+                                .detach();
                             })),
                     )
                     .into_any_element()
@@ -976,6 +1026,7 @@ impl SettingsShellView {
                         let is_sel = sel_idx == Some(i);
                         h_flex()
                             .id((key, i))
+                            .bg(crate::motion::clear_of(hover_bg))
                             .relative()
                             .w_full()
                             .h(px(38.0))
@@ -1228,6 +1279,13 @@ impl SettingsShellView {
                                             is_change: is_set,
                                             error: None,
                                         });
+                                        // U7: focus the dialog's first box.
+                                        let first = if is_set {
+                                            &this.pw_current_input
+                                        } else {
+                                            &this.pw_new_input
+                                        };
+                                        first.update(cx, |i, cx| i.focus(window, cx));
                                         cx.notify();
                                     })),
                             )
@@ -1242,6 +1300,7 @@ impl SettingsShellView {
                                             this.dialog = Some(SettingsDialog::PasswordRemove {
                                                 error: None,
                                             });
+                                            this.pw_current_input.update(cx, |i, cx| i.focus(window, cx));
                                             cx.notify();
                                         })),
                                 )
@@ -1410,8 +1469,14 @@ impl SettingsShellView {
                 } else {
                     get_string(&self.editor.working, key)
                 };
-                let labels: Vec<SharedString> = d.choices.iter().map(|c| c.label.into()).collect();
-                let vals: Vec<String> = d.choices.iter().map(|c| c.value.to_string()).collect();
+                // U15: no "Windows Hello" choice on a PC without Hello (kept while it is the value).
+                let offered: Vec<_> = d
+                    .choices
+                    .iter()
+                    .filter(|c| choice_offered(key, c.value, &cur, self.pw_status.hello_available))
+                    .collect();
+                let labels: Vec<SharedString> = offered.iter().map(|c| c.label.into()).collect();
+                let vals: Vec<String> = offered.iter().map(|c| c.value.to_string()).collect();
                 let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);
                 (labels, vals, idx, 180.0)
             };
@@ -1531,10 +1596,9 @@ impl SettingsShellView {
                     .min_w(px(320.0))
                     .gap(px(8.0))
                     .child(
-                        body(
-                            "6 to 256 characters. BetterRecall cannot recover a forgotten password; switch back to Windows Hello if you lose it.",
-                        )
-                        .text_color(t.text_primary),
+                        // U17: no "switch back to Windows Hello" on a PC without Hello.
+                        body(password_dialog_text(self.agent.password_status().hello_available))
+                            .text_color(t.text_primary),
                     )
                     .when(is_change, |col| {
                         col.child(caption("Current password").text_color(t.text_secondary))
@@ -1615,22 +1679,24 @@ impl SettingsShellView {
                             cx.notify();
                             return;
                         }
-                        match this
-                            .agent
-                            .password_set(is_change.then_some(cur.as_str()), &next)
-                        {
-                            Ok(()) => {
-                                this.dialog = None;
-                                this.pw_status = this.agent.password_status();
-                            }
-                            Err(err) => {
-                                this.dialog = Some(SettingsDialog::PasswordSet {
-                                    is_change,
-                                    error: Some(err.message),
-                                });
-                            }
-                        }
-                        cx.notify();
+                        // Sweep 12 Dc9: Argon2id on the agent can take a while; not on the GPUI thread.
+                        this.run_agent_call(
+                            move |agent| agent.password_set(is_change.then_some(cur.as_str()), &next),
+                            move |this, res, _window, _cx| match res {
+                                Ok(()) => {
+                                    this.dialog = None;
+                                    this.pw_status = this.agent.password_status();
+                                }
+                                Err(err) => {
+                                    this.dialog = Some(SettingsDialog::PasswordSet {
+                                        is_change,
+                                        error: Some(err.message),
+                                    });
+                                }
+                            },
+                            window,
+                            cx,
+                        );
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -2049,7 +2115,7 @@ impl SettingsShellView {
         }
 
         for d in descriptors_in_group(group) {
-            if let Some(warn) = d.warning {
+            if let Some(warn) = setting_warning(d.key, d.warning, self.pw_status.set) {
                 cards.push(
                     div()
                         .mt(px(6.0))
@@ -2082,7 +2148,12 @@ impl SettingsShellView {
 
         let changed = self.editor.changed_keys();
         let pending_count = changed.len();
-        let show_footer = pending_count > 0 || self.save_bar.is_some();
+        // U19: "Settings saved." gives way to the count once a new change is pending.
+        let save_bar = self
+            .save_bar
+            .clone()
+            .filter(|(sev, _)| pending_count == 0 || *sev != InfoBarSeverity::Success);
+        let show_footer = pending_count > 0 || save_bar.is_some();
         let pending_label = if pending_count == 1 {
             "1 unsaved change".to_string()
         } else if pending_count > 1 {
@@ -2152,7 +2223,7 @@ impl SettingsShellView {
                         .border_t_1()
                         .border_color(t.card_stroke_default)
                         .child(div().flex_1().min_w_0().child(
-                            if let Some((sev, msg)) = self.save_bar.clone() {
+                            if let Some((sev, msg)) = save_bar {
                                 FluentInfoBar::new("settings-save-bar", sev, "", msg)
                                     .compact(true)
                                     .closable(true)
@@ -2205,10 +2276,11 @@ fn is_passphrase_needed(message: &str) -> bool {
 }
 
 fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
-    if let Some(g) = candidate
-        && SETTINGS_NAV_GROUPS.iter().any(|item| item.id == g)
+    // U23: `--page settings:osIntegrity` arrives lower-cased; group ids match in any case.
+    if let Some(item) = candidate
+        .and_then(|g| SETTINGS_NAV_GROUPS.iter().find(|item| item.id.eq_ignore_ascii_case(g)))
     {
-        return g.to_string();
+        return item.id.to_string();
     }
     if SETTINGS_NAV_GROUPS.iter().any(|item| item.id == fallback) {
         fallback.to_string()
@@ -2261,6 +2333,7 @@ impl Render for SettingsShellView {
                     let gid = g.id;
                     h_flex()
                         .id(("settings-top-tab", idx))
+                        .bg(crate::motion::clear_of(hover_bg))
                         .relative()
                         .h(px(44.0))
                         .px(px(12.0))
@@ -2398,6 +2471,7 @@ impl Render for SettingsShellView {
                     let gid = g.id;
                     h_flex()
                         .id(("settings-nav-item", i))
+                        .bg(crate::motion::clear_of(hover_bg))
                         .relative()
                         .w_full()
                         .h(px(36.0))
@@ -2530,5 +2604,75 @@ impl Render for SettingsShellView {
             .child(layout)
             .when_some(dropdown_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
+
+impl SettingsShellView {
+    /// A Path setting's box and working value, from Browse.
+    fn set_path_value(
+        &mut self,
+        key: &'static str,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.set_raw_text(key, value.clone());
+        if let Some(ent) = self.inputs.get(key) {
+            ent.update(cx, |inp, cx| inp.set_value(value, window, cx));
+        }
+        cx.notify();
+    }
+}
+
+/// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
+fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
+    !(key == "security.unlockMethod" && value == "hello" && !hello_available && current != "hello")
+}
+
+/// U18: the unlock-method warning drops "Set the password below" once a password is set.
+fn setting_warning(key: &str, warning: Option<&'static str>, password_set: bool) -> Option<&'static str> {
+    if key == "security.unlockMethod" && password_set {
+        return Some("A password is less secure than Windows Hello.");
+    }
+    warning
+}
+
+/// Change/Set password dialog text (U17: the Hello way out only where Hello works).
+fn password_dialog_text(hello_available: bool) -> &'static str {
+    if hello_available {
+        "6 to 256 characters. BetterRecall cannot recover a forgotten password; switch back to Windows Hello if you lose it."
+    } else {
+        "6 to 256 characters. BetterRecall cannot recover a forgotten password; keep it somewhere safe."
+    }
+}
+
+#[cfg(test)]
+mod password_text_tests {
+    use super::{password_dialog_text, resolve_group};
+
+    #[test]
+    fn hello_choice_and_password_warning_follow_the_pc() {
+        use super::{choice_offered, setting_warning};
+        assert!(!choice_offered("security.unlockMethod", "hello", "password", false));
+        assert!(choice_offered("security.unlockMethod", "hello", "hello", false));
+        assert!(choice_offered("security.unlockMethod", "hello", "password", true));
+        assert!(choice_offered("security.unlockMethod", "password", "hello", false));
+        let w = Some("A password is less secure than Windows Hello. Set the password below before choosing it.");
+        assert_eq!(setting_warning("security.unlockMethod", w, false), w);
+        assert!(!setting_warning("security.unlockMethod", w, true).unwrap().contains("Set the password"));
+        assert_eq!(setting_warning("x", None, true), None);
+    }
+
+    #[test]
+    fn group_ids_match_in_any_case() {
+        assert_eq!(resolve_group(Some("osintegrity"), "appearance"), "osIntegrity");
+        assert_eq!(resolve_group(Some("STORAGE"), "appearance"), "storage");
+        assert_eq!(resolve_group(Some("nope"), "security"), "security");
+    }
+
+    #[test]
+    fn no_hello_way_out_without_hello() {
+        assert!(password_dialog_text(true).contains("Windows Hello"));
+        assert!(!password_dialog_text(false).contains("Windows Hello"));
     }
 }

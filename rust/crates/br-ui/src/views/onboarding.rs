@@ -707,13 +707,16 @@ impl OnboardingView {
                     .children(list.iter().enumerate().map(|(i, (key, label))| {
                         let weak = weak.clone();
                         let key = *key;
+                        // Sweep 12 Dc15: each box is gated on its own key (Lite: Names, Addresses).
+                        let key_gated = crate::views::edition::key_reason(key, s).is_some();
                         FluentCheckBox::new(
                             ("onb-check", idx * 16 + i),
-                            s.get_bool(key).unwrap_or(false),
+                            !key_gated && s.get_bool(key).unwrap_or(false),
                         )
                         .label(*label)
+                        .disabled(key_gated)
                         .on_toggle(move |next, _, cx| {
-                            if blocked {
+                            if blocked || key_gated {
                                 return;
                             }
                             let _ =

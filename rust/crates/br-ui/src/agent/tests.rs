@@ -295,3 +295,21 @@ fn single_setting_json_nests_tool_switches() {
     );
     assert!(crate::agent::convert::single_setting_json("mcp..x", serde_json::json!(1)).is_none());
 }
+
+#[test]
+fn every_no_unlock_method_answer_opens_the_delete_everything_fallback() {
+    use crate::mock::AgentErrors;
+    // Sweep 12 Dc3: the agent answers `unlock` with any of these when there is no Hello and no password.
+    for e in [
+        "No unlock password is set.",
+        "Windows Hello is not set up.",
+        "Windows Hello is disabled by policy.",
+        AgentErrors::HELLO_MISSING,
+    ] {
+        assert!(AgentErrors::is_no_unlock_method(Some(e)), "{e}");
+    }
+    for e in [AgentErrors::WRONG_PASSWORD, AgentErrors::UNLOCK_CANCELLED] {
+        assert!(!AgentErrors::is_no_unlock_method(Some(e)), "{e}");
+    }
+    assert!(!AgentErrors::is_no_unlock_method(None));
+}

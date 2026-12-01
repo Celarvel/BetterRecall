@@ -8,18 +8,18 @@ use std::path::PathBuf;
 
 use gpui::{App, DisplayId, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
     HWND_NOTOPMOST, HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -334,6 +334,106 @@ pub fn set_window_transitions(hwnd: HWND, enabled: bool) {
     }
 }
 
+/// Sweep 11 U1: dark or light window frame and Mica for `hwnd` (`DWMWA_USE_IMMERSIVE_DARK_MODE`).
+/// GPUI sets it from the Windows app mode, so a Dark app theme on a light-mode PC got a light Mica
+/// backdrop under light text. WinUI's backdrop follows the app's `RequestedTheme`.
+pub fn set_dark_frame(hwnd: HWND, dark: bool) {
+    let value: i32 = i32::from(dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&value as *const i32) as *const c_void,
+            size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// `set_dark_frame` on every top-level window of the UI thread (main window and search window, shown or
+/// hidden). Runs from the theme code, which can be inside a window update where GPUI cannot reach that window.
+pub fn set_dark_frame_all(dark: bool) {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        set_dark_frame(hwnd, lparam.0 != 0);
+        true.into()
+    }
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(isize::from(dark)));
+    }
+}
+
+/// Sweep 12 Dc2: whether the foreground window belongs to this process (a common file dialog
+/// BetterRecall opened is in-process; it must not count as leaving BetterRecall).
+pub fn foreground_is_own_process() -> bool {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        pid != 0 && pid == GetCurrentProcessId()
+    }
+}
+
+/// True when the pointer is over `hwnd` (or one of its children) and nothing covers it there.
+fn pointer_over(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, IsWindowVisible, WindowFromPoint};
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return true;
+        }
+        let under = WindowFromPoint(pt);
+        !under.is_invalid() && (under == hwnd || GetAncestor(under, GA_ROOT) == hwnd)
+    }
+}
+
+/// Whether GPUI's last pointer position lies inside the window (its hover state is live).
+pub(crate) fn hover_is_stale(pointer_inside: bool, pointer_over_window: bool, dragging: bool) -> bool {
+    pointer_inside && !pointer_over_window && !dragging
+}
+
+/// Sweep 11 U21/U12: Windows sends GPUI no pointer-exit event, so after the pointer left the window
+/// (or the window was hidden under it) GPUI kept the last position and the hover colours stayed on.
+/// Move GPUI's pointer off the window once when the real pointer is no longer over it.
+pub fn clear_stale_hover(window: &mut Window, cx: &mut App) {
+    let pos = window.mouse_position();
+    let size = window.viewport_size();
+    let inside = pos.x >= gpui::px(0.0)
+        && pos.y >= gpui::px(0.0)
+        && pos.x < size.width
+        && pos.y < size.height;
+    if !inside {
+        return;
+    }
+    let Some(hwnd) = hwnd_from_window(window) else {
+        return;
+    };
+    if !hover_is_stale(inside, pointer_over(hwnd), cx.has_active_drag()) {
+        return;
+    }
+    let modifiers = window.modifiers();
+    window.dispatch_event(
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: gpui::point(gpui::px(-10_000.0), gpui::px(-10_000.0)),
+            pressed_button: None,
+            modifiers,
+        }),
+        cx,
+    );
+    window.refresh();
+}
+
+/// `clear_stale_hover` after the current update (safe from render and event handlers).
+pub fn schedule_hover_check(window: &Window, cx: &mut App) {
+    window.defer(cx, clear_stale_hover);
+}
+
 /// Query Windows "Animation effects" (`SPI_GETCLIENTAREAANIMATION`).
 pub fn client_area_animation_enabled() -> bool {
     let mut enabled: i32 = 1;
@@ -388,5 +488,18 @@ mod tests {
     #[test]
     fn save_dialog_dir_is_never_empty() {
         assert!(!save_dialog_dir().as_os_str().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::hover_is_stale;
+
+    #[test]
+    fn stale_hover_only_when_pointer_left_and_no_drag() {
+        assert!(hover_is_stale(true, false, false));
+        assert!(!hover_is_stale(true, true, false));
+        assert!(!hover_is_stale(true, false, true));
+        assert!(!hover_is_stale(false, false, false));
     }
 }

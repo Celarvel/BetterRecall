@@ -1005,6 +1005,7 @@ impl Render for BenchView {
                         .child(
                             h_flex()
                                 .id("bench-raw-header")
+                                .bg(crate::motion::clear_of(hover_bg))
                                 .w_full()
                                 .h(px(48.0))
                                 .px(px(16.0))

@@ -135,12 +135,14 @@ BEGIN
   LTEXT "", 1401, 0, 14, 317, 14, 0x0080
   CONTROL "", 1402, "msctls_progress32", 0x50000001, 0, 34, 317, 14
   LTEXT "", 1403, 0, 54, 317, 14, 0x0080
-  CONTROL "", 1404, "Static", 0x4000000D, 0, 74, 150, 88
-  LTEXT "", 1405, 158, 74, 159, 12, 0x0080
-  LTEXT "", 1406, 158, 88, 159, 52, 0x0080
-  PUSHBUTTON "Back", 1407, 158, 146, 40, 14, 0x40010000
-  PUSHBUTTON "Next", 1408, 202, 146, 40, 14, 0x40010000
-  LTEXT "", 1409, 248, 149, 69, 10, 0x0080
+  // Sweep 11 U4: the feature tour starts hidden (RC makes controls visible by default); it
+  // shows only while models download.
+  CONTROL "", 1404, "Static", 0x4000000D | NOT 0x10000000, 0, 74, 150, 88
+  LTEXT "", 1405, 158, 74, 159, 12, 0x0080 | NOT 0x10000000
+  LTEXT "", 1406, 158, 88, 159, 52, 0x0080 | NOT 0x10000000
+  PUSHBUTTON "Back", 1407, 158, 146, 40, 14, 0x40010000 | NOT 0x10000000
+  PUSHBUTTON "Next", 1408, 202, 146, 40, 14, 0x40010000 | NOT 0x10000000
+  LTEXT "", 1409, 248, 149, 69, 10, 0x0080 | NOT 0x10000000
 END
 
 106 DIALOGEX 0, 0, 317, 165
