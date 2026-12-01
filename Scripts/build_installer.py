@@ -31,8 +31,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SETUP_EXE = "BetterRecall-Setup.exe"
 VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
 # Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
-BUILD_INPUTS = ["rust", "src", "assets", "Directory.Build.props", "Directory.Packages.props",
-                "global.json", "Scripts/build_installer.py", "Scripts/dev_build.py", "Scripts/release_layout.py"]
+BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/dev_build.py",
+                "Scripts/release_layout.py", "Scripts/native_deps.py"]
 BUILD_STAMP = "build-stamp.json"
 
 
@@ -67,15 +67,6 @@ def read_build_stamp(out_dir: Path) -> dict:
         return {}
 
 
-def read_props_version(props_path: Path | None = None) -> str:
-    path = props_path or (ROOT / "Directory.Build.props")
-    text = path.read_text(encoding="utf-8")
-    m = re.search(r"<Version>\s*([^<\s]+)\s*</Version>", text)
-    if not m:
-        raise SystemExit(f"build_installer: <Version> not found in {path}")
-    return m.group(1)
-
-
 def read_cargo_version(cargo_path: Path | None = None) -> str:
     path = cargo_path or (ROOT / "rust" / "Cargo.toml")
     data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -85,25 +76,21 @@ def read_cargo_version(cargo_path: Path | None = None) -> str:
     return ver.strip()
 
 
-def check_versions(props_ver: str, cargo_ver: str) -> str:
-    if props_ver != cargo_ver:
-        raise SystemExit(
-            f"build_installer: version mismatch: Directory.Build.props has '{props_ver}' "
-            f"but rust/Cargo.toml has '{cargo_ver}'"
-        )
+def check_version(ver: str) -> str:
+    """The app version (rust/Cargo.toml [workspace.package], the single version source since 0.4.3)."""
     # Sweep 10 L15: semver compares "hotfix10" < "hotfix9" as text. Numbers inside a prerelease
     # identifier must be their own dot-separated part ("Prerelease.hotfix.10") to sort as numbers.
-    pre = props_ver.partition("-")[2]
+    pre = ver.partition("-")[2]
     if pre:
         for ident in pre.split("."):
             m = re.fullmatch(r"([A-Za-z]+)([0-9]{2,})", ident)
             if m:
                 fixed = f"{m.group(1)}.{m.group(2)}"
                 raise SystemExit(
-                    f"build_installer: prerelease part '{ident}' in '{props_ver}' sorts as text "
+                    f"build_installer: prerelease part '{ident}' in '{ver}' sorts as text "
                     f"(10 before 9); write it as '{fixed}'"
                 )
-    return props_ver
+    return ver
 
 
 def pe_imports(data: bytes) -> list[str]:
@@ -393,13 +380,13 @@ def _make_synthetic_pe(dll_names: list[str]) -> bytes:
 
 
 def _self_test() -> None:
-    # 1. Version check on this repo and mismatch rejection.
-    props_ver = read_props_version()
+    # 1. Version check on this repo; a numbered prerelease part glued to letters is refused (L15).
     cargo_ver = read_cargo_version()
-    assert check_versions(props_ver, cargo_ver) == props_ver
+    assert check_version(cargo_ver) == cargo_ver
+    assert check_version("0.4.3-Prerelease.hotfix.10") == "0.4.3-Prerelease.hotfix.10"
     try:
-        check_versions("0.3.0-dev", "0.3.1")
-        raise AssertionError("check_versions must fail on mismatch")
+        check_version("0.4.3-Prerelease.hotfix10")
+        raise AssertionError("check_version must refuse hotfix10")
     except SystemExit:
         pass
 
@@ -431,7 +418,12 @@ def _self_test() -> None:
     assert embeds_trust(b"MZ.." + trust_v1 + b"..tail", trust_v1)
     assert not embeds_trust(b"MZ..no-trust..", trust_v1)
     assert not embeds_trust(b"anything", b"")
+    assert _without_passphrase({"PATH": "x", "br_sign_passphrase": "p"}) == {"PATH": "x"}
     print("build_installer self-test ok")
+
+
+def _without_passphrase(env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k.upper() != "BR_SIGN_PASSPHRASE"}
 
 
 def _strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
@@ -476,7 +468,7 @@ def main() -> None:
     else:
         print("build_installer: building UNSIGNED dev installer (no --trust/--key supplied)", flush=True)
 
-    app_version = check_versions(read_props_version(), read_cargo_version())
+    app_version = check_version(read_cargo_version())
     payload_version = a.payload_version.strip() or app_version
 
     out_dir = Path(a.out).resolve()
@@ -503,11 +495,14 @@ def main() -> None:
         dev_cmd = [sys.executable, str(ROOT / "Scripts" / "dev_build.py"), "--release", "--out", str(layout_dir)]
         if signed and trust_dir is not None:
             dev_cmd += ["--trust-root", str(trust_dir)]
-        run(dev_cmd, env)
+        # Sweep 12 Ec1: the release-key passphrase (release_keys.py) is for br-sign only; build
+        # scripts and proc macros of every crate run under these builds and must not see it.
+        build_env = _without_passphrase(env)
+        run(dev_cmd, build_env)
 
         if not shutil.which("cargo"):
             raise SystemExit("build_installer: cargo not found on PATH")
-        static_env = _strip_trust_root_env(env.copy())
+        static_env = _strip_trust_root_env(build_env.copy())
         existing_flags = static_env.get("RUSTFLAGS", "").strip()
         static_env["RUSTFLAGS"] = (existing_flags + " -C target-feature=+crt-static").strip()
         if signed and trust_dir is not None:
@@ -538,6 +533,11 @@ def main() -> None:
     if not layout_dir.is_dir():
         raise SystemExit(f"build_installer: layout folder not found: {layout_dir}")
 
+    # Sweep 12 Ec3: a signed release must carry the Whisper runtime (OpenVINO GenAI); without it
+    # transcription fails on every PC. Stage it with Scripts/models/stage_genai_runtime.py.
+    if signed and not (layout_dir / "worker" / "openvino_genai_c.dll").is_file():
+        raise SystemExit("build_installer: worker/openvino_genai_c.dll missing from the layout; run "
+                         "Scripts/models/stage_genai_runtime.py before a signed build")
     layout_mcp = layout_dir / "betterrecall-mcp.exe"
     shutil.copy2(static_mcp_exe, layout_mcp)
 

@@ -16,6 +16,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use br_contracts::InstallLayout;
 use br_core::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalRequest, McpClientInfo};
 use br_osintegrity::{SigState, SystemProvider, WindowsProvider};
 use sha2::{Digest, Sha256};
@@ -192,6 +193,11 @@ fn describe(path: &Path) -> McpClientInfo {
     if is_script_host(&file) {
         info.key = None;
         info.display = format!("{} (a script host)", info.display);
+    } else if file.eq_ignore_ascii_case(InstallLayout::MCP_EXE) {
+        // Sweep 12 Fc2: a copy of our relay outside the install is a shared signed identity any
+        // program can start; it gets no standing grants.
+        info.key = None;
+        info.display = "A copy of the BetterRecall MCP relay".to_string();
     }
     info
 }

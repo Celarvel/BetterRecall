@@ -11,11 +11,12 @@ use std::time::Duration;
 use br_contracts::LineError;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
-    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Pipes::ConnectNamedPipe;
+use windows::Win32::System::Pipes::{ConnectNamedPipe, PeekNamedPipe};
 use windows::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
 };
@@ -107,6 +108,23 @@ impl PipeStream {
 
     pub fn is_closed(&self) -> bool {
         self.inner.closed.load(Ordering::Acquire)
+    }
+
+    /// True once the client end has gone away (closed or its process died), checked without
+    /// reading: `PeekNamedPipe` fails with a broken-pipe error then. Unread data does not count.
+    pub fn peer_gone(&self) -> bool {
+        if self.is_closed() {
+            return true;
+        }
+        let mut avail = 0u32;
+        // SAFETY: valid pipe handle owned by `inner`; no buffer, only the byte count is asked for.
+        let res = unsafe { PeekNamedPipe(self.inner.handle, None, 0, None, Some(&mut avail), None) };
+        match res {
+            Ok(()) => false,
+            Err(e) => [ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, ERROR_NO_DATA]
+                .iter()
+                .any(|c| e.code() == c.to_hresult()),
+        }
     }
 
     /// Aborts all in-flight overlapped I/O on this pipe and marks it closed.

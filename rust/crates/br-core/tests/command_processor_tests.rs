@@ -297,6 +297,12 @@ fn read_gate_closes_data_verbs_and_ipc_require_unlocked_false_opens_ipc_only() {
     f.set(json!({"ipc": {"requireUnlocked": false}}));
     assert!(f.call(&mut pub_s, "search hello").0);
     assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut ui_s, "search hello"));
+
+    // Sweep 12 Fc1: Lock or Panic still locks the pipes when requireUnlocked is off.
+    f.agent.user_locked.store(true, Ordering::Release);
+    assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut pub_s, "search hello"));
+    let mut mcp_s = CmdFixture::mcp_sess();
+    assert!(!f.call(&mut mcp_s, r#"search {"q":"hello"}"#).0, "MCP refused after Lock");
 }
 
 #[test]

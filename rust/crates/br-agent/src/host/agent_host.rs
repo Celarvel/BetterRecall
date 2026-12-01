@@ -2094,8 +2094,11 @@ impl AgentHost {
             .as_ref()
             .map(|w| w.join(","))
             .unwrap_or_default();
+        // Sweep 12 Cc2: the pipes' own unlock window is part of the key, so its expiry (seen by
+        // the 30 s storage tick) raises a status change even while the UI side stays put.
+        let pipes_open = self.is_unlocked_for_pipes();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{warnings_str}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -2809,6 +2812,18 @@ impl AgentControl for AgentHost {
         }
     }
 
+    fn is_user_locked(&self) -> bool {
+        self.gate.is_user_locked()
+    }
+
+    fn ui_busy(&self, busy: bool) {
+        if busy {
+            self.gate.hold_ui();
+        } else if self.gate.release_ui(ui_relock(&self.settings())) {
+            self.raise_status(false);
+        }
+    }
+
     fn unlock(&self, ct: &CancelToken) -> bool {
         self.unlock_detailed(ct).is_verified()
     }
@@ -2817,6 +2832,10 @@ impl AgentControl for AgentHost {
         let s = self.settings();
         if !s.security.require_unlock {
             self.gate.release_user_lock();
+            // Sweep 12 Cc3: with no unlock required, the Unlock after a panic is what resumes.
+            if !self.core.keys().needs_passphrase() {
+                self.pause.clear("panic");
+            }
             self.raise_status(true);
             return HelloVerifyResult::Verified;
         }

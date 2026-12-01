@@ -49,6 +49,22 @@ use crate::win32;
 /// A line read on the helper thread, handed back with its reader.
 type PendingRead = (PipeLineReader, Result<Option<String>, LineError>);
 
+/// Holds the UI side of the read gate open in the background while a long UI request runs.
+struct UiBusyGuard<'a>(&'a dyn AgentControl);
+
+impl<'a> UiBusyGuard<'a> {
+    fn new(agent: &'a dyn AgentControl) -> Self {
+        agent.ui_busy(true);
+        Self(agent)
+    }
+}
+
+impl Drop for UiBusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.ui_busy(false);
+    }
+}
+
 /// Per-connection state: who is connected, purge tokens, describe tokens.
 pub struct ClientSession {
     pub kind: PipeKind,
@@ -62,6 +78,8 @@ pub struct ClientSession {
     /// Key of this connection's describe tickets in [`CommandProcessor`] (sweep 9 A4: the tickets
     /// live in the processor so Lock, Panic and expiry can drop them while the connection idles).
     id: u64,
+    /// This connection's pipe, so a long wait (an MCP approval prompt) can see the client hang up.
+    pub(crate) peer: Option<PipeStream>,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -76,6 +94,7 @@ impl ClientSession {
             mcp_claim: None,
             mcp_client: None,
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            peer: None,
         }
     }
 
@@ -591,6 +610,9 @@ impl CommandProcessor {
         });
 
         let chat_for_status = chat.clone();
+        // Sweep 12 Cc2: the pipes lock on their own timer (`security.unlockTimeoutMin`), apart
+        // from the UI; act once on each open -> locked change of the pipes.
+        let pipes_were_open = AtomicBool::new(agent_for_status.is_unlocked_for_pipes());
         guards.push(deps.agent.on_status_changed(Arc::new(move |st| {
             if st.locked {
                 // The UI relocked (0.4.3: maybe only because it went to the background): drop
@@ -600,12 +622,15 @@ impl CommandProcessor {
                     c.stop_all();
                     c.forget_approvals();
                 }
-                // The pipes locked too: end MCP work and temporary grants.
-                if !agent_for_status.is_unlocked_for_pipes() {
-                    pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
-                    cancel_lock_cts(&lock_cts_status);
-                    gate_status.clear_temporary();
-                }
+            }
+            let pipes_open = agent_for_status.is_unlocked_for_pipes();
+            if !pipes_open && pipes_were_open.swap(false, Ordering::AcqRel) {
+                // The pipes locked: end MCP work and temporary grants.
+                pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
+                cancel_lock_cts(&lock_cts_status);
+                gate_status.clear_temporary();
+            } else if pipes_open {
+                pipes_were_open.store(true, Ordering::Release);
             }
         })));
 
@@ -832,6 +857,7 @@ impl CommandProcessor {
             conn.peer.pid,
             conn.peer.image.unwrap_or_default(),
         );
+        session.peer = Some(conn.stream.clone());
         let _tickets_guard = SessionTicketsGuard {
             tickets: &self.describe_tickets,
             id: session.id,
@@ -894,6 +920,8 @@ impl CommandProcessor {
             };
 
             let reply = if Self::is_long_running(conn.kind, &line) {
+                // Sweep 12 Ac1: work the user started finishes before a background relock.
+                let _busy = UiBusyGuard::new(self.d.agent.as_ref());
                 let req_cts = Arc::new(CancelSource::linked(ct));
                 let req_ct = req_cts.token();
                 let mut bg_reader = reader.take().expect("reader present");
@@ -4055,7 +4083,8 @@ fn unlocked_for(kind: PipeKind, s: &Settings, agent: &dyn AgentControl) -> bool 
     if kind == PipeKind::Ui {
         agent.is_unlocked()
     } else {
-        !s.ipc.require_unlocked || agent.is_unlocked_for_pipes()
+        // Sweep 12 Fc1: `ipc.requireUnlocked` off skips the unlock timeout, not a Lock or Panic.
+        !agent.is_user_locked() && (!s.ipc.require_unlocked || agent.is_unlocked_for_pipes())
     }
 }
 

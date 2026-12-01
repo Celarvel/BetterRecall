@@ -291,6 +291,8 @@ impl HttpTransport for MockTransport {
 /// Fake [`AgentControl`] matching `TestSupport.cs`.
 pub struct FakeAgent {
     pub unlocked: AtomicBool,
+    /// Sweep 12 Fc1: Lock/Panic held until an unlock.
+    pub user_locked: AtomicBool,
     /// 0.4.3: the pipe window (MCP, CLI); `None` follows `unlocked`.
     pub pipes_unlocked: Mutex<Option<bool>>,
     /// 0.4.3: `presence` reports received from the UI pipe.
@@ -341,6 +343,7 @@ impl FakeAgent {
     pub fn new() -> Self {
         Self {
             unlocked: AtomicBool::new(true),
+            user_locked: AtomicBool::new(false),
             pipes_unlocked: Mutex::new(None),
             presence: Mutex::new(Vec::new()),
             unlock_result: AtomicBool::new(true),
@@ -450,6 +453,10 @@ impl AgentControl for FakeAgent {
 
     fn is_unlocked(&self) -> bool {
         self.unlocked.load(Ordering::Acquire)
+    }
+
+    fn is_user_locked(&self) -> bool {
+        self.user_locked.load(Ordering::Acquire)
     }
 
     fn is_unlocked_for_pipes(&self) -> bool {

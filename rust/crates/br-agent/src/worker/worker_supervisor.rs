@@ -39,6 +39,9 @@ use crate::worker::kill_on_close_job::KillOnCloseJob;
 use crate::worker::vc_runtime::VcRuntime;
 use crate::worker::worker_connection::{PipeWorkerStream, WorkerConnection, WorkerError};
 
+/// Error text while an edition prune holds the worker (sweep 11 U10: not an OCR failure).
+pub const MODELS_REMOVED_PAUSE: &str = "Worker paused while models are removed.";
+
 /// Starts and stops the worker process. Abstracted so tests can run a fake worker in-process.
 pub trait WorkerLauncher: Send + Sync {
     /// Starts a worker that connects to `pipe_name`. Returns its process id.
@@ -531,9 +534,7 @@ impl WorkerSupervisor {
                 return Err(WorkerError::Transport(integrity_message()));
             }
             if self.inner.holds.load(Ordering::Acquire) > 0 {
-                return Err(WorkerError::Transport(
-                    "Worker paused while models are removed.".to_string(),
-                ));
+                return Err(WorkerError::Transport(MODELS_REMOVED_PAUSE.to_string()));
             }
             if let Some(ref s) = st.in_flight {
                 s.clone()

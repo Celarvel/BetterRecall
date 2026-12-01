@@ -21,7 +21,17 @@ struct GateState {
     ui_open: bool,
     ui_until_mono: i64,
     ui_in_front: bool,
+    /// When the UI side last opened (monotonic ms), for [`UNLOCK_GRACE_MS`].
+    ui_opened_mono: i64,
+    /// Long UI requests running (sweep 12 Ac1); a background report waits for them.
+    ui_holds: u32,
+    ui_background_pending: bool,
 }
+
+/// Sweep 12: the unlock prompt (Windows Hello) takes the front, so br-ui reports "background"
+/// during it and focus comes back only after the prompt closes. An instant background relock
+/// waits this long after an unlock; coming back in front within it keeps the UI open.
+pub const UNLOCK_GRACE_MS: i64 = 10_000;
 
 /// How long the UI stays unlocked (0.4.3, `security.foregroundRelockMin` /
 /// `security.backgroundRelockMin`).
@@ -92,6 +102,9 @@ impl ReadGate {
                 user_locked: false,
                 ui_open: false,
                 ui_until_mono: 0,
+                ui_opened_mono: 0,
+                ui_holds: 0,
+                ui_background_pending: false,
                 ui_in_front: false,
             }),
         }
@@ -119,20 +132,60 @@ impl ReadGate {
         match p {
             UiPresence::Foreground | UiPresence::Activity => {
                 st.ui_in_front = true;
+                st.ui_background_pending = false;
                 if live {
                     st.ui_until_mono = now + minutes_ms(relock.foreground_min.max(1));
                 }
             }
             UiPresence::Background => {
                 st.ui_in_front = false;
-                if live {
+                if live && st.ui_holds > 0 {
+                    // An export or chat answer the user started is still running.
+                    st.ui_background_pending = true;
+                } else if live {
                     st.ui_until_mono = now + minutes_ms(relock.background_min.max(0));
                     if relock.background_min <= 0 {
-                        st.ui_open = false;
+                        let grace_end = st.ui_opened_mono + UNLOCK_GRACE_MS;
+                        if now < grace_end {
+                            st.ui_until_mono = grace_end;
+                        } else {
+                            st.ui_open = false;
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// Lock, Panic or session lock and no unlock since.
+    pub fn is_user_locked(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).user_locked
+    }
+
+    /// A long UI request started (sweep 12 Ac1).
+    pub fn hold_ui(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.ui_holds += 1;
+    }
+
+    /// A long UI request ended. When it was the last one and the UI went to the background
+    /// meanwhile, the background rule applies now. Returns true when the UI side closed.
+    pub fn release_ui(&self, relock: UiRelock) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.ui_holds = st.ui_holds.saturating_sub(1);
+        if st.ui_holds > 0 || !std::mem::take(&mut st.ui_background_pending) || st.ui_in_front {
+            return false;
+        }
+        if !self.ui_live(&st) {
+            return false;
+        }
+        let now = (self.mono_ms)();
+        st.ui_until_mono = now + minutes_ms(relock.background_min.max(0));
+        if relock.background_min <= 0 {
+            st.ui_open = false;
+            return true;
+        }
+        false
     }
 
     /// Pipes (MCP, CLI): open for `security.unlockTimeoutMin` after an unlock.
@@ -186,6 +239,7 @@ impl ReadGate {
         st.ui_open = true;
         st.ui_in_front = true;
         st.ui_until_mono = now + minutes_ms(relock.foreground_min.max(1));
+        st.ui_opened_mono = now;
         let u = (self.now)() + span;
         st.until = Some(u);
         u

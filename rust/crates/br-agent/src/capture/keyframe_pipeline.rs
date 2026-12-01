@@ -1132,7 +1132,9 @@ fn process_grab(
             if red.any_text() {
                 inner.mark_unchecked(g.monitor, g.grab_ticks);
             }
-            if inner.ocr_health.failed() {
+            // Sweep 11 U10: the worker held for a model prune is not text recognition failing.
+            let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE);
+            if !held && inner.ocr_health.failed() {
                 AgentLog::warn(&format!(
                     "text recognition failing ({}+ reads in a row, last: {why}): {}",
                     OcrHealth::FAILING_AFTER,

@@ -1363,6 +1363,9 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
         home.join("capture-monitors.txt"),
         home.join("capture-monitors.txt.tmp"),
         DataPaths::agent_pid_file(home),
+        // Sweep 12 Ec2: stored MCP "Always" approvals must not outlive "Delete my data".
+        home.join("mcp-approvals.json"),
+        home.join("mcp-approvals.json.tmp"),
     ];
     for file in files {
         remove_file_if_exists(&file)?;
@@ -1380,6 +1383,7 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
         DataPaths::replays_dir(home),
         default_models_dir.clone(),
         cache_dir,
+        home.join("os-integrity"),
     ];
     for dir in dirs {
         remove_dir_all_if_exists(&dir)?;

@@ -753,3 +753,48 @@ fn audit_throttle_globally_capped_key_not_starved_next_window_s3_14() {
     // with its merged count, rather than being trapped on a 60 s per-key cooldown.
     assert_eq!(2, t.admit("evil.exe", t0 + Duration::from_secs(61)));
 }
+
+#[test]
+fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    };
+    use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+    use windows::core::HSTRING;
+
+    let name = HSTRING::from(format!(r"\\.\pipe\{}", test_pipe_name("peergone")));
+    // SAFETY: plain Win32 pipe creation with a fresh name; handles are owned below.
+    let server = unsafe {
+        CreateNamedPipeW(
+            &name,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_WAIT,
+            1,
+            4096,
+            4096,
+            0,
+            None,
+        )
+    };
+    assert!(!server.is_invalid(), "CreateNamedPipeW failed: {}", std::io::Error::last_os_error());
+    // SAFETY: `server` is a fresh overlapped pipe handle, handed over to the stream.
+    let stream = unsafe { br_core::PipeStream::from_raw_handle(server) }.expect("wrap server");
+    // SAFETY: opens the client end of the pipe created above.
+    let client = unsafe {
+        CreateFileW(
+            &name,
+            (GENERIC_READ | GENERIC_WRITE).0,
+            FILE_SHARE_NONE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            None,
+        )
+    }
+    .expect("client connect");
+    assert!(!stream.peer_gone(), "connected client must not count as gone");
+    // SAFETY: closes the client handle opened above, once.
+    unsafe { CloseHandle(client) }.expect("close client");
+    assert!(stream.peer_gone(), "closed client must count as gone");
+}

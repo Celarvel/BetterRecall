@@ -55,6 +55,14 @@ pub trait AgentControl: Send + Sync {
     }
     /// br-ui reports `foreground`, `background` or `activity` for its windows (0.4.3).
     fn ui_presence(&self, _presence: &str) {}
+    /// A long UI request (export, chat answer, search) starts (`true`) or ends (`false`).
+    /// Sweep 12 Ac1: the UI side does not relock in the background while one runs.
+    fn ui_busy(&self, _busy: bool) {}
+    /// Lock, Panic or Win+L locked BetterRecall and no unlock has happened since. This holds
+    /// for every pipe, even where `ipc.requireUnlocked` is off (sweep 12 Fc1).
+    fn is_user_locked(&self) -> bool {
+        false
+    }
     fn unlock(&self, ct: &CancelToken) -> bool;
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         if self.unlock(ct) {

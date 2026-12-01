@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, TimeZone, Utc};
 
 use br_agent::host::{
     AgentHost, AgentOptions, Hotkey, HotkeyParser, PauseController, ReadGate, StartupRegistration,
-    UiPresence, UiRelock,
+    UNLOCK_GRACE_MS, UiPresence, UiRelock,
     StorageGuard, StorageStore,
 };
 use br_agent::util::{AgentLog, RetryBackoff};
@@ -229,6 +229,7 @@ fn ui_gate_follows_idle_time_in_front_and_pipes_keep_their_window() {
 fn ui_gate_relocks_at_once_in_the_background_but_pipes_stay_open() {
     let (gate, mono) = mono_gate();
     gate.open(15, RELOCK);
+    mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
     gate.presence(UiPresence::Background, RELOCK);
     assert!(!gate.is_ui_open(true));
     assert!(gate.is_open(true), "MCP keeps reading after the UI relocks");
@@ -236,6 +237,49 @@ fn ui_gate_relocks_at_once_in_the_background_but_pipes_stay_open() {
     assert!(!gate.is_ui_open(true), "coming back needs an unlock");
     advance_min(&mono, 15);
     assert!(!gate.is_open(true));
+}
+
+// Sweep 12 (C1/D1): Windows Hello takes the front during the unlock, so br-ui reports
+// "background" right after it; focus coming back must not find the UI relocked.
+#[test]
+fn ui_gate_instant_background_waits_out_the_unlock_prompt() {
+    let (gate, mono) = mono_gate();
+    gate.open(15, RELOCK);
+    gate.presence(UiPresence::Background, RELOCK);
+    assert!(gate.is_ui_open(true), "background right after the unlock is the prompt");
+    mono.fetch_add(500, Ordering::AcqRel);
+    gate.presence(UiPresence::Foreground, RELOCK);
+    advance_min(&mono, 1);
+    assert!(gate.is_ui_open(true), "back in front keeps the UI open");
+    // Leaving for real after the grace relocks at once.
+    gate.presence(UiPresence::Background, RELOCK);
+    assert!(!gate.is_ui_open(true));
+    // Leaving during the grace and not coming back relocks when it ends.
+    gate.open(15, RELOCK);
+    gate.presence(UiPresence::Background, RELOCK);
+    mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
+    assert!(!gate.is_ui_open(true));
+}
+
+// Sweep 12 Ac1: an export or chat answer the user started finishes before the relock.
+#[test]
+fn ui_gate_background_waits_for_running_ui_work() {
+    let (gate, mono) = mono_gate();
+    gate.open(15, RELOCK);
+    mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
+    gate.hold_ui();
+    gate.presence(UiPresence::Background, RELOCK);
+    assert!(gate.is_ui_open(true), "export keeps running in the background");
+    assert!(gate.release_ui(RELOCK), "the relock applies once it ends");
+    assert!(!gate.is_ui_open(true));
+    // Back in front before the work ended: no relock.
+    gate.open(15, RELOCK);
+    mono.fetch_add(UNLOCK_GRACE_MS, Ordering::AcqRel);
+    gate.hold_ui();
+    gate.presence(UiPresence::Background, RELOCK);
+    gate.presence(UiPresence::Foreground, RELOCK);
+    assert!(!gate.release_ui(RELOCK));
+    assert!(gate.is_ui_open(true));
 }
 
 #[test]

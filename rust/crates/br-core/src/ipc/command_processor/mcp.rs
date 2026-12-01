@@ -20,6 +20,7 @@ use crate::ai::cloud_describer::OutgoingImage;
 use crate::cancel::CancelToken;
 use crate::core_json::CoreJson;
 use crate::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
+use crate::ipc::pipe_stream::PipeStream;
 use crate::log::Log;
 
 /// Longest period one call may cover.
@@ -165,10 +166,13 @@ impl CommandProcessor {
         let turned_off = || !self.live().mcp.tool_on(def.name);
         // Sweep 11: the prompt closes by itself (as Deny) once nothing can use its answer: the
         // client hung up, a lock or panic came, or the tool was switched off.
-        let abandoned = || ct.is_cancelled() || locked_since() || turned_off();
+        // C4: a killed client (or its relay) closes the pipe; `ct` alone never saw that.
+        let peer = s.peer.clone();
+        let hung_up = || ct.is_cancelled() || peer.as_ref().is_some_and(PipeStream::peer_gone);
+        let abandoned = || hung_up() || locked_since() || turned_off();
         let answer = self.d.agent.mcp_approve(&req, &abandoned);
         let (locked, off) = (locked_since(), turned_off());
-        let still_valid = !locked && !off && !ct.is_cancelled();
+        let still_valid = !locked && !off && !hung_up();
         let allowed = still_valid
             && req.answers().contains(&answer)
             && self.mcp_gate.record(&client, def, answer);
@@ -274,8 +278,24 @@ impl CommandProcessor {
             0
         };
         let detail = settings_patch.as_ref().map(|p| self.mcp_settings_detail(p));
-        if let Err(r) = self.mcp_authorize(s, def, detail, ct) {
+        if let Err(r) = self.mcp_authorize(s, def, detail.clone(), ct) {
             return r;
+        }
+        // Sweep 12 Ac2: settings may have changed while the prompt was open (another call, the
+        // UI). Check the patch again against the current values and refuse when the change the
+        // user approved is not the change that would happen now.
+        if let Some(ref patch) = settings_patch {
+            let Value::Object(map) = patch else {
+                return Reply::err(Self::ERR_INTERNAL);
+            };
+            let mut again = Map::new();
+            again.insert("settings".to_string(), Value::Object(map.clone()));
+            if let Err(msg) = self.mcp_settings_patch(&again) {
+                return Reply::err(&msg);
+            }
+            if detail.as_deref() != Some(self.mcp_settings_detail(patch).as_str()) {
+                return Reply::err("Settings changed while waiting for approval. Try again.");
+            }
         }
         let label = self.mcp_client_of(s).label();
         let res = match def.name {
