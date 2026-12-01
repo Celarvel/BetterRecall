@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
@@ -46,7 +46,7 @@ use crate::views::danger::DangerZoneView;
 use crate::views::consent::ConsentEvent;
 use crate::views::onboarding::{OnboardingEvent, OnboardingMode, OnboardingView};
 use crate::views::help::{HelpEvent, HelpView};
-use crate::views::home::{HomeAgentCall, HomeCallbacks, render_home_page};
+use crate::views::home::{HomeAgentCall, HomeCallbacks, home_banners, render_home_page};
 use crate::views::templates::{flush_retired_images, flush_retired_images_later};
 use crate::views::mcp::McpView;
 use crate::views::player::PlayerView;
@@ -58,6 +58,9 @@ use crate::views::unlock::UnlockPanelView;
 use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// U27: the banner stack under the page takes at most this share of the content height.
+const BANNER_STACK_MAX_FRACTION: f32 = 0.34;
 
 const NAV_MENU: [(Page, &str, &str, &str); 8] = [
     (Page::Home, "home", "Home", HOME),
@@ -1159,7 +1162,6 @@ impl Render for MainShell {
                 Page::Home => {
                     let entity_nav = cx.entity().downgrade();
                     let entity_unlock = cx.entity().downgrade();
-                    let entity_dismiss = cx.entity().downgrade();
                     let entity_call = cx.entity().downgrade();
                     let show_launcher = self.on_show_launcher.clone();
                     let callbacks = HomeCallbacks {
@@ -1174,12 +1176,6 @@ impl Render for MainShell {
                                 this.show_unlock_overlay(window, cx);
                             });
                         }),
-                        on_dismiss_error: Rc::new(move |_window, cx| {
-                            let _ = entity_dismiss.update(cx, |this, cx| {
-                                this.home_error = None;
-                                cx.notify();
-                            });
-                        }),
                         on_agent_call: Rc::new(move |call, window, cx| {
                             let _ = entity_call.update(cx, |this, cx| {
                                 this.run_home_call(call, window, cx);
@@ -1189,7 +1185,6 @@ impl Render for MainShell {
                     render_home_page(
                         &self.agent,
                         content_width,
-                        self.home_error.as_deref(),
                         self.agent_call_busy,
                         callbacks,
                         window,
@@ -1217,11 +1212,15 @@ impl Render for MainShell {
         // mid-interaction then only shortens the page from below; the page title, sub-nav and the
         // control under the pointer stay where they are (above, it pushed everything down 129-148
         // px and a dropdown pick missed). Same rule on every page.
+        // U27: however many there are, the stack takes at most a third of the content height
+        // and scrolls inside it, so stacked banners never squeeze the page away.
         let banner_stack = v_flex()
             .id("content-banners")
             .relative()
             .w_full()
             .flex_shrink_0()
+            .max_h(gpui::relative(BANNER_STACK_MAX_FRACTION))
+            .overflow_y_scroll()
             .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
@@ -1397,6 +1396,34 @@ impl Render for MainShell {
                     div().pb(px(9.0)).px(px(24.0)).child(bar)
                 }))
             })
+            // V6 / V39: Home's own bars go in the same stack.
+            .when(
+                self.active_page == Page::Home && show_banners && !show_unlock,
+                |d| {
+                    let entity_dismiss = cx.entity().downgrade();
+                    let entity_nav = cx.entity().downgrade();
+                    d.children(
+                        home_banners(
+                            &self.agent,
+                            self.home_error.as_deref(),
+                            Rc::new(move |_window, cx| {
+                                let _ = entity_dismiss.update(cx, |this, cx| {
+                                    this.home_error = None;
+                                    cx.notify();
+                                });
+                            }),
+                            Rc::new(move |page, group, window, cx| {
+                                let _ = entity_nav.update(cx, |this, cx| {
+                                    this.navigate(page, group, window, cx);
+                                });
+                            }),
+                            bar_avail_w,
+                        )
+                        .into_iter()
+                        .map(|bar| div().pb(px(9.0)).px(px(24.0)).child(bar)),
+                    )
+                },
+            )
             .when(show_storage_bar, |d| {
                 d.child(
                     div().pb(px(9.0)).px(px(24.0)).child(

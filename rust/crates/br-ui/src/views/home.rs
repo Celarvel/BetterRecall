@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -107,7 +107,6 @@ pub struct HomeCallbacks {
     pub on_navigate: NavigateFn,
     pub on_show_launcher: WindowFn,
     pub on_show_unlock: WindowFn,
-    pub on_dismiss_error: WindowFn,
     /// Runs a Pause / Resume / Lock / feature switch call and refreshes when it answers.
     pub on_agent_call: AgentCallFn,
 }
@@ -117,7 +116,6 @@ pub struct HomeCallbacks {
 pub fn render_home_page(
     agent: &Arc<dyn AgentApi>,
     content_width: f32,
-    error_message: Option<&str>,
     call_busy: bool,
     callbacks: HomeCallbacks,
     window: &mut Window,
@@ -548,7 +546,6 @@ pub fn render_home_page(
             .into_any_element()
     };
 
-    let dismiss_err = callbacks.on_dismiss_error;
 
     // WarningKey confirm (WindowHelpers.Dialog: label as title, warning as body, "Turn on" / "Cancel").
     let warning_dialog = PENDING_WARNING
@@ -601,22 +598,55 @@ pub fn render_home_page(
                         .min_h(px(38.0))
                         .mb(px(12.0)),
                 )
-                .when_some(error_message, |d, msg| {
-                    d.child(
-                        FluentInfoBar::new(
-                            "home-error-bar",
-                            InfoBarSeverity::Warning,
-                            "",
-                            msg.to_string(),
-                        )
-                        .closable(true)
-                        .on_close(move |_, window, cx| dismiss_err(window, cx)),
-                    )
-                })
                 .child(status_card)
                 .child(lower_section),
         )
         .when_some(warning_dialog, |d, dlg| d.child(dlg))
+}
+
+/// V6 / V39: Home's own bars (a failed Pause / Lock / switch call, no search models). The shell
+/// puts them in its banner stack under the page, like the app-wide banners, so one that shows up
+/// right after a click never pushes the status card away from the pointer.
+pub fn home_banners(
+    agent: &Arc<dyn AgentApi>,
+    error_message: Option<&str>,
+    on_dismiss_error: WindowFn,
+    on_navigate: NavigateFn,
+    bar_w: f32,
+) -> Vec<AnyElement> {
+    let mut bars = Vec::new();
+    if let Some(msg) = error_message {
+        bars.push(
+            FluentInfoBar::new(
+                "home-error-bar",
+                InfoBarSeverity::Warning,
+                "",
+                msg.to_string(),
+            )
+            .closable(true)
+            .available_width(bar_w)
+            .on_close(move |_, window, cx| on_dismiss_error(window, cx))
+            .into_any_element(),
+        );
+    }
+    // V39: with no search model nothing is ever indexed; say why and where to fix it.
+    if agent.models_list().search_models_missing() {
+        bars.push(
+            FluentInfoBar::new(
+                "home-models-bar",
+                InfoBarSeverity::Warning,
+                crate::mock::SEARCH_MODELS_MISSING_TITLE,
+                crate::mock::SEARCH_MODELS_MISSING_TEXT,
+            )
+            .closable(false)
+            .available_width(bar_w)
+            .action("Open Models", move |_, window, cx| {
+                on_navigate(Page::Settings, Some("models".to_string()), window, cx)
+            })
+            .into_any_element(),
+        );
+    }
+    bars
 }
 
 /// Width of one Home status stat.
