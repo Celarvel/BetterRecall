@@ -58,6 +58,20 @@ pub struct Card {
     pub recommended: bool,
 }
 
+/// Recheck W3, W4: card lines that name a feature this PC lacks get the variant that fits it
+/// (Lite searches text only; without Hello the password is the only way back in).
+fn adapted_text(text: &'static str, lite: bool, hello_available: bool) -> &'static str {
+    match text {
+        "Finds captures by their text and by what they look like." if lite => {
+            "Finds captures by their text."
+        }
+        "Unlock again with Hello or your password." if !hello_available => {
+            "Unlock again with your password."
+        }
+        _ => text,
+    }
+}
+
 const fn card(
     title: &'static str,
     what: &'static str,
@@ -764,8 +778,10 @@ impl OnboardingView {
                 .iter()
                 .any(|m| m.id == *id && m.state == "complete")
         });
-        let hello_missing = matches!(c.ctl, Ctl::Chips("security.unlockMethod", _))
-            && !self.agent.password_status().hello_available;
+        let hello_available = self.agent.password_status().hello_available;
+        let lite = crate::views::edition::edition(s) == br_contracts::edition::Edition::Lite;
+        let hello_missing =
+            matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)) && !hello_available;
 
         // BetterRecall Lite (or an old Windows): the option is shown, with why it is off.
         let gated = written_keys(c)
@@ -881,9 +897,14 @@ impl OnboardingView {
                         d.child(caption("Recommended").text_color(t.accent_text_primary))
                     }),
             )
-            .child(caption(c.what).text_color(t.text_secondary))
+            .child(
+                caption(adapted_text(c.what, lite, hello_available)).text_color(t.text_secondary),
+            )
             .when(!c.note.is_empty(), |d| {
-                d.child(caption(c.note).text_color(t.text_secondary))
+                d.child(
+                    caption(adapted_text(c.note, lite, hello_available))
+                        .text_color(t.text_secondary),
+                )
             })
             .when(hello_missing, |d| {
                 d.child(
@@ -1348,6 +1369,18 @@ impl Render for OnboardingView {
 mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn w3_w4_card_text_fits_the_pc() {
+        let all = PAGES.iter().flat_map(|p| p.cards.iter());
+        let texts: Vec<&str> = all.flat_map(|c| [c.what, c.note]).collect();
+        for t in texts {
+            let lite_no_hello = adapted_text(t, true, false);
+            assert!(!lite_no_hello.contains("what they look like"), "{t}");
+            assert!(!lite_no_hello.contains("Hello or"), "{t}");
+            assert_eq!(adapted_text(t, false, true), t);
+        }
+    }
 
     #[test]
     fn every_card_writes_a_real_setting_key() {

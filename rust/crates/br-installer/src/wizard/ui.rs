@@ -1318,6 +1318,7 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
     for id in [IDC_MODELS_MINIMAL, IDC_MODELS_MINIMAL_DESC] {
         show_item(hwnd, id, !lite);
     }
+    restack_later_radio(hwnd, lite);
     let later_label = strings::model_mode_radio_label(ModelMode::Later, cat);
     set_item_text(hwnd, IDC_MODELS_LATER, &later_label);
     set_item_text(
@@ -1334,6 +1335,59 @@ fn ready_summary(state: &WizardState) -> String {
     match state.model.edition {
         Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat),
         Edition::Full => strings::ready_models_summary(state.model.model_mode, cat),
+    }
+}
+
+/// Top of a dialog control in its parent's client coordinates.
+fn item_top(hwnd: HWND, id: u16) -> Option<(HWND, i32, i32)> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let ctrl = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) }.ok()?;
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(ctrl, &mut r) }.ok()?;
+    let mut p = POINT {
+        x: r.left,
+        y: r.top,
+    };
+    let _ = unsafe { ScreenToClient(hwnd, &mut p) };
+    Some((ctrl, p.x, p.y))
+}
+
+/// Recheck W5: in Lite the Minimal radio is hidden; Later moves up into its slot so no gap is
+/// left, and goes back below Minimal in Full. Stateless: the template spaces the three radios
+/// evenly, so Later sits one step (Full to Minimal) below Minimal.
+fn restack_later_radio(hwnd: HWND, lite: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    let (Some((_, _, full_y)), Some((_, _, min_y)), Some((_, _, min_desc_y))) = (
+        item_top(hwnd, IDC_MODELS_FULL),
+        item_top(hwnd, IDC_MODELS_MINIMAL),
+        item_top(hwnd, IDC_MODELS_MINIMAL_DESC),
+    ) else {
+        return;
+    };
+    let later_y = if lite {
+        min_y
+    } else {
+        min_y + (min_y - full_y)
+    };
+    let desc_y = later_y + (min_desc_y - min_y);
+    for (id, y) in [(IDC_MODELS_LATER, later_y), (IDC_MODELS_LATER_DESC, desc_y)] {
+        if let Some((ctrl, x, _)) = item_top(hwnd, id) {
+            unsafe {
+                let _ = SetWindowPos(
+                    ctrl,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
     }
 }
 

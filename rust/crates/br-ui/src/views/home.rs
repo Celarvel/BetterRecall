@@ -233,12 +233,13 @@ pub fn render_home_page(
                                                 .bg(dot_color),
                                         )
                                         .child(
+                                            // Recheck W7: wraps when narrow, ellipsis when wide.
                                             body(state_line)
                                                 .text_color(t.text_primary)
                                                 .flex_1()
                                                 .min_w_0()
                                                 .overflow_hidden()
-                                                .whitespace_nowrap(),
+                                                .when(!narrow, |d| d.whitespace_nowrap().text_ellipsis()),
                                         ),
                                 ),
                         )

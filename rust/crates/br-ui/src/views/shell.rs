@@ -60,7 +60,8 @@ use crate::views::update_page::SettingsChangedCallback;
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// U27: the banner stack under the page takes at most this share of the content height.
-const BANNER_STACK_MAX_FRACTION: f32 = 0.34;
+/// Recheck W8: a third still hid much of Home at 740 px; a quarter holds one banner and scrolls.
+const BANNER_STACK_MAX_FRACTION: f32 = 0.25;
 
 const NAV_MENU: [(Page, &str, &str, &str); 8] = [
     (Page::Home, "home", "Home", HOME),

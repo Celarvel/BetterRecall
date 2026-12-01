@@ -97,6 +97,9 @@ pub struct SettingsShellView {
     /// B5: a Save / passphrase / key / password call is running off the GPUI thread.
     agent_busy: bool,
     active_group: String,
+    /// Recheck W6: the group list scrolls the open group into view when it changes.
+    nav_scroll: gpui::ScrollHandle,
+    nav_scrolled_to: String,
     editor: SettingsEditor,
     on_navigate: SettingsNavigateCb,
     on_settings_changed: SettingsChangedCallback,
@@ -201,6 +204,8 @@ impl SettingsShellView {
         let mut view = Self {
             agent,
             active_group,
+            nav_scroll: gpui::ScrollHandle::new(),
+            nav_scrolled_to: String::new(),
             editor: SettingsEditor::new(settings),
             on_navigate,
             on_settings_changed,
@@ -607,6 +612,7 @@ impl SettingsShellView {
 
     fn render_recovery_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let set = self.recovery.set;
+        let locked = self.agent.status().locked;
         fluent_card(t)
             .px(px(16.0))
             .py(px(12.0))
@@ -617,10 +623,10 @@ impl SettingsShellView {
                     // V20: title-to-description gap as in every setting row.
                     .child(action_card_header("Recovery code", RECOVERY_CARD_TEXT, t))
                     .child(
-                        caption(if set {
-                            "A recovery code is set."
-                        } else {
-                            "No recovery code is set."
+                        caption(match (locked, set) {
+                            (true, _) => LOCKED_SECURITY_TEXT,
+                            (false, true) => "A recovery code is set.",
+                            (false, false) => "No recovery code is set.",
                         })
                         .text_color(t.text_secondary),
                     )
@@ -631,7 +637,7 @@ impl SettingsShellView {
                             .child(
                                 FluentButton::new("settings-recovery-create")
                                     .label(if set { "Replace" } else { "Create a recovery code" })
-                                    .disabled(self.agent_busy)
+                                    .disabled(self.agent_busy || locked)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.run_agent_call(
                                             |agent| agent.recovery_create(),
@@ -1344,8 +1350,13 @@ impl SettingsShellView {
 
     fn render_password_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let is_set = self.pw_status.set;
+        // Recheck W10: password and recovery code change only while the history is unlocked.
+        let locked = self.agent.status().locked;
         let mut state_text =
             password_state_text(is_set, self.pw_status.hello_available).to_string();
+        if locked {
+            state_text = format!("{state_text} {LOCKED_SECURITY_TEXT}");
+        }
         if self.pw_status.retry_after_s > 0 {
             state_text.push_str(&format!(
                 " Too many wrong tries. Try again in {} s.",
@@ -1378,6 +1389,7 @@ impl SettingsShellView {
                                     } else {
                                         "Set password"
                                     })
+                                    .disabled(locked)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.pw_current_input.update(cx, |i, cx| {
                                             i.set_value(String::new(), window, cx);
@@ -1406,6 +1418,7 @@ impl SettingsShellView {
                                 row.child(
                                     FluentButton::new("settings-pw-remove")
                                         .label("Remove password")
+                                        .disabled(locked)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.pw_current_input.update(cx, |i, cx| {
                                                 i.set_value(String::new(), window, cx);
@@ -2392,6 +2405,9 @@ impl SettingsShellView {
     }
 }
 
+/// Recheck W10: shown on the password and recovery cards while the history is locked.
+const LOCKED_SECURITY_TEXT: &str = "Unlock BetterRecall to change this.";
+
 const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code still opens it; keep the code somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
@@ -2597,6 +2613,15 @@ impl Render for SettingsShellView {
                 .into_any_element()
         } else {
             // Wide mode (`settings_appearance.png`): 240px left group pane + right content pane
+            if self.nav_scrolled_to != self.active_group {
+                if let Some(i) = SETTINGS_NAV_GROUPS
+                    .iter()
+                    .position(|g| g.id == self.active_group)
+                {
+                    self.nav_scroll.scroll_to_item(i);
+                }
+                self.nav_scrolled_to = self.active_group.clone();
+            }
             let items: Vec<AnyElement> = SETTINGS_NAV_GROUPS
                 .iter()
                 .enumerate()
@@ -2667,10 +2692,14 @@ impl Render for SettingsShellView {
                                 .flex_1()
                                 .min_h_0()
                                 .w_full()
+                                .track_scroll(&self.nav_scroll)
                                 .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
                                 .px(px(4.0))
                                 .pb(px(8.0))
-                                .child(v_flex().w_full().gap(px(4.0)).children(items)),
+                                .children(items),
                         ),
                 )
                 .child(
