@@ -600,7 +600,7 @@ impl ReplaysView {
                 }),
             },
             MenuFlyoutEntry::Separator,
-            MenuFlyoutEntry::Item {
+            MenuFlyoutEntry::DangerItem {
                 id: "replay-menu-delete",
                 label: "Delete".into(),
                 glyph: DELETE,
@@ -1048,8 +1048,17 @@ impl Render for ReplaysView {
                                             this.start_play_flow(clip_play.clone(), None, cx);
                                         })),
                                 )
+                                // V10: Delete is set apart from Play and looks destructive.
+                                .child(
+                                    div()
+                                        .w(px(1.0))
+                                        .h(px(20.0))
+                                        .mx(px(4.0))
+                                        .bg(t.divider_stroke_default),
+                                )
                                 .child(
                                     FluentButton::new(("replay-delete-btn", i))
+                                        .danger()
                                         .label("Delete")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.start_delete_flow(clip_del.clone(), cx);

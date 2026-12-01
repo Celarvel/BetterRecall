@@ -72,6 +72,26 @@ fn hello_could_not_unlock(e: &AgentError) -> bool {
         .any(|raw| e.message == *raw || e.message == friendly_server_error(Some(raw)))
 }
 
+/// The agent answered a wipe-without-unlocking with "unlock first": the key is not locked by a
+/// passphrase (V30, hand-edited `keyProtection`).
+fn wipe_needs_unlock(e: &AgentError) -> bool {
+    e.message == AgentErrors::UNLOCK_REQUIRED
+        || e.message == friendly_server_error(Some(AgentErrors::UNLOCK_REQUIRED))
+}
+
+/// Hour and minute boxes pad the same way: "00:00", never "0:00" (sweep 12 V32).
+fn time_part(n: u32) -> String {
+    format!("{n:02}")
+}
+
+fn wipe_refused_text(password_set: bool) -> &'static str {
+    if password_set {
+        "Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Enter your unlock password to delete everything."
+    } else {
+        "Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Delete everything again to confirm with Windows Hello."
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct DateTimeSelection {
     date: NaiveDate,
@@ -112,6 +132,10 @@ pub struct DangerZoneView {
     export_seq: u64,
     /// S8-6 `ShowPass()`: Hello could not unlock, so the password box is shown.
     force_pass: bool,
+    /// Sweep 12 V30: the agent refused "wipe without unlocking" (the key is not locked by a
+    /// passphrase). The confirmation then asks for the unlock password when one is set, or uses
+    /// Windows Hello; never for a passphrase that does not exist.
+    wipe_refused: bool,
 
     export_from: DateTimeSelection,
     export_to: DateTimeSelection,
@@ -184,6 +208,7 @@ impl DangerZoneView {
             export_cancel: None,
             export_seq: 0,
             force_pass: false,
+            wipe_refused: false,
             export_from: start,
             export_to: end,
             export_app_input,
@@ -206,6 +231,7 @@ impl DangerZoneView {
 
     pub fn reload(&mut self, wipe_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.result_bar = None;
+        self.wipe_refused = false;
         self.wipe_only = wipe_only && self.agent.status().locked;
         if self.wipe_only {
             self.all_confirm_open = true;
@@ -378,6 +404,7 @@ impl DangerZoneView {
     fn cancel_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.all_confirm_open = false;
         self.force_pass = false;
+        self.wipe_refused = false;
         self.all_phrase_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.all_pass_input
@@ -396,7 +423,11 @@ impl DangerZoneView {
             return;
         }
         let mode = effective_unlock_mode(self.agent.as_ref());
-        let pass_shown = mode != EffectiveUnlockMode::Hello || self.force_pass;
+        let pass_shown = if self.wipe_refused {
+            self.force_pass
+        } else {
+            mode != EffectiveUnlockMode::Hello || self.force_pass
+        };
         let needs_secret = !self.wipe_only && pass_shown;
         let pass = if needs_secret {
             let v = self.all_pass_input.read(cx).value().to_string();
@@ -441,6 +472,24 @@ impl DangerZoneView {
                             msg,
                         ));
                         (this.on_status_changed)(window, cx);
+                    }
+                    Err(e) if wipe_only && wipe_needs_unlock(&e) => {
+                        // V30: no passphrase-locked key to wipe without unlocking. Confirm the
+                        // normal way instead: unlock password when set, Windows Hello otherwise.
+                        this.wipe_only = false;
+                        this.wipe_refused = true;
+                        let pw_set = this.agent.password_status().set;
+                        this.force_pass = pw_set;
+                        this.result_bar = Some((
+                            InfoBarSeverity::Warning,
+                            wipe_refused_text(pw_set).to_string(),
+                        ));
+                        if pw_set {
+                            this.all_pass_input.update(cx, |i, cx| {
+                                i.set_placeholder("Unlock password", window, cx);
+                                i.focus(window, cx);
+                            });
+                        }
                     }
                     Err(e) => {
                         let fallback = !wipe_only && !pass_shown && hello_could_not_unlock(&e);
@@ -696,7 +745,7 @@ impl DangerZoneView {
                             .transitions(crate::motion::brushes)
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(on_bump_hour)
-                            .child(body(sel.hour.to_string()).text_color(t.text_primary)),
+                            .child(body(time_part(sel.hour)).text_color(t.text_primary)),
                     )
                     .child(div().w(px(1.0)).h_full().bg(t.control_stroke_default))
                     .child(
@@ -712,7 +761,7 @@ impl DangerZoneView {
                             .transitions(crate::motion::brushes)
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(on_bump_min)
-                            .child(body(format!("{:02}", sel.minute)).text_color(t.text_primary)),
+                            .child(body(time_part(sel.minute)).text_color(t.text_primary)),
                     ),
             )
             .into_any_element()
@@ -775,7 +824,12 @@ impl Render for DangerZoneView {
         // S8-6: Resolve effective unlock mode — if Hello is unavailable and a password is set,
         // Password mode is active so Purge All prompts for the password instead of broken Hello.
         let unlock_mode = effective_unlock_mode(self.agent.as_ref());
-        let show_pass_field = !wipe && (unlock_mode != EffectiveUnlockMode::Hello || self.force_pass);
+        let show_pass_field = !wipe
+            && if self.wipe_refused {
+                self.force_pass
+            } else {
+                unlock_mode != EffectiveUnlockMode::Hello || self.force_pass
+            };
         let pass_header = if unlock_mode == EffectiveUnlockMode::Password || self.force_pass {
             "Unlock password"
         } else {
@@ -1410,5 +1464,30 @@ impl Render for DangerZoneView {
                     ),
             )
             .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hour_and_minute_pad_alike() {
+        assert_eq!("00", time_part(0));
+        assert_eq!("07", time_part(7));
+        assert_eq!("23", time_part(23));
+    }
+
+    #[test]
+    fn refused_wipe_is_recognised_and_never_asks_for_a_passphrase() {
+        let e = AgentError::from_wire(
+            crate::mock::AgentErrorKind::Server,
+            Some(AgentErrors::UNLOCK_REQUIRED),
+        );
+        assert!(wipe_needs_unlock(&e));
+        for pw in [false, true] {
+            assert!(!wipe_refused_text(pw).contains("Unlock again"));
+            assert!(!wipe_refused_text(pw).contains("Enter your passphrase"));
+        }
     }
 }

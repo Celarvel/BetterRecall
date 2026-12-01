@@ -167,10 +167,46 @@ pub fn center_launcher_on_cursor_monitor(
         let s = if scale > 0.0 { scale } else { 1.0 };
         let w = ((client_width_dip * s).round() as i32 + nc_w).min(work_w - 32);
         let h = ((client_height_dip * s).round() as i32 + nc_h).min(work_h - 32);
-        let x = work.left + (work_w - w) / 2;
-        let y = work.top + (work_h - h) / 3;
-        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        // Sweep 12 V16: the measured non-client size is not the same on every show (21 px more
+        // on some), which moved the window by a third of it (7 px). Size first, then place it
+        // from the size the window really has.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+        );
+        let (w, h) = if GetWindowRect(hwnd, &mut wr).is_ok() {
+            (wr.right - wr.left, wr.bottom - wr.top)
+        } else {
+            (w, h)
+        };
+        let (x, y) = launcher_origin(work.left, work.top, work_w, work_h, w, h);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+        );
     }
+}
+
+/// Launcher top-left on the work area: centred horizontally, a third of the way down.
+pub fn launcher_origin(
+    work_left: i32,
+    work_top: i32,
+    work_w: i32,
+    work_h: i32,
+    w: i32,
+    h: i32,
+) -> (i32, i32) {
+    (work_left + (work_w - w) / 2, work_top + (work_h - h) / 3)
 }
 
 /// Wanted capture state per window (`true` = capturable), applied when the window is shown.

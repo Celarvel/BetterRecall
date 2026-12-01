@@ -207,7 +207,9 @@ fn main() {
                     let agent_for_vis = agent_for_launcher.clone();
                     let lv = launcher_vis_init.clone();
                     let mv = main_vis_for_launcher.clone();
+                    let mv_probe = main_vis_for_launcher.clone();
                     view.update(cx, |v, _cx| {
+                        v.set_main_visible_probe(mv_probe);
                         v.set_on_visibility_changed(Rc::new(move |shown, cx| {
                             lv.set(shown);
                             if !shown

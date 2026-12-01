@@ -905,7 +905,8 @@ impl TimelineView {
                 format_hour_label(h)
             )
         } else {
-            format!("{} captures", format_int_commas(count as i64))
+            let today = self.agent.now().with_timezone(&Local).date_naive();
+            day_count_text(count, self.day == today)
         }
     }
 
@@ -951,7 +952,7 @@ impl TimelineView {
         entries.push(MenuFlyoutEntry::Separator);
 
         let del_id = item.id.clone();
-        entries.push(MenuFlyoutEntry::Item {
+        entries.push(MenuFlyoutEntry::DangerItem {
             id: "tl-menu-delete",
             label: "Delete".into(),
             glyph: DELETE,
@@ -964,7 +965,7 @@ impl TimelineView {
         if !item.app.is_empty() {
             let raw_app = item.app.clone();
             let clean_app = app_name(&item.app).to_string();
-            entries.push(MenuFlyoutEntry::Item {
+            entries.push(MenuFlyoutEntry::DangerItem {
                 id: "tl-menu-del-app",
                 label: format!("Delete all from {clean_app}").into(),
                 glyph: DELETE,
@@ -981,7 +982,7 @@ impl TimelineView {
 
         if item.has_site() {
             let site = item.site.clone();
-            entries.push(MenuFlyoutEntry::Item {
+            entries.push(MenuFlyoutEntry::DangerItem {
                 id: "tl-menu-del-site",
                 label: format!("Delete all from {site}").into(),
                 glyph: GLOBE,
@@ -1262,6 +1263,7 @@ impl Render for TimelineView {
         let t = FluentTheme::of(cx);
         let today = self.agent.now().with_timezone(&Local).date_naive();
         let ai_enabled = self.agent.settings().ai.enabled;
+        let models_missing = self.agent.models_list().search_models_missing();
 
         // Estimate available page content width (from viewport minus expanded/compact nav pane).
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
@@ -1615,6 +1617,24 @@ impl Render for TimelineView {
                     ),
                 )
             })
+            .when(models_missing, |d| {
+                let on_nav = self.on_navigate.clone();
+                d.child(
+                    div().pr(px(24.0)).child(
+                        FluentInfoBar::new(
+                            "timeline-models-bar",
+                            InfoBarSeverity::Warning,
+                            crate::mock::SEARCH_MODELS_MISSING_TITLE,
+                            crate::mock::SEARCH_MODELS_MISSING_TEXT,
+                        )
+                        .closable(false)
+                        .available_width((left_w - 24.0).max(200.0))
+                        .action("Open Models", move |_, window, cx| {
+                            on_nav(Page::Settings, Some("models".to_string()), window, cx)
+                        }),
+                    ),
+                )
+            })
             .when_some(self.save_result.clone(), |d, (sev, msg)| {
                 d.child(
                     div().pr(px(24.0)).child(
@@ -1857,6 +1877,18 @@ impl Render for TimelineView {
     }
 }
 
+/// Header count for a whole day. The status bar counts every capture kept, so this one says it
+/// counts one day (sweep 12 V23: "113 captures" here beside "115 captures" there).
+fn day_count_text(count: usize, is_today: bool) -> String {
+    let n = format_int_commas(count as i64);
+    let noun = if count == 1 { "capture" } else { "captures" };
+    if is_today {
+        format!("{n} {noun} today")
+    } else {
+        format!("{n} {noun} this day")
+    }
+}
+
 /// Title and text of the Delete dialog for `count` captures of `scope`.
 fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, String) {
     match scope {
@@ -1882,6 +1914,12 @@ fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, Strin
 mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn day_count_says_it_counts_one_day() {
+        assert_eq!("113 captures today", day_count_text(113, true));
+        assert_eq!("1 capture this day", day_count_text(1, false));
+    }
 
     #[test]
     fn hour_counts_and_filter_match_local_hours() {
