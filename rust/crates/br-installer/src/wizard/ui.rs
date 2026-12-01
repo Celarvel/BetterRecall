@@ -74,6 +74,9 @@ use crate::wizard::model::{
 const WM_APP_STEP: u32 = WM_APP + 1;
 const WM_APP_BYTES: u32 = WM_APP + 2;
 const WM_APP_DONE: u32 = WM_APP + 3;
+/// Posted by `apply_buttons` on end pages: runs [`expose_finish_button`] after the sheet
+/// has shown Finish.
+const WM_APP_FINISH_BUTTON: u32 = WM_APP + 4;
 
 // On 64-bit Windows, DWLP_MSGRESULT = 0, DWLP_DLGPROC = 8, DWLP_USER = 16.
 const DWLP_MSGRESULT_IDX: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(DWLP_MSGRESULT as i32);
@@ -916,6 +919,13 @@ unsafe extern "system" fn finish_proc(
             }
             0
         }
+        WM_APP_FINISH_BUTTON => {
+            let found = expose_finish_button(hwnd);
+            if let Some(state) = unsafe { page_state(hwnd) } {
+                log_line(&state.ctx.home, &format!("wizard: Finish button found={found}"));
+            }
+            1
+        }
         _ => 0,
     }
 }
@@ -1033,6 +1043,30 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
             WPARAM(0),
             LPARAM(flags as isize),
         );
+        // Posted after PSM_SETWIZBUTTONS so it runs after it: hides the dead Back arrow and
+        // shows Finish on end pages (sweep 12 V28).
+        let (show, mask) = WizardModel::show_flags(&buttons);
+        let _ = PostMessageW(
+            Some(sheet),
+            PSM_SHOWWIZBUTTONS,
+            WPARAM(show as usize),
+            LPARAM(mask as isize),
+        );
+        if buttons.finish {
+            let _ = PostMessageW(Some(hwnd), WM_APP_FINISH_BUTTON, WPARAM(0), LPARAM(0));
+        }
+    }
+    if buttons.finish {
+        // An explicit label also gives the Finish button its accessible name (sweep 11 U34).
+        let finish_wide = to_wide_nul(strings::BTN_FINISH);
+        unsafe {
+            SendMessageW(
+                sheet,
+                PSM_SETBUTTONTEXTW,
+                Some(WPARAM(PSWIZB_FINISH as usize)),
+                Some(LPARAM(finish_wide.as_ptr() as isize)),
+            );
+        }
     }
     let cancel_wide = to_wide_nul(buttons.cancel_label.unwrap_or(strings::BTN_CANCEL));
     unsafe {
@@ -1049,11 +1083,79 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
 
 /// `PSWIZB_CANCEL`: the Cancel button for `PSM_SETBUTTONTEXTW`.
 const PSWIZB_CANCEL_BTN: usize = 0x10;
+/// Aero wizard only: show or hide wizard buttons (`wParam` shown, `lParam` affected).
+const PSM_SHOWWIZBUTTONS: u32 = 0x0400 + 138;
+
+/// The sheet's Finish button: the Win32 button labelled Finish anywhere under the sheet (the
+/// Aero wizard nests its command buttons in a child window, so `GetDlgItem(sheet, ..)` misses it).
+fn find_finish_button(sheet: HWND) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetClassNameW, GetWindowTextW,
+    };
+    unsafe extern "system" fn visit(child: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let mut class = [0u16; 32];
+        let n = unsafe { GetClassNameW(child, &mut class) }.max(0) as usize;
+        let mut text = [0u16; 32];
+        let t = unsafe { GetWindowTextW(child, &mut text) }.max(0) as usize;
+        let label: String = String::from_utf16_lossy(&text[..t]).replace('&', "");
+        if String::from_utf16_lossy(&class[..n]).eq_ignore_ascii_case("Button")
+            && label == strings::BTN_FINISH
+        {
+            unsafe { *(lparam.0 as *mut isize) = child.0 as isize };
+            return false.into();
+        }
+        true.into()
+    }
+    let mut found: isize = 0;
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(sheet),
+            Some(visit),
+            LPARAM(&mut found as *mut isize as isize),
+        );
+    }
+    (found != 0).then_some(HWND(found as *mut c_void))
+}
+
+/// Sweep 11 U34: UI Automation did not list Finish on the Complete page. Make sure the Finish
+/// button is a shown, enabled tab stop and the default button, and give it the focus.
+fn expose_finish_button(page: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DM_SETDEFID, GetDlgCtrlID, WM_NEXTDLGCTL, WS_TABSTOP,
+    };
+    let Ok(sheet) = (unsafe { GetParent(page) }) else {
+        return false;
+    };
+    let Some(button) = find_finish_button(sheet) else {
+        return false;
+    };
+    unsafe {
+        let _ = ShowWindow(button, SW_SHOW);
+        let _ = EnableWindow(button, true);
+        let style = GetWindowLongW(button, GWL_STYLE);
+        let _ = SetWindowLongW(button, GWL_STYLE, style | WS_TABSTOP.0 as i32);
+        let id = GetDlgCtrlID(button);
+        if id != 0 {
+            SendMessageW(
+                sheet,
+                DM_SETDEFID,
+                Some(WPARAM(id as usize)),
+                Some(LPARAM(0)),
+            );
+        }
+        SendMessageW(
+            sheet,
+            WM_NEXTDLGCTL,
+            Some(WPARAM(button.0 as usize)),
+            Some(LPARAM(1)),
+        );
+    }
+    true
+}
 
 fn set_sheet_cancel(hwnd: HWND, enabled: bool, visible: bool) {
     // Aero wizard buttons have no control id, so `GetDlgItem(sheet, IDCANCEL)` finds nothing
     // (sweep 6 retest of N7). The sheet's own messages show/hide and enable/disable them.
-    const PSM_SHOWWIZBUTTONS: u32 = 0x0400 + 138;
     const PSM_ENABLEWIZBUTTONS: u32 = 0x0400 + 139;
     const PSWIZB_CANCEL: usize = 0x10;
     let Ok(sheet) = (unsafe { GetParent(hwnd) }) else {
