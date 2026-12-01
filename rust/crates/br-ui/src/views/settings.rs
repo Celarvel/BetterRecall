@@ -235,6 +235,17 @@ impl SettingsShellView {
             bypass: crate::views::bypass::BypassFlow::new(window, cx),
         };
         view.ensure_group_inputs(window, cx);
+        // V29: Enter in the Remove password box submits, like the button.
+        let enter = cx.subscribe_in(
+            &view.pw_current_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.submit_password_remove(window, cx);
+                }
+            },
+        );
+        view._subscriptions.push(enter);
         view
     }
 
@@ -2111,36 +2122,7 @@ impl SettingsShellView {
                     true,
                     false,
                     t,
-                    cx.listener(|this, _, window, cx| {
-                        if this.agent_busy {
-                            return;
-                        }
-                        let cur = this.pw_current_input.read(cx).value().to_string();
-                        this.pw_current_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        let hello = this.pw_status.hello_available;
-                        this.run_agent_call(
-                            move |agent| remove_password(agent, &cur, hello),
-                            |this, res, window, cx| match res {
-                                Ok(fresh) => {
-                                    this.dialog = None;
-                                    this.pw_status = this.agent.password_status();
-                                    if let Some(fresh) = fresh {
-                                        this.rebase_on(fresh, window, cx);
-                                        (this.on_settings_changed)(window, cx);
-                                    }
-                                }
-                                Err(err) => {
-                                    this.dialog = Some(SettingsDialog::PasswordRemove {
-                                        error: Some(err.message),
-                                    });
-                                }
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
+                    cx.listener(|this, _, window, cx| this.submit_password_remove(window, cx)),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         cx.notify();
@@ -2148,6 +2130,38 @@ impl SettingsShellView {
                 ))
             }
         }
+    }
+
+    /// Remove password dialog: the button, or Enter in its password box (V29).
+    fn submit_password_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy || !matches!(self.dialog, Some(SettingsDialog::PasswordRemove { .. })) {
+            return;
+        }
+        let cur = self.pw_current_input.read(cx).value().to_string();
+        self.pw_current_input.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+        });
+        let hello = self.pw_status.hello_available;
+        self.run_agent_call(
+            move |agent| remove_password(agent, &cur, hello),
+            |this, res, window, cx| match res {
+                Ok(fresh) => {
+                    this.dialog = None;
+                    this.pw_status = this.agent.password_status();
+                    if let Some(fresh) = fresh {
+                        this.rebase_on(fresh, window, cx);
+                        (this.on_settings_changed)(window, cx);
+                    }
+                }
+                Err(err) => {
+                    this.dialog = Some(SettingsDialog::PasswordRemove {
+                        error: Some(err.message),
+                    });
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn render_settings_group(
