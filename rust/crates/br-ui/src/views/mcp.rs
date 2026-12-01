@@ -982,9 +982,11 @@ impl Render for McpView {
                                     h_flex()
                                         .gap(px(8.0))
                                         .items_center()
+                                        // V37: one accent button per screen; every client row has
+                                        // its own Add, so they are standard buttons (like list
+                                        // rows in Windows Settings).
                                         .children(add_label.map(|label| {
                                             FluentButton::new(("mcp-primary", idx))
-                                                .accent()
                                                 .disabled(primary_disabled || primary_loading)
                                                 .label(if primary_loading { "..." } else { label })
                                                 .on_click(cx.listener(move |this, _, window, cx| {

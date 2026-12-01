@@ -323,8 +323,12 @@ impl Render for ShortcutsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
 
+        // V25: BetterRecall Lite has no Instant replay, so no "Save instant replay" shortcut.
+        let replays_on =
+            crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.settings);
         let rows: Vec<AnyElement> = SHORTCUT_SPECS
             .iter()
+            .filter(|spec| shortcut_shown(spec.action, replays_on))
             .enumerate()
             .map(|(i, &spec)| {
                 let keys = self.settings.hotkeys.get(spec.action).to_string();
@@ -455,5 +459,22 @@ impl Render for ShortcutsView {
                     ),
             )
             .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
+
+/// V25: whether the Shortcuts page lists `action` (no replay shortcut without Instant replay).
+fn shortcut_shown(action: &str, replays_on: bool) -> bool {
+    action != "replay" || replays_on
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcut_shown;
+
+    #[test]
+    fn lite_hides_the_replay_shortcut_v25() {
+        assert!(!shortcut_shown("replay", false));
+        assert!(shortcut_shown("replay", true));
+        assert!(shortcut_shown("search", false));
     }
 }

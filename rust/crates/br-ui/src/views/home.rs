@@ -286,24 +286,32 @@ pub fn render_home_page(
                                 ),
                         ),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .children(stats.into_iter().map(|(label, value)| {
-                            v_flex()
-                                .w(px(150.0))
-                                .min_h(px(48.0))
-                                .gap(px(2.0))
-                                .child(caption(label).text_color(t.text_secondary))
-                                .child(
-                                    body_strong(value)
-                                        .text_color(t.text_primary)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap(),
-                                )
-                        })),
-                ),
+                .child({
+                    // V25: rows of equal length (6 stats at 5 per row became 5 + 1, "Kept for"
+                    // alone); the same number of columns on every row.
+                    let cols = stat_columns(stats.len(), stats_width(content_width), STAT_W);
+                    let mut rows = v_flex().w_full();
+                    let mut stats = stats.into_iter().peekable();
+                    while stats.peek().is_some() {
+                        let row: Vec<_> = stats.by_ref().take(cols).collect();
+                        rows = rows.child(h_flex().w_full().children(row.into_iter().map(
+                            |(label, value)| {
+                                v_flex()
+                                    .w(px(STAT_W))
+                                    .min_h(px(48.0))
+                                    .gap(px(2.0))
+                                    .child(caption(label).text_color(t.text_secondary))
+                                    .child(
+                                        body_strong(value)
+                                            .text_color(t.text_primary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap(),
+                                    )
+                            },
+                        )));
+                    }
+                    rows
+                }),
         );
 
     // ---- Quick Access Card (Padding="16,12,16,16", Spacing=8, Tile 124x92 with 8px right/bottom margin -> 116x84 button) ----
@@ -611,9 +619,42 @@ pub fn render_home_page(
         .when_some(warning_dialog, |d, dlg| d.child(dlg))
 }
 
+/// Width of one Home status stat.
+const STAT_W: f32 = 150.0;
+
+/// Room for the stats inside the status card: page padding (2 x 24), card padding (2 x 20) and
+/// its border.
+fn stats_width(content_width: f32) -> f32 {
+    content_width - 2.0 * crate::fluent::page::PAGE_PAD_X - 40.0 - 2.0
+}
+
+/// V25: columns for `n` stats of `item_w` in `avail_w`: as many rows as needed, then the fewest
+/// columns that still fill them evenly, so no row ends with one item alone.
+fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
+    let fit = ((avail_w / item_w).floor() as usize).max(1);
+    if n == 0 {
+        return 1;
+    }
+    let rows = n.div_ceil(fit);
+    n.div_ceil(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_rows_are_balanced_v25() {
+        // 6 stats, room for 5: 3 + 3, not 5 + 1.
+        assert_eq!(stat_columns(6, 760.0, 150.0), 3);
+        assert_eq!(stat_columns(6, 900.0, 150.0), 6);
+        // Locked: 2 stats.
+        assert_eq!(stat_columns(2, 760.0, 150.0), 2);
+        // Room for 4: 6 -> 3 + 3; room for 2: 2 + 2 + 2.
+        assert_eq!(stat_columns(6, 620.0, 150.0), 3);
+        assert_eq!(stat_columns(6, 310.0, 150.0), 2);
+        assert_eq!(stat_columns(6, 100.0, 150.0), 1);
+    }
 
     #[test]
     fn mcp_feature_chevron_opens_the_mcp_page() {
