@@ -1461,6 +1461,8 @@ impl RenderOnce for FluentDropdownButton {
             .when_some(fixed_w, |d, w| d.w(w).flex_shrink_0())
             .when_some(self.min_width, |d, w| d.min_w(w))
             .when_some(self.max_width, |d, w| d.max_w(w))
+            // U29: never wider than its row on a narrow window.
+            .when(self.max_width.is_none(), |d| d.max_w_full())
             .pl(px(12.0))
             .pr(px(10.0))
             .gap(px(16.0))

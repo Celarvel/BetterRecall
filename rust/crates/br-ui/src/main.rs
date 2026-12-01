@@ -158,6 +158,7 @@ fn main() {
                 !args.hidden && (args.page_explicit || args.replay_link.is_some())
             };
 
+            const MAIN_MIN_WIDTH: f32 = 500.0;
             let launcher_bounds =
                 Bounds::centered(cursor_display, size(px(1204.0), px(732.0)), cx);
             let launcher_opts = WindowOptions {
@@ -318,7 +319,9 @@ fn main() {
             let main_bounds = Bounds::centered(cursor_display, size(px(1200.0), px(800.0)), cx);
             let mut main_opts = TitleBar::window_options();
             main_opts.window_bounds = Some(WindowBounds::Windowed(main_bounds));
-            main_opts.window_min_size = Some(size(px(640.0), px(480.0)));
+            // U29: below 641 px the nav pane turns Minimal (WinUI `PaneDisplayMode="Auto"`), so the
+            // minimum must sit under that; settings rows stack their control under the text there.
+            main_opts.window_min_size = Some(size(px(MAIN_MIN_WIDTH), px(480.0)));
             main_opts.windows_window_background = WindowsWindowBackground::MicaBackdrop;
             main_opts.display_id = cursor_display;
             main_opts.show = false;

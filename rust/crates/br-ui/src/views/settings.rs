@@ -809,7 +809,10 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let enabled = d.is_enabled(&self.editor.working);
-        let wide = d.is_wide();
+        // U29: on a narrow window every control but a switch goes under its text.
+        let wide = d.is_wide()
+            || (stack_controls(f32::from(window.viewport_size().width))
+                && d.kind != SettingKind::Bool);
         let has_desc = d.description.is_some();
         let err_text = self.editor.errors.get(d.key).cloned();
         // Only shown when the group has no banner saying the same.
@@ -2751,6 +2754,23 @@ impl SettingsShellView {
             ent.update(cx, |inp, cx| inp.set_value(value, window, cx));
         }
         cx.notify();
+    }
+}
+
+/// U29: below the Compact nav breakpoint a row is too narrow for text and a long combo side by
+/// side.
+pub fn stack_controls(viewport_w: f32) -> bool {
+    viewport_w < crate::fluent::nav_view::COMPACT_MODE_THRESHOLD
+}
+
+#[cfg(test)]
+mod u29_tests {
+    #[test]
+    fn rows_stack_below_the_compact_breakpoint() {
+        assert!(super::stack_controls(500.0));
+        assert!(super::stack_controls(640.0));
+        assert!(!super::stack_controls(641.0));
+        assert!(!super::stack_controls(1200.0));
     }
 }
 
