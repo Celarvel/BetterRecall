@@ -71,6 +71,10 @@ pub trait AgentControl: Send + Sync {
             HelloVerifyResult::Canceled
         }
     }
+    /// Windows Hello check that opens nothing (unlock password reset). Default: not available.
+    fn verify_user(&self, _ct: &CancelToken) -> HelloVerifyResult {
+        HelloVerifyResult::DeviceNotPresent
+    }
     fn lock(&self);
     fn consent(&self);
     fn save_replay(&self, ct: &CancelToken) -> Result<ReplayClip, AgentError>;

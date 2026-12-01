@@ -480,6 +480,16 @@ pub trait AgentApi: Send + Sync {
     fn password_status(&self) -> PasswordStatus;
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;
     fn password_clear(&self, current: &str) -> Result<(), AgentError>;
+    /// No Windows Hello and no password: sets the first password, makes it the unlock method
+    /// and unlocks (lock screen, onboarding). `Ok(true)` when the store is now unlocked.
+    fn password_setup(&self, _next: &str) -> Result<bool, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Forgotten password: a new one after Windows Hello (`code` None) or the recovery code.
+    /// `Ok(true)` when the store is now unlocked.
+    fn password_reset(&self, _code: Option<&str>, _next: &str) -> Result<bool, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
     /// Recovery code state (Settings > Security, keylost screen).
     fn recovery_status(&self) -> RecoveryStatus {

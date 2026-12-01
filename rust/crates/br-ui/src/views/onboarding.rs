@@ -12,16 +12,17 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentHyperlinkButton, FluentToggleButton, FluentToggleSwitch,
-    fluent_card,
+    fluent_card, render_fluent_text_box,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
@@ -506,6 +507,12 @@ pub struct OnboardingView {
     settings: Settings,
     error: Option<String>,
     focus_handle: FocusHandle,
+    /// New unlock password and confirmation, made on first render (a PC with no Windows Hello
+    /// and no password sets one on the security page).
+    pw_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    pw_busy: bool,
+    /// `(ok, text)` after Set password.
+    pw_msg: Option<(bool, String)>,
 }
 
 impl EventEmitter<OnboardingEvent> for OnboardingView {}
@@ -520,7 +527,129 @@ impl OnboardingView {
             settings,
             error: None,
             focus_handle: cx.focus_handle().tab_stop(true),
+            pw_inputs: None,
+            pw_busy: false,
+            pw_msg: None,
         }
+    }
+
+    /// No Windows Hello and no unlock password: without one the history cannot be opened after
+    /// a lock, so the unlock card asks for it here (agent `password setup`).
+    fn render_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = FluentTheme::of(cx);
+        let (new_in, confirm_in) = self
+            .pw_inputs
+            .get_or_insert_with(|| {
+                let a = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder("New password")
+                });
+                let b = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder("Confirm password")
+                });
+                (a, b)
+            })
+            .clone();
+        v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .child(
+                caption("Set an unlock password. You type it to open your history after a lock.")
+                    .text_color(t.text_secondary),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(render_fluent_text_box(
+                        "onb-pw-new",
+                        &new_in,
+                        self.pw_busy,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    )))
+                    .child(div().flex_1().child(render_fluent_text_box(
+                        "onb-pw-confirm",
+                        &confirm_in,
+                        self.pw_busy,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(
+                        FluentButton::new("onb-pw-set")
+                            .label("Set password")
+                            .disabled(self.pw_busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.submit_password(window, cx);
+                            })),
+                    )
+                    .child(caption("6 to 256 characters.").text_color(t.text_secondary)),
+            )
+            .into_any_element()
+    }
+
+    fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((new_in, confirm_in)) = self.pw_inputs.clone() else {
+            return;
+        };
+        if self.pw_busy {
+            return;
+        }
+        let next = new_in.read(cx).value().to_string();
+        let confirm = confirm_in.read(cx).value().to_string();
+        let n = next.chars().count();
+        let problem = if !(6..=256).contains(&n) {
+            Some("The password must be 6 to 256 characters.")
+        } else if next != confirm {
+            Some("The passwords do not match.")
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            self.pw_msg = Some((false, p.to_string()));
+            cx.notify();
+            return;
+        }
+        self.pw_busy = true;
+        self.pw_msg = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.password_setup(&next) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.pw_busy = false;
+                match res {
+                    Ok(_) => {
+                        this.settings = this.agent.settings();
+                        this.pw_msg = Some((
+                            true,
+                            "Password set. It now unlocks your history.".to_string(),
+                        ));
+                        for inp in [&new_in, &confirm_in] {
+                            inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                        }
+                    }
+                    Err(e) => this.pw_msg = Some((false, e.message)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -608,6 +737,7 @@ impl OnboardingView {
         idx: usize,
         c: &Card,
         t: &FluentTheme,
+        extra: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = &self.settings;
@@ -751,6 +881,7 @@ impl OnboardingView {
                     caption("Windows Hello is not set up on this PC.").text_color(t.text_secondary),
                 )
             })
+            .when_some(extra, |d, e| d.child(e))
             // Left-aligned on every card: a bare child of the column would stretch and centre it
             // under text of varying width.
             .child(
@@ -912,17 +1043,43 @@ impl Render for OnboardingView {
             let p = &PAGES[self.page];
             (p.title.to_string(), p.intro.to_string(), p.cards.to_vec())
         };
+        // No Windows Hello and no password: the unlock card carries the set-password form.
+        let pw_status = self.agent.password_status();
+        let has_unlock_card = cards
+            .iter()
+            .any(|c| matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)));
+        let mut pw_extra: Option<AnyElement> = if !has_unlock_card || blocked.is_some() {
+            None
+        } else if !pw_status.set && !pw_status.hello_available {
+            let form = self.render_password_form(window, cx);
+            Some(match self.pw_msg.clone() {
+                Some((_, msg)) => v_flex()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(form)
+                    .child(caption(msg).text_color(t.system_critical))
+                    .into_any_element(),
+                None => form,
+            })
+        } else {
+            self.pw_msg
+                .clone()
+                .filter(|(ok, _)| *ok)
+                .map(|(_, msg)| caption(msg).text_color(t.system_success).into_any_element())
+        };
         let body_el: AnyElement = if on_summary {
             self.render_summary(&t, cx)
         } else {
             v_flex()
                 .gap(px(8.0))
-                .children(
-                    cards
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| self.render_card(self.page * 32 + i, c, &t, cx)),
-                )
+                .children(cards.iter().enumerate().map(|(i, c)| {
+                    let extra = if matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)) {
+                        pw_extra.take()
+                    } else {
+                        None
+                    };
+                    self.render_card(self.page * 32 + i, c, &t, extra, cx)
+                }))
                 .into_any_element()
         };
 

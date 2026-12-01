@@ -942,6 +942,35 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client.send(&line, ct).into_unit()
     }
 
+    /// `password setup`: first password on a PC with no Windows Hello; unlocks.
+    pub fn password_setup(
+        &self,
+        next: &str,
+        ct: &CancelToken,
+    ) -> Result<c::UnlockReply, AgentError> {
+        let line = format!("password setup {}", serde_json::json!({ "new": next }));
+        self.client
+            .send(&line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    /// `password reset`: forgotten password, confirmed by Windows Hello (`code` None) or the
+    /// recovery code; unlocks.
+    pub fn password_reset(
+        &self,
+        code: Option<&str>,
+        next: &str,
+        ct: &CancelToken,
+    ) -> Result<c::UnlockReply, AgentError> {
+        let body = match code {
+            Some(code) => serde_json::json!({ "code": code, "new": next }),
+            None => serde_json::json!({ "new": next }),
+        };
+        self.client
+            .send(&format!("password reset {body}"), ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn password_clear(&self, current: &str, ct: &CancelToken) -> Result<(), AgentError> {
         let line = format!(
             "password clear {}",

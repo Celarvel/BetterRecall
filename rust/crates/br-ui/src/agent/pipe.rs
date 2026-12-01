@@ -471,6 +471,20 @@ pub struct PipeAgent {
 }
 
 impl PipeAgent {
+    /// Shared tail of `unlock`: the agent opened the store after a password setup or reset.
+    fn after_password_unlock(&self, unlocked: bool) -> bool {
+        if unlocked {
+            self.state.write().unwrap().password_fallback = false;
+            self.set_locked(false);
+            let last = self.state.read().unwrap().last_presence;
+            if last == Some("background") {
+                let _ = self.send_main_raw("presence background");
+            }
+        }
+        self.refresh_status();
+        unlocked
+    }
+
     /// Creates a `PipeAgent` wired to the live UI pipe of the current user SID and `DataPaths::home()`.
     pub fn new(ui_exe_dir: PathBuf, event_tx: async_channel::Sender<PipeUiEvent>) -> Arc<Self> {
         let sid = PipeNames::user_sid().unwrap_or_default();
@@ -1458,6 +1472,29 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).password_set(current, next, &ct)?;
         self.refresh_password_status();
         Ok(())
+    }
+
+    fn password_setup(&self, next: &str) -> Result<bool, AgentError> {
+        let ct = self.ct();
+        let reply = WireAgentApi::new(&*self.main_client).password_setup(next, &ct)?;
+        self.refresh_password_status();
+        Ok(self.after_password_unlock(reply.unlocked))
+    }
+
+    fn password_reset(&self, code: Option<&str>, next: &str) -> Result<bool, AgentError> {
+        if code.is_none() {
+            // Windows Hello asks in front of BetterRecall.
+            let pid = self.main_client.server_pid();
+            if pid > 0 {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(pid as u32);
+                }
+            }
+        }
+        let ct = self.ct();
+        let reply = WireAgentApi::new(&*self.main_client).password_reset(code, next, &ct)?;
+        self.refresh_password_status();
+        Ok(self.after_password_unlock(reply.unlocked))
     }
 
     fn password_clear(&self, current: &str) -> Result<(), AgentError> {

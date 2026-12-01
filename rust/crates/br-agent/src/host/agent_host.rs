@@ -2864,6 +2864,24 @@ impl AgentControl for AgentHost {
         res
     }
 
+    fn verify_user(&self, ct: &CancelToken) -> HelloVerifyResult {
+        let hwnd = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|w| w.handle())
+            .unwrap_or(0);
+        let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
+        let flag_cb = cancel_flag.clone();
+        let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
+        self.core.keys().verify_user_detailed(
+            hwnd,
+            "Confirm it is you to set a new BetterRecall unlock password",
+            Some(&cancel_flag),
+        )
+    }
+
     fn on_key_recovered(&self) {
         // The recovery code loaded the data key into RAM; open the store with it.
         match self.core.open_store_if_loaded(&self.cts.token()) {

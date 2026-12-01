@@ -1074,3 +1074,84 @@ fn bypass_patch_for_both_audits_both() {
     assert!(verbs.iter().any(|v| v == "ai bypassPermissions on"), "{verbs:?}");
     assert!(verbs.iter().any(|v| v == "mcp bypassPermissions on"), "{verbs:?}");
 }
+
+// No Windows Hello and no unlock password: `password setup` sets the first password, makes it
+// the unlock method and unlocks in one step; refused once a password exists or while Hello works.
+#[test]
+fn password_setup_unlocks_a_pc_with_no_hello_and_no_password() {
+    use br_core::AgentControl;
+    let f = CmdFixture::with_options("dpapi", false, None);
+    let mut ui_s = CmdFixture::ui_sess();
+    f.set(json!({"security": {"requireUnlock": true}}));
+    f.agent.lock();
+    assert!(!f.agent.is_unlocked());
+
+    let (ok, _, err) = f.call(&mut ui_s, "password setup {\"new\":\"short\"}");
+    assert!(!ok);
+    assert_eq!(Some(CommandProcessor::ERR_PASSWORD_RULE.to_string()), err);
+
+    let (ok, _, err) = f.call(&mut ui_s, "password setup {\"new\":\"firstpw1\"}");
+    assert!(ok, "{err:?}");
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("firstpw1")));
+    assert_eq!("password", f.settings.current().security.unlock_method);
+    assert!(f.agent.is_unlocked());
+
+    assert_eq!(
+        Some(CommandProcessor::ERR_PASSWORD_ALREADY_SET.to_string()),
+        f.err(&mut ui_s, "password setup {\"new\":\"secondpw2\"}")
+    );
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("firstpw1")));
+}
+
+#[test]
+fn password_setup_is_refused_while_hello_works() {
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    assert_eq!(
+        Some(CommandProcessor::ERR_SETUP_NOT_NEEDED.to_string()),
+        f.err(&mut ui_s, "password setup {\"new\":\"firstpw1\"}")
+    );
+    assert!(!f.password.is_set());
+}
+
+// Forgotten unlock password: the recovery code (or Windows Hello) confirms the user, then the
+// new password is set and the store unlocks. A wrong code changes nothing.
+#[test]
+fn password_reset_with_recovery_code_or_hello() {
+    use br_core::AgentControl;
+    let f = CmdFixture::with_options("dpapi", false, None);
+    let mut ui_s = CmdFixture::ui_sess();
+    f.set(json!({"security": {"requireUnlock": true}}));
+    assert!(
+        f.call(&mut ui_s, "password setup {\"new\":\"forgotten1\"}")
+            .0
+    );
+    let code = f.vault.create_recovery_code().expect("recovery code");
+    f.agent.lock();
+
+    assert_eq!(
+        Some(CommandProcessor::ERR_WRONG_RECOVERY_CODE.to_string()),
+        f.err(
+            &mut ui_s,
+            "password reset {\"code\":\"AAAA-BBBB-CCCC-DDDD\",\"new\":\"newpass22\"}"
+        )
+    );
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("forgotten1")));
+    assert!(!f.agent.is_unlocked());
+
+    let line = format!(
+        "password reset {}",
+        json!({"code": code, "new": "newpass22"})
+    );
+    let (ok, _, err) = f.call(&mut ui_s, &line);
+    assert!(ok, "{err:?}");
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("newpass22")));
+    assert!(f.agent.is_unlocked());
+
+    // Without a code the reset needs Windows Hello; there is none here.
+    assert_eq!(
+        Some(CommandProcessor::ERR_HELLO_NOT_CONFIGURED.to_string()),
+        f.err(&mut ui_s, "password reset {\"new\":\"third333\"}")
+    );
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("newpass22")));
+}

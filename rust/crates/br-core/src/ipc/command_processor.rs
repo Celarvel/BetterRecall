@@ -415,8 +415,11 @@ impl CommandProcessor {
     pub const ERR_UNLOCK_CANCELLED: &'static str = "Unlock cancelled.";
     pub const ERR_WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
     pub const ERR_UNLOCK_REQUIRED: &'static str = "Unlock required.";
-    pub const USAGE_PASSWORD: &'static str =
-        "Usage: password | password set <json> | password clear <json>";
+    pub const USAGE_PASSWORD: &'static str = "Usage: password | password set <json> | password clear <json> | password setup <json> | password reset <json>";
+    pub const ERR_PASSWORD_ALREADY_SET: &'static str =
+        "An unlock password is already set. Use Forgot password to reset it.";
+    pub const ERR_SETUP_NOT_NEEDED: &'static str =
+        "Windows Hello works on this PC. Unlock with it, then set a password in Settings.";
     pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey";
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
     pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat clear";
@@ -1384,7 +1387,7 @@ impl CommandProcessor {
             "audit" => self.audit_verb(s, &args),
             "facets" => self.facets(s, &args),
             "history" => self.history(s, rest),
-            "password" => self.password_verb(s, raw_rest(line)),
+            "password" => self.password_verb(s, raw_rest(line), ct),
             "passphrase" => self.passphrase_verb(s, raw_rest(line)),
             "recovery" => self.recovery_verb(s, raw_rest(line)),
             "notice" => self.notice_verb(&args),
@@ -2798,10 +2801,12 @@ impl CommandProcessor {
 
     // ---- password, passphrase ----
 
-    fn password_verb(&self, s: &ClientSession, rest: &str) -> Reply {
+    fn password_verb(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let pw = self.d.password.as_deref();
         let (sub, json) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
+            "setup" if !json.is_empty() => self.password_setup(s, json),
+            "reset" if !json.is_empty() => self.password_reset(s, json, ct),
             "" if json.is_empty() => Reply::ok(
                 CoreJson::to_string(&br_contracts::PasswordStatus {
                     set: pw.is_some_and(UnlockPassword::is_set),
@@ -2887,6 +2892,120 @@ impl CommandProcessor {
             }
             _ => Reply::err(Self::USAGE_PASSWORD),
         }
+    }
+
+    /// No Windows Hello and no unlock password: nothing can prove who is at the PC, so the lock
+    /// screen (or onboarding) sets the first password, makes it the unlock method and unlocks in
+    /// one step. Refused once a password exists or while Hello works.
+    fn password_setup(&self, s: &ClientSession, json: &str) -> Reply {
+        let Some(pw) = self.d.password.as_deref() else {
+            return Reply::err(Self::ERR_NO_PASSWORD);
+        };
+        let Ok(root) = serde_json::from_str::<Value>(json) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        if pw.is_set() {
+            return Reply::err(Self::ERR_PASSWORD_ALREADY_SET);
+        }
+        if !self.hello_missing() {
+            return Reply::err(Self::ERR_SETUP_NOT_NEEDED);
+        }
+        let Some(next) = json_str(&root, "new").filter(|n| UnlockPassword::valid_new(n)) else {
+            return Reply::err(Self::ERR_PASSWORD_RULE);
+        };
+        if let Err(e) = pw.set(next) {
+            Log::warn_err("password setup failed", &e.to_string());
+            self.audit(s, "password setup", 0, "");
+            return Reply::err(Self::ERR_PASSWORD_SAVE);
+        }
+        self.audit(s, "password setup", 1, "");
+        if let Some(err) = self
+            .d
+            .settings
+            .try_update(&serde_json::json!({ "security": { "unlockMethod": "password" } }))
+        {
+            Log::warn(&format!(
+                "password setup: unlock method not switched: {err}"
+            ));
+        }
+        self.finish_password_unlock(s, false, "unlock password (setup)")
+    }
+
+    /// Forgotten unlock password: a new one after Windows Hello or the recovery code (`code`)
+    /// confirms the user. Unlocks on success, like the unlock it replaces.
+    fn password_reset(&self, s: &ClientSession, json: &str, ct: &CancelToken) -> Reply {
+        let Some(pw) = self.d.password.as_deref() else {
+            return Reply::err(Self::ERR_NO_PASSWORD);
+        };
+        let Ok(root) = serde_json::from_str::<Value>(json) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        let Some(next) = json_str(&root, "new").filter(|n| UnlockPassword::valid_new(n)) else {
+            return Reply::err(Self::ERR_PASSWORD_RULE);
+        };
+        let keys = &self.d.keys;
+        let by_code = json_str(&root, "code");
+        if let Some(code) = by_code {
+            if !keys.has_recovery_code() {
+                return Reply::err(Self::ERR_NO_RECOVERY_CODE);
+            }
+            let wait = keys.recovery_retry_after_seconds();
+            if wait > 0 {
+                return Reply::err(&Self::err_too_many(wait));
+            }
+            match keys.check_recovery_code(code) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.audit(s, "password reset", 0, "");
+                    let after = keys.recovery_retry_after_seconds();
+                    return if after > 0 {
+                        Reply::err(&Self::err_too_many(after))
+                    } else {
+                        Reply::err(Self::ERR_WRONG_RECOVERY_CODE)
+                    };
+                }
+                Err(e) => {
+                    Log::warn_err("password reset: recovery code check failed", &e.to_string());
+                    return Reply::err(Self::ERR_INTERNAL);
+                }
+            }
+        } else {
+            if !keys.hello_available() {
+                return Reply::err(Self::ERR_HELLO_NOT_CONFIGURED);
+            }
+            let res = self.d.agent.verify_user(ct);
+            if !res.is_verified() {
+                self.audit(s, "password reset", 0, "");
+                return Reply::err(hello_result_error(res));
+            }
+        }
+        if let Err(e) = pw.set(next) {
+            Log::warn_err("password reset failed", &e.to_string());
+            self.audit(s, "password reset", 0, "");
+            return Reply::err(Self::ERR_PASSWORD_SAVE);
+        }
+        self.audit(
+            s,
+            if by_code.is_some() {
+                "password reset (recovery code)"
+            } else {
+                "password reset (Windows Hello)"
+            },
+            1,
+            "",
+        );
+        self.finish_password_unlock(s, false, "unlock password (reset)")
+    }
+
+    /// Opens the read gate after a password setup or reset, unless the data key still needs
+    /// its passphrase (the lock screen then asks for it).
+    fn finish_password_unlock(&self, s: &ClientSession, by_passphrase: bool, what: &str) -> Reply {
+        if self.key_needs_passphrase() || !self.d.keys.key_loaded() {
+            return Self::unlock_reply(false, None);
+        }
+        self.unlocked_with_passphrase
+            .store(by_passphrase, Ordering::Release);
+        self.open_verified(s, what)
     }
 
     fn passphrase_verb(&self, s: &ClientSession, rest: &str) -> Reply {

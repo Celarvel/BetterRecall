@@ -1954,7 +1954,9 @@ impl AgentApi for MockAgent {
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
         if next.len() < 6 || next.len() > 256 {
-            return Err(AgentError::server("The password must be 6 to 256 characters."));
+            return Err(AgentError::server(
+                "The password must be 6 to 256 characters.",
+            ));
         }
         if st.password_set && current.unwrap_or("") == WRONG_PASSPHRASE {
             return Err(AgentError::server("That password is not correct."));
@@ -1963,6 +1965,48 @@ impl AgentApi for MockAgent {
         st.password_failures = 0;
         st.password_blocked_until = None;
         Ok(())
+    }
+
+    fn password_setup(&self, next: &str) -> Result<bool, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if st.password_set {
+            return Err(AgentError::server(
+                "An unlock password is already set. Use Forgot password to reset it.",
+            ));
+        }
+        if next.chars().count() < 6 || next.chars().count() > 256 {
+            return Err(AgentError::server(
+                "The password must be 6 to 256 characters.",
+            ));
+        }
+        st.password_set = true;
+        st.settings.security.unlock_method = "password".to_string();
+        st.locked = false;
+        Ok(true)
+    }
+
+    fn password_reset(&self, code: Option<&str>, next: &str) -> Result<bool, AgentError> {
+        if next.chars().count() < 6 || next.chars().count() > 256 {
+            return Err(AgentError::server(
+                "The password must be 6 to 256 characters.",
+            ));
+        }
+        if let Some(code) = code {
+            let norm: String = code
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            if norm != MOCK_RECOVERY_CODE.replace('-', "") {
+                return Err(AgentError::server("Wrong recovery code."));
+            }
+        }
+        let mut st = self.state.lock().unwrap();
+        st.password_set = true;
+        st.password_failures = 0;
+        st.password_blocked_until = None;
+        st.locked = false;
+        Ok(true)
     }
 
     fn password_clear(&self, current: &str) -> Result<(), AgentError> {
