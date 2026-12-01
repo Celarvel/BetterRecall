@@ -8,6 +8,7 @@ pub mod catppuccin;
 pub mod controls;
 pub mod icons;
 pub mod nav_view;
+pub mod page;
 pub mod title_bar;
 pub mod tokens;
 pub mod typography;

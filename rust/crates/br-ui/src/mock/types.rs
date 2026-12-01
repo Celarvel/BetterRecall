@@ -159,6 +159,9 @@ pub enum EffectiveUnlockMode {
     Hello,
     Password,
     Passphrase,
+    /// Sweep 12 V30: `keyProtection` asks for a passphrase but the key is not wrapped by one
+    /// yet; the next unlock sets it (Windows Hello confirms). Agent `unlockNeeds: newpassphrase`.
+    NewPassphrase,
 }
 
 #[derive(Debug, Clone)]
@@ -788,7 +791,44 @@ pub struct ModelsList {
     pub lite_bytes: i64,
     pub free_bytes: i64,
     pub downloading: bool,
+    /// 0.4.3: model files the worker wanted but this PC left out; `models download needed`.
+    pub needed: Vec<NeededModel>,
 }
+
+/// One component in [`ModelsList::needed`].
+#[derive(Debug, Clone)]
+pub struct NeededModel {
+    pub id: String,
+    pub title: String,
+    pub bytes: i64,
+}
+
+impl ModelsList {
+    /// 0.4.3: what the Home banner and the Models page bar say is needed, e.g.
+    /// `Text recognition (PaddleOCR), 12.4 MB`.
+    pub fn needed_text(&self) -> Option<String> {
+        if self.needed.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = self.needed.iter().map(|n| n.title.as_str()).collect();
+        let bytes: i64 = self.needed.iter().map(|n| n.bytes).sum();
+        Some(format!("{}, {}", names.join(", "), format_bytes(bytes)))
+    }
+
+    /// Sweep 12 V39: the list is loaded and no search (embedding) model is complete, so
+    /// captures are never indexed and nothing can be found. An empty list (not loaded yet, or
+    /// the agent is not running) says nothing.
+    pub fn search_models_missing(&self) -> bool {
+        !self.components.is_empty()
+            && !self.components.iter().any(|c| {
+                (c.id == "embedder" || c.id.starts_with("embeddinggemma")) && c.state == "complete"
+            })
+    }
+}
+
+/// Banner text for `ModelsList::search_models_missing` (Timeline and Search).
+pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
+pub const SEARCH_MODELS_MISSING_TEXT: &str = "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Models.";
 
 #[derive(Debug, Clone)]
 pub struct UpdateStatus {
@@ -1123,6 +1163,8 @@ pub struct SecuritySettings {
     pub exclude_own_windows: bool,
     pub require_unlock: bool,
     pub unlock_timeout_min: i32,
+    pub foreground_relock_min: i32,
+    pub background_relock_min: i32,
     pub memory_isolation: bool,
     pub lock_on_session_lock: bool,
     pub key_protection: String,
@@ -1136,6 +1178,8 @@ impl Default for SecuritySettings {
             exclude_own_windows: true,
             require_unlock: true,
             unlock_timeout_min: 15,
+            foreground_relock_min: 30,
+            background_relock_min: 0,
             memory_isolation: true,
             lock_on_session_lock: true,
             key_protection: "auto".to_string(),
@@ -1597,6 +1641,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "storeerror" => "storage could not be opened, retrying",
         "keylost" => "data key missing, purge all in Danger zone to start over",
         "lock" => "session locked",
+        "panic" => "after panic, unlock to resume",
         "storage" => "storage limit",
         _ => "by you",
     }
@@ -1615,8 +1660,14 @@ pub fn is_user_paused(st: &AgentStatus) -> bool {
         || (st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc" | "mcp")))
 }
 
+/// Sweep 11: the panic pause ends only by unlocking; the Pause button then reads "Resume" and
+/// stays disabled (the Lock button says Unlock).
+pub fn is_panic_paused(st: &AgentStatus) -> bool {
+    st.paused && st.pause_reason.as_deref() == Some("panic")
+}
+
 pub fn pause_button_label(st: &AgentStatus) -> &'static str {
-    if is_user_paused(st) {
+    if is_user_paused(st) || is_panic_paused(st) {
         "Resume"
     } else {
         "Pause"
@@ -1820,5 +1871,46 @@ mod tests {
         let s = format_full_date_time_f(ts);
         assert!(s.contains(", "));
         assert!(s.ends_with(" AM") || s.ends_with(" PM"));
+    }
+}
+
+#[cfg(test)]
+mod models_missing_tests {
+    use super::{ModelComponent, ModelsList};
+
+    fn list(parts: &[(&str, &str)]) -> ModelsList {
+        ModelsList {
+            models_dir: String::new(),
+            repo: String::new(),
+            revision: String::new(),
+            components: parts
+                .iter()
+                .map(|(id, state)| ModelComponent {
+                    id: id.to_string(),
+                    title: String::new(),
+                    description: String::new(),
+                    sets: Vec::new(),
+                    bytes: 0,
+                    state: state.to_string(),
+                })
+                .collect(),
+            full_bytes: 0,
+            minimal_bytes: 0,
+            lite_bytes: 0,
+            free_bytes: 0,
+            downloading: false,
+            needed: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn search_models_missing_only_when_no_embedder_is_complete() {
+        assert!(!list(&[]).search_models_missing(), "not loaded yet");
+        assert!(
+            list(&[("embeddinggemma-2", "missing"), ("ocr", "complete")]).search_models_missing()
+        );
+        assert!(list(&[("embeddinggemma-2", "partial")]).search_models_missing());
+        assert!(!list(&[("embeddinggemma-2-lite", "complete")]).search_models_missing());
+        assert!(!list(&[("embedder", "complete")]).search_models_missing());
     }
 }

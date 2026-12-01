@@ -24,7 +24,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::motion;
 
-use super::controls::focus_visual_shadows;
+use super::controls::{focus_visual_shadows, modal_smoke_layer};
 use super::icons::{GLOBAL_NAV, glyph_icon};
 use super::tokens::FluentTheme;
 use super::typography::body;
@@ -69,8 +69,13 @@ type TogglePaneCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct PillAnimState {
     last_index: Option<usize>,
+    /// Sweep 12 Dc16: where the running pill slide started and when, kept for all its frames.
+    from_index: Option<usize>,
+    started: Option<std::time::Instant>,
     generation: u64,
 }
+
+const PILL_SLIDE: Duration = Duration::from_millis(180);
 
 #[derive(IntoElement)]
 pub struct FluentNavigationView {
@@ -169,6 +174,7 @@ fn render_toggle_button(
 
     div()
         .id(id)
+        .bg(motion::clear_of(hover_bg))
         .role(gpui::Role::Button)
         .aria_label("Open Navigation")
         .w(px(40.0))
@@ -182,6 +188,7 @@ fn render_toggle_button(
         .track_focus(&focus_handle)
         .when(force_ring, |d| d.shadow(shadows_now))
         .focus_visible(move |s| s.shadow(shadows.clone()))
+        .transitions(motion::brushes)
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg).text_color(hover_fg))
         .when_some(on_toggle, |d, cb| {
@@ -263,6 +270,7 @@ fn render_nav_item(
         .text_color(rest_fg)
         .track_focus(&focus_handle)
         .focus_visible(move |s| s.shadow(shadows.clone()))
+        .transitions(motion::brushes)
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg).text_color(active_fg))
         .when_some(on_select, |d, cb| {
@@ -322,18 +330,23 @@ impl RenderOnce for FluentNavigationView {
         let selected_idx = self.items.iter().position(|it| it.selected);
         let pill_state = window.use_keyed_state("fluent-nav-pill-anim", cx, |_, _| PillAnimState {
             last_index: selected_idx,
+            from_index: selected_idx,
+            started: None,
             generation: 0,
         });
-        let (prev_idx, pill_gen) = pill_state.update(cx, |st, _| {
-            let prev = st.last_index;
+        let (prev_idx, pill_gen, sliding) = pill_state.update(cx, |st, _| {
             if st.last_index != selected_idx {
+                st.from_index = st.last_index;
                 st.last_index = selected_idx;
+                st.started = Some(std::time::Instant::now());
                 st.generation = st.generation.wrapping_add(1);
             }
-            (prev, st.generation)
+            let sliding = st.started.is_some_and(|t| t.elapsed() < PILL_SLIDE);
+            (st.from_index, st.generation, sliding)
         });
 
         let animate_top_pill = !reduced
+            && sliding
             && pill_gen > 0
             && prev_idx.is_some()
             && selected_idx.is_some()
@@ -360,7 +373,7 @@ impl RenderOnce for FluentNavigationView {
                         .bg(pill_color)
                         .with_animation(
                             ("fluent-nav-pill", pill_gen),
-                            Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                            Animation::new(PILL_SLIDE).with_easing(ease_out_quint()),
                             move |el, delta| el.top(px(from_y + (to_y - from_y) * delta)),
                         )
                         .into_any_element(),
@@ -451,6 +464,7 @@ impl RenderOnce for FluentNavigationView {
             Some(
                 div()
                     .id("fluent-nav-pane")
+                    .relative()
                     .w(px(inline_width))
                     .h_full()
                     .flex_shrink_0()
@@ -462,7 +476,10 @@ impl RenderOnce for FluentNavigationView {
                         &self.footer_item,
                         window,
                         cx,
-                    )),
+                    ))
+                    // V5: a page's modal dialog dims and blocks the pane too (WinUI ContentDialog
+                    // smoke covers the whole window).
+                    .child(modal_smoke_layer(&t)),
             )
         } else {
             None
@@ -471,6 +488,13 @@ impl RenderOnce for FluentNavigationView {
         // Content container (NavigationViewContentGrid):
         // Expanded/Compact: BorderThickness="1,1,0,0", CornerRadius="8,0,0,0"
         // Minimal / pane hidden: BorderThickness="0,1,0,0", CornerRadius="0"
+        let page_key = selected_idx.unwrap_or_else(|| {
+            if self.footer_item.as_ref().is_some_and(|f| f.selected) {
+                usize::MAX - 1
+            } else {
+                usize::MAX
+            }
+        });
         let content_grid = div()
             .id("fluent-nav-content")
             .flex_1()
@@ -484,12 +508,18 @@ impl RenderOnce for FluentNavigationView {
                 d.border_l_1().rounded_tl(px(8.0))
             })
             .border_color(t.nav_content_border)
-            .child(
+            .child(motion::rise_in(
                 div()
                     .size_full()
                     .when(is_minimal, |d| d.pl(px(MINIMAL_CONTENT_INDENT)))
                     .child(self.content),
-            );
+                // 0.4.3: a new page fades in and rises 28 px (WinUI entrance navigation). B1: the
+                // fade starts part-way, so the first frame shows the new page, not a blank area.
+                ("fluent-nav-page", page_key),
+                28.0,
+                motion::NORMAL,
+                motion::PAGE_ENTER_FROM_OPACITY,
+            ));
 
         let overlay_layer = if show_overlay {
             let on_dismiss = self.on_toggle_pane.clone();
@@ -498,7 +528,7 @@ impl RenderOnce for FluentNavigationView {
                     .id("fluent-nav-overlay-root")
                     .absolute()
                     .inset_0()
-                    .child(
+                    .child(motion::slide_in_solid(
                         div()
                             .id("fluent-nav-overlay-pane")
                             .w(px(OPEN_PANE_LENGTH))
@@ -525,7 +555,12 @@ impl RenderOnce for FluentNavigationView {
                                 window,
                                 cx,
                             )),
-                    )
+                        // U30: the overlay pane slides in its full width from the left, no fade
+                        // (WinUI NavigationView overlay).
+                        "fluent-nav-overlay-enter",
+                        -OPEN_PANE_LENGTH,
+                        motion::NORMAL,
+                    ))
                     .child(
                         div()
                             .id("fluent-nav-overlay-scrim")
@@ -555,7 +590,8 @@ impl RenderOnce for FluentNavigationView {
                         self.on_toggle_pane,
                         window,
                         cx,
-                    )),
+                    ))
+                    .child(modal_smoke_layer(&t)),
             )
         } else {
             None

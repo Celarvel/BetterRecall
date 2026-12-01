@@ -315,6 +315,9 @@ where
     let gate = Arc::new(Mutex::new(ChildStdinState { stdin: None }));
     let pending_gate = Arc::new(Mutex::new(Vec::<Pending>::new()));
     let protocol_version = Arc::new(Mutex::new(Option::<String>::None));
+    // Sweep 12 Fc4: the client's own `initialize` params, replayed to a restarted server so it
+    // keeps the client's name (the claim in approval prompts) and capabilities.
+    let client_init = Arc::new(Mutex::new(Option::<Value>::None));
     let out_gate = Arc::new(Mutex::new(client_out));
     let client_ended = Arc::new(AtomicBool::new(false));
 
@@ -323,11 +326,15 @@ where
     let gate_in = Arc::clone(&gate);
     let pending_in = Arc::clone(&pending_gate);
     let ended_in = Arc::clone(&client_ended);
+    let init_in = Arc::clone(&client_init);
     thread::spawn(move || {
         let mut splitter = LineSplitter::new(client_in);
         while let Some(line) = splitter.read_line() {
             let id = message_id(&line, true);
             let is_init = id.is_some() && is_initialize_request(&line);
+            if is_init && let Some(params) = initialize_params(&line) {
+                *init_in.lock().unwrap_or_else(|e| e.into_inner()) = Some(params);
+            }
             let mut st = gate_in.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((key, raw_id)) = id {
                 pending_in
@@ -440,19 +447,11 @@ where
                     .unwrap_or_else(|e| e.into_inner())
                     .clone()
             {
-                let mut reinit_line = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": REINIT_ID,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": ver,
-                        "capabilities": {},
-                        "clientInfo": { "name": "betterrecall-relay", "version": "1" }
-                    }
-                })
-                .to_string()
-                .into_bytes();
-                reinit_line.push(b'\n');
+                let original = client_init
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let reinit_line = reinit_request(&ver, original.as_ref());
                 send_line(&mut *stdin, &reinit_line);
                 reinit_pending = true;
             }
@@ -480,6 +479,9 @@ where
                 if let Some((key, _)) = message_id(&line, false) {
                     if reinit_pending && key == REINIT_KEY {
                         reinit_pending = false;
+                        // The new server has no record of the client's tools/list, so it would
+                        // never report a tool switch: have the client list again (Fc4).
+                        write_client(&out_pump, LIST_CHANGED_LINE);
                         continue;
                     }
                     let mut answered_init = false;
@@ -592,6 +594,43 @@ fn wait_for_mutex_clear(
         thread::sleep(poll);
     }
     true
+}
+
+/// Sent to the client after a server restart: makes it call `tools/list` again.
+pub const LIST_CHANGED_LINE: &[u8] =
+    b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n";
+
+/// `params` of a client's `initialize` request.
+fn initialize_params(line: &[u8]) -> Option<Value> {
+    let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
+    serde_json::from_slice::<Value>(json)
+        .ok()?
+        .get("params")
+        .filter(|p| p.is_object())
+        .cloned()
+}
+
+/// The relay's own `initialize` for a restarted server: the client's original params (name,
+/// capabilities) with the negotiated protocol version; a generic client name only when the
+/// client's request was never seen. Pure (sweep 12 Fc4).
+pub fn reinit_request(protocol_version: &str, client_params: Option<&Value>) -> Vec<u8> {
+    let mut params = client_params.cloned().unwrap_or_else(|| {
+        serde_json::json!({
+            "capabilities": {},
+            "clientInfo": { "name": "betterrecall-relay", "version": "1" }
+        })
+    });
+    params["protocolVersion"] = Value::String(protocol_version.to_string());
+    let mut line = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": REINIT_ID,
+        "method": "initialize",
+        "params": params
+    })
+    .to_string()
+    .into_bytes();
+    line.push(b'\n');
+    line
 }
 
 fn is_initialize_request(line: &[u8]) -> bool {

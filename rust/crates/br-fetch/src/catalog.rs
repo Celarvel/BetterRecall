@@ -60,6 +60,9 @@ pub struct CatalogFile {
     pub path: String,
     pub size: u64,
     pub sha256: String,
+    /// Backend the graph is built for (0.4.3); untagged files are used by every backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<crate::selection::Backend>,
 }
 
 impl Catalog {

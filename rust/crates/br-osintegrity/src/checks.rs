@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::model::{
-    CheckId, CheckResult, Finding, FixId, FixTarget, Outcome, Report, Severity, fingerprint_value,
+    CheckId, CheckResult, Finding, Outcome, Report, Severity, fingerprint_value,
     format_utc_timestamp,
 };
 use crate::provider::{FirmwareKind, SigState, SystemProvider};
@@ -306,8 +306,6 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
                     title: format!("Accessibility tool missing: {exe}"),
                     detail: format!("{full_str} is not present (common on Lite or debloated Windows builds)"),
                     value_fingerprint: fingerprint_value(&["accessibility-missing", &full_str]),
-                    fix: None,
-                    target: None,
                     manual_steps: Some(
                         "Missing accessibility tools are normal on Lite/debloated Windows builds. If unexpected, run `sfc /scannow` from an elevated prompt.",
                     ),
@@ -324,8 +322,6 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
                         &full_str,
                         "unsigned",
                     ]),
-                    fix: Some(FixId::RepairAccessibilityBinary),
-                    target: Some(FixTarget::File { path: full_str.clone() }),
                     manual_steps: Some(
                         "Run `sfc /scanfile=<path>` from an elevated Command Prompt to restore the Windows binary.",
                     ),
@@ -342,8 +338,6 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
                         &full_str,
                         &signer,
                     ]),
-                    fix: Some(FixId::RepairAccessibilityBinary),
-                    target: Some(FixTarget::File { path: full_str.clone() }),
                     manual_steps: Some(
                         "Run `sfc /scanfile=<path>` from an elevated Command Prompt to restore the Windows binary.",
                     ),
@@ -364,8 +358,6 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
                             &full_str,
                             orig_trim,
                         ]),
-                        fix: Some(FixId::RepairAccessibilityBinary),
-                        target: Some(FixTarget::File { path: full_str.clone() }),
                         manual_steps: Some(
                             "Run `sfc /scanfile=<path>` from an elevated Command Prompt to restore the original Windows binary.",
                         ),
@@ -382,13 +374,7 @@ pub fn check_accessibility_binary(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// `OriginalFilename` of a genuine accessibility tool. Windows reports it from the `.mui` resource
@@ -430,8 +416,6 @@ pub fn check_ifeo_debugger(provider: &dyn SystemProvider) -> Outcome {
                     title: format!("IFEO Debugger set on {exe}"),
                     detail: format!(r"HKLM\{ifeo_key}\Debugger = {v}"),
                     value_fingerprint: fingerprint_value(&["ifeo-debugger", exe, v]),
-                    fix: Some(FixId::RemoveIfeoValue),
-                    target: Some(FixTarget::RegValue { key: ifeo_key.clone(), name: "Debugger".to_string() }),
                     manual_steps: Some("Delete the Debugger value under the Image File Execution Options key for this executable."),
                 });
             }
@@ -451,8 +435,6 @@ pub fn check_ifeo_debugger(provider: &dyn SystemProvider) -> Outcome {
                     title: format!("SilentProcessExit MonitorProcess set on {exe}"),
                     detail: format!(r"HKLM\{spe_key}\MonitorProcess = {v}"),
                     value_fingerprint: fingerprint_value(&["silent-process-exit", exe, v]),
-                    fix: Some(FixId::RemoveIfeoValue),
-                    target: Some(FixTarget::RegValue { key: spe_key.clone(), name: "MonitorProcess".to_string() }),
                     manual_steps: Some("Delete the MonitorProcess value under the SilentProcessExit key for this executable."),
                 });
             }
@@ -463,13 +445,7 @@ pub fn check_ifeo_debugger(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// Checks Winlogon `Shell`, `Userinit`, `TaskMan`, and `Winlogon\Notify`.
@@ -520,8 +496,6 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
                 title: "Winlogon Shell modified".to_string(),
                 detail: format!(r"HKLM\{KEY}\Shell = {trimmed} (expected explorer.exe)"),
                 value_fingerprint: fingerprint_value(&["winlogon-shell", trimmed]),
-                fix: Some(FixId::RestoreWinlogon),
-                target: Some(FixTarget::RegValue { key: KEY.to_string(), name: "Shell".to_string() }),
                 manual_steps: Some(r"Set HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell back to explorer.exe."),
             });
         }
@@ -547,8 +521,6 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
                 title: "Winlogon Userinit modified".to_string(),
                 detail: format!(r"HKLM\{KEY}\Userinit = {trimmed}"),
                 value_fingerprint: fingerprint_value(&["winlogon-userinit", trimmed]),
-                fix: Some(FixId::RestoreWinlogon),
-                target: Some(FixTarget::RegValue { key: KEY.to_string(), name: "Userinit".to_string() }),
                 manual_steps: Some(r"Restore HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Userinit to C:\Windows\system32\userinit.exe,."),
             });
         }
@@ -564,8 +536,6 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
             title: "Winlogon TaskMan hook present".to_string(),
             detail: format!(r"HKLM\{KEY}\TaskMan = {trimmed}"),
             value_fingerprint: fingerprint_value(&["winlogon-taskman", trimmed]),
-            fix: Some(FixId::RestoreWinlogon),
-            target: Some(FixTarget::RegValue { key: KEY.to_string(), name: "TaskMan".to_string() }),
             manual_steps: Some(r"Remove HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\TaskMan."),
         });
     }
@@ -592,8 +562,6 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
                                     dll.trim(),
                                     "unsigned",
                                 ]),
-                                fix: Some(FixId::RestoreWinlogon),
-                                target: Some(FixTarget::RegValue { key: sub_path.clone(), name: "DllName".to_string() }),
                                 manual_steps: Some("Inspect and remove the untrusted Winlogon\\Notify subkey."),
                             });
                         }
@@ -612,8 +580,6 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
                                     dll.trim(),
                                     &signer,
                                 ]),
-                                fix: Some(FixId::RestoreWinlogon),
-                                target: Some(FixTarget::RegValue { key: sub_path.clone(), name: "DllName".to_string() }),
                                 manual_steps: Some("Inspect and remove the untrusted Winlogon\\Notify subkey."),
                             });
                         }
@@ -631,13 +597,7 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// Checks `AppInit_DLLs` (+ `LoadAppInit_DLLs`) and `Session Manager\AppCertDlls`.
@@ -679,8 +639,6 @@ pub fn check_appinit_dlls(provider: &dyn SystemProvider) -> Outcome {
                     title: "AppInit_DLLs injection enabled".to_string(),
                     detail: format!(r"HKLM\{key}\AppInit_DLLs = {trimmed} (LoadAppInit_DLLs = 1)"),
                     value_fingerprint: fingerprint_value(&["appinit-dlls", key, trimmed, "1"]),
-                    fix: Some(FixId::DisableAppInitDlls),
-                    target: Some(FixTarget::RegValue { key: key.to_string(), name: "AppInit_DLLs".to_string() }),
                     manual_steps: Some("Clear AppInit_DLLs and set LoadAppInit_DLLs to 0."),
                 });
             }
@@ -699,8 +657,6 @@ pub fn check_appinit_dlls(provider: &dyn SystemProvider) -> Outcome {
                         title: format!("AppCertDlls entry present: {name}"),
                         detail: format!(r"HKLM\{APPCERT_KEY}\{name} = {trimmed}"),
                         value_fingerprint: fingerprint_value(&["appcert-dlls", &name, trimmed]),
-                        fix: Some(FixId::DisableAppInitDlls),
-                        target: Some(FixTarget::RegValue { key: APPCERT_KEY.to_string(), name: name.clone() }),
                         manual_steps: Some(r"Remove unexpected values under HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls."),
                     });
                 }
@@ -778,8 +734,6 @@ pub fn check_lsa_packages(provider: &dyn SystemProvider) -> Outcome {
                             entry,
                             "unsigned",
                         ]),
-                        fix: Some(FixId::RemoveUnsignedLsaPackage),
-                        target: Some(FixTarget::MultiSzEntry { key: KEY.to_string(), name: val_name.to_string(), entry: raw.clone() }),
                         manual_steps: Some("Remove the untrusted DLL name from the Control\\Lsa package list and restart Windows."),
                     });
                 }
@@ -798,8 +752,6 @@ pub fn check_lsa_packages(provider: &dyn SystemProvider) -> Outcome {
                             entry,
                             &signer,
                         ]),
-                        fix: Some(FixId::RemoveUnsignedLsaPackage),
-                        target: Some(FixTarget::MultiSzEntry { key: KEY.to_string(), name: val_name.to_string(), entry: raw.clone() }),
                         manual_steps: Some("Verify whether this third-party LSA package is expected; remove it from Control\\Lsa if not."),
                     });
                 }
@@ -889,8 +841,6 @@ pub fn check_system_shell_service(provider: &dyn SystemProvider) -> Outcome {
                     &svc.name,
                     svc.image_path.trim(),
                 ]),
-                fix: Some(FixId::DisableSuspiciousService),
-                target: Some(FixTarget::Service { name: svc.name.clone() }),
                 manual_steps: Some("Inspect and disable the suspicious service in Services (services.msc)."),
             });
         }
@@ -962,8 +912,6 @@ pub fn check_system_shell_task(provider: &dyn SystemProvider) -> Outcome {
                 title: format!("Suspicious SYSTEM scheduled task: {}", task.path),
                 detail: format!("Task '{}' ({}) runs: {full_cmd}", task.path, task.principal),
                 value_fingerprint: fingerprint_value(&["system-shell-task", &task.path, &full_cmd]),
-                fix: Some(FixId::DisableSuspiciousTask),
-                target: Some(FixTarget::Task { path: task.path.clone() }),
                 manual_steps: Some("Inspect and disable the task in Task Scheduler (taskschd.msc)."),
             });
         }
@@ -1006,9 +954,7 @@ pub fn check_wmi_persistence(provider: &dyn SystemProvider) -> Outcome {
                     &c.executable_path,
                     &c.command_line_template,
                 ]),
-                fix: None,
-                target: None,
-                manual_steps: Some("No automatic fix: a WMI consumer cannot be turned off without deleting it. In an elevated PowerShell, list consumers with `Get-CimInstance -Namespace root/subscription -ClassName CommandLineEventConsumer`, check the command, then remove the consumer, its `__FilterToConsumerBinding` and its `__EventFilter` with `Remove-CimInstance` if you do not know it."),
+                manual_steps: Some("A WMI consumer cannot be turned off without deleting it. In an elevated PowerShell, list consumers with `Get-CimInstance -Namespace root/subscription -ClassName CommandLineEventConsumer`, check the command, then remove the consumer, its `__FilterToConsumerBinding` and its `__EventFilter` with `Remove-CimInstance` if you do not know it."),
             }
         })
         .collect();
@@ -1050,8 +996,6 @@ pub fn check_netsh_helper(provider: &dyn SystemProvider) -> Outcome {
                     title: format!("Unsigned NetSh helper DLL: {name}"),
                     detail: format!(r"HKLM\{KEY}\{name} = {trimmed} ({}, unsigned)", dll_path.display()),
                     value_fingerprint: fingerprint_value(&["netsh-helper", &name, trimmed, "unsigned"]),
-                    fix: None,
-                    target: None,
                     manual_steps: Some(r"Review HKLM\SOFTWARE\Microsoft\NetSh and remove unexpected helper entries."),
                 });
             }
@@ -1065,8 +1009,6 @@ pub fn check_netsh_helper(provider: &dyn SystemProvider) -> Outcome {
                         dll_path.display()
                     ),
                     value_fingerprint: fingerprint_value(&["netsh-helper", &name, trimmed, &signer]),
-                    fix: None,
-                    target: None,
                     manual_steps: Some(r"Review HKLM\SOFTWARE\Microsoft\NetSh and remove unexpected helper entries."),
                 });
             }
@@ -1076,13 +1018,7 @@ pub fn check_netsh_helper(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// Checks `HKLM\SYSTEM\CurrentControlSet\Control\Print\Monitors\*\Driver` DLL signatures.
@@ -1133,8 +1069,6 @@ pub fn check_port_monitor(provider: &dyn SystemProvider) -> Outcome {
                         trimmed,
                         "unsigned",
                     ]),
-                    fix: None,
-                    target: None,
                     manual_steps: Some("Verify whether this printer port monitor is from a trusted printer driver; remove if unknown."),
                 });
             }
@@ -1153,8 +1087,6 @@ pub fn check_port_monitor(provider: &dyn SystemProvider) -> Outcome {
                         trimmed,
                         &signer,
                     ]),
-                    fix: None,
-                    target: None,
                     manual_steps: Some("Verify whether this printer port monitor is from a trusted printer driver; remove if unknown."),
                 });
             }
@@ -1164,13 +1096,7 @@ pub fn check_port_monitor(provider: &dyn SystemProvider) -> Outcome {
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else {
-        Outcome::Clean
-    }
+    finish(findings, read_error)
 }
 
 /// Checks whether built-in Administrator (RID 500) or Guest (RID 501) is enabled.
@@ -1199,8 +1125,6 @@ pub fn check_builtin_admin(provider: &dyn SystemProvider) -> Outcome {
                     &acct.name,
                     "enabled",
                 ]),
-                fix: Some(FixId::DisableBuiltinAccount),
-                target: Some(FixTarget::Account { name: acct.name.clone() }),
                 manual_steps: Some("Disable the built-in Administrator/Guest account in Local Users and Groups or `net user <name> /active:no`."),
             });
         }
@@ -1236,8 +1160,6 @@ pub fn check_admin_no_password(provider: &dyn SystemProvider) -> Outcome {
                     &acct.rid.to_string(),
                     &acct.name,
                 ]),
-                fix: None,
-                target: None,
                 manual_steps: Some("Set a strong password on the account and run `net user <name> /passwordreq:yes` from an elevated prompt."),
             });
         }
@@ -1275,8 +1197,6 @@ pub fn check_uac_off(provider: &dyn SystemProvider) -> Outcome {
             title: "User Account Control (EnableLUA) is off".to_string(),
             detail: format!(r"HKLM\{KEY}\EnableLUA = 0"),
             value_fingerprint: fingerprint_value(&["uac-enable-lua", "0"]),
-            fix: Some(FixId::EnableUac),
-            target: Some(FixTarget::RegValue { key: KEY.to_string(), name: "EnableLUA".to_string() }),
             manual_steps: Some("Enable User Account Control in Control Panel (requires a restart)."),
         });
     }
@@ -1287,8 +1207,6 @@ pub fn check_uac_off(provider: &dyn SystemProvider) -> Outcome {
             title: "UAC admin elevation prompt is off".to_string(),
             detail: format!(r"HKLM\{KEY}\ConsentPromptBehaviorAdmin = 0 (elevate without prompting)"),
             value_fingerprint: fingerprint_value(&["uac-consent-prompt", "0"]),
-            fix: Some(FixId::EnableUac),
-            target: Some(FixTarget::RegValue { key: KEY.to_string(), name: "ConsentPromptBehaviorAdmin".to_string() }),
             manual_steps: Some("Raise User Account Control settings so elevation always prompts for consent."),
         });
     }
@@ -1311,8 +1229,6 @@ pub fn check_wdigest(provider: &dyn SystemProvider) -> Outcome {
             title: "WDigest plaintext password caching is enabled".to_string(),
             detail: format!(r"HKLM\{KEY}\UseLogonCredential = 1"),
             value_fingerprint: fingerprint_value(&["wdigest-use-logon-credential", "1"]),
-            fix: Some(FixId::DisableWdigest),
-            target: Some(FixTarget::RegValue { key: KEY.to_string(), name: "UseLogonCredential".to_string() }),
             manual_steps: Some(r"Set HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest\UseLogonCredential to 0."),
         }]),
         Ok(Some(_)) => Outcome::Clean,
@@ -1335,8 +1251,6 @@ pub fn check_lsa_protection(provider: &dyn SystemProvider) -> Outcome {
                 title: "LSA Protection (RunAsPPL) is off".to_string(),
                 detail: format!(r"HKLM\{KEY}\RunAsPPL = {val_str}"),
                 value_fingerprint: fingerprint_value(&["lsa-runasppl", &val_str]),
-                fix: None,
-                target: None,
                 manual_steps: Some("Enable Local Security Authority protection in Windows Security > Device security > Core isolation."),
             }])
         }
@@ -1364,8 +1278,6 @@ pub fn check_defender_off(provider: &dyn SystemProvider) -> Outcome {
             title: "Microsoft Defender real-time protection is off".to_string(),
             detail: "MSFT_MpComputerStatus.RealTimeProtectionEnabled = false".to_string(),
             value_fingerprint: fingerprint_value(&["defender-realtime", "false"]),
-            fix: None,
-            target: None,
             manual_steps: Some("Open Windows Security > Virus & threat protection > Manage settings and turn Real-time protection on."),
         });
     }
@@ -1376,8 +1288,6 @@ pub fn check_defender_off(provider: &dyn SystemProvider) -> Outcome {
             title: "Microsoft Defender Tamper Protection is off".to_string(),
             detail: "MSFT_MpComputerStatus.IsTamperProtected = false".to_string(),
             value_fingerprint: fingerprint_value(&["defender-tamper", "false"]),
-            fix: None,
-            target: None,
             manual_steps: Some("Open Windows Security > Virus & threat protection > Manage settings and turn Tamper Protection on."),
         });
     }
@@ -1409,8 +1319,6 @@ pub fn check_firewall_off(provider: &dyn SystemProvider) -> Outcome {
                 title: format!("Windows Firewall {name} profile is off"),
                 detail: format!("Firewall profile '{name}' is disabled"),
                 value_fingerprint: fingerprint_value(&["firewall-profile", name, "off"]),
-                fix: Some(FixId::EnableFirewallProfile),
-                target: Some(FixTarget::FirewallProfile { profile: name.to_ascii_lowercase() }),
                 manual_steps: Some("Turn on Windows Defender Firewall for all network profiles in Windows Security."),
             });
         }
@@ -1453,8 +1361,6 @@ pub fn check_rdp_no_nla(provider: &dyn SystemProvider) -> Outcome {
             title: "Remote Desktop enabled without Network Level Authentication".to_string(),
             detail: format!("fDenyTSConnections = 0 and RDP-Tcp\\UserAuthentication = {nla_str}"),
             value_fingerprint: fingerprint_value(&["rdp-no-nla", "0", &nla_str]),
-            fix: Some(FixId::RequireRdpNla),
-            target: Some(FixTarget::RegValue { key: RDP_KEY.to_string(), name: "UserAuthentication".to_string() }),
             manual_steps: Some("Require Network Level Authentication in Settings > System > Remote Desktop, or turn Remote Desktop off."),
         }])
     }
@@ -1486,8 +1392,6 @@ pub fn check_smb1(provider: &dyn SystemProvider) -> Outcome {
             title: "SMBv1 server protocol is enabled".to_string(),
             detail: format!(r"HKLM\{SERVER_KEY}\SMB1 = 1"),
             value_fingerprint: fingerprint_value(&["smb1-server", "1"]),
-            fix: Some(FixId::DisableSmb1),
-            target: Some(FixTarget::RegValue { key: SERVER_KEY.to_string(), name: "SMB1".to_string() }),
             manual_steps: Some("Disable the SMB 1.0/CIFS File Sharing Support Windows feature and set LanmanServer\\Parameters\\SMB1 to 0."),
         });
     }
@@ -1501,9 +1405,7 @@ pub fn check_smb1(provider: &dyn SystemProvider) -> Outcome {
             title: "SMBv1 client driver (mrxsmb10) is enabled".to_string(),
             detail: format!(r"HKLM\{CLIENT_KEY}\Start = {start}"),
             value_fingerprint: fingerprint_value(&["smb1-client", &start_str]),
-            fix: None,
-            target: None,
-            manual_steps: Some("No automatic fix (the Workstation service depends on this driver). Turn off the SMB 1.0/CIFS Client Windows feature in Windows Features and restart."),
+            manual_steps: Some("Turn off the SMB 1.0/CIFS Client Windows feature in Windows Features and restart."),
         });
     }
 
@@ -1535,8 +1437,6 @@ pub fn check_secure_boot_off(provider: &dyn SystemProvider) -> Outcome {
             title: "UEFI Secure Boot is disabled".to_string(),
             detail: format!(r"HKLM\{KEY}\UEFISecureBootEnabled = 0 on a UEFI system"),
             value_fingerprint: fingerprint_value(&["secure-boot", "0"]),
-            fix: None,
-            target: None,
             manual_steps: Some("Enable Secure Boot in your PC's UEFI firmware settings."),
         }]),
         Ok(Some(_)) => Outcome::Clean,
@@ -1567,8 +1467,6 @@ pub fn check_os_out_of_support(provider: &dyn SystemProvider) -> Outcome {
                     os.build, os.display_version, os.edition_id
                 ),
                 value_fingerprint: fingerprint_value(&["os-eos", &build_str, &os.edition_id, &eos_str]),
-                fix: None,
-                target: None,
                 manual_steps: Some("Upgrade to a supported Windows release through Windows Update."),
             });
         }
@@ -1583,8 +1481,6 @@ pub fn check_os_out_of_support(provider: &dyn SystemProvider) -> Outcome {
                     os.build, os.product_name
                 ),
                 value_fingerprint: fingerprint_value(&["os-legacy-eos", &build_str]),
-                fix: None,
-                target: None,
                 manual_steps: Some("Upgrade to a supported Windows 10/11 release."),
             });
         }
@@ -1603,8 +1499,6 @@ pub fn check_os_out_of_support(provider: &dyn SystemProvider) -> Outcome {
                         "Last installed Windows update was on {last_str} (over {MAX_DAYS_WITHOUT_UPDATE} days ago)"
                     ),
                     value_fingerprint: fingerprint_value(&["os-update-age", &last_str]),
-                    fix: None,
-                    target: None,
                     manual_steps: Some("Open Settings > Windows Update and install available security updates."),
                 });
             }
@@ -1650,8 +1544,6 @@ pub fn check_hosts_redirect(provider: &dyn SystemProvider) -> Outcome {
                     title: format!("Hosts file redirects {norm}"),
                     detail: format!("hosts maps '{norm}' to {ip}"),
                     value_fingerprint: fingerprint_value(&["hosts-redirect", &norm, ip]),
-                    fix: Some(FixId::CleanHostsEntries),
-                    target: Some(FixTarget::HostsEntry { host: norm.clone(), ip: ip.to_string() }),
                     manual_steps: Some(r"Remove the entry from C:\Windows\System32\drivers\etc\hosts using an elevated editor."),
                 });
             }
@@ -1830,4 +1722,19 @@ fn command_args_have_user_writable_path(provider: &dyn SystemProvider, args: &st
         }
     }
     false
+}
+
+/// Sweep 10 L19: a read error is not hidden behind Info findings. Warning or Critical findings
+/// still show (the user can act on them); Info only (for example a tool missing on a debloated
+/// Windows) with a read error elsewhere is "not checked", so it is not taken for a pass and the
+/// ignore list is not pruned for it.
+fn finish(findings: Vec<Finding>, read_error: Option<String>) -> Outcome {
+    match read_error {
+        Some(err) if findings.iter().all(|f| f.severity == Severity::Info) => {
+            Outcome::NotChecked(err)
+        }
+        _ if !findings.is_empty() => Outcome::Findings(findings),
+        Some(err) => Outcome::NotChecked(err),
+        None => Outcome::Clean,
+    }
 }

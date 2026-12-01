@@ -143,7 +143,7 @@ where
          "required":["from"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"get_transcript","title":"Audio transcript","description":"Audio transcript lines in a period of at most 24 hours, oldest first; source is mic (the user's microphone) or system (PC sound).",
+      {"name":"get_transcript","title":"Audio transcript","description":"Audio transcript lines in a period of at most 24 hours, oldest first; source is mic (the user\u0027s microphone) or system (PC sound).",
        "inputSchema":{"type":"object","properties":{
          "from":{"type":"string","format":"date-time","description":"Start, ISO 8601."},
          "to":{"type":"string","format":"date-time","description":"End, ISO 8601; default now."},
@@ -158,11 +158,11 @@ where
       {"name":"capture_neighbors","title":"Captures before and after","description":"The captures just before and just after one capture (by id from search_history or app_timeline).",
        "inputSchema":{"type":"object","properties":{
          "id":{"type":"string","description":"Capture id."},
-         "count":{"type":"integer","minimum":1,"description":"How many on each side, default 5."}},
+         "count":{"type":"integer","description":"How many on each side, default 5.","minimum":1}},
          "required":["id"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"get_images","title":"Screenshots from a period","description":"Redacted screenshots from the user's history between two times (at most 24 hours), optionally of one app; at most 20 per call, spread evenly. The user is asked first. Returns image content plus a JSON list (id, ts, app, title).",
+      {"name":"get_images","title":"Screenshots from a period","description":"Redacted screenshots from the user\u0027s history between two times (at most 24 hours), optionally of one app; at most 20 per call, spread evenly. The user is asked first. Returns image content plus a JSON list (id, ts, app, title).",
        "inputSchema":{"type":"object","properties":{
          "from":{"type":"string","format":"date-time"},
          "to":{"type":"string","format":"date-time","description":"Default now."},
@@ -177,7 +177,7 @@ where
          "required":["app"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"capture_app_now","title":"Capture an app now","description":"A fresh, redacted capture of one app's window now; refused for excluded apps and private windows. The user is asked first.",
+      {"name":"capture_app_now","title":"Capture an app now","description":"A fresh, redacted capture of one app\u0027s window now; refused for excluded apps and private windows. The user is asked first.",
        "inputSchema":{"type":"object","properties":{
          "app":{"type":"string","description":"App name or part of it."}},
          "required":["app"],"additionalProperties":false},
@@ -210,7 +210,7 @@ where
        "inputSchema":{"type":"object","additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
-      {"name":"lock","title":"Lock history","description":"Locks the user's history; it stays locked until the user unlocks it.",
+      {"name":"lock","title":"Lock history","description":"Locks the user\u0027s history; it stays locked until the user unlocks it.",
        "inputSchema":{"type":"object","additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}

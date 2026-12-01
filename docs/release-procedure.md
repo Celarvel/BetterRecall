@@ -5,19 +5,19 @@ How a BetterRecall release is built, checked and published. Written for 0.4.0-de
 ## 1. Before the build
 
 1. `main` is green: `python Scripts/dev_build.py --test` and `cargo clippy --workspace --all-targets -- -D warnings` in `rust\`.
-2. The version is set in `Directory.Build.props` and `rust\Cargo.toml` (they must match).
+2. The version is set in `rust\Cargo.toml` (`[workspace.package]`, the only version source since 0.4.3). Pre-release parts that carry a number are written with a dot (`hotfix.10`, not `hotfix10`, which would sort below `hotfix9`); `build_installer.py` refuses the second form.
 3. The architecture docs and `docs\rust-port.md` describe the release commit.
 4. Open GitHub issues labelled `release-blocker` are closed.
 
 ## 2. Build
 
 ```powershell
-python Scripts/build_installer.py --pubkey <release public key> --key <release private key> [--sign]
+python Scripts/release_keys.py sign [-- build args]
 ```
 
-The release private key never leaves the release machine and is never committed. `--sign` adds Authenticode signing once a code-signing certificate exists (1.0.0 and later).
+`release_keys.py` asks for the passphrase in the terminal and runs `build_installer.py --trust --key`. It first runs `br-sign key-check --version <version>`, which refuses an expired trust file and a key whose channels do not cover the version (a dev-only key cannot sign a stable release). `--resign` re-signs an existing layout without building; `build_installer.py --skip-build` refuses a layout whose build stamp names another version. The release private key never leaves the release machine and is never committed. `--sign` adds Authenticode signing once a code-signing certificate exists (1.0.0 and later).
 
-Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and `update.sig`.
+Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and `update.sig.json`.
 
 ## 3. Test
 
@@ -45,8 +45,8 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 ## 5. Publish
 
 1. Tag `v<version>` on the release commit and push the tag.
-2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json` and `update.sig`. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
-3. Release notes: what changed, known issues, the VirusTotal links, and any documented detections.
+2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json` and `update.sig.json`. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
+3. Release notes: what changed, known issues, the VirusTotal links, and any documented detections. Since 0.4.3 they live in two files under `docs/releases/`: `v<version>-release-notes.md` (new features and changes, upgrade notes, known issues, downloads and checks) and `CHANGELOG-<version>.md` (every fix and every problem found, by area, with sweep IDs and commits). The GitHub release text is the release notes file; attach or link the changelog.
 
 ## 6. After release
 

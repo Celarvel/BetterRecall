@@ -1316,3 +1316,23 @@ fn same_sizes_and_rotation_reuse_the_frames() {
         (1080, 1920, 1920, 1080, 0)
     ));
 }
+
+// Sweep 12 V14: duplications that keep losing access before a frame make the output stalled;
+// a frame clears it. Every third barren duplication in a row also gets a new GPU device.
+#[test]
+fn stall_streak_and_device_renewal() {
+    assert!(!OutputCapture::stalled_streak(0));
+    assert!(!OutputCapture::stalled_streak(1));
+    assert!(OutputCapture::stalled_streak(2));
+    assert!(OutputCapture::stalled_streak(9));
+    let renew: Vec<i32> = (0..10)
+        .filter(|n| OutputCapture::renew_device_due(*n))
+        .collect();
+    assert_eq!(vec![3, 6, 9], renew);
+
+    use br_agent::capture::CaptureService;
+    assert!(!CaptureService::all_stalled(&[]));
+    assert!(!CaptureService::all_stalled(&[true, false]));
+    assert!(CaptureService::all_stalled(&[true]));
+    assert!(CaptureService::all_stalled(&[true, true]));
+}

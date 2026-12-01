@@ -134,6 +134,8 @@ pub struct ModifyOpts {
 #[derive(Debug, Clone, Default)]
 pub struct UninstallOpts {
     pub delete_data: bool,
+    /// With `delete_data`: the models folder stays (everything else in the data folder goes).
+    pub keep_models: bool,
     /// Optional v1 trust root override for tests; `None` uses the compile-time embedded trust root (or skips).
     pub trust_root: Option<br_integrity::TrustRoot>,
 }
@@ -152,8 +154,13 @@ pub enum Outcome {
     Uninstalled {
         reboot_required: bool,
         /// N2: `Some(home)` when `delete_data` was requested and `home` still exists afterwards
-        /// (e.g. unknown files remained inside it).
+        /// (e.g. unknown files remained inside it). Kept models alone do not count.
         data_folder_kept: Option<PathBuf>,
+        /// `keep_models`: the models folder that stayed. With "Keep my data and models": a
+        /// custom models folder outside the data folder (it stays too).
+        models_kept: Option<PathBuf>,
+        /// "Keep my data and models": the data folder that stayed (sweep 12 V38).
+        data_kept: Option<PathBuf>,
     },
     NothingToDo,
     /// Uninstall handed over to a temp copy of the setup exe (see `cli`).
@@ -627,6 +634,9 @@ where
         }
     };
 
+    // 0.4.3: which model files belong on this PC, for this download and every later one.
+    write_model_selection(&ctx.home);
+
     // C1: model download runs after the new agent was started, with SETUP_MUTEX released.
     let models = if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
@@ -642,8 +652,8 @@ where
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
             let closed = close_running_hooked_report(ctx)?;
-            if measure {
-                check_speed(ctx, set, progress);
+            if measure && check_speed(ctx, set, progress) {
+                fetch_siglip_after_stage2(&ctx.home, cat, progress);
             }
             start_agent(ctx)?;
             // Sweep 9 E4: the user opened BetterRecall while the models downloaded; bring the
@@ -651,8 +661,8 @@ where
             if closed.ui_visible {
                 start_ui(ctx);
             }
-        } else if measure {
-            check_speed(ctx, set, progress);
+        } else if measure && check_speed(ctx, set, progress) {
+            fetch_siglip_after_stage2(&ctx.home, cat, progress);
         }
         result
     } else {
@@ -736,9 +746,10 @@ fn uninstall_with_progress_inner(
     log_line(
         &ctx.home,
         &format!(
-            "uninstall start: {} (delete_data={})",
+            "uninstall start: {} (delete_data={}, keep_models={})",
             ctx.install_dir.display(),
-            opts.delete_data
+            opts.delete_data,
+            opts.keep_models
         ),
     );
 
@@ -860,30 +871,60 @@ fn uninstall_with_progress_inner(
     // Test and dev-root runs use a fake client profile (`Ctx::mcp_client_env`).
     shims::remove_client_entries(ctx);
 
+    // 0.4.3: what Windows recorded about the executables (display names, compatibility
+    // assistant, app-switch counters, tray icon state).
+    if let Some(lad) = known_folder(&FOLDERID_LocalAppData) {
+        let n = registry::remove_shell_traces(ctx, &lad);
+        log_line(
+            &ctx.home,
+            &format!("uninstall: {n} shell trace entries removed"),
+        );
+    }
+
+    let mut models_kept = None;
+    let mut data_kept = None;
+    if !opts.delete_data && ctx.home.exists() {
+        data_kept = Some(ctx.home.clone());
+        models_kept =
+            read_custom_models_dir(&ctx.home).filter(|m| !m.starts_with(&ctx.home) && m.exists());
+    }
     if opts.delete_data {
         progress.step(Step::DeletingData);
-        delete_home_data(&ctx.home)?;
+        models_kept = delete_home_data(&ctx.home, opts.keep_models)?;
+        // The wrapping key lives in the TPM, outside the folder. Production only: test runs
+        // (registry prefix set) never touch the machine's TPM.
+        if ctx.reg_prefix.is_empty() {
+            match crate::tpm::delete_key_for(&ctx.home) {
+                Ok(found) => log_line(&ctx.home, &format!("uninstall: TPM key removed={found}")),
+                Err(hr) => log_line(
+                    &ctx.home,
+                    &format!("uninstall: TPM key not removed (0x{hr:08X})"),
+                ),
+            }
+        }
     }
 
     log_line(
         &ctx.home,
         &format!(
-            "uninstall complete (reboot_required={reboot_required}, delete_data={})",
-            opts.delete_data
+            "uninstall complete (reboot_required={reboot_required}, delete_data={}, keep_models={})",
+            opts.delete_data, opts.keep_models
         ),
     );
 
     let data_folder_kept = if opts.delete_data {
-        // Remove logs\ after the final log line is written; ignore failure.
-        let _ = fs::remove_dir_all(DataPaths::logs_dir(&ctx.home));
-        // Remove ctx.home only if it is now empty (leaves app\ or unknown files intact).
-        let _ = fs::remove_dir(&ctx.home);
-        // N2: report when the data folder still exists so the Finish page can inform the user.
-        if ctx.home.exists() {
-            Some(ctx.home.clone())
+        if DataPaths::is_default_home(&ctx.home) {
+            // The default data folder is BetterRecall's own: what the list above did not name
+            // goes too (logs included, after the last line), except the kept models.
+            let _ = sweep_home(&ctx.home, models_kept.as_deref());
         } else {
-            None
+            // Remove logs\ after the final log line is written; ignore failure.
+            let _ = fs::remove_dir_all(DataPaths::logs_dir(&ctx.home));
+            // Remove ctx.home only if it is now empty (leaves app\ or unknown files intact).
+            let _ = fs::remove_dir(&ctx.home);
         }
+        // N2: report when the data folder still holds more than the kept models.
+        home_has_other_than(&ctx.home, models_kept.as_deref()).then(|| ctx.home.clone())
     } else {
         None
     };
@@ -892,7 +933,61 @@ fn uninstall_with_progress_inner(
     Ok(Outcome::Uninstalled {
         reboot_required,
         data_folder_kept,
+        models_kept,
+        data_kept,
     })
+}
+
+/// Delete-data on the default data folder: removes everything in `home` except `keep` (the kept
+/// models folder, which may sit deeper inside `home`). `keep` None removes `home` itself.
+pub fn sweep_home(home: &Path, keep: Option<&Path>) -> io::Result<()> {
+    let Some(keep) = keep.filter(|k| path_is_under_prefix(k, &normalized_dir_prefix(home))) else {
+        return match fs::remove_dir_all(home) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    let keep_s = trim_trailing_seps(keep);
+    for entry in fs::read_dir(home)? {
+        let path = entry?.path();
+        let p = trim_trailing_seps(&path);
+        if p.eq_ignore_ascii_case(&keep_s) {
+            continue;
+        }
+        if path.is_dir() && path_is_under_prefix(keep, &normalized_dir_prefix(&path)) {
+            sweep_home(&path, Some(keep))?;
+        } else if path.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// `home` exists and holds something besides `keep` (and the folders leading to it).
+pub fn home_has_other_than(home: &Path, keep: Option<&Path>) -> bool {
+    let Ok(entries) = fs::read_dir(home) else {
+        return false;
+    };
+    let Some(keep) = keep else {
+        return true;
+    };
+    let keep_s = trim_trailing_seps(keep);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if trim_trailing_seps(&path).eq_ignore_ascii_case(&keep_s) {
+            continue;
+        }
+        if path.is_dir()
+            && path_is_under_prefix(keep, &normalized_dir_prefix(&path))
+            && !home_has_other_than(&path, Some(keep))
+        {
+            continue;
+        }
+        return true;
+    }
+    false
 }
 
 /// Updates the chosen [`ModelMode`] in the registry and downloads or removes model components.
@@ -1334,10 +1429,12 @@ pub fn validate_delete_data_home(home: &Path) -> Result<(), InstallError> {
     Ok(())
 }
 
-fn delete_home_data(home: &Path) -> Result<(), InstallError> {
+/// Deletes the allowlisted data in `home`. With `keep_models` the models folder stays and is
+/// returned (when it exists).
+fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, InstallError> {
     validate_delete_data_home(home)?;
     if !home.exists() {
-        return Ok(());
+        return Ok(None);
     }
 
     // Read custom models_dir from settings.json before removing settings.json.
@@ -1363,6 +1460,9 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
         home.join("capture-monitors.txt"),
         home.join("capture-monitors.txt.tmp"),
         DataPaths::agent_pid_file(home),
+        // Sweep 12 Ec2: stored MCP "Always" approvals must not outlive "Delete my data".
+        home.join("mcp-approvals.json"),
+        home.join("mcp-approvals.json.tmp"),
     ];
     for file in files {
         remove_file_if_exists(&file)?;
@@ -1378,14 +1478,24 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
         keys_dir,
         DataPaths::keyframes_dir(home),
         DataPaths::replays_dir(home),
-        default_models_dir.clone(),
         cache_dir,
+        home.join("os-integrity"),
     ];
     for dir in dirs {
         remove_dir_all_if_exists(&dir)?;
     }
 
-    if let Some(custom_models) = custom_models_dir {
+    let mut kept = None;
+    if keep_models {
+        let models = custom_models_dir
+            .clone()
+            .unwrap_or_else(|| default_models_dir.clone());
+        kept = models.is_dir().then_some(models);
+    } else {
+        remove_dir_all_if_exists(&default_models_dir)?;
+    }
+
+    if let Some(custom_models) = custom_models_dir.filter(|_| !keep_models) {
         let home_prefix = normalized_dir_prefix(home);
         if path_is_under_prefix(&custom_models, &home_prefix)
             && !trim_trailing_seps(&custom_models)
@@ -1403,7 +1513,7 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
         let _ = fs::remove_dir(home.join("app"));
     }
 
-    Ok(())
+    Ok(kept)
 }
 
 /// Hardware check stage 2: benchmark the installed models and report the verdict. Never fails the
@@ -1411,32 +1521,131 @@ fn delete_home_data(home: &Path) -> Result<(), InstallError> {
 ///
 /// Lite (plan 0.4.2 item 9) skips it: the benchmark judges the image embedder, which the Lite set
 /// does not have, and a Lite install is already the answer to a weak verdict.
-fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) {
+/// Runs hardware check stage 2. Returns true when the benchmark rejected EmbeddingGemma 2 on
+/// an Intel NPU and SigLIP 2 is not installed (0.4.3: SigLIP 2 is then downloaded).
+fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> bool {
     use crate::hwcheck::speed;
     if set == ModelSet::Lite {
         log_line(&ctx.home, "hwcheck stage 2 skipped: the Lite set has no image model");
-        return;
+        return false;
     }
     let whisper = set == ModelSet::Full;
     let worker = speed::worker_exe(&ctx.install_dir);
     if !worker.is_file() {
-        return;
+        return false;
     }
     progress.step(Step::CheckingSpeed);
     let tokens = configured_image_tokens(&ctx.home);
     let skip = || progress.stop_models_requested();
     match speed::run_bench(&worker, &ctx.home, speed::BENCH_TIMEOUT, &skip) {
-        Ok(bench) => match speed::evaluate_speed(&bench, tokens, whisper) {
-            Some(check) => {
-                log_line(&ctx.home, &check.log_line());
-                progress.speed_checked(&check);
+        Ok(bench) => {
+            match speed::evaluate_speed(&bench, tokens, whisper) {
+                Some(check) => {
+                    log_line(&ctx.home, &check.log_line());
+                    progress.speed_checked(&check);
+                }
+                None => log_line(
+                    &ctx.home,
+                    &format!(
+                        "hwcheck stage 2: no verdict (chosen={}, tokens={tokens})",
+                        bench.chosen
+                    ),
+                ),
             }
-            None => log_line(
-                &ctx.home,
-                &format!("hwcheck stage 2: no verdict (chosen={}, tokens={tokens})", bench.chosen),
+            let need = speed::npu_rejects_embedder(&bench)
+                && !resolve_models_dir(&ctx.home)
+                    .join(br_fetch::selection::SIGLIP)
+                    .join("manifest.json")
+                    .is_file();
+            if need {
+                log_line(
+                    &ctx.home,
+                    "hwcheck stage 2: EmbeddingGemma 2 failed on the NPU; downloading SigLIP 2",
+                );
+            }
+            need
+        }
+        Err(e) => {
+            log_line(&ctx.home, &format!("hwcheck stage 2 skipped: {e}"));
+            false
+        }
+    }
+}
+
+/// 0.4.3: writes `<models>\selection.json` from this PC's hardware: the graphs of the backends
+/// the worker can pick here, and SigLIP 2 left out unless an Intel NPU may need it. Exclusions
+/// the agent made after a benchmark stay. On an NPU PC an installed SigLIP 2 stays too (the
+/// agent removes it after a benchmark that does not choose it); a fresh one waits for stage 2.
+fn write_model_selection(home: &Path) {
+    let models_dir = resolve_models_dir(home);
+    let hw = crate::hwcheck::probe();
+    let profile = crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu());
+    let had_file = br_fetch::Selection::path(&models_dir).is_file();
+    let mut sel = br_fetch::Selection::load(&models_dir);
+    sel.backends = br_fetch::Selection::for_hardware(&profile).backends;
+    let siglip = br_fetch::selection::SIGLIP;
+    let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
+    if !profile.intel_npu || (!had_file && !siglip_present) {
+        sel.exclude(siglip, None);
+    }
+    match sel.save(&models_dir) {
+        Ok(()) => log_line(
+            home,
+            &format!(
+                "model selection: backends {:?}, intel_npu={}, siglip={}",
+                sel.backends
+                    .as_ref()
+                    .map(|b| b.iter().map(|x| x.as_str()).collect::<Vec<_>>()),
+                profile.intel_npu,
+                if sel.wants_component(siglip) {
+                    "kept"
+                } else {
+                    "left out"
+                }
             ),
-        },
-        Err(e) => log_line(&ctx.home, &format!("hwcheck stage 2 skipped: {e}")),
+        ),
+        Err(e) => log_line(home, &format!("model selection not written: {e}")),
+    }
+}
+
+/// 0.4.3 two-phase NPU fallback: stage 2 showed EmbeddingGemma 2 failing on the Intel NPU, so
+/// SigLIP 2 (the image model that runs there) is taken into the selection and downloaded.
+fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Progress) {
+    let models_dir = resolve_models_dir(home);
+    let siglip = br_fetch::selection::SIGLIP;
+    let Some(comp) = catalog.component(siglip) else {
+        return;
+    };
+    let mut sel = br_fetch::Selection::load(&models_dir);
+    sel.include(catalog, siglip, None);
+    if let Err(e) = sel.save(&models_dir) {
+        log_line(
+            home,
+            &format!("SigLIP 2 not downloaded: selection.json: {e}"),
+        );
+        return;
+    }
+    progress.step(Step::DownloadingModels);
+    let bridge = InstallerFetchProgress {
+        progress,
+        done: AtomicU64::new(0),
+        total: AtomicU64::new(0),
+    };
+    let opts = InstallOptions::for_catalog(catalog).waiting_for_other_download();
+    match install_components(&models_dir, &[comp], &opts, &bridge, &|| {
+        progress.stop_models_requested()
+    }) {
+        Ok(r) => log_line(
+            home,
+            &format!(
+                "SigLIP 2 downloaded: files={}, bytes={}",
+                r.downloaded_files, r.bytes_downloaded
+            ),
+        ),
+        Err(e) => log_line(
+            home,
+            &format!("SigLIP 2 download failed (the Models page offers it): {e}"),
+        ),
     }
 }
 

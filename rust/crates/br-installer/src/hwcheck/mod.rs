@@ -168,6 +168,38 @@ pub fn evaluate(hw: &HwInfo) -> HwVerdict {
     }
 }
 
+/// True when the CPU is an Intel one (CPUID vendor): OpenVINO is then the worker's main backend.
+#[allow(unused_unsafe)]
+pub fn intel_cpu() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: CPUID leaf 0 exists on every x86-64 CPU.
+        let r = unsafe { std::arch::x86_64::__cpuid(0) };
+        let mut v = [0u8; 12];
+        v[0..4].copy_from_slice(&r.ebx.to_le_bytes());
+        v[4..8].copy_from_slice(&r.edx.to_le_bytes());
+        v[8..12].copy_from_slice(&r.ecx.to_le_bytes());
+        &v == b"GenuineIntel"
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Intel's PCI vendor id.
+pub const INTEL_VENDOR_ID: u32 = 0x8086;
+
+/// The probe reduced to what decides which model files Setup downloads (0.4.3).
+pub fn hardware_profile(hw: &HwInfo, intel_cpu: bool) -> br_fetch::HardwareProfile {
+    br_fetch::HardwareProfile {
+        intel_cpu,
+        intel_gpu: hw.gpus.iter().any(|g| g.vendor_id == INTEL_VENDOR_ID),
+        intel_npu: hw.npu.is_some(),
+        other_gpu: hw.gpus.iter().any(|g| g.vendor_id != INTEL_VENDOR_ID),
+    }
+}
+
 /// Reads cores, RAM and GPUs from this PC.
 pub fn probe() -> HwInfo {
     HwInfo {
@@ -398,5 +430,18 @@ mod tests {
     fn unknown_cores_and_ram_are_not_issues() {
         let v = evaluate(&hw(0, 0, vec![gpu("NVIDIA GeForce RTX 3060", 12)]));
         assert!(!v.is_weak());
+    }
+
+    // 0.4.3: what decides the backends Setup downloads graphs for.
+    #[test]
+    fn hardware_profile_reads_vendors_and_the_npu() {
+        let mut intel_igpu = gpu("Intel(R) Arc(TM) Graphics", 0);
+        intel_igpu.vendor_id = INTEL_VENDOR_ID;
+        let mut h = hw(8, 16, vec![intel_igpu, gpu("NVIDIA GeForce RTX 3050", 6)]);
+        h.npu = Some("Intel(R) AI Boost".to_string());
+        let p = hardware_profile(&h, true);
+        assert!(p.intel_cpu && p.intel_gpu && p.intel_npu && p.other_gpu);
+        let p = hardware_profile(&hw(8, 16, vec![]), false);
+        assert_eq!(p, br_fetch::HardwareProfile::default());
     }
 }

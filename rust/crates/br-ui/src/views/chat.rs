@@ -635,6 +635,7 @@ impl Render for ChatPageView {
                 let summary_ctx = c.clone();
                 v_flex()
                     .id(("chat-saved-item", i))
+                    .bg(crate::motion::clear_of(hover_bg))
                     .relative()
                     .w_full()
                     .px(px(12.0))
@@ -644,6 +645,7 @@ impl Render for ChatPageView {
                     .when(is_sel, |r| r.bg(sel_bg))
                     .when(ai_on, |r| {
                         r.cursor_pointer()
+                            .transitions(crate::motion::brushes)
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_chat(&id_click, window, cx);

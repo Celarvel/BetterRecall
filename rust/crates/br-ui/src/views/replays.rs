@@ -600,7 +600,7 @@ impl ReplaysView {
                 }),
             },
             MenuFlyoutEntry::Separator,
-            MenuFlyoutEntry::Item {
+            MenuFlyoutEntry::DangerItem {
                 id: "replay-menu-delete",
                 label: "Delete".into(),
                 glyph: DELETE,
@@ -710,6 +710,7 @@ impl ReplaysView {
                 let player_h = (player_w * 9.0 / 16.0).clamp(270.0, 520.0);
                 let path_for_open = exported_path.clone();
 
+                crate::fluent::controls::note_modal();
                 Some(
                     div()
                         .id("replay-inapp-backdrop")
@@ -994,6 +995,7 @@ impl Render for ReplaysView {
 
                     h_flex()
                         .id(("replay-row", i))
+                        .bg(crate::motion::clear_of(hover_bg))
                         .w_full()
                         .min_h(px(57.0))
                         .pl(px(20.0))
@@ -1002,6 +1004,7 @@ impl Render for ReplaysView {
                         .gap(px(16.0))
                         .items_center()
                         .rounded(px(4.0))
+                        .transitions(crate::motion::brushes)
                         .hover(move |s| s.bg(hover_bg))
                         .on_mouse_down(
                             MouseButton::Right,
@@ -1045,8 +1048,17 @@ impl Render for ReplaysView {
                                             this.start_play_flow(clip_play.clone(), None, cx);
                                         })),
                                 )
+                                // V10: Delete is set apart from Play and looks destructive.
+                                .child(
+                                    div()
+                                        .w(px(1.0))
+                                        .h(px(20.0))
+                                        .mx(px(4.0))
+                                        .bg(t.divider_stroke_default),
+                                )
                                 .child(
                                     FluentButton::new(("replay-delete-btn", i))
+                                        .danger()
                                         .label("Delete")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.start_delete_flow(clip_del.clone(), cx);

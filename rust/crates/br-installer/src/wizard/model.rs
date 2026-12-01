@@ -124,6 +124,8 @@ pub struct WizardInit {
     pub existing_model_mode: Option<ModelMode>,
     pub cli_model_mode: Option<ModelMode>,
     pub cli_delete_data: bool,
+    /// `/keepmodels` with `/deletedata`.
+    pub cli_keep_models: bool,
     pub cli_no_run: bool,
     pub licence_found: bool,
     /// No install marker in the install folder.
@@ -145,6 +147,7 @@ impl Default for WizardInit {
             existing_model_mode: None,
             cli_model_mode: None,
             cli_delete_data: false,
+            cli_keep_models: false,
             cli_no_run: false,
             licence_found: true,
             fresh_install: true,
@@ -165,6 +168,8 @@ pub struct WizardModel {
     pub model_mode: ModelMode,
     pub start_after: bool,
     pub delete_data: bool,
+    /// With `delete_data`: the downloaded models stay.
+    pub keep_models: bool,
     pub delete_understood: bool,
     pub current_step: Option<Step>,
     pub swap_started: bool,
@@ -215,6 +220,7 @@ impl WizardModel {
             model_mode,
             start_after: !init.cli_no_run,
             delete_data: init.cli_delete_data,
+            keep_models: init.cli_delete_data && init.cli_keep_models,
             delete_understood: false,
             current_step: None,
             swap_started: false,
@@ -317,6 +323,20 @@ impl WizardModel {
                 cancel_label: None,
             },
         }
+    }
+
+    /// `(show, mask)` for `PSM_SHOWWIZBUTTONS`: the Back arrow is shown only where Back works
+    /// (sweep 12 V28: a dead arrow was drawn on Installing and Complete), and end pages show
+    /// Finish instead of Next. Pure; values are the `PSWIZB_*` flags.
+    pub fn show_flags(buttons: &WizardButtons) -> (u32, u32) {
+        const BACK: u32 = 0x1;
+        const NEXT: u32 = 0x2;
+        const FINISH: u32 = 0x4;
+        let mut show = if buttons.finish { FINISH } else { NEXT };
+        if buttons.back {
+            show |= BACK;
+        }
+        (show, BACK | NEXT | FINISH)
     }
 
     /// The edition `install()` writes: `None` keeps the installed one (upgrade without `/edition=`).
@@ -440,6 +460,32 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
         Outcome::Uninstalled {
             reboot_required,
             data_folder_kept,
+            models_kept,
+            data_kept: Some(home),
+        } => FinishMessage {
+            header,
+            summary: if *reboot_required {
+                strings::FINISH_UNINSTALLED_REBOOT.to_string()
+            } else {
+                strings::FINISH_UNINSTALLED.to_string()
+            },
+            // Sweep 12 V38: a "keep" uninstall says where the data stayed.
+            detail: data_folder_kept
+                .as_deref()
+                .map(strings::finish_uninstalled_data_kept)
+                .into_iter()
+                .chain(Some(strings::finish_uninstalled_kept_all(
+                    home,
+                    models_kept.as_deref(),
+                )))
+                .collect::<Vec<_>>()
+                .join(" "),
+        },
+        Outcome::Uninstalled {
+            reboot_required,
+            data_folder_kept,
+            models_kept,
+            data_kept: None,
         } => FinishMessage {
             header,
             summary: if *reboot_required {
@@ -448,10 +494,18 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
                 strings::FINISH_UNINSTALLED.to_string()
             },
             // N2: tell the user when delete-data kept the folder due to unknown files
-            detail: data_folder_kept
-                .as_deref()
-                .map(strings::finish_uninstalled_data_kept)
-                .unwrap_or_default(),
+            detail: [
+                data_folder_kept
+                    .as_deref()
+                    .map(strings::finish_uninstalled_data_kept),
+                models_kept
+                    .as_deref()
+                    .map(strings::finish_uninstalled_models_kept),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
         },
         Outcome::NothingToDo => FinishMessage {
             header,
@@ -539,6 +593,53 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    // Sweep 12 V28 + sweep 11 U34: no dead Back arrow on Installing / Complete; end pages show
+    // Finish (not Next); pages where Back works keep it.
+    #[test]
+    fn back_arrow_hidden_where_back_is_dead_and_finish_shown_on_end_pages() {
+        let m = WizardModel::new(WizardInit::default());
+        let mask = 0x1 | 0x2 | 0x4;
+        assert_eq!(
+            (0x2, mask),
+            WizardModel::show_flags(&m.buttons_for(PageId::Progress))
+        );
+        assert_eq!(
+            (0x4, mask),
+            WizardModel::show_flags(&m.buttons_for(PageId::Finish))
+        );
+        assert_eq!(
+            (0x2 | 0x1, mask),
+            WizardModel::show_flags(&m.buttons_for(PageId::Ready))
+        );
+    }
+
+    // Sweep 12 V38: the delete warning and "I understand" sit below all three radios at the
+    // radios' left edge, not indented under the last one.
+    #[test]
+    fn uninstall_warning_sits_below_all_radios() {
+        let rc = include_str!("../../build.rs");
+        let control = |id: &str| -> (i32, i32, i32) {
+            let line = rc
+                .lines()
+                .find(|l| l.contains(&format!("\"\", {id},")))
+                .unwrap_or_else(|| panic!("control {id}"));
+            let nums: Vec<i32> = line
+                .split(',')
+                .skip(2)
+                .take(4)
+                .map(|v| v.trim().parse().unwrap())
+                .collect();
+            (nums[0], nums[1], nums[1] + nums[3])
+        };
+        let radios = ["1301", "1305", "1302"].map(control);
+        let lowest = radios.iter().map(|r| r.2).max().unwrap();
+        for id in ["1303", "1304"] {
+            let (x, y, _) = control(id);
+            assert_eq!(radios[0].0, x, "{id} left edge");
+            assert!(y > lowest, "{id} below the radios");
+        }
+    }
 
     #[test]
     fn page_order_matches_action() {
@@ -868,9 +969,50 @@ mod tests {
             &Outcome::Uninstalled {
                 reboot_required: false,
                 data_folder_kept: Some(PathBuf::from(r"C:\dev\home")),
+                models_kept: None,
+                data_kept: None,
             },
         );
         assert!(kept.detail.contains(r"C:\dev\home"));
+        // Kept models are named on the Finish page.
+        let models = format_finish_outcome(
+            Action::Uninstall,
+            &Outcome::Uninstalled {
+                reboot_required: false,
+                data_folder_kept: None,
+                models_kept: Some(PathBuf::from(r"C:\dev\home\models")),
+                data_kept: None,
+            },
+        );
+        assert!(models.detail.contains(r"C:\dev\home\models"));
+        assert!(!models.detail.contains("were not created"));
+        // Sweep 12 V38: "Keep my data and models" names the folder that stayed.
+        let keep = format_finish_outcome(
+            Action::Uninstall,
+            &Outcome::Uninstalled {
+                reboot_required: false,
+                data_folder_kept: None,
+                models_kept: None,
+                data_kept: Some(PathBuf::from(r"C:\dev\home")),
+            },
+        );
+        assert_eq!(
+            r"Your data and models are still in C:\dev\home.",
+            keep.detail
+        );
+        let keep_custom = format_finish_outcome(
+            Action::Uninstall,
+            &Outcome::Uninstalled {
+                reboot_required: false,
+                data_folder_kept: None,
+                models_kept: Some(PathBuf::from(r"D:\models")),
+                data_kept: Some(PathBuf::from(r"C:\dev\home")),
+            },
+        );
+        assert_eq!(
+            r"Your data is still in C:\dev\home and your models in D:\models.",
+            keep_custom.detail
+        );
     }
 
     #[test]

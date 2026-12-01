@@ -22,7 +22,7 @@ BetterRecall is a local alternative to Windows Recall. It keeps an encrypted his
 
 Screenshots show the real app running on demo data (`--mock`).
 
-**Status:** pre-release (0.4.2-Prerelease.hotfix1), Windows 11 x64 only. Linux is planned; macOS is not.
+**Status:** beta (0.4.3-beta), Windows 11 x64 only. Linux is planned; macOS is not.
 
 ## Privacy
 
@@ -104,10 +104,10 @@ The app runs on the minimum above, but Setup warns (and preselects Lite) when th
 
 Requirements on Windows x64:
 
-- .NET 10 SDK (`10.0.403` or later) and Visual Studio Build Tools with the C++ workload and a Windows 10/11 SDK (for Native AOT linking, the MSVC linker and `rc.exe`).
-- Rust toolchain via [`rustup`](https://rustup.rs): the toolchain pinned in `rust\rust-toolchain.toml` (1.100.1, `x86_64-pc-windows-msvc`); rustup installs it on the first build, or run `rustup toolchain install 1.100.1` beforehand on a machine that builds offline. The agent (`BetterRecall.Agent.exe`, `rust\crates\br-agent` with `br-core`) and the inference worker (`BetterRecall.Worker.exe`, `rust\crates\br-worker`) are written in Rust and built automatically through `src\BetterRecall.Agent\BetterRecall.Agent.csproj` and `src\BetterRecall.Worker\BetterRecall.Worker.csproj`.
+- Visual Studio Build Tools with the C++ workload and a Windows 10/11 SDK (for the MSVC linker and `rc.exe`), and Python 3.11 or later.
+- Rust toolchain via [`rustup`](https://rustup.rs): the toolchain pinned in `rust\rust-toolchain.toml` (1.100.1, `x86_64-pc-windows-msvc`); rustup installs it on the first build, or run `rustup toolchain install 1.100.1` beforehand on a machine that builds offline. The agent (`BetterRecall.Agent.exe`, `rust\crates\br-agent` with `br-core`) and the inference worker (`BetterRecall.Worker.exe`, `rust\crates\br-worker`) are written in Rust, like the CLI, the MCP server and the interface. Since 0.4.3 the build needs no .NET SDK.
 
-Build the solution with `dotnet build BetterRecall.slnx`, or build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (add `--test` to run `cargo test` and the `.NET` test suites first). See `Scripts/models/prepare_all.py` or download the exported models from [Hugging Face](https://huggingface.co/Celarvel/BetterRecall-models).
+Build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (add `--test` to run `cargo test` first), or the crates alone with `cargo build` in `rust\`. The native DLLs the agent and worker load come from pinned NuGet packages (downloaded and SHA-512 checked by `Scripts/native_deps.py`) and the repo's `native\` folder. See `Scripts/models/prepare_all.py` or download the exported models from [Hugging Face](https://huggingface.co/Celarvel/BetterRecall-models).
 
 ## Feedback and support
 

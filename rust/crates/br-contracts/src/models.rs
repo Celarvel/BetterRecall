@@ -534,9 +534,6 @@ pub struct OsIntegrityState {
     pub critical_open: u32,
     pub warning_open: u32,
     pub info_open: u32,
-    /// Folder name of the last fix backup (`backup-<time>`), for Undo last fix.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_fix: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,30 +560,10 @@ pub struct OsIntegrityFinding {
     pub detail: String,
     /// Value fingerprint used by `os-integrity ignore`.
     pub fingerprint: String,
-    /// Automatic fix id (camelCase `FixId`), absent when only manual steps exist.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fix: Option<String>,
+    /// What the user can do themselves; BetterRecall only checks, it never changes Windows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual: Option<String>,
     pub ignored: bool,
-}
-
-/// `os-integrity plan` reply: what a fix will change, shown before UAC.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct OsIntegrityPlan {
-    pub items: Vec<OsIntegrityPlanItem>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct OsIntegrityPlanItem {
-    pub check: String,
-    pub fingerprint: String,
-    pub title: String,
-    /// One line per change, e.g. "Set HKLM\...\Winlogon Shell to explorer.exe".
-    pub changes: Vec<String>,
-    pub restart_needed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1018,13 +995,17 @@ pub struct McpSchemaProperty {
     pub items: Option<McpSchemaItems>,
     #[serde(rename = "enum", default, skip_serializing_if = "Option::is_none")]
     pub enum_values: Option<Vec<String>>,
-    pub description: String,
+    /// Optional: several 0.4.x tool properties carry no description (sweep 12 purge port).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_length: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1394,6 +1375,18 @@ impl WorkerResponse {
     }
 }
 
+/// Reply to the UI-pipe `ocr retry` verb (0.4.3): text recognition is tried again at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrRetry {
+    /// True when the failure state was cleared and the next keyframe tests text recognition again.
+    pub retried: bool,
+    /// Model components text recognition needs that are not installed (`ocr`, `ner`). A missing
+    /// `ocr` means a retry cannot help: the warning stays until the model is downloaded.
+    #[serde(default)]
+    pub models_missing: Vec<String>,
+}
+
 // ---- models page (R7, stage I4) ----
 
 /// One model component entry returned by the UI-pipe `models list` verb.
@@ -1423,6 +1416,21 @@ pub struct ModelsList {
     pub lite_bytes: u64,
     pub free_bytes: u64,
     pub downloading: bool,
+    /// 0.4.3: model files the worker wanted but this PC left out (`cache\models-needed.json`),
+    /// still not on disk. `models download needed` fetches them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needed: Vec<NeededModel>,
+}
+
+/// One component in [`ModelsList::needed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeededModel {
+    pub id: String,
+    pub title: String,
+    /// Files to fetch; all of the component's when it is not installed at all.
+    pub files: Vec<String>,
+    pub bytes: u64,
 }
 
 /// One streamed line of `models download <target>`.

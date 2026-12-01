@@ -297,6 +297,12 @@ fn read_gate_closes_data_verbs_and_ipc_require_unlocked_false_opens_ipc_only() {
     f.set(json!({"ipc": {"requireUnlocked": false}}));
     assert!(f.call(&mut pub_s, "search hello").0);
     assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut ui_s, "search hello"));
+
+    // Sweep 12 Fc1: Lock or Panic still locks the pipes when requireUnlocked is off.
+    f.agent.user_locked.store(true, Ordering::Release);
+    assert_eq!(Some(CommandProcessor::ERR_LOCKED.to_string()), f.err(&mut pub_s, "search hello"));
+    let mut mcp_s = CmdFixture::mcp_sess();
+    assert!(!f.call(&mut mcp_s, r#"search {"q":"hello"}"#).0, "MCP refused after Lock");
 }
 
 #[test]
@@ -1051,4 +1057,224 @@ fn replay_export_marks_export_running_for_auto_update_s3_10() {
         !f.p.is_export_running(),
         "is_export_running must reset to false once replay export finishes"
     );
+}
+
+/// Sweep 10 L3: a patch that turns both Bypass switches on writes both audit lines.
+#[test]
+fn bypass_patch_for_both_audits_both() {
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    assert!(f.call(&mut ui_s, "unlock").0);
+    let (ok, _, err) = f.call(
+        &mut ui_s,
+        r#"settings set {"ai":{"bypassPermissions":true},"mcp":{"bypassPermissions":true}}"#,
+    );
+    assert!(ok, "{err:?}");
+    let verbs: Vec<String> = f.store.read_audit(50).unwrap().into_iter().map(|a| a.verb).collect();
+    assert!(verbs.iter().any(|v| v == "ai bypassPermissions on"), "{verbs:?}");
+    assert!(verbs.iter().any(|v| v == "mcp bypassPermissions on"), "{verbs:?}");
+}
+
+// No Windows Hello and no unlock password: `password setup` sets the first password, makes it
+// the unlock method and unlocks in one step; refused once a password exists or while Hello works.
+#[test]
+fn password_setup_unlocks_a_pc_with_no_hello_and_no_password() {
+    use br_core::AgentControl;
+    let f = CmdFixture::with_options("dpapi", false, None);
+    let mut ui_s = CmdFixture::ui_sess();
+    f.set(json!({"security": {"requireUnlock": true}}));
+    f.agent.lock();
+    assert!(!f.agent.is_unlocked());
+
+    let (ok, _, err) = f.call(&mut ui_s, "password setup {\"new\":\"short\"}");
+    assert!(!ok);
+    assert_eq!(Some(CommandProcessor::ERR_PASSWORD_RULE.to_string()), err);
+
+    let (ok, _, err) = f.call(&mut ui_s, "password setup {\"new\":\"firstpw1\"}");
+    assert!(ok, "{err:?}");
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("firstpw1")));
+    assert_eq!("password", f.settings.current().security.unlock_method);
+    assert!(f.agent.is_unlocked());
+
+    assert_eq!(
+        Some(CommandProcessor::ERR_PASSWORD_ALREADY_SET.to_string()),
+        f.err(&mut ui_s, "password setup {\"new\":\"secondpw2\"}")
+    );
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("firstpw1")));
+}
+
+#[test]
+fn password_setup_is_refused_while_hello_works() {
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    assert_eq!(
+        Some(CommandProcessor::ERR_SETUP_NOT_NEEDED.to_string()),
+        f.err(&mut ui_s, "password setup {\"new\":\"firstpw1\"}")
+    );
+    assert!(!f.password.is_set());
+}
+
+// Forgotten unlock password: the recovery code (or Windows Hello) confirms the user, then the
+// new password is set and the store unlocks. A wrong code changes nothing.
+#[test]
+fn password_reset_with_recovery_code_or_hello() {
+    use br_core::AgentControl;
+    let f = CmdFixture::with_options("dpapi", false, None);
+    let mut ui_s = CmdFixture::ui_sess();
+    f.set(json!({"security": {"requireUnlock": true}}));
+    assert!(
+        f.call(&mut ui_s, "password setup {\"new\":\"forgotten1\"}")
+            .0
+    );
+    let code = f.vault.create_recovery_code().expect("recovery code");
+    f.agent.lock();
+
+    assert_eq!(
+        Some(CommandProcessor::ERR_WRONG_RECOVERY_CODE.to_string()),
+        f.err(
+            &mut ui_s,
+            "password reset {\"code\":\"AAAA-BBBB-CCCC-DDDD\",\"new\":\"newpass22\"}"
+        )
+    );
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("forgotten1")));
+    assert!(!f.agent.is_unlocked());
+
+    let line = format!(
+        "password reset {}",
+        json!({"code": code, "new": "newpass22"})
+    );
+    let (ok, _, err) = f.call(&mut ui_s, &line);
+    assert!(ok, "{err:?}");
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("newpass22")));
+    assert!(f.agent.is_unlocked());
+
+    // Without a code the reset needs Windows Hello; there is none here.
+    assert_eq!(
+        Some(CommandProcessor::ERR_HELLO_NOT_CONFIGURED.to_string()),
+        f.err(&mut ui_s, "password reset {\"new\":\"third333\"}")
+    );
+    assert_eq!(PasswordCheck::Ok, f.password.verify(Some("newpass22")));
+}
+
+// Sweep 12 V2: no Windows Hello, so the password is the only unlock method. Removing it needs the
+// current password and sends the method back to Hello; the lock screen then offers first-password
+// setup (`password setup`).
+#[test]
+fn password_clear_without_hello_resets_method_to_hello() {
+    use br_core::AgentControl;
+    let f = CmdFixture::with_options("dpapi", false, None);
+    let mut ui_s = CmdFixture::ui_sess();
+    f.set(json!({"security": {"requireUnlock": true}}));
+    assert!(f.call(&mut ui_s, "password setup {\"new\":\"firstpw1\"}").0);
+    assert_eq!("password", f.settings.current().security.unlock_method);
+
+    assert_eq!(
+        Some(CommandProcessor::ERR_WRONG_PASSWORD.to_string()),
+        f.err(&mut ui_s, "password clear {\"current\":\"wrongpw9\"}")
+    );
+    assert!(f.password.is_set());
+
+    let (ok, _, err) = f.call(&mut ui_s, "password clear {\"current\":\"firstpw1\"}");
+    assert!(ok, "{err:?}");
+    assert!(!f.password.is_set());
+    assert_eq!("hello", f.settings.current().security.unlock_method);
+
+    // Locked again: nothing can unlock, so first-password setup is offered and works.
+    f.agent.lock();
+    let (ok, status, _) = f.call(&mut ui_s, "status");
+    assert!(ok);
+    assert_eq!("hello", status.unwrap()["unlockNeeds"]);
+    let (ok, _, err) = f.call(&mut ui_s, "password setup {\"new\":\"secondpw2\"}");
+    assert!(ok, "{err:?}");
+    assert!(f.agent.is_unlocked());
+}
+
+#[test]
+fn password_clear_with_hello_still_needs_method_switch() {
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
+    assert!(
+        f.call(
+            &mut ui_s,
+            "settings set {\"security\":{\"unlockMethod\":\"password\"}}"
+        )
+        .0
+    );
+    assert_eq!(
+        Some(CommandProcessor::ERR_PASSWORD_IN_USE.to_string()),
+        f.err(&mut ui_s, "password clear {\"current\":\"secret123\"}")
+    );
+    assert!(f.password.is_set());
+    assert_eq!("password", f.settings.current().security.unlock_method);
+}
+
+// Sweep 12 V30: a hand-edited `keyProtection: passphrase` over a DPAPI key on a PC without Hello.
+// The key file decides: the lock page asks to choose a passphrase (`newpassphrase`), not for one
+// that never existed, and it can still wipe with the typed DELETE (no unlock needed, no wipe
+// without it).
+fn no_hello_passphrase_setting_fixture() -> CmdFixture {
+    use br_core::AgentControl;
+    let f = CmdFixture::with_options("dpapi", false, None);
+    f.set(json!({"security": {"requireUnlock": true, "keyProtection": "passphrase"}}));
+    assert_eq!(KeyVault::MODE_DPAPI, f.vault.protection());
+    *f.agent.unlock_detailed_result.lock().unwrap() =
+        Some(br_core::HelloVerifyResult::NotConfiguredForUser);
+    f.agent.lock();
+    f
+}
+
+#[test]
+fn passphrase_setting_without_passphrase_key_and_no_hello() {
+    use br_core::AgentControl;
+    let f = no_hello_passphrase_setting_fixture();
+    let mut ui_s = CmdFixture::ui_sess();
+
+    let (ok, status, _) = f.call(&mut ui_s, "status");
+    assert!(ok);
+    assert_eq!("newpassphrase", status.unwrap()["unlockNeeds"]);
+
+    assert_eq!(
+        Some(CommandProcessor::ERR_UNLOCK_REQUIRED.to_string()),
+        f.err(&mut ui_s, "purge all DELETE")
+    );
+    let (ok, _, _) = f.call(&mut ui_s, "unlock");
+    assert!(!ok);
+    assert!(!f.agent.is_unlocked());
+    assert_eq!(
+        Some(CommandProcessor::ERR_PURGE_CONFIRM_DELETE.to_string()),
+        f.err(&mut ui_s, "purge all")
+    );
+    let (ok, data, err) = f.call(&mut ui_s, "purge all DELETE");
+    assert!(ok, "{err:?}");
+    assert_eq!(0, f.purge_all_calls.load(Ordering::Acquire));
+    let tok = data.unwrap()["confirm"].as_str().unwrap().to_string();
+    let (ok, _, err) = f.call(&mut ui_s, &format!("purge confirm {tok}"));
+    assert!(ok, "{err:?}");
+    assert_eq!(1, f.purge_all_calls.load(Ordering::Acquire));
+}
+
+// Choosing the passphrase on that lock page wraps the key with it and unlocks.
+#[test]
+fn new_passphrase_without_hello_wraps_the_key_and_unlocks() {
+    use br_core::AgentControl;
+    let f = no_hello_passphrase_setting_fixture();
+    let mut ui_s = CmdFixture::ui_sess();
+    assert_eq!(
+        Some(CommandProcessor::ERR_PASSPHRASE_RULE.to_string()),
+        f.err(&mut ui_s, "unlock short")
+    );
+    assert!(!f.agent.is_unlocked());
+    let (ok, _, err) = f.call(&mut ui_s, "unlock chosen-passphrase-1");
+    assert!(ok, "{err:?}");
+    assert!(f.agent.is_unlocked());
+    assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
+
+    // With an unlock password set, the password unlocks; no passphrase is chosen on the side.
+    let f = no_hello_passphrase_setting_fixture();
+    assert!(f.call(&mut ui_s, "password setup {\"new\":\"firstpw1\"}").0);
+    f.agent.lock();
+    let (ok, status, _) = f.call(&mut ui_s, "status");
+    assert!(ok);
+    assert_eq!("password", status.unwrap()["unlockNeeds"]);
 }

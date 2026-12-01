@@ -32,7 +32,9 @@ use windows::Win32::Security::Cryptography::Catalog::{
     CryptCATAdminReleaseContext, CryptCATCatalogInfoFromContext,
 };
 use windows::Win32::Security::Cryptography::{
+    CERT_CHAIN_POLICY_MICROSOFT_ROOT, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS,
     CERT_CONTEXT, CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW,
+    CertVerifyCertificateChainPolicy,
 };
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA, WINTRUST_DATA_0,
@@ -387,25 +389,43 @@ fn classify_verified_signer(state_data: HANDLE) -> SigState {
         return SigState::Unsigned;
     }
     let leaf = unsafe { WTHelperGetProvCertFromChain(signer, 0) };
-    let root = unsafe { WTHelperGetProvCertFromChain(signer, chain_len - 1) };
     let leaf_name = if !leaf.is_null() {
         cert_simple_name(unsafe { (*leaf).pCert })
     } else {
         String::new()
     };
-    let root_name = if !root.is_null() {
-        cert_simple_name(unsafe { (*root).pCert })
-    } else {
-        String::new()
+    // Sweep 12 Ec4: the root must be one of Microsoft's product roots (checked by Windows'
+    // MICROSOFT_ROOT chain policy), not any trusted root with "Microsoft" in its name.
+    let chain = unsafe { (*signer).pChainContext };
+    let root_is_ms = !chain.is_null() && {
+        let para = CERT_CHAIN_POLICY_PARA {
+            cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
+            ..Default::default()
+        };
+        let mut status = CERT_CHAIN_POLICY_STATUS {
+            cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32,
+            ..Default::default()
+        };
+        let ok = unsafe {
+            CertVerifyCertificateChainPolicy(
+                CERT_CHAIN_POLICY_MICROSOFT_ROOT,
+                chain,
+                &para,
+                &mut status,
+            )
+        };
+        ok.as_bool() && status.dwError == 0
     };
+    signer_state(leaf_name, root_is_ms)
+}
 
+/// Microsoft-signed only when the leaf names Microsoft and the chain ends in a Microsoft product
+/// root (`root_is_ms_product`).
+fn signer_state(leaf_name: String, root_is_ms_product: bool) -> SigState {
     let leaf_lower = leaf_name.to_ascii_lowercase();
-    let root_lower = root_name.to_ascii_lowercase();
     let leaf_is_ms =
         leaf_lower.contains("microsoft corporation") || leaf_lower.contains("microsoft windows");
-    let root_is_ms = root_lower.contains("microsoft");
-
-    if leaf_is_ms && root_is_ms {
+    if leaf_is_ms && root_is_ms_product {
         SigState::MicrosoftSigned
     } else if !leaf_name.is_empty() {
         SigState::OtherSigned(leaf_name)
@@ -1624,3 +1644,39 @@ impl SystemProvider for WindowsProvider {
         Ok(access_status.as_bool())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SigState, WindowsProvider, signer_state};
+    use crate::provider::SystemProvider;
+
+    #[test]
+    fn microsoft_name_under_a_non_product_root_is_not_microsoft_signed_ec4() {
+        assert_eq!(
+            signer_state("Microsoft Windows Fan Tools LLC".to_string(), false),
+            SigState::OtherSigned("Microsoft Windows Fan Tools LLC".to_string())
+        );
+        assert_eq!(
+            signer_state("Microsoft Windows".to_string(), true),
+            SigState::MicrosoftSigned
+        );
+        assert_eq!(signer_state(String::new(), false), SigState::Unsigned);
+    }
+
+    #[test]
+    fn windows_system_binaries_pass_the_microsoft_root_policy_ec4() {
+        let windir = std::env::var_os("WINDIR").expect("WINDIR");
+        for exe in ["sethc.exe", "notepad.exe", "lsass.exe"] {
+            let p = std::path::Path::new(&windir).join("System32").join(exe);
+            if !p.exists() {
+                continue;
+            }
+            assert_eq!(
+                WindowsProvider.is_microsoft_signed(&p).expect("signature"),
+                SigState::MicrosoftSigned,
+                "{exe}"
+            );
+        }
+    }
+}
+

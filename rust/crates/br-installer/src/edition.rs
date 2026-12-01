@@ -103,6 +103,15 @@ pub fn installed_edition(ctx: &Ctx) -> Edition {
         .unwrap_or(Edition::Full)
 }
 
+/// Sweep 10 M17: the edition in a `settings.json` kept by "uninstall, keep my data". A run
+/// without the install marker but with kept data is a reinstall, not a fresh install: it keeps
+/// that edition instead of preselecting one (which could switch Full to Lite and prune models).
+pub fn kept_data_edition(ctx: &Ctx) -> Option<Edition> {
+    fs::read_to_string(DataPaths::settings_file(&ctx.home))
+        .ok()
+        .and_then(|raw| edition_from_settings(&raw))
+}
+
 /// `inference.edition` from a `settings.json` text; `None` when absent or unreadable.
 pub fn edition_from_settings(raw: &str) -> Option<Edition> {
     let value: serde_json::Value = serde_json::from_str(&strip_jsonc(raw)).ok()?;

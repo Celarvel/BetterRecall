@@ -49,6 +49,22 @@ use crate::win32;
 /// A line read on the helper thread, handed back with its reader.
 type PendingRead = (PipeLineReader, Result<Option<String>, LineError>);
 
+/// Holds the UI side of the read gate open in the background while a long UI request runs.
+struct UiBusyGuard<'a>(&'a dyn AgentControl);
+
+impl<'a> UiBusyGuard<'a> {
+    fn new(agent: &'a dyn AgentControl) -> Self {
+        agent.ui_busy(true);
+        Self(agent)
+    }
+}
+
+impl Drop for UiBusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.ui_busy(false);
+    }
+}
+
 /// Per-connection state: who is connected, purge tokens, describe tokens.
 pub struct ClientSession {
     pub kind: PipeKind,
@@ -62,6 +78,8 @@ pub struct ClientSession {
     /// Key of this connection's describe tickets in [`CommandProcessor`] (sweep 9 A4: the tickets
     /// live in the processor so Lock, Panic and expiry can drop them while the connection idles).
     id: u64,
+    /// This connection's pipe, so a long wait (an MCP approval prompt) can see the client hang up.
+    pub(crate) peer: Option<PipeStream>,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -76,6 +94,7 @@ impl ClientSession {
             mcp_claim: None,
             mcp_client: None,
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            peer: None,
         }
     }
 
@@ -322,7 +341,7 @@ type RemovedHandler = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
 /// Verbs, usage strings and errors of research 7.6 and v1-design section 5.
 pub struct CommandProcessor {
     d: CommandDeps,
-    mcp_gate: McpGate,
+    mcp_gate: Arc<McpGate>,
     connect_audit: AuditThrottle,
     last_unlock: Mutex<DateTime<Utc>>,
     last_no_hello_purge: Mutex<DateTime<Utc>>,
@@ -342,8 +361,11 @@ pub struct CommandProcessor {
     unlocked_with_passphrase: AtomicBool,
     active_exports: AtomicUsize,
     describe_tickets: DescribeTickets,
-    /// Bumped by every [`clear_describe_tickets`] (Lock, Panic).
+    /// Bumped by every [`clear_describe_tickets`] (Lock, Panic, UI relock).
     describe_epoch: Arc<AtomicU64>,
+    /// 0.4.3: bumped when the pipes lock too (Lock, Panic, Win+L, the pipe window running out),
+    /// not when only the UI relocks. Voids open MCP prompts.
+    pipe_lock_epoch: Arc<AtomicU64>,
     /// True while the describe-ticket sweeper thread runs.
     describe_sweeper: Arc<AtomicBool>,
     _guards: Vec<ListenerGuard>,
@@ -393,13 +415,16 @@ impl CommandProcessor {
     pub const ERR_UNLOCK_CANCELLED: &'static str = "Unlock cancelled.";
     pub const ERR_WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
     pub const ERR_UNLOCK_REQUIRED: &'static str = "Unlock required.";
-    pub const USAGE_PASSWORD: &'static str =
-        "Usage: password | password set <json> | password clear <json>";
+    pub const USAGE_PASSWORD: &'static str = "Usage: password | password set <json> | password clear <json> | password setup <json> | password reset <json>";
+    pub const ERR_PASSWORD_ALREADY_SET: &'static str =
+        "An unlock password is already set. Use Forgot password to reset it.";
+    pub const ERR_SETUP_NOT_NEEDED: &'static str =
+        "Windows Hello works on this PC. Unlock with it, then set a password in Settings.";
     pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey";
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
     pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat clear";
     pub const USAGE_MODELS: &'static str =
-        "Usage: models list | models download <full|minimal|lite|<id>>";
+        "Usage: models list | models download <full|minimal|lite|<id>> | models remove <id>";
     pub const ERR_MODELS_BUSY: &'static str = "A model download is already running.";
     pub const USAGE_UPDATE: &'static str =
         "Usage: update status | update check | update download | update apply";
@@ -434,7 +459,8 @@ impl CommandProcessor {
     pub const USAGE_RECOVERY: &'static str =
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
-    pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all | os-integrity plan <check>:<fingerprint>[,...]";
+    pub const USAGE_OCR: &'static str = "Usage: ocr retry";
+    pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all";
     pub const ERR_WRONG_RECOVERY_CODE: &'static str = "Wrong recovery code.";
     pub const ERR_NO_RECOVERY_CODE: &'static str = "No recovery code is set.";
     pub const ERR_PURGE_CONFIRM_DELETE: &'static str =
@@ -475,8 +501,10 @@ impl CommandProcessor {
     const MCP_VERBS: [&'static str; 8] = [
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
-    const UI_ONLY_VERBS: [&'static str; 25] = [
+    pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
+    const UI_ONLY_VERBS: [&'static str; 27] = [
         "unlock",
+        "presence",
         "lock",
         "consent",
         "settings",
@@ -492,6 +520,7 @@ impl CommandProcessor {
         "passphrase",
         "recovery",
         "notice",
+        "ocr",
         "ai",
         "describe",
         "export",
@@ -516,7 +545,9 @@ impl CommandProcessor {
         "audio",
         "keyframes",
     ];
-    const GUARDED_SETTING_KEYS: [(&'static str, &'static str); 1] = [("inference", "modelDir")];
+    // Sweep 10 L1: the edition changes the privacy filters in force (Lite turns some off).
+    const GUARDED_SETTING_KEYS: [(&'static str, &'static str); 2] =
+        [("inference", "modelDir"), ("inference", "edition")];
     const SENDABLE_MIMES: [&'static str; 4] =
         ["image/jpeg", "image/png", "image/webp", "image/gif"];
     const BENCH_WORDS: [&'static str; 10] = [
@@ -540,6 +571,15 @@ impl CommandProcessor {
         let describe_epoch = Arc::new(AtomicU64::new(0));
         let epoch_status = describe_epoch.clone();
         let epoch_panic = describe_epoch.clone();
+        let pipe_lock_epoch = Arc::new(AtomicU64::new(0));
+        let pipe_epoch_status = pipe_lock_epoch.clone();
+        let pipe_epoch_panic = pipe_lock_epoch.clone();
+        let agent_for_status = deps.agent.clone();
+        // Sweep 10 M9: every lock source (hotkey, tray, Win+L, idle) and every panic source ends
+        // temporary MCP image grants, not only the pipe verbs.
+        let mcp_gate = Arc::new(McpGate::new(deps.home.as_deref()));
+        let gate_status = mcp_gate.clone();
+        let gate_panic = mcp_gate.clone();
 
         let chat = deps.ai_key.as_ref().map(|keys| {
             let settings_fn = deps.settings.clone();
@@ -573,22 +613,37 @@ impl CommandProcessor {
         });
 
         let chat_for_status = chat.clone();
+        // Sweep 12 Cc2: the pipes lock on their own timer (`security.unlockTimeoutMin`), apart
+        // from the UI; act once on each open -> locked change of the pipes.
+        let pipes_were_open = AtomicBool::new(agent_for_status.is_unlocked_for_pipes());
         guards.push(deps.agent.on_status_changed(Arc::new(move |st| {
             if st.locked {
-                cancel_lock_cts(&lock_cts_status);
+                // The UI relocked (0.4.3: maybe only because it went to the background): drop
+                // what the UI holds.
                 clear_describe_tickets(&tickets_status, &epoch_status);
                 if let Some(ref c) = chat_for_status {
                     c.stop_all();
                     c.forget_approvals();
                 }
             }
+            let pipes_open = agent_for_status.is_unlocked_for_pipes();
+            if !pipes_open && pipes_were_open.swap(false, Ordering::AcqRel) {
+                // The pipes locked: end MCP work and temporary grants.
+                pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
+                cancel_lock_cts(&lock_cts_status);
+                gate_status.clear_temporary();
+            } else if pipes_open {
+                pipes_were_open.store(true, Ordering::Release);
+            }
         })));
 
         let chat_for_panic = chat.clone();
         let store_for_panic = deps.store.clone();
         guards.push(deps.agent.on_panicked(Arc::new(move || {
+            pipe_epoch_panic.fetch_add(1, Ordering::AcqRel);
             cancel_lock_cts(&lock_cts_panic);
             clear_describe_tickets(&tickets_panic, &epoch_panic);
+            gate_panic.clear_temporary();
             if let Some(ref c) = chat_for_panic {
                 c.clear();
             }
@@ -608,7 +663,6 @@ impl CommandProcessor {
             }));
         }
 
-        let mcp_gate = McpGate::new(deps.home.as_deref());
         Self {
             d: deps,
             mcp_gate,
@@ -633,6 +687,7 @@ impl CommandProcessor {
             active_exports: AtomicUsize::new(0),
             describe_tickets,
             describe_epoch,
+            pipe_lock_epoch,
             describe_sweeper: Arc::new(AtomicBool::new(false)),
             _guards: guards,
         }
@@ -805,14 +860,23 @@ impl CommandProcessor {
             conn.peer.pid,
             conn.peer.image.unwrap_or_default(),
         );
+        session.peer = Some(conn.stream.clone());
         let _tickets_guard = SessionTicketsGuard {
             tickets: &self.describe_tickets,
             id: session.id,
         };
         let key = format!("{}|{}", session.pipe_label(), session.image);
-        let merged = self.connect_audit.admit(&key, self.monotonic_now());
-        if merged > 0 {
-            self.audit(&session, "connect", merged, "");
+        // Sweep 12 Fc5: the MCP server's idle `tools` poll (every 5 s, one connection each) is
+        // not a connect worth an audit row; MCP connections are audited at their first other verb.
+        let audit_connect = |session: &ClientSession| {
+            let merged = self.connect_audit.admit(&key, self.monotonic_now());
+            if merged > 0 {
+                self.audit(session, "connect", merged, "");
+            }
+        };
+        let mut connect_audited = conn.kind != PipeKind::Mcp;
+        if connect_audited {
+            audit_connect(&session);
         }
         let stream = conn.stream;
         let mut reader = Some(PipeLineReader::new(stream.clone(), 8192));
@@ -865,8 +929,14 @@ impl CommandProcessor {
                 }
                 Err(LineError::Io(_)) => return,
             };
+            if !connect_audited && line.trim() != "tools" {
+                audit_connect(&session);
+                connect_audited = true;
+            }
 
             let reply = if Self::is_long_running(conn.kind, &line) {
+                // Sweep 12 Ac1: work the user started finishes before a background relock.
+                let _busy = UiBusyGuard::new(self.d.agent.as_ref());
                 let req_cts = Arc::new(CancelSource::linked(ct));
                 let req_ct = req_cts.token();
                 let mut bg_reader = reader.take().expect("reader present");
@@ -1104,8 +1174,7 @@ impl CommandProcessor {
                     Arc::new(move |n: &PurgeNotice| {
                         let s = d_settings.current();
                         let blocked = if n.reason == "all" {
-                            (kind == PipeKind::Ui || s.ipc.require_unlocked)
-                                && !d_agent.is_unlocked()
+                            !unlocked_for(kind, &s, d_agent.as_ref())
                         } else {
                             lock_error_parts(kind, &s, d_agent.as_ref(), &d_store, d_keys.as_ref())
                                 .is_some()
@@ -1287,6 +1356,16 @@ impl CommandProcessor {
                 self.lock_now();
                 Reply::ok("null".to_string())
             }
+            // 0.4.3: br-ui's windows in front, behind, or in use (drives the UI relock timers).
+            "presence" => match args.as_slice() {
+                [p] if ["foreground", "background", "activity"]
+                    .contains(&p.to_ascii_lowercase().as_str()) =>
+                {
+                    self.d.agent.ui_presence(&p.to_ascii_lowercase());
+                    Reply::ok("null".to_string())
+                }
+                _ => Reply::err(Self::USAGE_PRESENCE),
+            },
             "consent" => {
                 if self.d.settings.load_error().is_some() {
                     return Reply::err(SettingsStore::ERR_UNREADABLE);
@@ -1308,10 +1387,11 @@ impl CommandProcessor {
             "audit" => self.audit_verb(s, &args),
             "facets" => self.facets(s, &args),
             "history" => self.history(s, rest),
-            "password" => self.password_verb(s, raw_rest(line)),
+            "password" => self.password_verb(s, raw_rest(line), ct),
             "passphrase" => self.passphrase_verb(s, raw_rest(line)),
             "recovery" => self.recovery_verb(s, raw_rest(line)),
             "notice" => self.notice_verb(&args),
+            "ocr" => self.ocr_verb(&args),
             "ai" => self.ai_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
@@ -1397,6 +1477,10 @@ impl CommandProcessor {
         }
     }
 
+    fn password_is_set(&self) -> bool {
+        self.d.password.as_ref().is_some_and(|p| p.is_set())
+    }
+
     fn uses_password(&self) -> bool {
         self.settings().security.unlock_method == "password"
     }
@@ -1428,6 +1512,7 @@ impl CommandProcessor {
         self.d.agent.lock();
         self.unlocked_with_passphrase
             .store(false, Ordering::Release);
+        self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
         cancel_lock_cts(&self.lock_cts);
         clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
         self.mcp_gate.clear_temporary();
@@ -2345,10 +2430,7 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_WRONG_ACCOUNT);
                 }
                 let now = self.now();
-                let store_closed = (self.d.store)().is_none()
-                    && (!self.d.keys.key_loaded() || self.key_needs_passphrase());
                 let pw = self.d.password.as_deref();
-                let pw_set = pw.is_some_and(UnlockPassword::is_set);
                 let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
                 let recent_unlock =
                     now.signed_duration_since(last_u) <= ChronoDuration::seconds(60);
@@ -2364,17 +2446,20 @@ impl CommandProcessor {
                 let recent_nh_pw =
                     now.signed_duration_since(last_nh_pw) <= ChronoDuration::seconds(60);
 
+                // Sweep 12 V30: without Windows Hello, a wipe from the lock page must work with
+                // the store open or closed and with a forgotten password too. The UI opens the
+                // window with an empty `unlock` and must then send the typed DELETE.
+                let locked_wipe = self.hello_missing() && recent_nh;
                 if args.len() == 1 {
-                    let pw_authed_nh = self.hello_missing() && store_closed && recent_nh_pw;
+                    let pw_authed_nh = self.hello_missing() && recent_nh_pw;
                     if !recent_unlock && !pw_authed_nh {
-                        if self.hello_missing() && store_closed && !pw_set && recent_nh {
+                        if locked_wipe {
                             return Reply::err(Self::ERR_PURGE_CONFIRM_DELETE);
                         }
                         return Reply::err(Self::ERR_UNLOCK_REQUIRED);
                     }
                 } else if args.len() == 2 && args[1] == "DELETE" {
-                    let allowed_delete = recent_unlock
-                        || (self.hello_missing() && store_closed && !pw_set && recent_nh);
+                    let allowed_delete = recent_unlock || locked_wipe;
                     if !allowed_delete {
                         return Reply::err(Self::ERR_UNLOCK_REQUIRED);
                     }
@@ -2519,8 +2604,11 @@ impl CommandProcessor {
         let require_passphrase = !uses_pw
             && (key_needs
                 || (keys.key_loaded()
-                    && (keys.protection() == KeyVault::MODE_PASSPHRASE
-                        || key_prot_setting == KeyVault::MODE_PASSPHRASE)));
+                    && passphrase_in_effect(
+                        keys.protection(),
+                        &key_prot_setting,
+                        self.hello_missing(),
+                    )));
 
         let passphrase_try = !rest.is_empty()
             && (key_needs
@@ -2534,7 +2622,7 @@ impl CommandProcessor {
             }
         }
         if !rest.is_empty()
-            && (key_needs || (!uses_pw && !self.hello_missing()))
+            && (key_needs || (!uses_pw && (!self.hello_missing() || !self.password_is_set())))
             && keys.would_set_passphrase()
             && !KeyVault::valid_new_passphrase(rest)
         {
@@ -2657,16 +2745,12 @@ impl CommandProcessor {
         let pw = self.d.password.as_deref();
         let pw_set = pw.is_some_and(UnlockPassword::is_set);
         if rest.is_empty() {
-            // Fix 8: only open the typed-DELETE purge window when no unlock password is set.
-            if !pw_set
-                && (self.d.store)().is_none()
-                && (!self.d.keys.key_loaded() || self.key_needs_passphrase())
-            {
-                *self
-                    .last_no_hello_purge
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = self.now();
-            }
+            // An empty unlock without Hello opens the 60 s window for a wipe with the typed
+            // DELETE, also with a password set (forgotten) or the store open (sweep 12 V30).
+            *self
+                .last_no_hello_purge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = self.now();
             return if pw_set {
                 Reply::err(Self::ERR_HELLO_MISSING)
             } else {
@@ -2681,6 +2765,20 @@ impl CommandProcessor {
                     _ => Reply::err(Self::ERR_NO_PASSWORD),
                 }
             };
+        }
+        if !pw_set
+            && !self.uses_password()
+            && self.d.keys.key_loaded()
+            && self.d.keys.would_set_passphrase()
+        {
+            // Sweep 12 V30 (`unlockNeeds: newpassphrase`): no Hello and no password, so the
+            // passphrase chosen here wraps the key and unlocks, like `password setup`.
+            if !self.d.keys.unlock_with_passphrase(rest) {
+                self.audit(s, "unlock passphrase (new)", 0, "");
+                return Reply::err(Self::ERR_INTERNAL);
+            }
+            self.unlocked_with_passphrase.store(true, Ordering::Release);
+            return self.open_verified(s, "unlock passphrase (new, no Hello)");
         }
         let Some(pw) = pw.filter(|p| p.is_set()) else {
             return Reply::err(Self::ERR_NO_PASSWORD);
@@ -2720,10 +2818,12 @@ impl CommandProcessor {
 
     // ---- password, passphrase ----
 
-    fn password_verb(&self, s: &ClientSession, rest: &str) -> Reply {
+    fn password_verb(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let pw = self.d.password.as_deref();
         let (sub, json) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
+            "setup" if !json.is_empty() => self.password_setup(s, json),
+            "reset" if !json.is_empty() => self.password_reset(s, json, ct),
             "" if json.is_empty() => Reply::ok(
                 CoreJson::to_string(&br_contracts::PasswordStatus {
                     set: pw.is_some_and(UnlockPassword::is_set),
@@ -2780,7 +2880,12 @@ impl CommandProcessor {
                 }
 
                 if clear {
-                    if self.uses_password() {
+                    // With Windows Hello the method must be switched first. Without Hello the
+                    // password is the only method and the dropdown offers nothing else (sweep 12
+                    // V2): the verified current password allows the removal, and the method goes
+                    // back to the default, so the lock screen offers `password setup` next time.
+                    let in_use = self.uses_password();
+                    if in_use && !self.hello_missing() {
                         return Reply::err(Self::ERR_PASSWORD_IN_USE);
                     }
                     // E2: return error reply and audit 0 if delete fails
@@ -2790,6 +2895,13 @@ impl CommandProcessor {
                         return Reply::err(Self::ERR_PASSWORD_REMOVE);
                     }
                     self.audit(s, "password clear", 1, "");
+                    if in_use
+                        && let Some(err) = self.d.settings.try_update(
+                            &serde_json::json!({ "security": { "unlockMethod": "hello" } }),
+                        )
+                    {
+                        Log::warn(&format!("password clear: unlock method not reset: {err}"));
+                    }
                     return Reply::ok("null".to_string());
                 }
                 let Some(next) = json_str(&root, "new") else {
@@ -2809,6 +2921,120 @@ impl CommandProcessor {
             }
             _ => Reply::err(Self::USAGE_PASSWORD),
         }
+    }
+
+    /// No Windows Hello and no unlock password: nothing can prove who is at the PC, so the lock
+    /// screen (or onboarding) sets the first password, makes it the unlock method and unlocks in
+    /// one step. Refused once a password exists or while Hello works.
+    fn password_setup(&self, s: &ClientSession, json: &str) -> Reply {
+        let Some(pw) = self.d.password.as_deref() else {
+            return Reply::err(Self::ERR_NO_PASSWORD);
+        };
+        let Ok(root) = serde_json::from_str::<Value>(json) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        if pw.is_set() {
+            return Reply::err(Self::ERR_PASSWORD_ALREADY_SET);
+        }
+        if !self.hello_missing() {
+            return Reply::err(Self::ERR_SETUP_NOT_NEEDED);
+        }
+        let Some(next) = json_str(&root, "new").filter(|n| UnlockPassword::valid_new(n)) else {
+            return Reply::err(Self::ERR_PASSWORD_RULE);
+        };
+        if let Err(e) = pw.set(next) {
+            Log::warn_err("password setup failed", &e.to_string());
+            self.audit(s, "password setup", 0, "");
+            return Reply::err(Self::ERR_PASSWORD_SAVE);
+        }
+        self.audit(s, "password setup", 1, "");
+        if let Some(err) = self
+            .d
+            .settings
+            .try_update(&serde_json::json!({ "security": { "unlockMethod": "password" } }))
+        {
+            Log::warn(&format!(
+                "password setup: unlock method not switched: {err}"
+            ));
+        }
+        self.finish_password_unlock(s, false, "unlock password (setup)")
+    }
+
+    /// Forgotten unlock password: a new one after Windows Hello or the recovery code (`code`)
+    /// confirms the user. Unlocks on success, like the unlock it replaces.
+    fn password_reset(&self, s: &ClientSession, json: &str, ct: &CancelToken) -> Reply {
+        let Some(pw) = self.d.password.as_deref() else {
+            return Reply::err(Self::ERR_NO_PASSWORD);
+        };
+        let Ok(root) = serde_json::from_str::<Value>(json) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        let Some(next) = json_str(&root, "new").filter(|n| UnlockPassword::valid_new(n)) else {
+            return Reply::err(Self::ERR_PASSWORD_RULE);
+        };
+        let keys = &self.d.keys;
+        let by_code = json_str(&root, "code");
+        if let Some(code) = by_code {
+            if !keys.has_recovery_code() {
+                return Reply::err(Self::ERR_NO_RECOVERY_CODE);
+            }
+            let wait = keys.recovery_retry_after_seconds();
+            if wait > 0 {
+                return Reply::err(&Self::err_too_many(wait));
+            }
+            match keys.check_recovery_code(code) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.audit(s, "password reset", 0, "");
+                    let after = keys.recovery_retry_after_seconds();
+                    return if after > 0 {
+                        Reply::err(&Self::err_too_many(after))
+                    } else {
+                        Reply::err(Self::ERR_WRONG_RECOVERY_CODE)
+                    };
+                }
+                Err(e) => {
+                    Log::warn_err("password reset: recovery code check failed", &e.to_string());
+                    return Reply::err(Self::ERR_INTERNAL);
+                }
+            }
+        } else {
+            if !keys.hello_available() {
+                return Reply::err(Self::ERR_HELLO_NOT_CONFIGURED);
+            }
+            let res = self.d.agent.verify_user(ct);
+            if !res.is_verified() {
+                self.audit(s, "password reset", 0, "");
+                return Reply::err(hello_result_error(res));
+            }
+        }
+        if let Err(e) = pw.set(next) {
+            Log::warn_err("password reset failed", &e.to_string());
+            self.audit(s, "password reset", 0, "");
+            return Reply::err(Self::ERR_PASSWORD_SAVE);
+        }
+        self.audit(
+            s,
+            if by_code.is_some() {
+                "password reset (recovery code)"
+            } else {
+                "password reset (Windows Hello)"
+            },
+            1,
+            "",
+        );
+        self.finish_password_unlock(s, false, "unlock password (reset)")
+    }
+
+    /// Opens the read gate after a password setup or reset, unless the data key still needs
+    /// its passphrase (the lock screen then asks for it).
+    fn finish_password_unlock(&self, s: &ClientSession, by_passphrase: bool, what: &str) -> Reply {
+        if self.key_needs_passphrase() || !self.d.keys.key_loaded() {
+            return Self::unlock_reply(false, None);
+        }
+        self.unlocked_with_passphrase
+            .store(by_passphrase, Ordering::Release);
+        self.open_verified(s, what)
     }
 
     fn passphrase_verb(&self, s: &ClientSession, rest: &str) -> Reply {
@@ -2969,6 +3195,7 @@ impl CommandProcessor {
     }
 
     /// OS Integrity (0.4.2 item 1): read the last report, run now, ignore / stop ignoring.
+    /// Detection only: no sub-verb changes Windows.
     /// Changing the ignore list needs the UI unlocked; reading and running do not (system data only).
     fn os_integrity_verb(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
         let sub = args
@@ -2980,23 +3207,6 @@ impl CommandProcessor {
             return Reply::err(locked);
         }
         let agent = &self.d.agent;
-        if sub == "plan" {
-            let Some(items) = (args.len() == 2)
-                .then(|| Self::os_integrity_items(args[1]))
-                .flatten()
-            else {
-                return Reply::err(Self::USAGE_OS_INTEGRITY);
-            };
-            return match agent.os_integrity_plan(&items) {
-                Ok(plan) => Reply::ok(CoreJson::to_string(&plan).unwrap()),
-                Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
-                Err(AgentError::NotSupported) => Reply::err("Not supported."),
-                Err(e) => {
-                    Log::error_err("os-integrity plan failed", &e.to_string());
-                    Reply::err(Self::ERR_INTERNAL)
-                }
-            };
-        }
         let res = match (sub.as_str(), args.len()) {
             ("", 0) => agent.os_integrity_state(),
             ("run", 1) => agent.os_integrity_run(ct),
@@ -3021,28 +3231,6 @@ impl CommandProcessor {
         }
     }
 
-    /// `check:fingerprint[,check:fingerprint...]`; at most 64 items, fingerprints 64 hex digits.
-    fn os_integrity_items(list: &str) -> Option<Vec<(String, String)>> {
-        let mut out: Vec<(String, String)> = Vec::new();
-        for item in list.split(',').filter(|s| !s.is_empty()) {
-            let (check, fp) = item.split_once(':')?;
-            let ok_check = !check.is_empty()
-                && check.len() <= 64
-                && check
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-            let ok_fp = fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit());
-            if !ok_check || !ok_fp {
-                return None;
-            }
-            let pair = (check.to_ascii_lowercase(), fp.to_ascii_lowercase());
-            if !out.contains(&pair) {
-                out.push(pair);
-            }
-        }
-        (!out.is_empty() && out.len() <= 64).then_some(out)
-    }
-
     fn notice_verb(&self, args: &[&str]) -> Reply {
         if args.len() != 2 || !args[0].eq_ignore_ascii_case("dismiss") {
             return Reply::err(Self::USAGE_NOTICE);
@@ -3052,6 +3240,25 @@ impl CommandProcessor {
             self.d.agent.on_warnings_changed();
         }
         Reply::ok("null".to_string())
+    }
+
+    /// `ocr retry` (0.4.3): the warning banners' Retry. Not gated on unlock: it reads no data.
+    fn ocr_verb(&self, args: &[&str]) -> Reply {
+        if args.len() != 1 || !args[0].eq_ignore_ascii_case("retry") {
+            return Reply::err(Self::USAGE_OCR);
+        }
+        match self.d.agent.ocr_retry() {
+            Ok(r) => {
+                self.d.agent.on_warnings_changed();
+                Reply::ok(CoreJson::to_string(&r).unwrap())
+            }
+            Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+            Err(AgentError::NotSupported) => Reply::err("Not supported."),
+            Err(e) => {
+                Log::error_err("ocr retry failed", &e.to_string());
+                Reply::err(Self::ERR_INTERNAL)
+            }
+        }
     }
 
     // ---- ai, describe ----
@@ -3341,7 +3548,8 @@ impl CommandProcessor {
     }
 
     /// `Some("ai" | "mcp")` when the patch turns a Bypass Permissions key from off to on.
-    fn bypass_turned_on(&self, root: &Value) -> Option<&'static str> {
+    /// Bypass switches this patch turns on (sweep 10 L3: both, when a patch turns both on).
+    fn bypass_turned_on(&self, root: &Value) -> Vec<&'static str> {
         let cur = self.settings();
         let wants = |group: &str| {
             root.get(group)
@@ -3349,13 +3557,14 @@ impl CommandProcessor {
                 .and_then(Value::as_bool)
                 == Some(true)
         };
+        let mut on = Vec::new();
         if wants("ai") && !cur.ai.bypass_permissions {
-            Some("ai")
-        } else if wants("mcp") && !cur.mcp.bypass_permissions {
-            Some("mcp")
-        } else {
-            None
+            on.push("ai");
         }
+        if wants("mcp") && !cur.mcp.bypass_permissions {
+            on.push("mcp");
+        }
+        on
     }
 
     fn key_protection_error(&self, root: &Value) -> Option<&'static str> {
@@ -3437,7 +3646,7 @@ impl CommandProcessor {
                 }
                 // 0.4.2 item 7.2: turning Bypass Permissions on needs an unlock in the last 60 s.
                 let bypass_on = self.bypass_turned_on(&root);
-                if bypass_on.is_some() {
+                if !bypass_on.is_empty() {
                     let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
                     if self.now().signed_duration_since(last_u) > ChronoDuration::seconds(60) {
                         return Reply::err(Self::ERR_UNLOCK_REQUIRED);
@@ -3446,7 +3655,7 @@ impl CommandProcessor {
                 if let Some(err) = self.d.settings.try_update(&root) {
                     return Reply::err(&err);
                 }
-                if let Some(which) = bypass_on {
+                for which in bypass_on {
                     self.audit(session, &format!("{which} bypassPermissions on"), 1, "");
                 }
                 let s = self.settings();
@@ -3898,6 +4107,15 @@ impl CommandProcessor {
                     Reply::err(Self::ERR_INTERNAL)
                 }
             },
+            "remove" if args.len() == 2 => match self.d.agent.models_remove(args[1]) {
+                Ok(list) => Reply::ok(CoreJson::to_string(&list).unwrap()),
+                Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+                Err(AgentError::NotSupported) => Reply::err("Not supported."),
+                Err(e) => {
+                    Log::error_err("models remove failed", &e.to_string());
+                    Reply::err(Self::ERR_INTERNAL)
+                }
+            },
             "download" if args.len() == 2 => {
                 let target = args[1].to_string();
                 let agent = self.d.agent.clone();
@@ -4019,6 +4237,17 @@ fn cancel_lock_cts(lock_cts: &Mutex<CancelSource>) {
     old.cancel();
 }
 
+/// 0.4.3: the UI pipe follows the UI relock timers; other pipes need the pipe window only when
+/// `ipc.requireUnlocked` is on.
+fn unlocked_for(kind: PipeKind, s: &Settings, agent: &dyn AgentControl) -> bool {
+    if kind == PipeKind::Ui {
+        agent.is_unlocked()
+    } else {
+        // Sweep 12 Fc1: `ipc.requireUnlocked` off skips the unlock timeout, not a Lock or Panic.
+        !agent.is_user_locked() && (!s.ipc.require_unlocked || agent.is_unlocked_for_pipes())
+    }
+}
+
 fn lock_error_parts(
     kind: PipeKind,
     s: &Settings,
@@ -4026,7 +4255,7 @@ fn lock_error_parts(
     store_fn: &StoreFn,
     keys: &KeyVault,
 ) -> Option<&'static str> {
-    if (kind == PipeKind::Ui || s.ipc.require_unlocked) && !agent.is_unlocked() {
+    if !unlocked_for(kind, s, agent) {
         return Some(CommandProcessor::ERR_LOCKED);
     }
     if store_fn().is_none() {
@@ -4059,11 +4288,40 @@ fn status_for_parts(
         return st;
     }
     st.unlock_needs = None;
+    // 0.4.3: MCP and CLI see their own window, not the UI's relock state.
+    st.locked = key_locked || !agent.is_unlocked_for_pipes();
+    if st.locked {
+        st.unlocked_until = None;
+    }
     if lock_error_parts(kind, s, agent, store_fn, keys) == Some(CommandProcessor::ERR_LOCKED) {
         st.store = StoreStats::default();
         st.queue = QueueState { pending: 0 };
     }
     st
+}
+
+/// Whether the unlock must take the key passphrase. The key file decides: a passphrase-wrapped
+/// key always needs it. `security.keyProtection: passphrase` over a key that is not wrapped yet
+/// means "set the passphrase at the next unlock", which only works with Windows Hello (the
+/// rewrap runs after Hello). Without Hello that setting cannot take effect, so it must not make
+/// the lock page ask for a passphrase that was never set (sweep 12 V30).
+fn passphrase_in_effect(file_mode: &str, setting: &str, hello_missing: bool) -> bool {
+    file_mode == KeyVault::MODE_PASSPHRASE
+        || (setting == KeyVault::MODE_PASSPHRASE && !hello_missing)
+}
+
+/// `keyProtection: passphrase` over a key that is not passphrase-wrapped yet: the next unlock
+/// sets the passphrase. With Hello the rewrap follows Hello; without Hello only while no unlock
+/// password exists, as for `password setup` (nothing else can prove who is at the PC).
+fn new_passphrase_pending(
+    file_mode: &str,
+    setting: &str,
+    hello_missing: bool,
+    pw_set: bool,
+) -> bool {
+    file_mode != KeyVault::MODE_PASSPHRASE
+        && setting == KeyVault::MODE_PASSPHRASE
+        && (!hello_missing || !pw_set)
 }
 
 fn unlock_needs_parts(
@@ -4094,11 +4352,19 @@ fn unlock_needs_parts(
     }
     // S3-1: match `unlock`'s require_passphrase: a key still wrapped by a passphrase (D3 keeps it
     // when keyProtection goes to auto) needs the passphrase, not Hello or the unlock password.
-    if keys.key_loaded()
-        && (keys.protection() == KeyVault::MODE_PASSPHRASE
-            || s.security.key_protection == KeyVault::MODE_PASSPHRASE)
-    {
-        return "passphrase";
+    // Sweep 12 V30: the key file decides; a passphrase only in the setting is one to choose.
+    if keys.key_loaded() {
+        if keys.protection() == KeyVault::MODE_PASSPHRASE {
+            return "passphrase";
+        }
+        if new_passphrase_pending(
+            keys.protection(),
+            &s.security.key_protection,
+            hello_missing,
+            pw_set,
+        ) {
+            return "newpassphrase";
+        }
     }
     if s.security.require_unlock && hello_missing && pw_set {
         return "password";

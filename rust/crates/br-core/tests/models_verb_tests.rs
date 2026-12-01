@@ -31,6 +31,7 @@ fn sample_models_list() -> ModelsList {
         lite_bytes: 0,
         free_bytes: 50_000_000_000,
         downloading: false,
+        needed: Vec::new(),
     }
 }
 

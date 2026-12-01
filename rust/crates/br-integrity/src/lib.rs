@@ -483,31 +483,44 @@ fn load_extra_chain(
     }
     versions.sort_by_key(|(v, _)| *v);
 
+    // Sweep 10 M18: keep the longest verified prefix. One junk, unreadable or out-of-sequence
+    // file stops the walk there; the versions that verified before it are still used.
     let mut loaded: Vec<(u64, Vec<u8>, SigFile)> = Vec::with_capacity(versions.len());
+    let mut prev = v1_trust.clone();
     for (ver, path) in &versions {
+        if *ver != prev.version + 1 {
+            on_stored_error(*ver, "trust file version is not the next version in sequence");
+            break;
+        }
         let trust_bytes = match fs::read(path) {
             Ok(b) => b,
             Err(e) => {
                 on_stored_error(*ver, &format!("could not read trust-{ver}.json: {e}"));
-                return None;
+                break;
             }
         };
         let sig_name = format!("trust-{ver}.sig.json");
-        let sig_bytes = match fs::read(dir.join(&sig_name)) {
-            Ok(b) => b,
-            Err(e) => {
-                on_stored_error(*ver, &format!("could not read {sig_name}: {e}"));
-                return None;
-            }
-        };
-        let sig = match SigFile::from_bytes(&sig_bytes) {
+        let sig = match fs::read(dir.join(&sig_name))
+            .map_err(|e| format!("could not read {sig_name}: {e}"))
+            .and_then(|b| SigFile::from_bytes(&b).map_err(|e| e.to_string()))
+        {
             Ok(s) => s,
             Err(e) => {
-                on_stored_error(*ver, &e.to_string());
-                return None;
+                on_stored_error(*ver, &e);
+                break;
             }
         };
+        match br_trust::verify_next(&prev, &trust_bytes, &sig) {
+            Ok(next) => prev = next,
+            Err(step_err) => {
+                on_stored_error(*ver, &step_err.to_string());
+                break;
+            }
+        }
         loaded.push((*ver, trust_bytes, sig));
+    }
+    if loaded.is_empty() {
+        return None;
     }
 
     let steps: Vec<(&[u8], &SigFile)> = loaded
@@ -517,22 +530,7 @@ fn load_extra_chain(
     match br_trust::verify_chain(&v1.trust_bytes, v1_sig, &steps, now) {
         Ok(vt) => Some(vt),
         Err(chain_err) => {
-            // Identify the exact failing version so the log reports version + reason (never key bytes).
-            let mut prev = v1_trust.clone();
-            let mut reported = false;
-            for (ver, bytes, sig) in &loaded {
-                match br_trust::verify_next(&prev, bytes, sig) {
-                    Ok(next) => prev = next,
-                    Err(step_err) => {
-                        on_stored_error(*ver, &step_err.to_string());
-                        reported = true;
-                        break;
-                    }
-                }
-            }
-            if !reported {
-                on_stored_error(loaded[0].0, &chain_err.to_string());
-            }
+            on_stored_error(loaded[0].0, &chain_err.to_string());
             None
         }
     }

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Builds avif.dll and jxl*.dll with vcpkg (static deps, static CRT, release only) into K:/cache/br-codecs.
 # Needs about 6 GB free on K: (sources + tools). Copy installed/x64-windows-br/bin/{avif,jxl,jxl_cms,jxl_threads}.dll
-# to src/BetterRecall.Agent/Native/ and rebuild codecs.LICENSE.txt from installed/x64-windows-br/share/<port>/copyright.
-# A port version change means re-checking the struct offsets in Native/Avif.cs and Native/Jxl.cs.
+# to native/ and rebuild codecs.LICENSE.txt from installed/x64-windows-br/share/<port>/copyright.
+# A port version change means re-checking the struct offsets in rust/crates/br-agent/src/codecs/{avif,jxl}.rs.
 set -euo pipefail
 ROOT=/k/cache/br-codecs
 mkdir -p "$ROOT" "$ROOT/triplets" "$ROOT/downloads" "$ROOT/bincache"

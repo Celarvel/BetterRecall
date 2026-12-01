@@ -26,6 +26,8 @@ pub trait EmbeddingStore: Send + Sync {
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String>;
     fn set_embedding(&self, id: &str, vector: &[f32], space: &EmbeddingInfo) -> Result<(), String>;
     fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String>;
+    /// Keeps a screen with nothing to embed, with no vector (sweep 10 M2).
+    fn settle_without_vector(&self, id: &str) -> Result<(), String>;
     fn drop_capture(&self, id: &str, reason: &str) -> Result<(), String>;
 }
 
@@ -49,6 +51,10 @@ impl EmbeddingStore for EncryptedStore {
 
     fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String> {
         self.fail_embedding(id, reason).map_err(|e| e.to_string())
+    }
+
+    fn settle_without_vector(&self, id: &str) -> Result<(), String> {
+        self.settle_without_vector(id).map_err(|e| e.to_string())
     }
 
     fn drop_capture(&self, id: &str, reason: &str) -> Result<(), String> {
@@ -764,7 +770,8 @@ impl EmbeddingScheduler {
         } else {
             let text = job.text.as_deref().unwrap_or("");
             if text.is_empty() {
-                let _ = store.fail_embedding(&job.id, "no text");
+                // Sweep 10 M2: keep the screen (timeline, app and title search) with no vector.
+                let _ = store.settle_without_vector(&job.id);
                 return Ok(());
             }
             let t = self

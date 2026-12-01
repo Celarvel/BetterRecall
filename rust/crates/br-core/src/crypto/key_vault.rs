@@ -705,14 +705,24 @@ impl KeyVault {
         Ok(())
     }
 
-    /// Unwraps the data key using `keys\recovery.bin`, restoring access and re-wrapping with the
-    /// current primary method when possible. Wrong attempts are throttled and persisted.
-    pub fn unlock_with_recovery_code(&self, code: &str) -> Result<bool, CryptoError> {
-        let mut st = self.gate.lock().expect("vault gate");
-        let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
-            return Ok(false);
-        };
+    /// Checks a recovery code without touching the loaded key or the key file (unlock password
+    /// reset). Shares the throttle and failure count with `unlock_with_recovery_code`.
+    pub fn check_recovery_code(&self, code: &str) -> Result<bool, CryptoError> {
+        let st = self.gate.lock().expect("vault gate");
         let now = (st.now)();
+        Ok(self.recovery_unwrap_counted(now, code)?.is_some())
+    }
+
+    /// Throttled unwrap of `keys\recovery.bin`: counts and persists failures, clears them on
+    /// success. `None` while throttled, for a wrong code or with no recovery file.
+    fn recovery_unwrap_counted(
+        &self,
+        now: DateTime<Utc>,
+        code: &str,
+    ) -> Result<Option<SecureKey>, CryptoError> {
+        let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
+            return Ok(None);
+        };
         let now_ms = now.timestamp_millis();
         let cap = (now + ChronoDuration::seconds(UnlockPassword::MAX_WAIT_SECONDS as i64))
             .timestamp_millis();
@@ -721,7 +731,7 @@ impl KeyVault {
             let _ = write_recovery_record(&self.recovery_file, &rec);
         }
         if now_ms < rec.locked_until_ms {
-            return Ok(false);
+            return Ok(None);
         }
 
         let norm = Zeroizing::new(Self::normalize_recovery_code(code));
@@ -746,7 +756,7 @@ impl KeyVault {
                 "recovery code wrong ({} in a row)",
                 rec.failures
             ));
-            return Ok(false);
+            return Ok(None);
         };
 
         if rec.failures != 0 || rec.locked_until_ms != 0 {
@@ -754,6 +764,17 @@ impl KeyVault {
             rec.locked_until_ms = 0;
             let _ = write_recovery_record(&self.recovery_file, &rec);
         }
+        Ok(Some(key))
+    }
+
+    /// Unwraps the data key using `keys\recovery.bin`, restoring access and re-wrapping with the
+    /// current primary method when possible. Wrong attempts are throttled and persisted.
+    pub fn unlock_with_recovery_code(&self, code: &str) -> Result<bool, CryptoError> {
+        let mut st = self.gate.lock().expect("vault gate");
+        let now = (st.now)();
+        let Some(key) = self.recovery_unwrap_counted(now, code)? else {
+            return Ok(false);
+        };
 
         // Attempt to re-wrap under the current primary method when possible.
         let configured = (self.settings)().security.key_protection;

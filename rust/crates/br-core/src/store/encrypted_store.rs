@@ -669,6 +669,25 @@ impl EncryptedStore {
         Ok(())
     }
 
+    /// Sweep 10 R1: queues finished screens that kept a keyframe but have no vector (stored in
+    /// Lite with no text). The agent calls it in Full, where the image model can embed them; the
+    /// embedding space may not have changed (an offline Lite switch keeps the Full embedder).
+    pub fn queue_vectorless_screens(&self) -> Result<usize, StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let now = Utc::now().timestamp_millis();
+        let w = st.w()?;
+        let tx = Self::begin_write(w)?;
+        let n = w.execute(
+            "INSERT OR IGNORE INTO jobs(rid, created)
+             SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             WHERE c.state = 1 AND v.rid IS NULL AND c.kind IN (0, 2) AND c.has_keyframe = 1",
+            &[("$now", Value::Int64(now))],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     fn queue_short_vectors(w: &Connection, info: &EmbeddingInfo) -> Result<(), StoreError> {
         let now = Utc::now().timestamp_millis();
         let tx = Self::begin_write(w)?;
@@ -1163,6 +1182,57 @@ impl EncryptedStore {
             self.index.upsert(rid, &v, ts, kind, &app_lc, &site);
         } else {
             self.index.remove(rid);
+        }
+        Ok(())
+    }
+
+    /// Sweep 10 M2: a screen with nothing to embed (Lite, no OCR text) is kept and shown with no
+    /// vector, instead of failed. Its keyframe is kept (sweep 10 N2), so back in Full it is
+    /// re-queued: by an embedding space change, or by [`Self::queue_vectorless_screens`].
+    pub fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let row = {
+            let mut stmt = st.w()?.prepare(
+                "SELECT rid, state, title, app, text FROM captures WHERE id=$id",
+            )?;
+            stmt.bind_named("$id", Value::Text(id))?;
+            if !stmt.step()? {
+                return Ok(());
+            }
+            (
+                stmt.get_i64(0)?,
+                stmt.get_i32(1)?,
+                stmt.get_string(2)?,
+                stmt.get_string(3)?,
+                stmt.get_opt_string(4)?,
+            )
+        };
+        let (rid, state, title, app, text) = row;
+        st.inflight.remove(&rid);
+        {
+            let w = st.w()?;
+            let tx = Self::begin_write(w)?;
+            w.execute(
+                "DELETE FROM jobs WHERE rid=$rid",
+                &[("$rid", Value::Int64(rid))],
+            )?;
+            if state == STATE_PENDING {
+                w.execute(
+                    "UPDATE captures SET state=1 WHERE rid=$rid",
+                    &[("$rid", Value::Int64(rid))],
+                )?;
+                w.execute(
+                    "INSERT INTO fts(rowid, title, app, text) VALUES($rid, $t, $a, $x)",
+                    &[
+                        ("$rid", Value::Int64(rid)),
+                        ("$t", Value::Text(&title)),
+                        ("$a", Value::Text(&app)),
+                        ("$x", text.as_deref().into()),
+                    ],
+                )?;
+            }
+            tx.commit()?;
         }
         Ok(())
     }

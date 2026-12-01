@@ -90,6 +90,7 @@ pub struct RealEngine {
 
 impl RealEngine {
     pub fn new(settings: WorkerSettings, home: PathBuf) -> Self {
+        crate::models::needs::init(home.clone());
         Self {
             state: Mutex::new(RealState {
                 s: settings,
@@ -125,6 +126,7 @@ impl RealEngine {
         main: Arc<dyn IInferenceBackend>,
         cpu: Arc<dyn IInferenceBackend>,
     ) -> Self {
+        crate::models::needs::init(home.clone());
         Self {
             state: Mutex::new(RealState {
                 s: settings,
@@ -660,6 +662,13 @@ impl RealState {
             || !outcomes
                 .iter()
                 .any(|o| o.model == primary_name && o.ok && allowed_ids.contains(&o.device.id));
+        // 0.4.3: SigLIP 2 is only downloaded where EmbeddingGemma 2 fails on an Intel NPU.
+        if fallback.is_none()
+            && npu_primary_failed
+            && primary.as_ref().is_some_and(|p| !p.is_text_only())
+        {
+            crate::models::needs::need_component(ModelCatalog::SIGLIP);
+        }
         let keep_fallback =
             !force && self.replan_model.as_deref() == Some(ModelCatalog::SIGLIP);
         if let Some(ref fb) = fallback
@@ -1048,6 +1057,7 @@ impl RealState {
             })
             .collect();
         let gate = NsfwGate::load(&nsfw_cands, &cls, det.as_ref())?;
+        crate::models::needs::used(&cls, &[&gate.classifier.file]);
         self.nsfw = Some(gate);
         Ok(())
     }
@@ -1192,7 +1202,25 @@ impl RealState {
             .as_ref()
             .ok_or_else(|| WorkerError::Internal("ocr manifest lacks ocr".into()))?;
         let codes = self.ocr_language_codes();
-        let recs = OcrMath::pick_recognisers(&spec.rec, &codes);
+        let mut recs = OcrMath::pick_recognisers(&spec.rec, &codes);
+        // 0.4.3: scripts pruned on this PC are skipped and offered for download; the rest read.
+        let absent: Vec<&str> = recs
+            .iter()
+            .flat_map(|r| [r.file.as_str(), r.dict.as_str()])
+            .filter(|f| m.is_absent(f))
+            .collect();
+        if !absent.is_empty() {
+            crate::models::needs::need(&m, &absent);
+            recs.retain(|r| !m.is_absent(&r.file) && !m.is_absent(&r.dict));
+        }
+        if recs.is_empty() || m.is_absent(&spec.det.file) {
+            return Err(WorkerError::ModelNotInstalled(
+                ModelCatalog::OCR.to_string(),
+            ));
+        }
+        let used: Vec<String> = std::iter::once(spec.det.file.clone())
+            .chain(recs.iter().flat_map(|r| [r.file.clone(), r.dict.clone()]))
+            .collect();
         let rec_names: Vec<&str> = recs.iter().map(|r| r.name.as_str()).collect();
         Log::info(&format!(
             "ocr languages [{}] -> recognisers [{}]",
@@ -1225,6 +1253,8 @@ impl RealState {
                         c.device.id,
                         started.elapsed().as_millis()
                     ));
+                    let used: Vec<&str> = used.iter().map(String::as_str).collect();
+                    crate::models::needs::used(&m, &used);
                     self.ocr = Some(o);
                     return Ok(());
                 }

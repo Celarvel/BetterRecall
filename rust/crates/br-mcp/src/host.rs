@@ -11,6 +11,7 @@
 
 use std::io::{BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -154,12 +155,19 @@ impl StaleState for McpPipe {
 #[derive(Debug, Clone, Copy)]
 pub struct HostOptions {
     pub poll_interval: Duration,
+    /// Sweep 11 C4: called when input ends while a request is still running and it is still
+    /// running `client_gone_grace` later (the real server exits, which closes its agent pipe and
+    /// so closes an approval prompt nobody can answer). `None` waits for the request as before.
+    pub on_client_gone: Option<fn()>,
+    pub client_gone_grace: Duration,
 }
 
 impl Default for HostOptions {
     fn default() -> Self {
         Self {
             poll_interval: Duration::from_millis(250),
+            on_client_gone: None,
+            client_gone_grace: Duration::from_secs(2),
         }
     }
 }
@@ -182,6 +190,8 @@ impl McpHost {
         F: FnMut(&str) -> PipeAnswer,
     {
         let (tx, rx) = mpsc::channel::<String>();
+        let busy = Arc::new(AtomicBool::new(false));
+        let busy_in = Arc::clone(&busy);
         thread::spawn(move || {
             let mut buf = Vec::new();
             loop {
@@ -197,6 +207,16 @@ impl McpHost {
                             break;
                         }
                     }
+                }
+            }
+            // MCP stdio: the client closing our input means shutdown; a request still running
+            // (an approval prompt can wait a minute) has nobody left to answer.
+            if let Some(gone) = opts.on_client_gone
+                && busy_in.load(Ordering::Acquire)
+            {
+                thread::sleep(opts.client_gone_grace);
+                if busy_in.load(Ordering::Acquire) {
+                    gone();
                 }
             }
         });
@@ -223,6 +243,7 @@ impl McpHost {
                         return InstallLayout::MCP_RESTART_EXIT_CODE;
                     }
 
+                    busy.store(true, Ordering::Release);
                     let reply = match catch_unwind(AssertUnwindSafe(|| server.handle(line))) {
                         Ok(r) => r,
                         Err(_) => {
@@ -230,6 +251,7 @@ impl McpHost {
                             Self::internal_error(line)
                         }
                     };
+                    busy.store(false, Ordering::Release);
 
                     if stale.marked_stale() && stale.relayed() {
                         return InstallLayout::MCP_RESTART_EXIT_CODE;

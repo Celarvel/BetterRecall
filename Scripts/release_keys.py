@@ -16,7 +16,14 @@ Vault layout (default %OneDrive%\BetterRecall\release-keys):
 
 Usage:
   python Scripts/release_keys.py ceremony --owner "Name (@handle)" [--vault DIR] [--br-sign EXE]
-  python Scripts/release_keys.py sign [--vault DIR] [-- <extra build_installer.py args>]
+  python Scripts/release_keys.py sign [--vault DIR] [--rebuild | --resign] [--br-sign EXE] [-- <extra build_installer.py args>]
+
+`sign` checks the passphrase first (br-sign key-check; asks again on a typo), then rebuilds only
+when the build inputs changed: if the output folder's build-stamp.json matches the committed
+inputs (rust, src, assets, version, trust-1.json) it re-signs the existing layout
+(build_installer.py --skip-build, about half a minute). --rebuild forces a full build, --resign
+forces re-signing. Keep the same CARGO_TARGET_DIR between releases so a rebuild only compiles
+what changed.
   python Scripts/release_keys.py status [--vault DIR] [--br-sign EXE]
 
 The root keys only need to come out again to sign a new trust file (renewal every 9 months,
@@ -54,8 +61,8 @@ def find_br_sign(arg: str | None) -> Path:
         if not p.is_file():
             raise SystemExit(f"br-sign not found: {p}")
         return p
-    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust" / "target"))
-    for sub in ("release", "debug"):
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "artifacts" / "cargo"))
+    for sub in ("crt-static/release", "release", "debug"):
         p = target / sub / "br-sign.exe"
         if p.is_file():
             return p
@@ -147,6 +154,39 @@ def ceremony(a: argparse.Namespace) -> None:
     print("Keep the passphrase somewhere safe outside OneDrive; without it the keys are useless.")
 
 
+def out_dir_of(extra: list[str]) -> Path:
+    for k, v in enumerate(extra):
+        if v == "--out" and k + 1 < len(extra):
+            return Path(extra[k + 1]).resolve()
+        if v.startswith("--out="):
+            return Path(v.split("=", 1)[1]).resolve()
+    return ROOT / "artifacts" / "release"
+
+
+def check_passphrase(br_sign: Path | None, key: Path, trust: Path, version: str) -> str:
+    """Asks for the passphrase and proves it opens the release key before any build starts."""
+    for attempt in range(3):
+        pw = ask_passphrase(confirm=False)
+        if br_sign is None:
+            return pw
+        env = os.environ.copy()
+        env[PASS_ENV] = pw
+        r = subprocess.run([str(br_sign), "key-check", "--key", str(key), "--trust", str(trust),
+                            "--version", version],
+                           env=env, text=True, capture_output=True)
+        if r.returncode == 0:
+            print(r.stdout.strip())
+            return pw
+        err = (r.stderr or "").strip()
+        if "unknown subcommand" in err:
+            print("note: this br-sign has no key-check; the passphrase is checked when signing")
+            return pw
+        if PASS_ENV in os.environ or "wrong passphrase" not in err:
+            raise SystemExit(err or f"key check failed ({r.returncode})")
+        print(f"Wrong passphrase ({attempt + 1}/3).")
+    raise SystemExit("three wrong passphrases; nothing was built")
+
+
 def sign(a: argparse.Namespace, extra: list[str]) -> None:
     vault = Path(a.vault) if a.vault else default_vault()
     info = json.loads((vault / "vault.json").read_text(encoding="utf-8"))
@@ -154,7 +194,40 @@ def sign(a: argparse.Namespace, extra: list[str]) -> None:
     trust = vault / "trust"
     if not key.is_file() or not (trust / "trust-1.json").is_file():
         raise SystemExit(f"{vault} has no release key or trust chain; run ceremony first")
-    pw = ask_passphrase(confirm=False)
+    try:
+        br_sign: Path | None = find_br_sign(a.br_sign)
+    except SystemExit as e:
+        if a.br_sign:
+            raise
+        print(f"note: {e}; the passphrase is checked when signing")
+        br_sign = None
+    sys.path.insert(0, str(ROOT / "Scripts"))
+    import build_installer as bi
+    # The key must also be allowed on this version's channel and the trust file current (M16).
+    pw = check_passphrase(br_sign, key, trust, bi.read_cargo_version())
+    out = out_dir_of(extra)
+    if "--skip-build" in extra:
+        reason = "re-sign (--skip-build given)"
+    elif a.rebuild:
+        reason = None
+    elif a.resign:
+        extra = [*extra, "--skip-build"]
+        reason = "re-sign (--resign)"
+    else:
+        stamp = bi.read_build_stamp(out)
+        inputs = bi.build_inputs_id(trust)
+        version = bi.read_cargo_version()
+        if inputs and stamp.get("inputs") == inputs and stamp.get("version") == version \
+                and stamp.get("signedLayout") and (out / "layout").is_dir():
+            extra = [*extra, "--skip-build"]
+            reason = f"re-sign only: {out / 'layout'} was built from the same inputs ({version})"
+        else:
+            reason = None
+            why = ("uncommitted changes in the build inputs" if not inputs else
+                   "no build stamp" if not stamp else "build inputs changed")
+            print(f"Full build: {why}.")
+    if reason:
+        print(reason)
     cmd = [sys.executable, str(ROOT / "Scripts" / "build_installer.py"),
            "--trust", str(trust), "--key", str(key), *extra]
     print("Signed build:", " ".join(cmd))
@@ -190,8 +263,11 @@ def main() -> None:
     st = sub.add_parser("status")
     for p in (c, s, st):
         p.add_argument("--vault", help="key folder (default %%OneDrive%%\\BetterRecall\\release-keys)")
-    for p in (c, st):
+    for p in (c, s, st):
         p.add_argument("--br-sign", help="path to br-sign.exe")
+    mode = s.add_mutually_exclusive_group()
+    mode.add_argument("--rebuild", action="store_true", help="always run the full build")
+    mode.add_argument("--resign", action="store_true", help="re-sign the existing layout, no build")
     a = ap.parse_args(argv)
     if a.cmd == "ceremony":
         ceremony(a)

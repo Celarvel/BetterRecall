@@ -660,6 +660,23 @@ impl KeyframePipeline {
         self.inner.monitor_unchecked(monitor)
     }
 
+    /// The user asked to try text recognition again (0.4.3 OCR Retry): forget the failure streak,
+    /// the missing-NER flag and the grown OCR timeout so the next keyframe tests OCR afresh, and
+    /// restart the replay warning's delay. Masks stay unchecked until a read really succeeds.
+    pub fn retry_ocr(&self) {
+        self.inner.ocr_health.reset();
+        self.inner
+            .ocr_wait_ms
+            .store(self.inner.ocr_timeout.as_millis() as u64, Ordering::Release);
+        let ms = self.inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.inner.any_unchecked.load(Ordering::Acquire) {
+            self.inner
+                .any_unchecked_at_ms
+                .store(tick_count64(), Ordering::Release);
+        }
+        drop(ms);
+    }
+
     pub fn reset_dedup(&self) {
         let mut map = self.inner.dedup.lock().unwrap_or_else(|e| e.into_inner());
         for d in map.values_mut() {
@@ -1115,7 +1132,9 @@ fn process_grab(
             if red.any_text() {
                 inner.mark_unchecked(g.monitor, g.grab_ticks);
             }
-            if inner.ocr_health.failed() {
+            // Sweep 11 U10: the worker held for a model prune is not text recognition failing.
+            let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE);
+            if !held && inner.ocr_health.failed() {
                 AgentLog::warn(&format!(
                     "text recognition failing ({}+ reads in a row, last: {why}): {}",
                     OcrHealth::FAILING_AFTER,

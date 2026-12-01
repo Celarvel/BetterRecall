@@ -2,20 +2,17 @@
 // Copyright (c) BetterRecall contributors
 
 //! OS Integrity runs in the agent (0.4.2 item 1): at start, once a day, on demand.
-//! Read-only; findings only warn (never lock or pause). Ignores live in `<data>\os-integrity\ignored.json`.
+//! Detection only: nothing here changes Windows; findings only warn (never lock or pause). Ignores live in `<data>\os-integrity\ignored.json`.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use br_contracts::{
-    OsIntegrityFinding, OsIntegrityPlan, OsIntegrityPlanItem, OsIntegrityRow, OsIntegrityState,
-};
+use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
 use br_osintegrity::{
-    CHECKS, CheckId, IgnoreList, Outcome, Report, Severity, SystemProvider, WindowsProvider,
-    findings, run_all,
+    CHECKS, IgnoreList, Outcome, Report, Severity, SystemProvider, WindowsProvider, findings,
+    run_all,
 };
 
 use crate::util::AgentLog;
@@ -36,7 +33,7 @@ impl OsIntegrityService {
     /// Budget for the automatic runs (start, daily); checks left over show "not checked".
     /// All 22 checks took 1.6 s on a fast PC (2026-11-30); the low-end test PC gets headroom.
     pub const AUTO_BUDGET: Duration = Duration::from_secs(10);
-    /// Budget for a run the user asked for (Settings button, after a fix).
+    /// Budget for a run the user asked for (Settings button).
     pub const MANUAL_BUDGET: Duration = Duration::from_secs(30);
     pub const DAILY: Duration = Duration::from_secs(24 * 3600);
 
@@ -154,7 +151,6 @@ impl OsIntegrityService {
         let mut st = OsIntegrityState {
             enabled,
             running: self.running(),
-            last_fix: self.last_fix(),
             ..Default::default()
         };
         let Some(report) = rep else {
@@ -193,12 +189,6 @@ impl OsIntegrityService {
                             title: f.title.clone(),
                             detail: f.detail.clone(),
                             fingerprint: f.value_fingerprint.clone(),
-                            fix: f.fix.map(|x| {
-                                serde_json::to_value(x)
-                                    .ok()
-                                    .and_then(|v| v.as_str().map(str::to_string))
-                                    .unwrap_or_default()
-                            }),
                             manual: f.manual_steps.map(str::to_string),
                             ignored,
                         });
@@ -262,50 +252,6 @@ impl OsIntegrityService {
         })?;
         AgentLog::info(&format!("os-integrity: ignore all ({n})"));
         Ok(n)
-    }
-
-    /// Newest `backup-<time>` folder written by the elevated fix helper, for "Undo last fix".
-    /// Plans Fix for `(check, fingerprint)` items from a fresh read-only check; findings whose
-    /// value changed since are left out. Unknown check ids are an error.
-    pub fn plan(&self, items: &[(String, String)]) -> Result<OsIntegrityPlan, String> {
-        let mut wanted = Vec::new();
-        for (check, fp) in items {
-            let id: CheckId = check
-                .parse()
-                .map_err(|_| format!("Unknown OS Integrity check '{check}'."))?;
-            wanted.push((id, fp.clone()));
-        }
-        let provider = (self.provider)();
-        let planned = br_osintegrity::fix::plan(provider.as_ref(), &wanted);
-        Ok(OsIntegrityPlan {
-            items: planned
-                .into_iter()
-                .map(|p| OsIntegrityPlanItem {
-                    check: p.check.as_str().to_string(),
-                    title: CHECKS
-                        .iter()
-                        .find(|c| c.id == p.check)
-                        .map(|c| c.title)
-                        .unwrap_or_default()
-                        .to_string(),
-                    fingerprint: p.fingerprint,
-                    changes: p.summary,
-                    restart_needed: p.restart_needed,
-                })
-                .collect(),
-        })
-    }
-
-    pub fn last_fix(&self) -> Option<String> {
-        let mut names: Vec<String> = fs::read_dir(&self.dir)
-            .ok()?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().join("undo.json").is_file())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.starts_with("backup-") && !n.ends_with("-undone"))
-            .collect();
-        names.sort();
-        names.pop()
     }
 }
 

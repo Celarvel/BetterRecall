@@ -103,6 +103,15 @@ impl ChatView {
         self.input.update(cx, |inp, cx| inp.focus(window, cx));
     }
 
+    /// Puts `text` in the Ask box (sweep 11 U26: the search query moves here instead of
+    /// staying in the search box above).
+    pub fn prefill_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.input
+            .update(cx, |inp, cx| inp.set_value(text, window, cx));
+        cx.notify();
+    }
+
     pub fn chat_id(&self) -> Option<&str> {
         self.m.chat_id.as_deref()
     }

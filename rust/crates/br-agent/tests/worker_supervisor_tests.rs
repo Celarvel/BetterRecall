@@ -683,3 +683,26 @@ fn hello_failure_accumulates_backoff_and_crash_counts_once_s2_12() {
     );
     sup2.dispose();
 }
+
+/// Sweep 10 L10: while held, the worker stays stopped (an edition prune deletes its model
+/// folders); after the hold it starts again on the next request.
+#[test]
+fn hold_stopped_keeps_the_worker_down_until_released() {
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from(r"Z:\no-such-dir"), || 120);
+    let client = WorkerClient::new(sup.clone());
+    let ct = cancel_after(Duration::from_secs(30));
+    client.embed_text("a", "query", &ct.token()).unwrap();
+    assert!(sup.is_running());
+    {
+        let _hold = sup.hold_stopped();
+        assert!(!sup.is_running());
+        sup.request_restart("models");
+        assert!(sup.ensure(&ct.token()).is_err(), "no start while held");
+        assert!(!sup.is_running());
+        assert_eq!(1, launcher.starts());
+    }
+    client.embed_text("b", "query", &ct.token()).unwrap();
+    assert_eq!(2, launcher.starts());
+    sup.dispose();
+}

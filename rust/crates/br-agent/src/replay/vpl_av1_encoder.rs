@@ -545,7 +545,8 @@ fn try_create(
         Vpl::w16(p, Vpl::P_IDR_INTERVAL, 0);
         Vpl::w16(p, Vpl::P_RATE_CONTROL, 2);
         let k = kbps.clamp(100, 65535) as u16;
-        Vpl::w16(p, Vpl::P_TARGET_KBPS, k * 3 / 4);
+        // Sweep 12 Bc3: compute in u32; k * 3 overflows u16 above 21,845 kbps.
+        Vpl::w16(p, Vpl::P_TARGET_KBPS, (u32::from(k) * 3 / 4) as u16);
         Vpl::w16(p, Vpl::P_MAX_KBPS, k);
         Vpl::w16(p, Vpl::P_NUM_REF_FRAME, 1);
         Vpl::w16(p, Vpl::P_IO_PATTERN, if video_memory { 0x01 } else { 0x02 });

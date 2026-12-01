@@ -20,6 +20,7 @@ use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{
@@ -552,7 +553,7 @@ fn format_reason(reason: &str, args: &[String]) -> String {
 }
 
 impl Render for BenchView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
 
         let hardware_card = self.report.as_ref().map(|rep| {
@@ -1005,12 +1006,14 @@ impl Render for BenchView {
                         .child(
                             h_flex()
                                 .id("bench-raw-header")
+                                .bg(crate::motion::clear_of(hover_bg))
                                 .w_full()
                                 .h(px(48.0))
                                 .px(px(16.0))
                                 .items_center()
                                 .justify_between()
                                 .cursor_pointer()
+                                .transitions(crate::motion::brushes)
                                 .hover(move |s| s.bg(hover_bg))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.raw_expanded = !this.raw_expanded;
@@ -1030,16 +1033,6 @@ impl Render for BenchView {
                 .into_any_element()
         });
 
-        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let nav_w = if viewport_w >= 1008.0 {
-            261.0
-        } else if viewport_w >= 641.0 {
-            49.0
-        } else {
-            28.0
-        };
-        let stack_max_w = if self.raw_expanded { 1100.0 } else { 833.0 };
-        let col_w = (viewport_w - nav_w).max(320.0).min(stack_max_w);
 
         v_flex()
             .id("bench-scroll")
@@ -1050,12 +1043,7 @@ impl Render for BenchView {
             .overflow_y_scroll()
             .overflow_x_hidden()
             .child(
-                v_flex()
-                    .w(px(col_w))
-                    .min_w_0()
-                    .pt(px(8.0))
-                    .px(px(24.0))
-                    .pb(px(24.0))
+                page_column()
                     .gap(px(12.0))
                     .child(
                         title("Benchmark")

@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{Datelike as _, NaiveDate};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
-    ColorExt as _, Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
+    Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div,
@@ -69,6 +69,31 @@ pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
             blur_radius: px(0.0),
             spread_radius: px(1.0),
             inset: false,
+        },
+    ]
+}
+
+/// V18 / U32: space between a toggle switch row's edge and its track / On-Off text, so the 3 px
+/// inset focus ring has 3 px of clearance and never touches or cuts them.
+pub const TOGGLE_FOCUS_PAD: f32 = 6.0;
+
+/// Sweep 11: the same two rings drawn inside the element, for controls whose outer ring would
+/// cover a neighbouring label (toggle switch rows).
+pub fn focus_visual_shadows_inset(t: &FluentTheme) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: t.focus_stroke_inner.into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(3.0),
+            inset: true,
+        },
+        BoxShadow {
+            color: t.focus_stroke_outer.into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(2.0),
+            inset: true,
         },
     ]
 }
@@ -292,17 +317,17 @@ impl RenderOnce for FluentButton {
                     t.subtle_button_border,
                 ),
                 FluentButtonKind::Danger => (
-                    t.system_critical,
-                    t.system_critical.opacity(0.9),
-                    t.system_critical.opacity(0.8),
+                    t.danger_fill,
+                    t.danger_fill_hover,
+                    t.danger_fill_pressed,
                     t.accent_fill_disabled,
-                    t.text_on_accent_primary,
-                    t.text_on_accent_primary,
-                    t.text_on_accent_secondary,
+                    t.text_on_danger,
+                    t.text_on_danger,
+                    t.text_on_danger,
                     t.text_on_accent_disabled,
-                    t.system_critical,
-                    t.system_critical,
-                    t.control_fill_transparent,
+                    t.danger_fill,
+                    t.danger_fill_hover,
+                    t.danger_fill_pressed,
                     t.control_fill_transparent,
                 ),
             };
@@ -348,6 +373,7 @@ impl RenderOnce for FluentButton {
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover).text_color(fg_hover))
                 .active(move |s| {
                     let s = s.bg(bg_active).border_color(bd_active).text_color(fg_active);
@@ -453,6 +479,7 @@ impl RenderOnce for FluentHyperlinkButton {
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .active(move |s| s.bg(active_bg).text_color(active_fg))
                 .when_some(on_click_mouse, |d, cb| {
@@ -476,6 +503,9 @@ impl RenderOnce for FluentHyperlinkButton {
 
 struct ToggleAnimState {
     last_checked: bool,
+    /// Sweep 12 Dc16: the state the running knob animation started from (kept for every frame
+    /// of that animation, not only the first).
+    from_checked: bool,
     generation: u64,
     hovered: bool,
 }
@@ -557,17 +587,18 @@ impl RenderOnce for FluentToggleSwitch {
             cx,
             |_, _| ToggleAnimState {
                 last_checked: checked,
+                from_checked: checked,
                 generation: 0,
                 hovered: false,
             },
         );
         let (prev_checked, anim_gen, hovered) = anim_state.update(cx, |st, _| {
-            let prev = st.last_checked;
             if st.last_checked != checked {
+                st.from_checked = st.last_checked;
                 st.last_checked = checked;
                 st.generation = st.generation.wrapping_add(1);
             }
-            (prev, st.generation, st.hovered)
+            (st.from_checked, st.generation, st.hovered)
         });
 
         let (track_bg, track_bg_hover, track_bg_pressed, track_border, track_border_hover, knob_bg) =
@@ -667,7 +698,7 @@ impl RenderOnce for FluentToggleSwitch {
             .border_color(track_border)
             .bg(track_bg)
             .when(!disabled, |d| {
-                d.hover(move |s| s.bg(track_bg_hover).border_color(track_border_hover))
+                d.transitions(motion::brushes).hover(move |s| s.bg(track_bg_hover).border_color(track_border_hover))
                     .active(move |s| s.bg(track_bg_pressed))
             })
             .child(knob_el);
@@ -680,19 +711,24 @@ impl RenderOnce for FluentToggleSwitch {
 
         let on_toggle_click = self.on_toggle.clone();
         let on_toggle_key = self.on_toggle;
-        let shadows = focus_visual_shadows(&t);
+        let shadows = focus_visual_shadows_inset(&t);
         let anim_state_hover = anim_state.clone();
 
         // WinUI ToggleSwitch hit container: 40px tall; 52px min width when no on/off text
         // (HomePage UIA 52x40), 72px min width with "On"/"Off" text (Settings UIA 72x40).
+        // V18 / U32: the inset focus ring needs room of its own: TOGGLE_FOCUS_PAD inside the row
+        // keeps the 3 px ring clear of the track and the On/Off text, and the same negative
+        // margin keeps the switch where it was in its column.
         let switch_row = h_flex()
             .id(self.id)
             .role(Role::Switch)
             .when_some(self.accessible_name.clone().or_else(|| self.header.clone()), |d, n| d.aria_label(n))
             .aria_toggled(if checked { Toggled::True } else { Toggled::False })
             .h(px(40.0))
-            .when(state_label.is_none(), |d| d.min_w(px(52.0)))
-            .when(state_label.is_some(), |d| d.min_w(px(72.0)))
+            .px(px(TOGGLE_FOCUS_PAD))
+            .mx(px(-TOGGLE_FOCUS_PAD))
+            .when(state_label.is_none(), |d| d.min_w(px(52.0 + 2.0 * TOGGLE_FOCUS_PAD)))
+            .when(state_label.is_some(), |d| d.min_w(px(72.0 + 2.0 * TOGGLE_FOCUS_PAD)))
             .items_center()
             .rounded(px(4.0))
             .when(!disabled, |d| {
@@ -769,6 +805,7 @@ pub struct FluentInfoBar {
     action2_label: Option<SharedString>,
     on_action2: Option<ClickHandler>,
     on_close: Option<ClickHandler>,
+    compact: bool,
 }
 
 impl FluentInfoBar {
@@ -790,7 +827,16 @@ impl FluentInfoBar {
             on_action2: None,
             on_action: None,
             on_close: None,
+            compact: false,
         }
+    }
+
+    /// One 32 px row (the height of a standard button row) for a status line beside buttons, e.g.
+    /// Settings' "Settings saved.": 5 px vertical padding, a 28 px Close button, text centred.
+    /// A message too long for the row wraps inside it instead of stacking like a full InfoBar.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub fn closable(mut self, closable: bool) -> Self {
@@ -949,6 +995,54 @@ impl RenderOnce for FluentInfoBar {
                 .children(second_btn)
         });
 
+        if self.compact {
+            let on_close = self.on_close;
+            return h_flex()
+                .id(self.id.clone())
+                .role(Role::Status)
+                .aria_label(a11y_text)
+                .w_full()
+                .min_w_0()
+                .min_h(px(32.0))
+                .pl(px(12.0))
+                .pr(if self.closable { px(1.0) } else { px(12.0) })
+                .gap(px(10.0))
+                .items_center()
+                .bg(bg)
+                .border_1()
+                .border_color(t.card_stroke_default)
+                .rounded(px(4.0))
+                .child(badge)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_x(px(12.0))
+                        .py(px(5.0))
+                        .when(has_title, |d| {
+                            d.child(body_strong(self.title).text_color(t.text_primary).flex_shrink_0())
+                        })
+                        .when(has_msg, |d| {
+                            d.child(body(self.message).text_color(t.text_primary).flex_1().min_w_0())
+                        })
+                        .when_some(action_btn, |d, btn| d.child(h_flex().flex_shrink_0().child(btn))),
+                )
+                .when(self.closable, |d| {
+                    let mut close_btn = FluentButton::new((self.id.clone(), "close"))
+                        .accessible_name("Close")
+                        .subtle()
+                        .size(px(28.0), px(28.0))
+                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                        .content(glyph_icon(DISMISS, 12.0).text_color(t.text_primary));
+                    if let Some(cb) = on_close {
+                        close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+                    }
+                    d.child(div().flex_shrink_0().child(close_btn))
+                })
+                .into_any_element();
+        }
+
         let content_el: AnyElement = if single_row {
             h_flex()
                 .flex_1()
@@ -1002,7 +1096,8 @@ impl RenderOnce for FluentInfoBar {
                 .into_any_element()
         };
 
-        h_flex()
+        let enter_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-infobar-enter".into());
+        let bar = h_flex()
             .id(self.id.clone())
             .role(Role::Status)
             .aria_label(a11y_text)
@@ -1044,7 +1139,9 @@ impl RenderOnce for FluentInfoBar {
                         .flex_shrink_0()
                         .child(close_btn),
                 )
-            })
+            });
+        // 0.4.3: banners fade in and slide down from above when they appear.
+        motion::enter(bar, enter_id, -8.0, motion::FAST).into_any_element()
     }
 }
 
@@ -1247,9 +1344,21 @@ pub struct FluentDropdownButton {
     label: SharedString,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
+    /// V17: every choice the box can show; its width is fixed to fit the widest one.
+    choices: Option<Vec<SharedString>>,
     disabled: bool,
     open: bool,
     on_click: Option<ClickHandler>,
+}
+
+/// ComboBox chrome around the label: 12 + 10 padding, 16 gap, 10 chevron, 2 border.
+const COMBO_CHROME_W: f32 = 50.0;
+
+/// V17: fixed ComboBox width for a set of choice widths: the widest label plus the chrome, at
+/// least `min_w`, so the box (and the text beside it) does not move when the value changes.
+pub fn combo_width_for(label_widths: impl IntoIterator<Item = f32>, min_w: f32) -> f32 {
+    let widest = label_widths.into_iter().fold(0.0f32, f32::max);
+    (widest + COMBO_CHROME_W).ceil().max(min_w)
 }
 
 impl FluentDropdownButton {
@@ -1259,10 +1368,17 @@ impl FluentDropdownButton {
             label: label.into(),
             min_width: Some(px(150.0)),
             max_width: None,
+            choices: None,
             disabled: false,
             open: false,
             on_click: None,
         }
+    }
+
+    /// V17: fix the width to the widest of `choices` (at least `min_w`, at most `max_w`).
+    pub fn fit_choices(mut self, choices: Vec<SharedString>) -> Self {
+        self.choices = Some(choices);
+        self
     }
 
     pub fn min_w(mut self, w: Pixels) -> Self {
@@ -1326,14 +1442,27 @@ impl RenderOnce for FluentDropdownButton {
 
         let on_click_mouse = self.on_click.clone();
         let on_click_key = self.on_click;
+        let fixed_w = self.choices.as_ref().map(|choices| {
+            let min_w = self.min_width.map_or(0.0, f32::from);
+            let w = combo_width_for(
+                choices
+                    .iter()
+                    .map(|c| measure_text_px(c, FontWeight::NORMAL, window)),
+                min_w,
+            );
+            px(self.max_width.map_or(w, |m| w.min(f32::from(m))))
+        });
 
         let mut base = h_flex()
             .id(self.id)
             .role(Role::ComboBox)
             .aria_label(self.label.clone())
             .h(px(32.0))
+            .when_some(fixed_w, |d, w| d.w(w).flex_shrink_0())
             .when_some(self.min_width, |d, w| d.min_w(w))
             .when_some(self.max_width, |d, w| d.max_w(w))
+            // U29: never wider than its row on a narrow window.
+            .when(self.max_width.is_none(), |d| d.max_w_full())
             .pl(px(12.0))
             .pr(px(10.0))
             .gap(px(16.0))
@@ -1352,6 +1481,7 @@ impl RenderOnce for FluentDropdownButton {
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
                 .active(move |s| s.bg(bg_active))
                 .when_some(on_click_mouse, |d, cb| {
@@ -1389,6 +1519,20 @@ pub fn render_dropdown_popup(
     min_w_px: f32,
     t: &FluentTheme,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let popup = dropdown_popup_div(id, items, selected_idx, highlighted_idx, min_w_px, t, on_select);
+    // 0.4.3: flyouts fade in and slide down 6 px (WinUI popup open).
+    motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
+}
+
+fn dropdown_popup_div(
+    id: &'static str,
+    items: &[SharedString],
+    selected_idx: usize,
+    highlighted_idx: Option<usize>,
+    min_w_px: f32,
+    t: &FluentTheme,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
     let on_select = Rc::new(on_select);
     div()
@@ -1417,6 +1561,7 @@ pub fn render_dropdown_popup(
                         let active_bg = t.subtle_fill_tertiary;
                         h_flex()
                             .id((id, i))
+                            .bg(motion::clear_of(hover_bg))
                             .relative()
                             .w_full()
                             .h(px(32.0))
@@ -1428,6 +1573,7 @@ pub fn render_dropdown_popup(
                             .when(is_selected || is_highlighted, |d| {
                                 d.bg(t.subtle_fill_secondary)
                             })
+                            .transitions(motion::brushes)
                             .hover(move |s| s.bg(hover_bg))
                             .active(move |s| s.bg(active_bg))
                             .on_click(move |_, window, cx| {
@@ -1480,6 +1626,15 @@ pub enum MenuFlyoutEntry {
         accelerator: Option<&'static str>,
         on_click: MenuActionHandler,
     },
+    /// A destructive item (Delete): label and glyph in `SystemFillColorCritical`. Put a
+    /// `Separator` before it, away from the harmless items (sweep 12 V10).
+    DangerItem {
+        id: &'static str,
+        label: SharedString,
+        glyph: &'static str,
+        accelerator: Option<&'static str>,
+        on_click: MenuActionHandler,
+    },
     Separator,
 }
 
@@ -1494,12 +1649,24 @@ pub fn render_menu_flyout(
     show_focus_ring: bool,
     compact: bool,
     t: &FluentTheme,
+) -> AnyElement {
+    let menu = menu_flyout_div(entries, highlighted_item_idx, show_focus_ring, compact, t);
+    motion::enter(menu, "fluent-menu-flyout-enter", -6.0, motion::FAST).into_any_element()
+}
+
+fn menu_flyout_div(
+    entries: Vec<MenuFlyoutEntry>,
+    highlighted_item_idx: Option<usize>,
+    show_focus_ring: bool,
+    compact: bool,
+    t: &FluentTheme,
 ) -> Div {
     let mut item_counter = 0usize;
     let hover_bg = t.subtle_fill_secondary;
     let active_bg = t.subtle_fill_tertiary;
     let text_primary = t.text_primary;
     let text_secondary = t.text_secondary;
+    let text_critical = t.system_critical;
     let focus_outline = t.focus_stroke_outer;
     let transparent = t.subtle_fill_transparent;
     let surface_bg = match t.variant {
@@ -1535,73 +1702,127 @@ pub fn render_menu_flyout(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .children(entries.into_iter().map(move |entry| match entry {
-            MenuFlyoutEntry::Separator => div()
-                .mx(px(-px_menu))
-                .h(px(1.0))
-                .mt(px(sep_mt))
-                .mb(px(sep_mb))
-                .bg(divider_color)
-                .into_any_element(),
-            MenuFlyoutEntry::Item {
-                id,
-                label,
-                glyph,
-                accelerator,
-                on_click,
-            } => {
-                let my_idx = item_counter;
-                item_counter += 1;
-                let is_hi = highlighted_item_idx == Some(my_idx);
-                let is_focused = is_hi && show_focus_ring;
+        .children(entries.into_iter().map(move |entry| {
+            let danger = matches!(entry, MenuFlyoutEntry::DangerItem { .. });
+            match entry {
+                MenuFlyoutEntry::Separator => div()
+                    .mx(px(-px_menu))
+                    .h(px(1.0))
+                    .mt(px(sep_mt))
+                    .mb(px(sep_mb))
+                    .bg(divider_color)
+                    .into_any_element(),
+                MenuFlyoutEntry::Item {
+                    id,
+                    label,
+                    glyph,
+                    accelerator,
+                    on_click,
+                }
+                | MenuFlyoutEntry::DangerItem {
+                    id,
+                    label,
+                    glyph,
+                    accelerator,
+                    on_click,
+                } => {
+                    let item_fg = if danger { text_critical } else { text_primary };
+                    let my_idx = item_counter;
+                    item_counter += 1;
+                    let is_hi = highlighted_item_idx == Some(my_idx);
+                    let is_focused = is_hi && show_focus_ring;
 
-                // Use border_2() instead of BoxShadow so focused item has a crisp 2px rounded
-                // outline with transparent interior (no grey shadow fill). Unfocused items reserve
-                // the same 2px transparent border so icon/text columns align identically.
-                h_flex()
-                    .id(id)
-                    .w_full()
-                    .h(px(row_h))
-                    .px(px(10.0))
-                    .gap(px(12.0))
-                    .items_center()
-                    .rounded(px(4.0))
-                    .border_2()
-                    .border_color(if is_focused {
-                        focus_outline
-                    } else {
-                        transparent
-                    })
-                    .cursor_pointer()
-                    .when(is_hi && !show_focus_ring, |d| d.bg(hover_bg))
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
-                    .on_click(move |_, window, cx| {
-                        on_click(window, cx);
-                        cx.stop_propagation();
-                    })
-                    .child(glyph_icon(glyph, 16.0).text_color(text_primary))
-                    .child(
-                        body(label)
-                            .text_color(text_primary)
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_nowrap(),
-                    )
-                    .when_some(accelerator, |d, accel| {
-                        d.child(
-                            caption(accel)
-                                .text_color(text_secondary)
-                                .ml(px(16.0))
-                                .flex_shrink_0(),
+                    // Use border_2() instead of BoxShadow so focused item has a crisp 2px rounded
+                    // outline with transparent interior (no grey shadow fill). Unfocused items reserve
+                    // the same 2px transparent border so icon/text columns align identically.
+                    h_flex()
+                        .id(id)
+                        .bg(motion::clear_of(hover_bg))
+                        .w_full()
+                        .h(px(row_h))
+                        .px(px(10.0))
+                        .gap(px(12.0))
+                        .items_center()
+                        .rounded(px(4.0))
+                        .border_2()
+                        .border_color(if is_focused {
+                            focus_outline
+                        } else {
+                            transparent
+                        })
+                        .cursor_pointer()
+                        .when(is_hi && !show_focus_ring, |d| d.bg(hover_bg))
+                        .transitions(motion::brushes)
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
+                        .on_click(move |_, window, cx| {
+                            on_click(window, cx);
+                            cx.stop_propagation();
+                        })
+                        .child(glyph_icon(glyph, 16.0).text_color(item_fg))
+                        .child(
+                            body(label)
+                                .text_color(item_fg)
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap(),
                         )
-                    })
-                    .into_any_element()
+                        .when_some(accelerator, |d, accel| {
+                            d.child(
+                                caption(accel)
+                                    .text_color(text_secondary)
+                                    .ml(px(16.0))
+                                    .flex_shrink_0(),
+                            )
+                        })
+                        .into_any_element()
+                }
             }
         }))
 }
 
 // ---------------- FluentContentDialog (WinUI 3 ContentDialog) ----------------
+
+thread_local! {
+    static MODAL_SHOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// U6: start of a main-window frame; modal dialogs rendered after this mark the frame modal.
+pub fn begin_modal_frame() {
+    MODAL_SHOWN.with(|m| m.set(false));
+}
+
+/// A modal dialog (smoke backdrop) is part of the frame being drawn.
+pub fn note_modal() {
+    MODAL_SHOWN.with(|m| m.set(true));
+}
+
+/// Whether a modal dialog was rendered since `begin_modal_frame` (read at prepaint, after every
+/// view of the frame has rendered).
+pub fn modal_shown() -> bool {
+    MODAL_SHOWN.with(|m| m.get())
+}
+
+/// U6 / V5: smoke for window parts outside the page (nav pane, status bar). A page's modal dialog
+/// covers only its page; WinUI's ContentDialog smoke covers the whole window, so these parts get
+/// an absolute layer that, when a modal is in the frame, paints the same smoke and blocks the mouse.
+/// Pages render before any prepaint, so the decision is made there. Put it last in a `relative()`
+/// parent.
+pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
+    let smoke = t.smoke_fill_default;
+    gpui::canvas(
+        |bounds, window, _cx| {
+            modal_shown().then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse))
+        },
+        move |bounds, hitbox, window, _cx| {
+            if hitbox.is_some() {
+                window.paint_quad(gpui::PaintQuad::new(bounds).background(smoke));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
 
 /// WinUI 3 `ContentDialog` modal overlay (`SmokeFillColorDefaultBrush` backdrop,
 /// `CornerRadius=8`, `24px` content padding, split footer bar with Primary + Close buttons).
@@ -1631,8 +1852,9 @@ pub fn render_content_dialog(
     let close_btn = FluentButton::new((id_prefix, 2usize))
         .label(close_label)
         .on_click(on_close);
+    note_modal();
 
-    div()
+    let backdrop = div()
         .id((id_prefix, 0usize))
         .absolute()
         .inset_0()
@@ -1643,7 +1865,8 @@ pub fn render_content_dialog(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(
+        // B1: the 16 px rise is visible: the fade ends after 83 ms, the rise runs the full 250 ms.
+        .child(motion::rise_in(
             v_flex()
                 .min_w(px(340.0))
                 .max_w(px(548.0))
@@ -1672,8 +1895,13 @@ pub fn render_content_dialog(
                         .child(div().flex_1().child(primary_btn))
                         .child(div().flex_1().child(close_btn)),
                 ),
-        )
-        .into_any_element()
+            (id_prefix, 8usize),
+            16.0,
+            motion::NORMAL,
+            0.0,
+        ));
+    // 0.4.3: the smoke fades in while the dialog rises into place.
+    motion::fade_in(backdrop, (id_prefix, 9usize), motion::FAST).into_any_element()
 }
 
 // ---------------- FluentSlider (WinUI 3 Slider) ----------------
@@ -1683,6 +1911,8 @@ struct SliderInteractionState {
     dragging: bool,
     hovered: bool,
     last_value: f32,
+    /// 0.4.3: inner thumb size eases between 12 / 14 / 10 px (WinUI 83 ms).
+    thumb: motion::Tween,
 }
 
 /// WinUI 3 horizontal `Slider` (`generic.xaml` Slider metrics):
@@ -1780,6 +2010,7 @@ impl RenderOnce for FluentSlider {
                 dragging: false,
                 hovered: false,
                 last_value: self.value,
+                thumb: motion::Tween::new(12.0, motion::FASTER),
             },
         );
         let (bounds_cell, dragging, hovered) = state.update(cx, |st, _| {
@@ -1825,7 +2056,7 @@ impl RenderOnce for FluentSlider {
         } else {
             t.accent_fill_default
         };
-        let inner_diameter: f32 = if disabled {
+        let inner_target: f32 = if disabled {
             12.0
         } else if dragging {
             10.0
@@ -1834,6 +2065,14 @@ impl RenderOnce for FluentSlider {
         } else {
             12.0
         };
+        let reduced_thumb = motion::is_reduced(cx);
+        let (inner_diameter, thumb_running) = state.update(cx, |st, _| {
+            st.thumb
+                .step(inner_target, std::time::Instant::now(), reduced_thumb)
+        });
+        if thumb_running {
+            window.request_animation_frame();
+        }
         let tick_color = t.control_strong_fill_default;
 
         let bounds_for_canvas = bounds_cell.clone();
@@ -2143,6 +2382,7 @@ impl RenderOnce for FluentCalendarDatePicker {
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
                 .active(move |s| s.bg(bg_active))
                 .when_some(on_click_mouse, |d, cb| {
@@ -2166,6 +2406,24 @@ impl RenderOnce for FluentCalendarDatePicker {
 /// WinUI 3 `CalendarView` flyout for `CalendarDatePicker`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_calendar_popup(
+    id: &'static str,
+    view_year: i32,
+    view_month: u32,
+    selected: NaiveDate,
+    today: NaiveDate,
+    t: &FluentTheme,
+    on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let popup = calendar_popup_div(
+        id, view_year, view_month, selected, today, t, on_prev_month, on_next_month, on_select,
+    );
+    motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn calendar_popup_div(
     id: &'static str,
     view_year: i32,
     view_month: u32,
@@ -2235,14 +2493,14 @@ pub fn render_calendar_popup(
                 } else {
                     t.subtle_fill_transparent
                 })
-                .when(is_today, |d| d.bg(accent_bg))
+                .bg(if is_today { accent_bg } else { motion::clear_of(hover_bg) })
                 .child(body(day.day().to_string()).text_color(text_col));
 
             if !is_future {
                 cell = cell
                     .cursor_pointer()
                     .when(!is_today, |d| {
-                        d.hover(move |s| s.bg(hover_bg))
+                        d.transitions(motion::brushes).hover(move |s| s.bg(hover_bg))
                             .active(move |s| s.bg(active_bg))
                     })
                     .on_click(move |_, window, cx| {
@@ -2564,10 +2822,12 @@ pub fn render_fluent_number_box(
                 .child(
                     div()
                         .id((id_prefix, 1usize))
+                        .bg(motion::clear_of(hover_bg))
                         .w_full()
                         .h(px(15.0))
                         .when(!disabled, |d| {
                             d.cursor_pointer()
+                                .transitions(motion::brushes)
                                 .hover(move |s| s.bg(hover_bg))
                                 .active(move |s| s.bg(active_bg))
                                 .on_click(on_increment)
@@ -2576,10 +2836,12 @@ pub fn render_fluent_number_box(
                 .child(
                     div()
                         .id((id_prefix, 2usize))
+                        .bg(motion::clear_of(hover_bg))
                         .w_full()
                         .h(px(15.0))
                         .when(!disabled, |d| {
                             d.cursor_pointer()
+                                .transitions(motion::brushes)
                                 .hover(move |s| s.bg(hover_bg))
                                 .active(move |s| s.bg(active_bg))
                                 .on_click(on_decrement)
@@ -2666,6 +2928,11 @@ impl FluentCheckBox {
         self
     }
 
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(f));
         self
@@ -2748,5 +3015,18 @@ impl RenderOnce for FluentCheckBox {
                     t.text_primary
                 }))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::combo_width_for;
+
+    #[test]
+    fn combo_width_follows_the_widest_choice_not_the_value_v17() {
+        // "Use Windows setting" vs "Dark": one width whichever is shown.
+        assert_eq!(combo_width_for([130.4, 30.0, 32.0], 160.0), 181.0);
+        assert_eq!(combo_width_for([30.0, 32.0], 160.0), 160.0);
+        assert_eq!(combo_width_for([], 160.0), 160.0);
     }
 }

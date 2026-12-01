@@ -27,7 +27,7 @@ use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing,
     FluentToggleButton, InfoBarSeverity, MenuActionHandler, MenuFlyoutEntry,
-    render_content_dialog, render_dropdown_popup, render_menu_flyout,
+    focus_visual_shadows_inset, render_content_dialog, render_dropdown_popup, render_menu_flyout,
 };
 use crate::fluent::icons::{
     CHAT, COPY, DELETE, DISMISS, GLOBE, HISTORY, SAVE_AS, SEARCH, glyph_icon,
@@ -107,9 +107,16 @@ pub struct LauncherView {
     assets_dir: Option<PathBuf>,
     show_main_cb: ShowMainCallback,
     on_visibility_changed: Option<VisibilityChangedCb>,
+    /// Whether the main window is shown (set by `main.rs`). While it is, its status bar already
+    /// shows the status, so the footer leaves the status line out (sweep 11 U25: two status
+    /// bars stacked one over the other).
+    main_visible: Option<Rc<std::cell::Cell<bool>>>,
     capturable: bool,
     pending_open_menu: bool,
     search_seq: u64,
+    /// U9: query and filters of the search running or shown, so Enter on the same query does
+    /// not start it again (the spinner then turned on next to finished results).
+    search_key: Option<String>,
     detail_seq: u64,
     facets_seq: u64,
     start_busy: bool,
@@ -138,6 +145,10 @@ pub struct LauncherView {
     selected_index: Option<usize>,
     message_text: String,
     is_busy: bool,
+    /// Query the shown results were found for. Sweep 11 U13: while a search for another query
+    /// runs, the old cards ("Found settings") are dimmed, so they do not read as matches for
+    /// the new query.
+    results_query: String,
 
     detail: DetailState,
     thumbs: ThumbnailCache,
@@ -169,6 +180,7 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::presence::watch(crate::presence::Slot::Search, window, cx);
         let query_str = initial_query.clone().unwrap_or_default();
         let search_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
@@ -221,7 +233,9 @@ impl LauncherView {
                         }
                         cx.notify();
                     } else if !this.agent.status().locked {
-                        this.run_search(cx);
+                        if !same_search(this.search_key.as_deref(), &this.current_search_key()) {
+                            this.run_search(cx);
+                        }
                         this.commit_history(cx);
                         cx.notify();
                     }
@@ -313,9 +327,11 @@ impl LauncherView {
             assets_dir,
             show_main_cb,
             on_visibility_changed: None,
+            main_visible: None,
             capturable,
             pending_open_menu: false,
             search_seq: 0,
+            search_key: None,
             detail_seq: 0,
             facets_seq: 0,
             start_busy: false,
@@ -344,6 +360,7 @@ impl LauncherView {
             message_text: String::new(),
             save_picker_open: false,
             is_busy: false,
+            results_query: String::new(),
             detail: DetailState::default(),
             thumbs: ThumbnailCache::default(),
             active_dropdown: None,
@@ -368,6 +385,10 @@ impl LauncherView {
             || self.card_menu.is_some()
             || self.modal_dialog.is_some()
             || self.save_picker_open
+    }
+
+    pub fn set_main_visible_probe(&mut self, probe: Rc<std::cell::Cell<bool>>) {
+        self.main_visible = Some(probe);
     }
 
     pub fn set_on_visibility_changed(&mut self, cb: VisibilityChangedCb) {
@@ -412,6 +433,8 @@ impl LauncherView {
     ) {
         if locked {
             self.drop_data();
+            // U8: a lock or Panic also drops the typed query (it showed greyed in the locked box).
+            self.clear_query(window, cx);
             flush_retired_images_later(cx);
             if self.is_shown {
                 self.hide_launcher(window, cx);
@@ -550,6 +573,7 @@ impl LauncherView {
 
         if self.agent.status().locked {
             self.drop_data();
+            self.clear_query(window, cx);
             // S8-9: Focus root so Tab visits the top-right Close button first, then Unlock.
             window.focus(&self.root_focus, cx);
             cx.notify();
@@ -605,7 +629,11 @@ impl LauncherView {
         }
         self.is_shown = false;
         self.pending_open_menu = false;
+        if let Some(hwnd) = platform::hwnd_from_window(window) {
+            platform::exclude_before_hide(hwnd);
+        }
         window.set_visible(false);
+        platform::schedule_hover_check(window, cx);
         self.chat_view.update(cx, |v, cx| v.reset(window, cx));
         self.drop_data();
         flush_retired_images_later(cx);
@@ -628,6 +656,9 @@ impl LauncherView {
         self.card_menu = None;
         self.close_modal_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
+        // Sweep 12 Dc4: a search answered after the drop is discarded, not kept in memory.
+        self.search_seq = self.search_seq.wrapping_add(1);
+        self.search_key = None;
         self.clear_results();
         self.history.clear();
         self.history_selected = None;
@@ -639,6 +670,13 @@ impl LauncherView {
         self.thumbs.clear();
         self.message_text.clear();
         self.is_busy = false;
+    }
+
+    /// Empty the search box and the query it holds.
+    fn clear_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query_text.clear();
+        self.search_input
+            .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -732,11 +770,26 @@ impl LauncherView {
         self.groups.iter().map(ResultGroup::total).sum()
     }
 
+    /// The query and filters a search runs with.
+    fn current_search_key(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.query_text.trim(),
+                self.range,
+                self.kind,
+                self.app_filter.trim(),
+                self.site_filter.trim(),
+            )
+        )
+    }
+
     fn run_search(&mut self, cx: &mut Context<Self>) {
         self.search_seq = self.search_seq.wrapping_add(1);
         let seq = self.search_seq;
         let trimmed = self.query_text.trim();
         if trimmed.is_empty() {
+            self.search_key = None;
             self.clear_results();
             self.detail.clear();
             self.message_text = "Type to search. Arrow keys move, Esc hides.".to_string();
@@ -746,6 +799,7 @@ impl LauncherView {
         }
 
         let q_text: String = trimmed.chars().take(1024).collect();
+        self.search_key = Some(self.current_search_key());
         let now = self.agent.now();
         let (from, to) = self.range.bounds(now);
         let query = SearchQuery {
@@ -779,28 +833,10 @@ impl LauncherView {
                             .map(|h| CaptureItem::from_hit(h, &q_text, now))
                             .collect();
                         this.groups = ResultGroup::build(items);
+                        this.results_query = q_text.clone();
                         this.rebuild_flat();
                         let total = this.total_result_count();
-                        this.message_text = match (total, resp.degraded.as_deref()) {
-                            (0, Some("vector")) => {
-                                "No text matches. Visual search is starting; try again in a few seconds."
-                                    .to_string()
-                            }
-                            (0, Some("vector-unavailable")) => {
-                                "No text matches. Visual search is unavailable right now."
-                                    .to_string()
-                            }
-                            (0, _) => "No matches.".to_string(),
-                            (n, Some("vector")) => format!(
-                                "{n} results in {} ms, text matches only: visual search is starting, try again in a few seconds",
-                                resp.took_ms
-                            ),
-                            (n, Some("vector-unavailable")) => format!(
-                                "{n} results in {} ms, text matches only: visual search is unavailable",
-                                resp.took_ms
-                            ),
-                            (n, _) => format!("{n} results in {} ms", resp.took_ms),
-                        };
+                        this.message_text = result_message(total, resp.degraded.as_deref());
                         if this.flat_results.is_empty() {
                             this.set_selected_index(None, cx);
                         } else {
@@ -826,6 +862,7 @@ impl LauncherView {
                         this.clear_results();
                         this.detail.clear();
                         this.message_text = err.message;
+                        this.search_key = None;
                     }
                 }
                 this.is_busy = false;
@@ -1950,6 +1987,14 @@ impl LauncherView {
                                 .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
                             this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx));
                         } else {
+                            // U26: the query moves to the Ask box; it is not shown twice.
+                            if !q.is_empty() {
+                                this.query_text.clear();
+                                this.search_input
+                                    .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                                this.chat_view
+                                    .update(cx, |v, cx| v.prefill_input(&q, window, cx));
+                            }
                             this.chat_view.update(cx, |v, cx| v.refresh_ai_status(cx));
                         }
                         this.chat_view.update(cx, |v, cx| v.focus_input(window, cx));
@@ -1996,6 +2041,12 @@ impl LauncherView {
             .map(|(l, _)| l.clone())
             .unwrap_or_else(|| "All apps".to_string());
         let app_enabled = !self.facets.apps.is_empty() || !self.app_filter.is_empty();
+        // Sweep 12 V26: a greyed filter says why: nothing to pick in this period.
+        let app_sel_label = if app_enabled {
+            app_sel_label
+        } else {
+            "No apps".to_string()
+        };
 
         let site_opts = self.site_options();
         let site_sel_label = site_opts
@@ -2004,6 +2055,11 @@ impl LauncherView {
             .map(|(l, _)| l.clone())
             .unwrap_or_else(|| "All websites".to_string());
         let site_enabled = !self.facets.sites.is_empty() || !self.site_filter.is_empty();
+        let site_sel_label = if site_enabled {
+            site_sel_label
+        } else {
+            "No websites".to_string()
+        };
 
         let open_kind = self.active_dropdown.map(|(w, _)| w);
 
@@ -2196,6 +2252,11 @@ impl LauncherView {
             return div()
                 .id("launcher-results-grid")
                 .track_focus(&self.results_focus)
+                // Sweep 11 U22: a keyboard focus ring on the list as a tab stop.
+                .focus_visible({
+                    let ring = focus_visual_shadows_inset(t);
+                    move |s| s.shadow(ring.clone()).rounded(px(4.0))
+                })
                 .size_full()
                 .overflow_y_scroll()
                 .pl(px(12.0))
@@ -2203,6 +2264,11 @@ impl LauncherView {
                 .pb(px(8.0))
                 .child(v_flex().w_full().children(sections))
                 .into_any_element();
+        }
+
+        // U9: no "Type what you remember" hint while a search for the typed query runs.
+        if self.is_busy && !self.query_text.trim().is_empty() {
+            return div().id("launcher-searching").size_full().into_any_element();
         }
 
         if self.show_history() {
@@ -2219,6 +2285,7 @@ impl LauncherView {
 
                     h_flex()
                         .id(("history-row", idx))
+                        .bg(crate::motion::clear_of(hover_bg))
                         .w(px(420.0))
                         .h(px(40.0))
                         .pl(px(16.0))
@@ -2228,6 +2295,7 @@ impl LauncherView {
                         .rounded(px(4.0))
                         .cursor_pointer()
                         .when(is_hi, |d| d.bg(hover_bg))
+                        .transitions(crate::motion::brushes)
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -2269,6 +2337,10 @@ impl LauncherView {
             return div()
                 .id("launcher-history-panel")
                 .track_focus(&self.history_focus)
+                .focus_visible({
+                    let ring = focus_visual_shadows_inset(t);
+                    move |s| s.shadow(ring.clone()).rounded(px(4.0))
+                })
                 .size_full()
                 .overflow_y_scroll()
                 .pl(px(24.0))
@@ -2281,8 +2353,12 @@ impl LauncherView {
                         .max_w(px(620.0))
                         .gap(px(4.0))
                         .child(
+                            // Same side insets as the rows below, so "Clear history" ends where
+                            // the rows' X buttons end (sweep 12 V26).
                             h_flex()
                                 .w_full()
+                                .pl(px(16.0))
+                                .pr(px(8.0))
                                 .items_center()
                                 .justify_between()
                                 .child(
@@ -2331,6 +2407,10 @@ impl LauncherView {
     }
 
     fn render_footer_bar(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let replays_on = crate::views::edition::is_on(
+            br_contracts::Feature::InstantReplay,
+            &self.agent.settings(),
+        );
         let st = self.agent.status();
         let conn = self.agent.connection_state();
         let status_line = if matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted)
@@ -2363,13 +2443,17 @@ impl LauncherView {
             .border_t_1()
             .border_color(t.card_stroke_default)
             .child(
-                caption(status_line)
-                    .text_color(t.text_secondary)
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis(),
+                caption(if self.main_visible.as_ref().is_some_and(|m| m.get()) {
+                    String::new()
+                } else {
+                    status_line
+                })
+                .text_color(t.text_secondary)
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis(),
             )
             .child(
                 h_flex()
@@ -2380,10 +2464,13 @@ impl LauncherView {
                         FluentHyperlinkButton::new("launcher-link-timeline", "Timeline")
                             .on_click(open_main(Page::Timeline, None)),
                     )
-                    .child(
-                        FluentHyperlinkButton::new("launcher-link-replays", "Replays")
-                            .on_click(open_main(Page::Replays, None)),
-                    )
+                    // Sweep 12 Dc15: Lite has no Replays page.
+                    .when(replays_on, |d| {
+                        d.child(
+                            FluentHyperlinkButton::new("launcher-link-replays", "Replays")
+                                .on_click(open_main(Page::Replays, None)),
+                        )
+                    })
                     .child(
                         FluentHyperlinkButton::new("launcher-link-settings", "Settings")
                             .on_click(open_main(Page::Settings, Some("capture"))),
@@ -2466,7 +2553,7 @@ impl LauncherView {
                 on_click: make_cb(1),
             },
             MenuFlyoutEntry::Separator,
-            MenuFlyoutEntry::Item {
+            MenuFlyoutEntry::DangerItem {
                 id: "menu-delete",
                 label: "Delete".into(),
                 glyph: DELETE,
@@ -2477,7 +2564,7 @@ impl LauncherView {
 
         let mut next_idx = 3usize;
         if !item.app.is_empty() {
-            entries.push(MenuFlyoutEntry::Item {
+            entries.push(MenuFlyoutEntry::DangerItem {
                 id: "menu-delete-app",
                 label: format!("Delete all from {}", app_name(&item.app)).into(),
                 glyph: DELETE,
@@ -2487,7 +2574,7 @@ impl LauncherView {
             next_idx += 1;
         }
         if item.has_site() {
-            entries.push(MenuFlyoutEntry::Item {
+            entries.push(MenuFlyoutEntry::DangerItem {
                 id: "menu-delete-site",
                 label: format!("Delete all from {}", item.site).into(),
                 glyph: GLOBE,
@@ -2664,6 +2751,10 @@ impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A1: free atlas tiles of images nothing holds any more (before this frame paints).
         flush_retired_images(Some(window), cx);
+        // U21/U12: drop hover colours the pointer left behind when it left or the window hid.
+        if !window.is_window_hovered() {
+            platform::schedule_hover_check(window, cx);
+        }
         let t = FluentTheme::of(cx);
         let vp = window.viewport_size();
         self.last_viewport_w = f32::from(vp.width).max(1.0);
@@ -2776,7 +2867,21 @@ impl Render for LauncherView {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(div().flex_1().min_w_0().h_full().child(left_area))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .when(
+                            results_are_stale(
+                                self.is_busy,
+                                &self.results_query,
+                                self.query_text.trim(),
+                            ),
+                            |d| d.opacity(0.5),
+                        )
+                        .child(left_area),
+                )
                 .child(
                     div()
                         .w(px(detail_w))
@@ -2800,6 +2905,9 @@ impl Render for LauncherView {
             .id("launcher-root")
             .relative()
             .track_focus(&self.root_focus)
+            .on_mouse_move(|_, _, cx| crate::presence::input(cx))
+            .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
+            .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
             .size_full()
             .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)
@@ -2852,6 +2960,37 @@ impl Render for LauncherView {
                 }
                 d.child(div().px(px(16.0)).pb(px(6.0)).child(bar))
             })
+            // Sweep 12 V39: no search model, so nothing is ever indexed or found.
+            .when(
+                !is_offline && !locked && self.agent.models_list().search_models_missing(),
+                |d| {
+                    let show_main = self.show_main_cb.clone();
+                    d.child(
+                        div().px(px(16.0)).pb(px(6.0)).child(
+                            FluentInfoBar::new(
+                                "launcher-models-bar",
+                                InfoBarSeverity::Warning,
+                                crate::mock::SEARCH_MODELS_MISSING_TITLE,
+                                crate::mock::SEARCH_MODELS_MISSING_TEXT,
+                            )
+                            .closable(false)
+                            .available_width(bar_avail_w)
+                            .action(
+                                "Open Models",
+                                cx.listener(move |this, _, window, cx| {
+                                    show_main(
+                                        Page::Settings,
+                                        Some("models".to_string()),
+                                        window,
+                                        cx,
+                                    );
+                                    this.hide_launcher(window, cx);
+                                }),
+                            ),
+                        ),
+                    )
+                },
+            )
             .child(
                 // A flex column, so body_section's own flex_1 still fills the height (as before the offline dim).
                 v_flex()
@@ -2865,5 +3004,71 @@ impl Render for LauncherView {
             .when_some(dropdown_overlay, |d, ov| d.child(ov))
             .when_some(menu_overlay, |d, ov| d.child(ov))
             .when_some(modal_overlay, |d, ov| d.child(ov))
+    }
+}
+
+/// Result line next to the filters: the count and why visual matches are missing, never the
+/// search time (sweep 12 V16: "60 results in 2345 ms" was developer text).
+fn result_message(total: usize, degraded: Option<&str>) -> String {
+    let count = if total == 1 {
+        "1 result".to_string()
+    } else {
+        format!("{total} results")
+    };
+    match (total, degraded) {
+        (0, Some("vector")) => {
+            "No text matches. Visual search is starting; try again in a few seconds.".to_string()
+        }
+        (0, Some("vector-unavailable")) => {
+            "No text matches. Visual search is unavailable right now.".to_string()
+        }
+        (0, _) => "No matches.".to_string(),
+        (_, Some("vector")) => format!(
+            "{count}, text matches only: visual search is starting, try again in a few seconds"
+        ),
+        (_, Some("vector-unavailable")) => {
+            format!("{count}, text matches only: visual search is unavailable")
+        }
+        _ => count,
+    }
+}
+
+/// Shown results belong to an older query while a search for the current one runs (U13).
+fn results_are_stale(busy: bool, results_query: &str, current: &str) -> bool {
+    busy && !results_query.is_empty() && results_query != current
+}
+
+/// U9: Enter repeats a search only when the query or a filter changed since the one running or shown.
+fn same_search(running_or_shown: Option<&str>, next: &str) -> bool {
+    running_or_shown == Some(next)
+}
+
+#[cfg(test)]
+mod search_key_tests {
+    use super::same_search;
+
+    #[test]
+    fn old_results_are_stale_only_while_another_query_runs() {
+        use super::results_are_stale;
+        assert!(results_are_stale(true, "settings", "BetterRecall"));
+        assert!(!results_are_stale(false, "settings", "BetterRecall"));
+        assert!(!results_are_stale(true, "BetterRecall", "BetterRecall"));
+        assert!(!results_are_stale(true, "", "BetterRecall"));
+    }
+
+    #[test]
+    fn result_line_has_no_timing() {
+        use super::result_message;
+        assert_eq!("60 results", result_message(60, None));
+        assert_eq!("1 result", result_message(1, None));
+        assert_eq!("No matches.", result_message(0, None));
+        assert!(!result_message(5, Some("vector")).contains(" ms"));
+    }
+
+    #[test]
+    fn enter_repeats_only_a_changed_search() {
+        assert!(same_search(Some("a"), "a"));
+        assert!(!same_search(Some("a"), "b"));
+        assert!(!same_search(None, "a"));
     }
 }

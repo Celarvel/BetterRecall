@@ -355,6 +355,11 @@ struct CachedState {
     agent_exited: bool,
     password_fallback: bool,
     subscription_connects: u32,
+    /// Agent PID the status subscription is connected to (sweep 12 Dc12).
+    subscription_pid: i32,
+    /// 0.4.3: the last `presence` sent, re-sent after an unlock (the agent assumes "in front"
+    /// at an unlock, the Hello prompt may have taken the front meanwhile).
+    last_presence: Option<&'static str>,
 }
 
 impl Default for CachedState {
@@ -417,6 +422,7 @@ impl Default for CachedState {
                 lite_bytes: 0,
                 free_bytes: 0,
                 downloading: false,
+                needed: Vec::new(),
             },
             update_status: ui::UpdateStatus {
                 current_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -442,6 +448,8 @@ impl Default for CachedState {
             agent_exited: false,
             password_fallback: false,
             subscription_connects: 0,
+            subscription_pid: 0,
+            last_presence: None,
         }
     }
 }
@@ -464,36 +472,18 @@ pub struct PipeAgent {
 }
 
 impl PipeAgent {
-    /// Starts `betterrecall.exe os-fix --home <data> <args>` elevated (one UAC prompt) and waits.
-    fn run_os_fix(&self, args: &[&str]) -> Result<(), AgentError> {
-        let ui_dir = PathBuf::from(
-            self.ui_exe_dir
-                .to_string_lossy()
-                .trim_end_matches(['\\', '/'])
-                .to_string(),
-        );
-        let install_dir = ui_dir.parent().unwrap_or(&ui_dir);
-        let exe =
-            br_contracts::InstallLayout::full(install_dir, br_contracts::InstallLayout::CLI_EXE);
-        let home = DataPaths::home();
-        let mut argv = vec![
-            "os-fix".to_string(),
-            "--home".to_string(),
-            home.to_string_lossy().into_owned(),
-        ];
-        argv.extend(args.iter().map(|a| a.to_string()));
-        let code =
-            crate::platform::shell::run_elevated_wait(&exe, &argv).map_err(AgentError::server)?;
-        match code {
-            0 => Ok(()),
-            1 => Err(AgentError::server(
-                "Some changes could not be made. Check again to see what is left.",
-            )),
-            3 => Err(AgentError::server("The fix needs administrator rights.")),
-            c => Err(AgentError::server(format!(
-                "The fix helper failed (exit code {c})."
-            ))),
+    /// Shared tail of `unlock`: the agent opened the store after a password setup or reset.
+    fn after_password_unlock(&self, unlocked: bool) -> bool {
+        if unlocked {
+            self.state.write().unwrap().password_fallback = false;
+            self.set_locked(false);
+            let last = self.state.read().unwrap().last_presence;
+            if last == Some("background") {
+                let _ = self.send_main_raw("presence background");
+            }
         }
+        self.refresh_status();
+        unlocked
     }
 
     /// Creates a `PipeAgent` wired to the live UI pipe of the current user SID and `DataPaths::home()`.
@@ -727,6 +717,7 @@ impl PipeAgent {
                 let should_reload = {
                     let mut st = self.state.write().unwrap();
                     st.subscription_connects = st.subscription_connects.saturating_add(1);
+                    st.subscription_pid = server_pid;
                     st.subscription_connects > 1 || !st.settings_loaded
                 };
                 if should_reload {
@@ -744,7 +735,11 @@ impl PipeAgent {
             }
             SubscriptionEvent::Status(status) => {
                 self.set_connection(AgentErrorKind::None);
-                self.apply_status(status, self.main_client.server_pid());
+                // Dc12: the PID of the agent that sent it; `main_client` may still hold the old
+                // agent's PID until it reconnects, and watching that raised a false AgentExited.
+                let pid = self.state.read().unwrap().subscription_pid;
+                let pid = if pid > 0 { pid } else { self.main_client.server_pid() };
+                self.apply_status(status, pid);
             }
             SubscriptionEvent::Removed(rem) => {
                 self.emit(PipeUiEvent::Removed(rem));
@@ -1011,8 +1006,19 @@ impl AgentApi for PipeAgent {
         }
         self.state.write().unwrap().password_fallback = false;
         self.set_locked(false);
+        let last = self.state.read().unwrap().last_presence;
+        if last == Some("background") {
+            let _ = self.send_main_raw("presence background");
+        }
         self.refresh_status();
         Ok(reply.until.unwrap_or_else(Utc::now))
+    }
+
+    fn ui_presence(&self, presence: &'static str) {
+        self.state.write().unwrap().last_presence = Some(presence);
+        if self.send_main_raw(&format!("presence {presence}")).ok && presence == "background" {
+            self.refresh_status();
+        }
     }
 
     fn consent(&self) -> Result<(), AgentError> {
@@ -1226,17 +1232,15 @@ impl AgentApi for PipeAgent {
         let u_raw = self.send_main_raw(&u_line);
         let no_hello_no_password = !u_raw.ok
             && secret.is_none_or(str::is_empty)
-            && matches!(
-                u_raw.error.as_deref(),
-                Some(AgentErrors::NO_PASSWORD) | Some(AgentErrors::HELLO_MISSING)
-            );
+            && AgentErrors::is_no_unlock_method(u_raw.error.as_deref());
         if !u_raw.ok && !no_hello_no_password {
             return Err(AgentError::from_wire(u_raw.kind, u_raw.error.as_deref()));
         }
 
         let api = WireAgentApi::new(&*self.main_client);
-        let p = if no_hello_no_password && !self.password_status().set {
-            // The page already made the user type the confirmation phrase.
+        // Without Hello an empty unlock opens the agent's typed-DELETE wipe window, also with a
+        // forgotten password (sweep 12 V30). The page already made the user type the phrase.
+        let p = if no_hello_no_password {
             api.purge_all_typed(&ct)?
         } else {
             api.purge_all(&ct)?
@@ -1472,10 +1476,37 @@ impl AgentApi for PipeAgent {
         Ok(())
     }
 
+    fn password_setup(&self, next: &str) -> Result<bool, AgentError> {
+        let ct = self.ct();
+        let reply = WireAgentApi::new(&*self.main_client).password_setup(next, &ct)?;
+        self.refresh_password_status();
+        // Recheck W1: the agent switches security.unlockMethod; pick it up for open views.
+        let _ = self.refresh_settings();
+        Ok(self.after_password_unlock(reply.unlocked))
+    }
+
+    fn password_reset(&self, code: Option<&str>, next: &str) -> Result<bool, AgentError> {
+        if code.is_none() {
+            // Windows Hello asks in front of BetterRecall.
+            let pid = self.main_client.server_pid();
+            if pid > 0 {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(pid as u32);
+                }
+            }
+        }
+        let ct = self.ct();
+        let reply = WireAgentApi::new(&*self.main_client).password_reset(code, next, &ct)?;
+        self.refresh_password_status();
+        let _ = self.refresh_settings();
+        Ok(self.after_password_unlock(reply.unlocked))
+    }
+
     fn password_clear(&self, current: &str) -> Result<(), AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).password_clear(current, &ct)?;
         self.refresh_password_status();
+        let _ = self.refresh_settings();
         Ok(())
     }
 
@@ -1571,31 +1602,17 @@ impl AgentApi for PipeAgent {
         res
     }
 
-    fn os_integrity_plan(
-        &self,
-        items: &[(String, String)],
-    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
-        let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).os_integrity_plan(items, &ct)
-    }
-
-    fn os_integrity_fix(&self, items: &[(String, String)]) -> Result<(), AgentError> {
-        let list = items
-            .iter()
-            .map(|(c, f)| format!("{c}:{f}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        self.run_os_fix(&["--items", &list])
-    }
-
-    fn os_integrity_undo(&self, backup: &str) -> Result<(), AgentError> {
-        self.run_os_fix(&["--undo", backup])
-    }
-
     fn notice_dismiss(&self, code: &str) {
         let ct = self.ct();
         let _ = WireAgentApi::new(&*self.main_client).notice_dismiss(code, &ct);
         self.refresh_status();
+    }
+
+    fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
+        let ct = self.ct();
+        let res = WireAgentApi::new(&*self.main_client).ocr_retry(&ct);
+        self.refresh_status();
+        res
     }
 
     fn ai_status(&self) -> ui::AiStatus {
@@ -1618,6 +1635,16 @@ impl AgentApi for PipeAgent {
 
     fn models_list(&self) -> ui::ModelsList {
         self.state.read().unwrap().models_list.clone()
+    }
+
+    fn models_remove(&self, id: &str) -> Result<ui::ModelsList, AgentError> {
+        let line = format!("models remove {}", crate::agent::convert::one_line(id));
+        let m = self.send_main_raw(&line).into_typed(|d| {
+            let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(convert::to_ui_models_list(m))
+        })?;
+        self.state.write().unwrap().models_list = m.clone();
+        Ok(m)
     }
 
     fn models_download(&self, target: &str) -> Result<ui::ModelsList, AgentError> {

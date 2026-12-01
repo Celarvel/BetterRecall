@@ -410,6 +410,11 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
         r#"{"settings":{"replay":{"exportDir":"C:\x"}}}"#,
         r#"{"settings":{"capture":{"bogus":1}}}"#,
         r#"{"settings":{}}"#,
+        // Sweep 10 M8: no blinding capture, no microphone, no deletion.
+        r#"{"settings":{"capture":{"monitors":[63]}}}"#,
+        r#"{"settings":{"capture":{"intervalMs":600000}}}"#,
+        r#"{"settings":{"audio":{"mic":true}}}"#,
+        r#"{"settings":{"replay":{"audio":true}}}"#,
     ] {
         let (ok, _, err) = f.call(&mut mcp, &format!("tool change_settings {bad}"));
         assert!(!ok, "{bad}");
@@ -440,6 +445,14 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
         r#"tool change_settings {"settings":{"capture":{"intervalMs":5}}}"#,
     );
     assert!(!ok);
+    // Thinning off (0) may not be switched on.
+    f.set_settings(json!({"retention": {"progressiveAfterDays": 0}}));
+    let (ok, _, _) = f.call(
+        &mut mcp,
+        r#"tool change_settings {"settings":{"retention":{"progressiveAfterDays":1}}}"#,
+    );
+    assert!(!ok);
+    assert_eq!(0, f.current_settings().retention.progressive_after_days);
 }
 
 #[test]
@@ -498,4 +511,127 @@ fn pause_spans_end_early_purge_with_their_window_and_show_on_the_ui_pipe_only() 
             .unwrap()
             .is_empty()
     );
+}
+
+/// Sweep 10 M5/M9: a lock while the prompt is open voids the answer; any lock ends 15-minute
+/// image grants; a client with no identity is never offered a 15-minute grant.
+#[test]
+fn lock_voids_open_prompt_and_ends_grants() {
+    use br_core::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
+    use br_contracts::mcp_tools::McpApproval;
+
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"mcp": {"tools": {"save_replay": true}}}));
+    *f.agent.mcp_client_key.lock().unwrap() = Some("signer:Anthropic|claude.exe".into());
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Always);
+    f.agent.lock_during_prompt.store(true, Ordering::Release);
+    let (ok, _, err) = f.call(&mut mcp, "tool save_replay {}");
+    assert!(!ok, "an answer given across a lock must not count");
+    // Sweep 11: the reply says why (the user clicked Allow), and the prompt saw it was abandoned.
+    assert_eq!(CommandProcessor::ERR_TOOL_LOCKED, err.unwrap());
+    assert!(f.agent.abandoned_seen.load(Ordering::Acquire));
+
+    // Nothing was stored: the next call prompts again.
+    f.agent.lock_during_prompt.store(false, Ordering::Release);
+    let before = f.agent.mcp_prompts.lock().unwrap().len();
+    let (ok, _, _) = f.call(&mut mcp, "tool save_replay {}");
+    assert!(ok);
+    assert_eq!(before + 1, f.agent.mcp_prompts.lock().unwrap().len());
+
+    let req = |key: Option<&str>| McpApprovalRequest {
+        tool: "get_images",
+        action: "x",
+        approval: McpApproval::AskImages,
+        client: McpClientInfo {
+            key: key.map(str::to_string),
+            display: String::new(),
+            claim: None,
+            ..Default::default()
+        },
+        detail: None,
+    };
+    assert!(!req(None).answers().contains(&McpApprovalAnswer::For15Minutes));
+    assert!(req(Some("k")).answers().contains(&McpApprovalAnswer::For15Minutes));
+}
+
+/// Sweep 10 L20: image replies stop well under the MCP server's 16 MiB read limit; the rest are
+/// counted as skipped.
+#[test]
+fn image_reply_stays_under_the_budget() {
+    use common::ports::{FixedRedactor, PortFixtureOpts};
+    let f = PortFixture::with_opts(PortFixtureOpts {
+        redactor: Some(std::sync::Arc::new(FixedRedactor {
+            redacted: true,
+            bytes: vec![7u8; 1_000_000],
+        })),
+        ..Default::default()
+    });
+    let mut mcp = PortFixture::mcp();
+    let base = Utc::now() - ChronoDuration::hours(1);
+    for i in 0..20 {
+        add_ready(
+            &f.store,
+            base + ChronoDuration::seconds(i * 10),
+            &format!("page {i}"),
+            &vec_seeded(i as i32 + 1),
+            "chrome.exe",
+            true,
+        );
+    }
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let from = iso(base - ChronoDuration::minutes(1));
+    let (ok, data, err) = f.call(&mut mcp, &format!(r#"tool get_images {{"from":"{from}"}}"#));
+    assert!(ok, "{err:?}");
+    let data = data.unwrap();
+    let n = data["items"].as_array().unwrap().len();
+    let skipped = data["skipped"].as_u64().unwrap() as usize;
+    assert!((1..20).contains(&n), "some images, not all 20: {n}");
+    assert_eq!(20, n + skipped);
+    assert!(data.to_string().len() < 13 * 1024 * 1024, "reply under the budget");
+}
+
+// 0.4.3 relock trade-off: the UI relocks on its own timers; MCP keeps its unlock window.
+#[test]
+fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"mcp": {"tools": {"recall_status": true}}}));
+
+    // UI relocked in the background, pipes still inside unlockTimeoutMin.
+    f.agent.unlocked.store(false, Ordering::Release);
+    f.agent.status.lock().unwrap().locked = true;
+    *f.agent.pipes_unlocked.lock().unwrap() = Some(true);
+    let (ok, data, _) = f.call(&mut mcp, "status");
+    assert!(ok);
+    assert_eq!(Some(false), data.unwrap()["locked"].as_bool(), "MCP sees its own window");
+    let (ok, data, _) = f.call(&mut ui, "status");
+    assert!(ok);
+    assert_eq!(Some(true), data.unwrap()["locked"].as_bool(), "the UI shows its relock");
+    assert!(f.p.is_locked(br_core::PipeKind::Ui));
+    assert!(!f.p.is_locked(br_core::PipeKind::Mcp));
+
+    // Pipe window over too: MCP is locked.
+    *f.agent.pipes_unlocked.lock().unwrap() = Some(false);
+    let (ok, data, _) = f.call(&mut mcp, "status");
+    assert!(ok);
+    assert_eq!(Some(true), data.unwrap()["locked"].as_bool());
+
+    // `presence` reaches the agent from the UI pipe only, and checks its argument.
+    for p in ["foreground", "Background", "activity"] {
+        let (ok, _, _) = f.call(&mut ui, &format!("presence {p}"));
+        assert!(ok, "{p}");
+    }
+    assert_eq!(
+        vec!["foreground", "background", "activity"],
+        *f.agent.presence.lock().unwrap()
+    );
+    let (ok, _, err) = f.call(&mut ui, "presence away");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::USAGE_PRESENCE, err.unwrap());
+    let (ok, _, _) = f.call(&mut mcp, "presence foreground");
+    assert!(!ok);
+    assert_eq!(3, f.agent.presence.lock().unwrap().len());
 }

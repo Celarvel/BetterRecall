@@ -11,6 +11,7 @@ mod links;
 mod mock;
 mod motion;
 mod platform;
+mod presence;
 mod theme;
 mod views;
 
@@ -90,15 +91,20 @@ fn main() {
                 (a, Some(pipe))
             };
 
+            // 0.4.3: report window focus and input for the UI relock timers.
+            presence::init(agent.clone(), cx);
+
             let cursor_display = platform::display_for_cursor(cx);
             let assets_dir = resolve_demo_assets_dir(args.assets_dir.as_ref());
             let is_mock = args.mock;
-            let mock_capturable = args.mock_capturable;
+            // `--mock-capture-flip` turns the exclusion off at run time, like the real setting.
+            let mock_capturable = Rc::new(std::cell::Cell::new(args.mock_capturable));
             let capturable_now = {
                 let agent = agent.clone();
+                let mock_capturable = mock_capturable.clone();
                 Rc::new(move || {
                     if is_mock {
-                        mock_capturable
+                        mock_capturable.get()
                     } else {
                         !agent.settings().security.exclude_own_windows
                     }
@@ -152,6 +158,7 @@ fn main() {
                 !args.hidden && (args.page_explicit || args.replay_link.is_some())
             };
 
+            const MAIN_MIN_WIDTH: f32 = 500.0;
             let launcher_bounds =
                 Bounds::centered(cursor_display, size(px(1204.0), px(732.0)), cx);
             let launcher_opts = WindowOptions {
@@ -183,6 +190,9 @@ fn main() {
                         platform::configure_launcher_hwnd(hwnd);
                         platform::apply_display_affinity(hwnd, initial_capturable);
                     }
+                    // 0.4.3: Windows' show/hide window animations follow the motion setting.
+                    motion::apply_to_window(window, cx);
+                    theme::follow_app_theme(window, cx);
                     let view = cx.new(|cx| {
                         LauncherView::new(
                             agent_for_launcher.clone(),
@@ -198,7 +208,9 @@ fn main() {
                     let agent_for_vis = agent_for_launcher.clone();
                     let lv = launcher_vis_init.clone();
                     let mv = main_vis_for_launcher.clone();
+                    let mv_probe = main_vis_for_launcher.clone();
                     view.update(cx, |v, _cx| {
+                        v.set_main_visible_probe(mv_probe);
                         v.set_on_visibility_changed(Rc::new(move |shown, cx| {
                             lv.set(shown);
                             if !shown
@@ -269,8 +281,13 @@ fn main() {
                 let main_h_slot = main_handle_slot.clone();
                 let cap_fn = capturable_now.clone();
                 let agent_s = agent.clone();
-                Rc::new(move |_window, cx| {
+                Rc::new(move |window, cx| {
                     let cap = cap_fn();
+                    // The callback runs inside one of the two windows (Settings save), where
+                    // `update_window` on that same window fails: apply to it directly too.
+                    if let Some(hwnd) = platform::hwnd_from_window(window) {
+                        platform::apply_display_affinity(hwnd, cap);
+                    }
                     if !is_mock {
                         let ui = agent_s.settings().ui;
                         theme::apply_theme_setting(&ui.theme, &ui.catppuccin_accent, cx);
@@ -302,7 +319,9 @@ fn main() {
             let main_bounds = Bounds::centered(cursor_display, size(px(1200.0), px(800.0)), cx);
             let mut main_opts = TitleBar::window_options();
             main_opts.window_bounds = Some(WindowBounds::Windowed(main_bounds));
-            main_opts.window_min_size = Some(size(px(640.0), px(480.0)));
+            // U29: below 641 px the nav pane turns Minimal (WinUI `PaneDisplayMode="Auto"`), so the
+            // minimum must sit under that; settings rows stack their control under the text there.
+            main_opts.window_min_size = Some(size(px(MAIN_MIN_WIDTH), px(480.0)));
             main_opts.windows_window_background = WindowsWindowBackground::MicaBackdrop;
             main_opts.display_id = cursor_display;
             main_opts.show = false;
@@ -319,11 +338,15 @@ fn main() {
             let launcher_vis_for_main = launcher_visible.clone();
             let pipe_for_quit = pipe_agent.clone();
 
+            let settings_changed_for_flip = on_settings_changed_cb.clone();
             let main_window = cx
                 .open_window(main_opts, move |window, cx| {
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
                         platform::apply_display_affinity(hwnd, initial_capturable);
                     }
+                    // 0.4.3: Windows' show/hide window animations follow the motion setting.
+                    motion::apply_to_window(window, cx);
+                    theme::follow_app_theme(window, cx);
                     let shell = cx.new(|cx| {
                         MainShell::new(
                             agent_for_main.clone(),
@@ -348,7 +371,11 @@ fn main() {
                             return;
                         }
                         mv.set(false);
+                        if let Some(hwnd) = platform::hwnd_from_window(window) {
+                            platform::exclude_before_hide(hwnd);
+                        }
                         window.set_visible(false);
+                        platform::schedule_hover_check(window, cx);
                         shell_close.update(cx, |s, cx| s.on_hidden(window, cx));
                         if UiExitPolicy::should_exit(agent_close.is_agent_dead(), lv.get(), false) {
                             if let Some(ref pipe) = pipe_close {
@@ -376,18 +403,19 @@ fn main() {
                 .ok();
             *main_handle_slot.borrow_mut() = main_window;
 
-            if args.mock_capture_flip {
-                if let Some(handle) = main_window {
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
-                        let _ = cx.update_window(handle.into(), |_, window, _cx| {
-                            if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                platform::apply_display_affinity(hwnd, true);
-                            }
-                        });
-                    })
-                    .detach();
-                }
+            // Repro for the capture ghost (0.4.2-Prerelease): 6 s after start, clear the exclusion
+            // through the same callback a real `security.excludeOwnWindows` change runs.
+            if args.mock_capture_flip
+                && let Some(handle) = main_window
+            {
+                let flip = mock_capturable.clone();
+                let cb = settings_changed_for_flip;
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
+                    flip.set(true);
+                    let _ = cx.update_window(handle.into(), |_, window, cx| cb(window, cx));
+                })
+                .detach();
             }
 
             if show_main || show_launcher {
@@ -549,6 +577,17 @@ fn main() {
                                 }
                             }
                             PipeUiEvent::LockedChanged(locked) => {
+                                // Sweep 10 M11: a panic or lock can change settings on the agent
+                                // side (Bypass off) and an unlock follows MCP/CLI changes; fetch
+                                // them off the UI thread (SettingsLoaded then refreshes the pages).
+                                {
+                                    let a = agent_ev.clone();
+                                    let _ = std::thread::Builder::new()
+                                        .name("settings-refresh".into())
+                                        .spawn(move || {
+                                            let _ = a.refresh_settings();
+                                        });
+                                }
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();
                                     let _ = cx.update_window(handle.into(), |_, window, cx| {
@@ -605,16 +644,6 @@ fn main() {
                             PipeUiEvent::ConsentNeeded => {
                                 // App.ShowMain("consent"): a restarted agent reset capture.consented (D2), so the
                                 // consent page comes up even when the UI was hidden; the launcher goes away.
-                                if let Some(handle) = launcher_window
-                                    && lv_vis.get()
-                                {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.hide_launcher(window, cx));
-                                        }
-                                    });
-                                }
                                 if let Some(handle) = main_window {
                                     let s_opt = ms_slot.borrow().clone();
                                     let cap = cap_fn();
@@ -629,6 +658,18 @@ fn main() {
                                             s.update(cx, |s, cx| {
                                                 s.navigate(Page::Consent, None, window, cx)
                                             });
+                                        }
+                                    });
+                                }
+                                // Sweep 12 Dc13: hide the launcher after the main window is shown, as the
+                                // footer links do: a show after the hide cancelled its capture-exclusion check.
+                                if let Some(handle) = launcher_window
+                                    && lv_vis.get()
+                                {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.hide_launcher(window, cx));
                                         }
                                     });
                                 }

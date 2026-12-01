@@ -197,7 +197,10 @@ impl HardwareProbe {
                 v => format!("0x{v:X}"),
             };
             let vram_mb = (desc.DedicatedVideoMemory / (1024 * 1024)) as i64;
-            let integrated = desc.DedicatedVideoMemory < 512 * 1024 * 1024;
+            // Sweep 12 Bc4: same rule as the live encoder order (software adapters were skipped
+            // above).
+            let integrated =
+                crate::capture::gpu_devices::is_integrated_adapter(desc.DedicatedVideoMemory as u64, false);
             let luid = ((desc.AdapterLuid.HighPart as i64) << 32)
                 | (desc.AdapterLuid.LowPart as i64);
             let driver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }

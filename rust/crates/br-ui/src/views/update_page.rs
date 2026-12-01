@@ -20,6 +20,7 @@ use crate::fluent::controls::{
     FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar, FluentProgressRing,
     FluentToggleSwitch, InfoBarSeverity, fluent_card, render_content_dialog,
 };
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
@@ -98,15 +99,26 @@ impl UpdateView {
         {
             self.result_banner = Some((InfoBarSeverity::Error, err.to_string()));
         }
-        let applying = st.state == "applying";
         self.status = st;
         cx.notify();
-        if applying {
+        if self.agent_busy_elsewhere() {
             self.poll_while_applying(cx);
         }
     }
 
-    /// PollWhileApplyingAsync: status once a second for up to 30 s while the agent installs.
+    /// The agent reports work this page is not running itself: an install, or a download or check
+    /// that is still winding down after Cancel (it reports `idle` a moment later). Until it does,
+    /// "Download and install" stays disabled, so keep polling (0.4.3: the button stayed grey after
+    /// Cancel until you left the page and came back).
+    fn agent_busy_elsewhere(&self) -> bool {
+        matches!(self.status.state.as_str(), "applying" | "downloading" | "checking")
+            && !self.downloading
+            && !self.applying
+            && !self.checking
+    }
+
+    /// PollWhileApplyingAsync: status once a second for up to 30 s while the agent installs, or
+    /// while a cancelled download or check winds down.
     fn poll_while_applying(&mut self, cx: &mut Context<Self>) {
         if self.polling || !self.agent.is_live() {
             return;
@@ -117,7 +129,7 @@ impl UpdateView {
             for _ in 0..30 {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
                 let still = weak
-                    .read_with(cx, |this, _| this.status.state == "applying")
+                    .read_with(cx, |this, _| this.agent_busy_elsewhere())
                     .unwrap_or(false);
                 if !still {
                     break;
@@ -131,10 +143,9 @@ impl UpdateView {
                     .await;
                 let done = weak
                     .update(cx, |this, cx| {
-                        let done = st.state != "applying";
                         this.status = st;
                         cx.notify();
-                        done
+                        !this.agent_busy_elsewhere()
                     })
                     .unwrap_or(true);
                 if done {
@@ -251,6 +262,10 @@ impl UpdateView {
     }
 
     fn check_now(&mut self, cx: &mut Context<Self>) {
+        // Sweep 10 L8: one check at a time; the button shows the ring and stays disabled.
+        if self.checking {
+            return;
+        }
         self.result_banner = None;
         if !self.agent.is_live() {
             let res = self.agent.update_check();
@@ -258,6 +273,8 @@ impl UpdateView {
             return;
         }
         // The check goes to the release server: keep the UI thread free while it runs.
+        self.checking = true;
+        cx.notify();
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.update_check() }).await;
@@ -267,6 +284,7 @@ impl UpdateView {
     }
 
     fn finish_check(&mut self, res: Result<UpdateStatus, AgentError>, cx: &mut Context<Self>) {
+        self.checking = false;
         match res {
             Ok(st) => {
                 self.set_status(st, cx);
@@ -358,7 +376,7 @@ impl UpdateView {
 }
 
 impl Render for UpdateView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let st = &self.status;
         let busy = self.checking
@@ -600,12 +618,7 @@ impl Render for UpdateView {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .child(
-                        v_flex()
-                            .w(px((f32::from(window.viewport_size().width) - 290.0).clamp(320.0, 920.0)))
-                            .min_w_0()
-                            .pt(px(8.0))
-                            .px(px(24.0))
-                            .pb(px(24.0))
+                        page_column()
                             .gap(px(12.0))
                             .child(
                                 title("Update")

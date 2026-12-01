@@ -1180,7 +1180,10 @@ impl ChatService {
             description: "Which app and window the user had in front, from when to when, in a period of at most 24 hours. Returns spans as [S1], [S2].".to_string(),
             parameters: Self::period_params(json!({ "app": { "type": "string", "description": "Optional: only apps whose name contains this." } })),
         }];
-        if rank >= 1 {
+        // Sweep 10 L5: Lite has no audio, so no transcripts (as on MCP).
+        let lite = br_contracts::Edition::parse(&(self.d.settings)().inference.edition)
+            == br_contracts::Edition::Lite;
+        if rank >= 1 && !lite {
             out.push(ToolSpec {
                 name: "get_transcript".to_string(),
                 description: "Speech transcript lines in a period of at most 24 hours, oldest first; mic is the user, system is PC sound.".to_string(),
@@ -1287,7 +1290,13 @@ impl ChatService {
             }
             "get_transcript" => {
                 let src = arg_str(&call.args, "source");
-                let lines = store.transcript(from, to, 200).unwrap_or_default();
+                let lite = br_contracts::Edition::parse(&(self.d.settings)().inference.edition)
+                    == br_contracts::Edition::Lite;
+                let lines = if lite {
+                    Vec::new()
+                } else {
+                    store.transcript(from, to, 200).unwrap_or_default()
+                };
                 let hits = lines
                     .into_iter()
                     .filter(|l| src.is_empty() || src == "all" || l.source == src)

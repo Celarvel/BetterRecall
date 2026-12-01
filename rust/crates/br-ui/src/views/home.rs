@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -21,6 +21,7 @@ use crate::fluent::icons::{
     CHEVRON_RIGHT, CODE_PROMPT, DIAGNOSTIC, HISTORY, MICROPHONE, MONITOR, PHOTO, ROBOT, SEARCH,
     SETTINGS, SHIELD, SPEED_HIGH, VIDEO, VOLUME, WARNING, glyph_icon,
 };
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::mock::{
@@ -54,8 +55,29 @@ const FEATURES: [(&str, &str, &str, &str); 8] = [
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
     ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "privacy"),
     ("ipc.enabled", CODE_PROMPT, "Allow scripts (IPC)", "ipc"),
-    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", "ipc"),
+    // U2: the MCP row's chevron opens the MCP page (tools, approvals), not Settings > IPC.
+    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_TARGET),
 ];
+
+/// `FEATURES` group that means "the MCP page" instead of a Settings group.
+const MCP_TARGET: &str = "mcp";
+
+/// Where a Features row's chevron goes: the MCP page, or its Settings group.
+fn feature_target(group: &str) -> (Page, Option<String>) {
+    if group == MCP_TARGET {
+        (Page::Mcp, None)
+    } else {
+        (Page::Settings, Some(group.to_string()))
+    }
+}
+
+fn feature_target_name(group: &str) -> String {
+    if group == MCP_TARGET {
+        "Open MCP".to_string()
+    } else {
+        format!("Open {} settings", crate::views::settings_schema::group_label(group))
+    }
+}
 
 const SHORTCUT_ACTIONS: [(&str, &str, bool); 7] = [
     ("search", "Search", true),
@@ -85,7 +107,6 @@ pub struct HomeCallbacks {
     pub on_navigate: NavigateFn,
     pub on_show_launcher: WindowFn,
     pub on_show_unlock: WindowFn,
-    pub on_dismiss_error: WindowFn,
     /// Runs a Pause / Resume / Lock / feature switch call and refreshes when it answers.
     pub on_agent_call: AgentCallFn,
 }
@@ -95,7 +116,6 @@ pub struct HomeCallbacks {
 pub fn render_home_page(
     agent: &Arc<dyn AgentApi>,
     content_width: f32,
-    error_message: Option<&str>,
     call_busy: bool,
     callbacks: HomeCallbacks,
     window: &mut Window,
@@ -104,6 +124,8 @@ pub fn render_home_page(
     let t = FluentTheme::of(cx);
     let st = agent.status();
     let settings = agent.settings();
+    let replays_on =
+        crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &settings);
     let now = agent.now();
     let narrow = content_width < 820.0;
     let conn = agent.connection_state();
@@ -211,12 +233,13 @@ pub fn render_home_page(
                                                 .bg(dot_color),
                                         )
                                         .child(
+                                            // Recheck W7: wraps when narrow, ellipsis when wide.
                                             body(state_line)
                                                 .text_color(t.text_primary)
                                                 .flex_1()
                                                 .min_w_0()
                                                 .overflow_hidden()
-                                                .whitespace_nowrap(),
+                                                .when(!narrow, |d| d.whitespace_nowrap().text_ellipsis()),
                                         ),
                                 ),
                         )
@@ -229,7 +252,12 @@ pub fn render_home_page(
                                     FluentButton::new("home-pause-btn")
                                         .accent()
                                         .min_w(px(96.0))
-                                        .disabled(is_offline || is_connecting || call_busy)
+                                        .disabled(
+                                            is_offline
+                                                || is_connecting
+                                                || call_busy
+                                                || crate::mock::types::is_panic_paused(&st),
+                                        )
                                         .label(pause_button_label(&st))
                                         .on_click(move |_, window, cx| {
                                             let call = if user_paused {
@@ -257,24 +285,32 @@ pub fn render_home_page(
                                 ),
                         ),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .children(stats.into_iter().map(|(label, value)| {
-                            v_flex()
-                                .w(px(150.0))
-                                .min_h(px(48.0))
-                                .gap(px(2.0))
-                                .child(caption(label).text_color(t.text_secondary))
-                                .child(
-                                    body_strong(value)
-                                        .text_color(t.text_primary)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap(),
-                                )
-                        })),
-                ),
+                .child({
+                    // V25: rows of equal length (6 stats at 5 per row became 5 + 1, "Kept for"
+                    // alone); the same number of columns on every row.
+                    let cols = stat_columns(stats.len(), stats_width(content_width), STAT_W);
+                    let mut rows = v_flex().w_full();
+                    let mut stats = stats.into_iter().peekable();
+                    while stats.peek().is_some() {
+                        let row: Vec<_> = stats.by_ref().take(cols).collect();
+                        rows = rows.child(h_flex().w_full().children(row.into_iter().map(
+                            |(label, value)| {
+                                v_flex()
+                                    .w(px(STAT_W))
+                                    .min_h(px(48.0))
+                                    .gap(px(2.0))
+                                    .child(caption(label).text_color(t.text_secondary))
+                                    .child(
+                                        body_strong(value)
+                                            .text_color(t.text_primary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap(),
+                                    )
+                            },
+                        )));
+                    }
+                    rows
+                }),
         );
 
     // ---- Quick Access Card (Padding="16,12,16,16", Spacing=8, Tile 124x92 with 8px right/bottom margin -> 116x84 button) ----
@@ -297,7 +333,10 @@ pub fn render_home_page(
                         .flex_wrap()
                         .gap(px(8.0))
                         .pb(px(9.0))
-                        .children(TILES.iter().enumerate().map(|(idx, (glyph, label, target))| {
+                        .children(TILES.iter().enumerate().filter(|(_, (_, _, target))| {
+                            // Sweep 11: Lite has no Replays page, so no Replays tile either.
+                            *target != Some(Page::Replays) || replays_on
+                        }).map(|(idx, (glyph, label, target))| {
                             let nav = callbacks.on_navigate.clone();
                             let launch = callbacks.on_show_launcher.clone();
                             let target = *target;
@@ -415,7 +454,10 @@ pub fn render_home_page(
                 )
                 .child(v_flex().w_full().children(FEATURES.iter().enumerate().map(
                     |(idx, (key, glyph, label, group))| {
-                        let checked = settings.get_bool(key).unwrap_or(false);
+                        // Sweep 10 M12: a feature the edition or Windows turns off shows off,
+                        // greyed, with the reason (as in Settings).
+                        let gated = crate::views::edition::key_reason(key, &settings);
+                        let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
                         let agent_toggle = agent.clone();
                         let call_toggle = callbacks.on_agent_call.clone();
                         let key_owned = *key;
@@ -429,15 +471,25 @@ pub fn render_home_page(
                             .items_center()
                             .child(glyph_icon(glyph, 16.0).text_color(t.text_primary))
                             .child(
-                                body(*label)
-                                    .text_color(t.text_primary)
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap(),
+                                    .child(
+                                        body(*label)
+                                            .text_color(t.text_primary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap(),
+                                    )
+                                    .children(gated.clone().map(|r| {
+                                        caption(r)
+                                            .text_color(t.text_secondary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                    })),
                             )
                             .child(
                                 FluentToggleSwitch::new(("home-feat-sw", idx), checked)
+                                    .disabled(gated.is_some())
                                     .accessible_name(*label)
                                     .on_toggle(
                                     move |next, window, cx| {
@@ -457,10 +509,7 @@ pub fn render_home_page(
                             )
                             .child(
                                 FluentButton::new(("home-feat-open", idx))
-                                    .accessible_name(format!(
-                                        "Open {} settings",
-                                        crate::views::settings_schema::group_label(group)
-                                    ))
+                                    .accessible_name(feature_target_name(group))
                                     .subtle()
                                     .size(px(34.0), px(30.0))
                                     .padding(px(8.0), px(10.0), px(8.0), px(10.0))
@@ -468,12 +517,8 @@ pub fn render_home_page(
                                         glyph_icon(CHEVRON_RIGHT, 12.0).text_color(t.text_primary),
                                     )
                                     .on_click(move |_, window, cx| {
-                                        nav_group(
-                                            Page::Settings,
-                                            Some(group_owned.clone()),
-                                            window,
-                                            cx,
-                                        );
+                                        let (page, param) = feature_target(&group_owned);
+                                        nav_group(page, param, window, cx);
                                     }),
                             )
                     },
@@ -502,7 +547,6 @@ pub fn render_home_page(
             .into_any_element()
     };
 
-    let dismiss_err = callbacks.on_dismiss_error;
 
     // WarningKey confirm (WindowHelpers.Dialog: label as title, warning as body, "Turn on" / "Cancel").
     let warning_dialog = PENDING_WARNING
@@ -547,12 +591,7 @@ pub fn render_home_page(
         .size_full()
         .overflow_y_scroll()
         .child(
-            v_flex()
-                .w_full()
-                .pt(px(8.0))
-                .pr(px(24.0))
-                .pb(px(24.0))
-                .pl(px(24.0))
+            page_column()
                 .gap(px(16.0))
                 .child(
                     title("Home")
@@ -560,20 +599,121 @@ pub fn render_home_page(
                         .min_h(px(38.0))
                         .mb(px(12.0)),
                 )
-                .when_some(error_message, |d, msg| {
-                    d.child(
-                        FluentInfoBar::new(
-                            "home-error-bar",
-                            InfoBarSeverity::Warning,
-                            "",
-                            msg.to_string(),
-                        )
-                        .closable(true)
-                        .on_close(move |_, window, cx| dismiss_err(window, cx)),
-                    )
-                })
                 .child(status_card)
                 .child(lower_section),
         )
         .when_some(warning_dialog, |d, dlg| d.child(dlg))
+}
+
+/// Title of the 0.4.3 "files needed" bar on Home and the Models page.
+pub const NEEDED_MODELS_TITLE: &str = "Model files needed on this PC";
+
+/// V6 / V39: Home's own bars (a failed Pause / Lock / switch call, no search models). The shell
+/// puts them in its banner stack under the page, like the app-wide banners, so one that shows up
+/// right after a click never pushes the status card away from the pointer.
+pub fn home_banners(
+    agent: &Arc<dyn AgentApi>,
+    error_message: Option<&str>,
+    on_dismiss_error: WindowFn,
+    on_navigate: NavigateFn,
+    bar_w: f32,
+) -> Vec<AnyElement> {
+    let mut bars = Vec::new();
+    if let Some(msg) = error_message {
+        bars.push(
+            FluentInfoBar::new(
+                "home-error-bar",
+                InfoBarSeverity::Warning,
+                "",
+                msg.to_string(),
+            )
+            .closable(true)
+            .available_width(bar_w)
+            .on_close(move |_, window, cx| on_dismiss_error(window, cx))
+            .into_any_element(),
+        );
+    }
+    // 0.4.3: files this PC left out that the worker now wants (another backend, a pruned
+    // precision or OCR script, SigLIP 2 for the NPU). Nothing is downloaded without a click.
+    if let Some(text) = agent.models_list().needed_text() {
+        let nav = on_navigate.clone();
+        bars.push(
+            FluentInfoBar::new(
+                "home-needed-bar",
+                InfoBarSeverity::Informational,
+                NEEDED_MODELS_TITLE,
+                format!("{text}. Download them in Settings > Models."),
+            )
+            .closable(false)
+            .available_width(bar_w)
+            .action("Open Models", move |_, window, cx| {
+                nav(Page::Settings, Some("models".to_string()), window, cx)
+            })
+            .into_any_element(),
+        );
+    }
+    // V39: with no search model nothing is ever indexed; say why and where to fix it.
+    if agent.models_list().search_models_missing() {
+        bars.push(
+            FluentInfoBar::new(
+                "home-models-bar",
+                InfoBarSeverity::Warning,
+                crate::mock::SEARCH_MODELS_MISSING_TITLE,
+                crate::mock::SEARCH_MODELS_MISSING_TEXT,
+            )
+            .closable(false)
+            .available_width(bar_w)
+            .action("Open Models", move |_, window, cx| {
+                on_navigate(Page::Settings, Some("models".to_string()), window, cx)
+            })
+            .into_any_element(),
+        );
+    }
+    bars
+}
+
+/// Width of one Home status stat.
+const STAT_W: f32 = 150.0;
+
+/// Room for the stats inside the status card: page padding (2 x 24), card padding (2 x 20) and
+/// its border.
+fn stats_width(content_width: f32) -> f32 {
+    content_width - 2.0 * crate::fluent::page::PAGE_PAD_X - 40.0 - 2.0
+}
+
+/// V25: columns for `n` stats of `item_w` in `avail_w`: as many rows as needed, then the fewest
+/// columns that still fill them evenly, so no row ends with one item alone.
+fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
+    let fit = ((avail_w / item_w).floor() as usize).max(1);
+    if n == 0 {
+        return 1;
+    }
+    let rows = n.div_ceil(fit);
+    n.div_ceil(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_rows_are_balanced_v25() {
+        // 6 stats, room for 5: 3 + 3, not 5 + 1.
+        assert_eq!(stat_columns(6, 760.0, 150.0), 3);
+        assert_eq!(stat_columns(6, 900.0, 150.0), 6);
+        // Locked: 2 stats.
+        assert_eq!(stat_columns(2, 760.0, 150.0), 2);
+        // Room for 4: 6 -> 3 + 3; room for 2: 2 + 2 + 2.
+        assert_eq!(stat_columns(6, 620.0, 150.0), 3);
+        assert_eq!(stat_columns(6, 310.0, 150.0), 2);
+        assert_eq!(stat_columns(6, 100.0, 150.0), 1);
+    }
+
+    #[test]
+    fn mcp_feature_chevron_opens_the_mcp_page() {
+        let (_, _, _, group) = FEATURES.iter().find(|f| f.0 == "mcp.enabled").unwrap();
+        assert_eq!(feature_target(group), (Page::Mcp, None));
+        assert_eq!(feature_target("ipc"), (Page::Settings, Some("ipc".to_string())));
+        assert_eq!(feature_target_name(group), "Open MCP");
+    }
 }

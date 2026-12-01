@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use br_contracts::{
-    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress,
-    OsIntegrityPlan, OsIntegrityState, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
+    AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress, OcrRetry,
+    OsIntegrityState, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
 };
 use thiserror::Error;
 
@@ -47,7 +47,22 @@ pub trait AgentControl: Send + Sync {
     fn get_status(&self) -> AgentStatus;
     fn pause(&self, duration: Option<Duration>, reason: &str);
     fn resume(&self, reason: &str);
+    /// The UI side of the read gate (0.4.3: follows the foreground/background relock timers).
     fn is_unlocked(&self) -> bool;
+    /// MCP and CLI pipes: open for `security.unlockTimeoutMin` after an unlock (0.4.3).
+    fn is_unlocked_for_pipes(&self) -> bool {
+        self.is_unlocked()
+    }
+    /// br-ui reports `foreground`, `background` or `activity` for its windows (0.4.3).
+    fn ui_presence(&self, _presence: &str) {}
+    /// A long UI request (export, chat answer, search) starts (`true`) or ends (`false`).
+    /// Sweep 12 Ac1: the UI side does not relock in the background while one runs.
+    fn ui_busy(&self, _busy: bool) {}
+    /// Lock, Panic or Win+L locked BetterRecall and no unlock has happened since. This holds
+    /// for every pipe, even where `ipc.requireUnlocked` is off (sweep 12 Fc1).
+    fn is_user_locked(&self) -> bool {
+        false
+    }
     fn unlock(&self, ct: &CancelToken) -> bool;
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         if self.unlock(ct) {
@@ -55,6 +70,10 @@ pub trait AgentControl: Send + Sync {
         } else {
             HelloVerifyResult::Canceled
         }
+    }
+    /// Windows Hello check that opens nothing (unlock password reset). Default: not available.
+    fn verify_user(&self, _ct: &CancelToken) -> HelloVerifyResult {
+        HelloVerifyResult::DeviceNotPresent
     }
     fn lock(&self);
     fn consent(&self);
@@ -79,6 +98,17 @@ pub trait AgentControl: Send + Sync {
         _emit: &mut dyn FnMut(ModelsProgress),
         _ct: &CancelToken,
     ) -> Result<(), AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Deletes one downloaded (or partly downloaded) model component (0.4.3 Uninstall button).
+    fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// Tries text recognition again now (0.4.3): clears the OCR failure state and restarts the
+    /// worker when idle, unless the OCR model is not installed.
+    fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {
         Err(AgentError::NotSupported)
     }
 
@@ -129,11 +159,6 @@ pub trait AgentControl: Send + Sync {
         Err(AgentError::NotSupported)
     }
 
-    /// What Fix would change for these `(check, fingerprint)` findings, from a fresh read-only check.
-    fn os_integrity_plan(&self, _items: &[(String, String)]) -> Result<OsIntegrityPlan, AgentError> {
-        Err(AgentError::NotSupported)
-    }
-
     /// Verified program behind the MCP server process `server_pid` (0.4.2 item 7.3).
     fn mcp_client(&self, _server_pid: i32) -> crate::ipc::mcp_gate::McpClientInfo {
         crate::ipc::mcp_gate::McpClientInfo::unknown()
@@ -146,9 +171,12 @@ pub trait AgentControl: Send + Sync {
     }
 
     /// Shows one MCP approval prompt and waits (at most 60 s) for the answer; no UI means Deny.
+    /// `abandoned` turns true when no answer can be used any more (client gone, lock, tool off);
+    /// the prompt then closes as Deny instead of waiting out its timeout.
     fn mcp_approve(
         &self,
         _req: &crate::ipc::mcp_gate::McpApprovalRequest,
+        _abandoned: &dyn Fn() -> bool,
     ) -> crate::ipc::mcp_gate::McpApprovalAnswer {
         crate::ipc::mcp_gate::McpApprovalAnswer::Deny
     }

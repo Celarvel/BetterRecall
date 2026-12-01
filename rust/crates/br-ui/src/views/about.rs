@@ -2,12 +2,13 @@
 // Copyright (c) BetterRecall contributors
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card};
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::links;
@@ -56,7 +57,46 @@ impl AboutView {
         cx.notify();
     }
 
+    /// Sweep 12 Dc10: the agent's real device, capture state, Instant replay and warning codes.
+    fn diagnostics_state(&self) -> links::DiagnosticsState {
+        use crate::mock::AgentErrorKind;
+        let conn = self.agent.connection_state();
+        let connected = self.agent.has_status()
+            && !matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
+        if !connected {
+            return links::DiagnosticsState::default();
+        }
+        let st = self.agent.status();
+        links::DiagnosticsState {
+            connected,
+            device: st.device.clone(),
+            capture: crate::mock::types::status_state_parts(&st, self.agent.now()).join(", "),
+            instant_replay: crate::views::edition::is_on(
+                br_contracts::Feature::InstantReplay,
+                &self.agent.settings(),
+            ) && self.agent.settings().replay.enabled,
+            warnings: st.warnings.clone(),
+        }
+    }
+
+    /// Sweep 12 V12: the cached status can lag the agent (a warning such as
+    /// `replay-text-unchecked` that appeared with no status push), so the status is read fresh
+    /// before the warning codes are written.
     fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if !self.agent.is_live() {
+            self.write_diagnostics(cx);
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            cx.background_spawn(async move { agent.refresh_status() })
+                .await;
+            let _ = weak.update(cx, |this, cx| this.write_diagnostics(cx));
+        })
+        .detach();
+    }
+
+    fn write_diagnostics(&mut self, cx: &mut Context<Self>) {
         let theme_mode = match cx.try_global::<NativeThemeInfo>() {
             Some(NativeThemeInfo { label: Some(l), .. }) => l,
             Some(i) if i.high_contrast => "High Contrast",
@@ -70,6 +110,7 @@ impl AboutView {
             &self.windows_build,
             theme_mode,
             motion_mode,
+            &self.diagnostics_state(),
         );
 
         let result = platform::clipboard::copy_text_excluded(&text);
@@ -134,12 +175,7 @@ impl Render for AboutView {
             .size_full()
             .overflow_y_scroll()
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(900.0))
-                    .pt(px(8.0))
-                    .px(px(24.0))
-                    .pb(px(24.0))
+                page_column()
                     .gap(px(8.0))
                     .child(
                         title("About BetterRecall")
@@ -210,14 +246,17 @@ impl Render for AboutView {
                         bug_report_url,
                         cx,
                     ))
-                    .child(link_row(
-                        "about-support",
-                        "Support development",
-                        "Help fund BetterRecall development",
-                        "Support development",
-                        links::SUPPORT.to_string(),
-                        cx,
-                    ))
+                    // Dc10: no Support row while the link is a placeholder (TODO(user): real link in links.rs).
+                    .when(links::support_link_ready(), |d| {
+                        d.child(link_row(
+                            "about-support",
+                            "Support development",
+                            "Help fund BetterRecall development",
+                            "Support development",
+                            links::SUPPORT.to_string(),
+                            cx,
+                        ))
+                    })
                     .child(
                         fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                             h_flex()
@@ -233,7 +272,7 @@ impl Render for AboutView {
                                         .child(body_strong("Diagnostics").text_color(t.text_primary))
                                         .child(
                                             caption(
-                                                "Copies versions, theme/motion mode, and safe mock status with no paths, titles, or secrets.",
+                                                "Copies versions, theme and motion mode, capture state and warning codes, with no paths, titles, or secrets.",
                                             )
                                             .text_color(t.text_secondary),
                                         ),

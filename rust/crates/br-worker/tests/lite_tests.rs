@@ -173,8 +173,9 @@ fn text_only_manifest_loads_into_embedder() {
         rgb: vec![128; 4 * 4 * 3],
     };
     let err = e.embed_image(&img, None).unwrap_err();
-    assert!(matches!(err, WorkerError::BadRequest(_)), "{err:?}");
-    assert_eq!("Bad request.", err.wire_message());
+    // Sweep 10 M1: "model not installed", so the agent waits instead of failing the screen.
+    assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
+    assert_eq!("Model not installed: image embedder.", err.wire_message());
     assert!(e.embed_image(&img, Some(70)).is_err());
 }
 
@@ -223,7 +224,7 @@ fn lite_hello_reports_the_full_space_and_only_lite_components() {
 }
 
 #[test]
-fn lite_embed_image_is_a_bad_request_and_keeps_the_embedder() {
+fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
     let dir = ScopedDir::new("lite-image");
     install_lite(&dir.path().join("models"));
     let engine = lite_engine(&dir, "auto");
@@ -239,7 +240,7 @@ fn lite_embed_image_is_a_bad_request_and_keeps_the_embedder() {
     let err = engine
         .embed_image(&img, Some(0.8), 1, Some(0.5))
         .unwrap_err();
-    assert!(matches!(err, WorkerError::BadRequest(_)), "{err:?}");
+    assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     assert!(engine.embedder().is_none());
 
     assert!(
@@ -250,7 +251,7 @@ fn lite_embed_image_is_a_bad_request_and_keeps_the_embedder() {
     );
     for _ in 0..3 {
         let err = engine.embed_image(&img, None, 1, None).unwrap_err();
-        assert!(matches!(err, WorkerError::BadRequest(_)), "{err:?}");
+        assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
     }
     assert!(engine.failed_devices().is_empty());
     assert!(engine.embedder().is_some());

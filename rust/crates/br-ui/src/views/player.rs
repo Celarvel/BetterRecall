@@ -43,6 +43,9 @@ struct MockPlayback {
     preview: Option<CaptureImageSource>,
 }
 
+/// Frame poll period while no clip is loaded (Dc17).
+const PLAYER_IDLE_TICK: Duration = Duration::from_millis(200);
+
 pub struct PlayerView {
     player: Option<MediaPlayer>,
     video_path: Option<PathBuf>,
@@ -81,17 +84,18 @@ impl PlayerView {
         let focus_handle = cx.focus_handle().tab_stop(true);
 
         // Poll decoded frames at ~60Hz on the UI thread, dropping old RenderImages from GPU memory.
+        // Sweep 12 Dc17: with nothing loaded the loop idles at 5 Hz instead of 60 Hz.
         cx.spawn_in(window, async move |weak, cx| {
+            let mut wait = PLAYER_IDLE_TICK;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let keep_going = weak.update_in(cx, |this, window, cx| {
+                cx.background_executor().timer(wait).await;
+                let Ok(loaded) = weak.update_in(cx, |this, window, cx| {
                     this.tick(window, cx);
-                });
-                if keep_going.is_err() {
+                    this.player.is_some() || this.mock_play.is_some()
+                }) else {
                     break;
-                }
+                };
+                wait = if loaded { Duration::from_millis(16) } else { PLAYER_IDLE_TICK };
             }
         })
         .detach();

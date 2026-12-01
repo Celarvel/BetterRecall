@@ -4,7 +4,7 @@
 
 Downloads Intel's official archive (about 254 MB, Apache-2.0) into %BETTERRECALL_DEV%\\cache (or --cache), checks
 its published SHA-256, and copies only the GenAI / tokenizer DLLs into <repo>\\artifacts\\native\\openvino-genai\\.
-The worker csproj picks that folder up at build and publish time. The OpenVINO core DLLs come from the
+Scripts/native_deps.py copies that folder into worker\ when it builds a layout. The OpenVINO core DLLs come from the
 OpenVINO.runtime.win NuGet package (same 2026.4.1 build), so they are not copied.
 """
 from __future__ import annotations

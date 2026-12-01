@@ -34,7 +34,7 @@ use crate::capture::{
     KeyframeStore, MonitorSelection, WorkerKeyframeReader,
 };
 use crate::guardrails::GuardrailService;
-use crate::host::agent_state::{PauseController, ReadGate};
+use crate::host::agent_state::{PauseController, ReadGate, UiPresence, UiRelock};
 use crate::host::bench::{AgentBenchTarget, BenchError, BenchRunner};
 use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
@@ -303,8 +303,11 @@ impl AgentHost {
         replays.set_purging_all(Some(Arc::new(move || core_for_purging.purging_all())));
         let gate_for_replays = gate.clone();
         let settings_for_locked = settings_store.clone();
+        // 0.4.3: the UI pipe checks its own relock state before it gets here; MCP tools use the
+        // pipe window. Replays are locked when both are closed.
         replays.set_locked(Some(Arc::new(move || {
-            !gate_for_replays.is_open(settings_for_locked.current().security.require_unlock)
+            let require = settings_for_locked.current().security.require_unlock;
+            !gate_for_replays.is_open(require) && !gate_for_replays.is_ui_open(require)
         })));
 
         let models_downloading = Arc::new(AtomicBool::new(false));
@@ -508,9 +511,10 @@ impl AgentHost {
         AgentLog::set_level(&s.log.level);
         // Setup's edition choice becomes `inference.edition` (Setup never edits settings.json).
         if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
-            && let Some(edition) = StartupRegistration::take_setup_edition()
+            && let Some(edition) = StartupRegistration::read_setup_edition()
+            && self.apply_setup_edition(&edition)
         {
-            self.apply_setup_edition(&edition);
+            StartupRegistration::clear_setup_edition();
         }
         // Before the worker first starts: finish an edition switch's model cleanup.
         self.prune_stale_models();
@@ -1027,6 +1031,14 @@ impl AgentHost {
                         .unwrap_or_else(|e| e.into_inner()) = None;
                     // Fix 2: verify the TPM can still unwrap the key at store open.
                     let _ = self.core.keys().check_tpm_health();
+                    // Sweep 10 L18: a pause does not survive a restart (it lives in memory), so
+                    // neither may its timeline span: end any span still open from before.
+                    if let Some(st) = self.core.store()
+                        && let Err(e) = st.end_pause_spans(Utc::now())
+                    {
+                        AgentLog::warn_err("ending stale pause spans", &e.to_string());
+                    }
+                    self.queue_vectorless_screens_in_full();
                     *self
                         .last_tpm_health_check
                         .lock()
@@ -1773,6 +1785,8 @@ impl AgentHost {
     /// Everything a panic does except deleting: stop capture, clear memory, lock.
     fn panic_lock(&self) {
         let sw = Instant::now();
+        // Sweep 12 Bc2: pause first, so nothing new is taken while the queues are cleared.
+        self.pause.set("panic", None);
         if let Some(c) = self.capture() {
             c.panic();
         }
@@ -1784,6 +1798,8 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
+        // Sweep 10 M3: capture stays stopped until the user unlocks (spec 0.4.2 item 8); the
+        // pause is set at the top.
         // 0.4.2 item 7.2: a panic turns Bypass Permissions off until the user turns it on again.
         let s = self.settings();
         if s.ai.bypass_permissions || s.mcp.bypass_permissions {
@@ -1865,6 +1881,9 @@ impl AgentHost {
             WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
                 self.session_locked.store(false, Ordering::Release);
                 self.pause.clear("lock");
+                if let Some(c) = self.capture() {
+                    c.retry_duplication_now();
+                }
                 // Fix 5: Hello can differ per session (remote desktop has no camera or reader).
                 let keys = self.core.keys().clone();
                 let _ = thread::Builder::new()
@@ -2046,6 +2065,7 @@ impl AgentHost {
             "keylost" => "Data key missing: purge all in Danger zone to start over".to_string(),
             "storeerror" => "Paused: storage could not be opened, retrying".to_string(),
             "lock" => "Paused: session locked".to_string(),
+            "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {
@@ -2079,8 +2099,11 @@ impl AgentHost {
             .as_ref()
             .map(|w| w.join(","))
             .unwrap_or_default();
+        // Sweep 12 Cc2: the pipes' own unlock window is part of the key, so its expiry (seen by
+        // the 30 s storage tick) raises a status change even while the UI side stays put.
+        let pipes_open = self.is_unlocked_for_pipes();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{warnings_str}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -2181,6 +2204,19 @@ impl AgentHost {
         br_integrity::startup_key_revoked() || self.updater.installed_key_revoked()
     }
 
+    /// `(capturing, capture-stalled warning)` for the status. Capture that runs while no output
+    /// delivers frames is not "Capturing" (sweep 12 V14: the status said Capturing for minutes
+    /// while every duplication lost access before its first frame). Pure.
+    pub fn capture_state(
+        started: bool,
+        paused: bool,
+        enabled: bool,
+        stalled: bool,
+    ) -> (bool, bool) {
+        let running = started && !paused && enabled;
+        (running && !stalled, running && stalled)
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.core.settings().load_error().is_some() {
@@ -2198,6 +2234,16 @@ impl AgentHost {
         }
         if self.capture().is_some_and(|c| c.replay_text_unchecked()) {
             list.push("replay-text-unchecked".to_string());
+        }
+        if Self::capture_state(
+            self.capture_started.load(Ordering::Acquire),
+            self.pause.current().0.is_some(),
+            self.settings().capture.enabled,
+            self.capture().is_some_and(|c| c.capture_stalled()),
+        )
+        .1
+        {
+            list.push("capture-stalled".to_string());
         }
         if self.settings().ocr.enabled {
             if self.keyframes().is_some_and(|k| k.ocr_failing()) {
@@ -2498,21 +2544,69 @@ impl AgentHost {
     }
 
     /// Writes the edition Setup chose into the settings and the running snapshot.
-    pub fn apply_setup_edition(&self, edition: &str) {
+    /// `true` when Setup's choice is settled (applied, or unknown and dropped); `false` keeps
+    /// it for the next start (settings.json unreadable now).
+    pub fn apply_setup_edition(&self, edition: &str) -> bool {
         if !br_contracts::edition::EDITIONS.contains(&edition) {
             AgentLog::warn(&format!("setup edition '{edition}' ignored"));
-            return;
+            return true;
         }
         let patch = serde_json::json!({ "inference": { "edition": edition } });
         if let Some(err) = self.core.settings().try_update(&patch) {
             AgentLog::warn_err("setup edition", &err);
-            return;
+            return false;
         }
         *self
             .settings_snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
         AgentLog::info(&format!("edition {edition} (from Setup)"));
+        true
+    }
+
+    /// Text-recognition model components that are not fully installed: `ocr`, and `ner` while
+    /// name or address redaction is on (0.4.3 OCR Retry).
+    fn text_models_missing(&self) -> Vec<String> {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return Vec::new();
+        };
+        // Sweep 10 M13: the settings the agent runs with (Lite turns name redaction off), and
+        // the Windows OCR engine needs no OCR model.
+        let live = self.core.settings().effective();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
+        let entities = crate::privacy::RedactionOptions::from_privacy(&live.privacy).entities();
+        let needs_ocr_model = !live.ocr.engine.eq_ignore_ascii_case("windows");
+        br_fetch::installed_state(&models_dir, &catalog)
+            .into_iter()
+            .filter(|(id, state)| {
+                ((id == "ocr" && needs_ocr_model) || (id == "ner" && entities))
+                    && *state != br_fetch::ComponentState::Complete
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Sweep 10 R1: in Full, screens Lite stored without a vector (no text) get embedded by the
+    /// image model. Runs at store open and after a switch to Full.
+    fn queue_vectorless_screens_in_full(&self) {
+        let edition = br_contracts::Edition::parse(&self.core.settings().current().inference.edition);
+        if edition != br_contracts::Edition::Full {
+            return;
+        }
+        let Some(st) = self.store() else { return };
+        match st.queue_vectorless_screens() {
+            Ok(0) => {}
+            Ok(n) => {
+                AgentLog::info(&format!(
+                    "{n} screen{} without a vector queued for the image model",
+                    if n == 1 { "" } else { "s" }
+                ));
+                if let Some(sc) = self.scheduler() {
+                    sc.signal();
+                }
+            }
+            Err(e) => AgentLog::warn(&format!("queueing screens without a vector failed: {e}")),
+        }
     }
 
     /// Deletes models the edition no longer uses (plan 0.4.2 item 9). The worker is stopped
@@ -2525,13 +2619,15 @@ impl AgentHost {
         let stored = self.core.settings().current();
         let edition = br_contracts::Edition::parse(&stored.inference.edition);
         let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
+        // 0.4.3: what the last benchmark and loads showed this PC does not use, and what earlier
+        // versions left behind.
+        self.prune_after_bench(&models_dir, &catalog);
         let stale = crate::host::models::stale_components(&models_dir, &catalog, edition);
         if stale.is_empty() || self.models_downloading.load(Ordering::Acquire) {
             return;
         }
-        self.supervisor.shutdown();
         let ids: Vec<&str> = stale.iter().map(String::as_str).collect();
-        match br_fetch::remove_components_from_catalog(&models_dir, &catalog, &ids) {
+        match self.remove_models_held(&models_dir, &catalog, &ids) {
             Ok(()) => AgentLog::info(&format!(
                 "edition {}: removed models {}",
                 edition.as_str(),
@@ -2543,6 +2639,121 @@ impl AgentHost {
                 stale.join(", ")
             )),
         }
+    }
+
+    /// 0.4.3 post-benchmark pruning. SigLIP 2 goes when the benchmark (`cache\device.json`)
+    /// chose another model; of the NSFW classifier and OCR, the graphs and dictionaries the
+    /// worker did not load (`cache\models-used.json`) go. Each is written to `selection.json`
+    /// so no download brings it back unasked; when the worker later wants one, the Models page
+    /// offers it. Then [`Self::tidy_models`] deletes.
+    fn prune_after_bench(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
+        if self.models_downloading.load(Ordering::Acquire) {
+            return;
+        }
+        let home = &self.opt.home;
+        let mut sel = br_fetch::Selection::load(models_dir);
+        let before = sel.clone();
+        let chosen = std::fs::read_to_string(DataPaths::device_cache(home))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
+        if let Some(model) = chosen
+            && !model.is_empty()
+            && model != br_fetch::selection::SIGLIP
+            && models_dir.join(br_fetch::selection::SIGLIP).is_dir()
+        {
+            sel.exclude(br_fetch::selection::SIGLIP, None);
+        }
+        let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
+        for id in ["nsfw-classifier", "ocr"] {
+            let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id)) else {
+                continue;
+            };
+            if files.is_empty() {
+                continue;
+            }
+            let drop: Vec<String> = comp
+                .files
+                .iter()
+                .map(|f| f.path.clone())
+                .filter(|p| (p.ends_with(".onnx") || p.ends_with(".txt")) && !files.contains(p))
+                .collect();
+            if !drop.is_empty() {
+                sel.exclude(id, Some(&drop));
+            }
+        }
+        if sel != before
+            && let Err(e) = sel.save(models_dir)
+        {
+            AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+            return;
+        }
+        self.tidy_models(models_dir, catalog);
+    }
+
+    /// Deletes models of earlier versions and files `selection.json` leaves out, with the worker
+    /// held stopped and the folder locked; nothing happens (no worker stop) when there is
+    /// nothing to delete. A failure is retried at the next start.
+    fn tidy_models(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
+        if self.models_downloading.load(Ordering::Acquire) {
+            return;
+        }
+        let sel = br_fetch::Selection::load(models_dir);
+        let old = br_fetch::remove_old_models(models_dir, catalog, true).unwrap_or_default();
+        let unwanted =
+            br_fetch::prune_unwanted(models_dir, catalog, &sel, true).unwrap_or_default();
+        if old.is_empty() && unwanted.is_empty() {
+            return;
+        }
+        let _hold = self.supervisor.hold_stopped();
+        let _lock = match br_fetch::ModelsDirLock::try_acquire(models_dir) {
+            Ok(Some(l)) => l,
+            Ok(None) => {
+                AgentLog::info("models: folder busy, tidying at the next start");
+                return;
+            }
+            Err(e) => {
+                AgentLog::warn(&format!("models: folder lock failed: {e}"));
+                return;
+            }
+        };
+        match br_fetch::remove_old_models(models_dir, catalog, false) {
+            Ok(v) if !v.is_empty() => {
+                AgentLog::info(&format!(
+                    "models: removed from earlier versions: {}",
+                    v.join(", ")
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => AgentLog::warn(&format!("models: removing old models failed: {e}")),
+        }
+        match br_fetch::prune_unwanted(models_dir, catalog, &sel, false) {
+            Ok(v) if !v.is_empty() => {
+                AgentLog::info(&format!(
+                    "models: removed what this PC does not use: {}",
+                    v.join(", ")
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => AgentLog::warn(&format!("models: pruning failed: {e}")),
+        }
+    }
+
+    /// Deletes model components with the worker held stopped and the models folder locked
+    /// (sweep 10 L10: no worker restart and no download while the folders go).
+    fn remove_models_held(
+        &self,
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+        ids: &[&str],
+    ) -> Result<(), String> {
+        let _hold = self.supervisor.hold_stopped();
+        let _lock = match br_fetch::ModelsDirLock::try_acquire(models_dir) {
+            Ok(Some(l)) => l,
+            Ok(None) => return Err("the models folder is busy".to_string()),
+            Err(e) => return Err(format!("models folder lock failed: {e}")),
+        };
+        br_fetch::remove_components_from_catalog(models_dir, catalog, ids).map_err(|e| e.to_string())
     }
 
     fn effective_catalog(&self) -> Result<(br_fetch::Catalog, bool), AgentError> {
@@ -2627,7 +2838,13 @@ impl AgentControl for AgentHost {
             "none".to_string()
         };
         AgentStatus {
-            capturing: self.capture_started.load(Ordering::Acquire) && !paused && s.capture.enabled,
+            capturing: Self::capture_state(
+                self.capture_started.load(Ordering::Acquire),
+                paused,
+                s.capture.enabled,
+                self.capture().is_some_and(|c| c.capture_stalled()),
+            )
+            .0,
             paused,
             paused_until: until,
             pause_reason: reason,
@@ -2716,7 +2933,30 @@ impl AgentControl for AgentHost {
     }
 
     fn is_unlocked(&self) -> bool {
+        self.gate.is_ui_open(self.settings().security.require_unlock)
+    }
+
+    fn is_unlocked_for_pipes(&self) -> bool {
         self.gate.is_open(self.settings().security.require_unlock)
+    }
+
+    fn ui_presence(&self, presence: &str) {
+        if let Some(p) = UiPresence::parse(presence) {
+            self.gate.presence(p, ui_relock(&self.settings()));
+            self.raise_status(false);
+        }
+    }
+
+    fn is_user_locked(&self) -> bool {
+        self.gate.is_user_locked()
+    }
+
+    fn ui_busy(&self, busy: bool) {
+        if busy {
+            self.gate.hold_ui();
+        } else if self.gate.release_ui(ui_relock(&self.settings())) {
+            self.raise_status(false);
+        }
     }
 
     fn unlock(&self, ct: &CancelToken) -> bool {
@@ -2727,6 +2967,10 @@ impl AgentControl for AgentHost {
         let s = self.settings();
         if !s.security.require_unlock {
             self.gate.release_user_lock();
+            // Sweep 12 Cc3: with no unlock required, the Unlock after a panic is what resumes.
+            if !self.core.keys().needs_passphrase() {
+                self.pause.clear("panic");
+            }
             self.raise_status(true);
             return HelloVerifyResult::Verified;
         }
@@ -2746,10 +2990,29 @@ impl AgentControl for AgentHost {
             Some(&cancel_flag),
         );
         if res.is_verified() && !self.core.keys().needs_passphrase() {
-            self.gate.open(s.security.unlock_timeout_min);
+            self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
+            self.pause.clear("panic");
         }
         self.raise_status(true);
         res
+    }
+
+    fn verify_user(&self, ct: &CancelToken) -> HelloVerifyResult {
+        let hwnd = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|w| w.handle())
+            .unwrap_or(0);
+        let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
+        let flag_cb = cancel_flag.clone();
+        let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
+        self.core.keys().verify_user_detailed(
+            hwnd,
+            "Confirm it is you to set a new BetterRecall unlock password",
+            Some(&cancel_flag),
+        )
     }
 
     fn on_key_recovered(&self) {
@@ -2779,6 +3042,32 @@ impl AgentControl for AgentHost {
         self.raise_status(true);
     }
 
+    fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
+        let models_missing = self.text_models_missing();
+        if models_missing.iter().any(|m| m == "ocr") {
+            AgentLog::info("ocr retry: the OCR model is not installed; download it in Settings > Models");
+            return Ok(br_contracts::OcrRetry { retried: false, models_missing });
+        }
+        if let Some(k) = self.keyframes() {
+            k.retry_ocr();
+        }
+        self.supervisor.clear_backoff();
+        // A worker that failed to load a model keeps failing: restart it once idle (it starts
+        // again on the next request), unless a model download is about to restart it anyway.
+        if !self.models_downloading.load(Ordering::Acquire) {
+            if let Some(ref hook) = *self
+                .on_worker_restart_for_test
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+            {
+                hook("ocr retry");
+            }
+            self.supervisor.request_restart("ocr retry");
+        }
+        AgentLog::info("ocr retry: text recognition is tested again on the next keyframe");
+        Ok(br_contracts::OcrRetry { retried: true, models_missing })
+    }
+
     fn mcp_client(&self, server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
         self.mcp_identity.resolve(server_pid)
     }
@@ -2786,7 +3075,7 @@ impl AgentControl for AgentHost {
     fn mcp_capture_app(
         &self,
         app: &str,
-        _ct: &CancelToken,
+        ct: &CancelToken,
     ) -> Result<br_contracts::ThumbData, AgentError> {
         let s = self.settings();
         if !s.capture.consented || !s.capture.enabled {
@@ -2797,14 +3086,38 @@ impl AgentControl for AgentHost {
                 "Capture is paused.".to_string(),
             ));
         }
-        crate::host::capture_app::capture_app(app, &s.privacy).map_err(AgentError::InvalidOperation)
+        let mut shot = crate::host::capture_app::capture_app(app, &s.privacy)
+            .map_err(AgentError::InvalidOperation)?;
+        // Sweep 12 Fc6: the same NSFW check stored captures get, before the image leaves.
+        let p = &s.privacy;
+        let gate = crate::host::capture_app::nsfw_gate(p.nsfw_filter, || {
+            let detector = p.nsfw_detector.then_some(p.nsfw_detector_threshold);
+            self.worker
+                .embed_image(
+                    &shot.bytes,
+                    &shot.mime,
+                    Some(p.nsfw_threshold),
+                    p.nsfw_grid,
+                    detector,
+                    ct,
+                )
+                .map(|r| r.dropped_nsfw)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(why) = gate {
+            shot.bytes.zeroize();
+            AgentLog::info(&format!("mcp capture_app_now: {why}"));
+            return Err(AgentError::InvalidOperation(why.to_string()));
+        }
+        Ok(shot)
     }
 
     fn mcp_approve(
         &self,
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
+        abandoned: &dyn Fn() -> bool,
     ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
-        let answer = self.mcp_prompter.ask(req);
+        let answer = self.mcp_prompter.ask(req, abandoned);
         AgentLog::info(&format!(
             "mcp: {} by {}: {answer:?}",
             req.tool,
@@ -2842,15 +3155,6 @@ impl AgentControl for AgentHost {
         self.os_integrity_state()
     }
 
-    fn os_integrity_plan(
-        &self,
-        items: &[(String, String)],
-    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
-        self.os_integrity
-            .plan(items)
-            .map_err(AgentError::InvalidOperation)
-    }
-
     fn os_integrity_ignore_all(&self) -> Result<OsIntegrityState, AgentError> {
         let before = self.os_integrity.critical_open();
         self.os_integrity
@@ -2863,7 +3167,9 @@ impl AgentControl for AgentHost {
     }
 
     fn open_read_gate(&self) {
-        self.gate.open(self.settings().security.unlock_timeout_min);
+        let s = self.settings();
+        self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
+        self.pause.clear("panic");
         self.raise_status(true);
     }
 
@@ -2981,10 +3287,13 @@ impl AgentControl for AgentHost {
     }
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
-        self.worker.bench(ct).map_err(|e| match e {
+        let res = self.worker.bench(ct).map_err(|e| match e {
             WorkerError::Cancelled => AgentError::Cancelled,
             other => AgentError::Other(other.message().to_string()),
-        })
+        })?;
+        // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
+        self.prune_stale_models();
+        Ok(res)
     }
 
     fn bench_full(&self, ct: &CancelToken) -> Result<BenchReport, AgentError> {
@@ -3027,6 +3336,8 @@ impl AgentControl for AgentHost {
             report.took_ms,
             report.encoders.len()
         ));
+        // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
+        self.prune_stale_models();
         Ok(report)
     }
 
@@ -3037,10 +3348,12 @@ impl AgentControl for AgentHost {
         // Sweep 9 E1: also busy while Setup downloads into the same folder.
         let downloading = self.models_downloading.load(Ordering::Acquire)
             || br_fetch::models_download_running(&models_dir);
+        let needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home));
         Ok(crate::host::models::list_models(
             &models_dir,
             &catalog,
             downloading,
+            &needed,
         ))
     }
 
@@ -3062,7 +3375,57 @@ impl AgentControl for AgentHost {
         }
         let (catalog, is_test) = self.effective_catalog()?;
         let live_settings = self.core.settings().current();
+        // Sweep 10 M13: in Lite a single component outside the Lite set would be deleted again
+        // at the next start; refuse it (whole sets stay allowed: the Full switch downloads
+        // "full" after it saved the edition).
+        if br_contracts::Edition::parse(&live_settings.inference.edition)
+            == br_contracts::Edition::Lite
+            && let Some(c) = catalog.component(target)
+            && !c.sets.iter().any(|s| s == br_fetch::ModelSet::Lite.as_str())
+        {
+            return Err(AgentError::InvalidOperation(
+                "Not in BetterRecall Lite.".to_string(),
+            ));
+        }
         let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        // 0.4.3: an explicit download takes what it names back into `selection.json`: a single
+        // component wholly, `needed` the files the worker asked for. A set keeps what was pruned.
+        let needed_path = DataPaths::models_needed(&self.opt.home);
+        let needed_list = br_contracts::ModelFileList::load(&needed_path);
+        let needed_ids: Vec<String> = if target.eq_ignore_ascii_case("needed") {
+            crate::host::models::needed_models(&models_dir, &catalog, &needed_list)
+                .into_iter()
+                .map(|n| n.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if target.eq_ignore_ascii_case("needed") && needed_ids.is_empty() {
+            let _ = std::fs::remove_file(&needed_path);
+            return Ok(());
+        }
+        {
+            let mut sel = br_fetch::Selection::load(&models_dir);
+            let before = sel.clone();
+            if target.eq_ignore_ascii_case("needed") {
+                for id in &needed_ids {
+                    let files: Vec<String> = needed_list
+                        .components
+                        .get(id)
+                        .map(|s| s.iter().cloned().collect())
+                        .unwrap_or_default();
+                    let whole =
+                        files.is_empty() || !models_dir.join(id).join("manifest.json").is_file();
+                    sel.include(&catalog, id, if whole { None } else { Some(&files) });
+                }
+            } else if catalog.component(target).is_some() {
+                sel.include(&catalog, target, None);
+            }
+            if sel != before {
+                sel.save(&models_dir)
+                    .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
+            }
+        }
         let ctx = crate::host::models::DownloadContext {
             models_dir: &models_dir,
             catalog: &catalog,
@@ -3070,22 +3433,86 @@ impl AgentControl for AgentHost {
             downloading_flag: &self.models_downloading,
             update_downloading_flag: Some(&self.update_downloading),
             update_applying: Some(&|| self.updater.is_applying()),
+            needed: Some(&needed_ids),
         };
-        crate::host::models::download_models(&ctx, target, emit, ct, || {
-            if let Some(ref hook) = *self
-                .on_worker_restart_for_test
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-            {
-                hook("models");
-            }
-            self.supervisor.request_restart("models");
-        })?;
-        // An edition switch deletes the other edition's models once its own set is in.
-        if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
-            self.prune_stale_models();
+        // Sweep 11: the UI reads the model list as soon as it sees "done", so "done" is held back
+        // until the edition prune below has run (the Models page showed pruned models before).
+        let mut held_done: Option<ModelsProgress> = None;
+        let res = {
+            let mut relay = |p: ModelsProgress| {
+                if p.phase == "done" {
+                    held_done = Some(p);
+                } else {
+                    emit(p);
+                }
+            };
+            crate::host::models::download_models(&ctx, target, &mut relay, ct, || {
+                if let Some(ref hook) = *self
+                    .on_worker_restart_for_test
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                {
+                    hook("models");
+                }
+                self.supervisor.request_restart("models");
+            })
+        };
+        // An offline or cancelled download also ends Ok: the list goes only once all of it is in.
+        if target.eq_ignore_ascii_case("needed")
+            && crate::host::models::needed_models(&models_dir, &catalog, &needed_list).is_empty()
+        {
+            let _ = std::fs::remove_file(&needed_path);
         }
+        if res.is_ok() {
+            // An edition switch deletes the other edition's models once its own set is in.
+            if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
+                self.prune_stale_models();
+            }
+            if target.eq_ignore_ascii_case("full") {
+                self.queue_vectorless_screens_in_full();
+            }
+        }
+        if let Some(p) = held_done {
+            emit(p);
+        }
+        res?;
         Ok(())
+    }
+
+    fn models_remove(&self, id: &str) -> Result<ModelsList, AgentError> {
+        let busy = || {
+            Err(AgentError::InvalidOperation(
+                "Wait until the model download ends.".to_string(),
+            ))
+        };
+        if self.models_downloading.load(Ordering::Acquire) {
+            return busy();
+        }
+        let (catalog, _) = self.effective_catalog()?;
+        if catalog.component(id).is_none() {
+            return Err(AgentError::InvalidOperation("Unknown model.".to_string()));
+        }
+        let live_settings = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        if br_fetch::models_download_running(&models_dir) {
+            return busy();
+        }
+        let installed = br_fetch::installed_state(&models_dir, &catalog)
+            .into_iter()
+            .any(|(cid, st)| cid == id && st != br_fetch::ComponentState::Missing);
+        if !installed {
+            return Err(AgentError::InvalidOperation("This model is not installed.".to_string()));
+        }
+        match self.remove_models_held(&models_dir, &catalog, &[id]) {
+            Ok(()) => AgentLog::info(&format!("models remove: {id}")),
+            Err(e) => {
+                AgentLog::warn(&format!("models remove {id} failed: {e}"));
+                return Err(AgentError::InvalidOperation(format!(
+                    "The model could not be removed: {e}."
+                )));
+            }
+        }
+        self.models_list()
     }
 
     fn update_status(&self) -> Result<UpdateStatus, AgentError> {
@@ -3194,5 +3621,13 @@ pub(crate) fn run_bounded(name: &'static str, limit: Duration, f: impl FnOnce() 
             }
         },
         Err(e) => AgentLog::warn_err(name, &e.to_string()),
+    }
+}
+
+/// The UI relock timers from settings (0.4.3).
+fn ui_relock(s: &br_contracts::Settings) -> UiRelock {
+    UiRelock {
+        foreground_min: s.security.foreground_relock_min,
+        background_min: s.security.background_relock_min,
     }
 }

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use br_contracts::{ModelComponent, ModelsList, ModelsProgress};
+use br_contracts::{ModelComponent, ModelFileList, ModelsList, ModelsProgress, NeededModel};
 use br_core::{AgentError, CancelToken, CommandProcessor};
 use br_contracts::Edition;
 use br_fetch::{
@@ -21,8 +21,9 @@ use br_fetch::{
 use crate::util::AgentLog;
 
 /// Display titles and one-line descriptions for every model component in the pinned catalog.
-const COMPONENT_META: [(&str, &str, &str); 8] = [
+const COMPONENT_META: [(&str, &str, &str); 9] = [
     ("embeddinggemma-2", "EmbeddingGemma 2", "Search"),
+    ("embeddinggemma-2-lite", "EmbeddingGemma 2 Lite", "Text search (BetterRecall Lite)"),
     ("nsfw-classifier", "NSFW classifier", "Privacy filter"),
     ("nsfw-detector", "NSFW detector", "Privacy filter"),
     ("ocr", "OCR", "On-screen text"),
@@ -57,14 +58,22 @@ fn state_str(state: ComponentState) -> &'static str {
 /// Sweep 9 E3: `bytes` of a partly downloaded component and the set totals count only what is
 /// left to download (finished files and `.part` bytes excluded), as Setup and `br-fetch` do, so
 /// the free-space check after Setup's "Stop download" does not ask for the whole size again.
-pub fn list_models(models_dir: &Path, catalog: &Catalog, downloading: bool) -> ModelsList {
+pub fn list_models(
+    models_dir: &Path,
+    catalog: &Catalog,
+    downloading: bool,
+    needed: &ModelFileList,
+) -> ModelsList {
     let states: HashMap<String, ComponentState> = installed_state(models_dir, catalog)
         .into_iter()
         .collect();
+    // 0.4.3: what `selection.json` leaves out on this PC is not counted.
+    let selective = br_fetch::Selection::load(models_dir) != br_fetch::Selection::default();
     let left = |c: &Component| -> u64 {
         match states.get(&c.id).copied() {
             Some(ComponentState::Complete) => 0,
             Some(ComponentState::Partial) => remaining_bytes(models_dir, c, false),
+            _ if selective => remaining_bytes(models_dir, c, false),
             _ => c.bytes,
         }
     };
@@ -110,10 +119,58 @@ pub fn list_models(models_dir: &Path, catalog: &Catalog, downloading: bool) -> M
         lite_bytes: needed_bytes(ModelSet::Lite),
         free_bytes: available_disk_space(models_dir).unwrap_or(0),
         downloading,
+        needed: needed_models(models_dir, catalog, needed),
     }
 }
 
+/// 0.4.3: the entries of `cache\models-needed.json` still missing on disk, with their size.
+pub fn needed_models(
+    models_dir: &Path,
+    catalog: &Catalog,
+    needed: &ModelFileList,
+) -> Vec<NeededModel> {
+    needed
+        .components
+        .iter()
+        .filter_map(|(id, files)| {
+            let comp = catalog.component(id)?;
+            let dir = models_dir.join(id);
+            let installed = dir.join("manifest.json").is_file();
+            let missing: Vec<&br_fetch::CatalogFile> = comp
+                .files
+                .iter()
+                .filter(|f| {
+                    if files.is_empty() || !installed {
+                        true
+                    } else {
+                        files.contains(&f.path)
+                    }
+                })
+                .filter(|f| {
+                    !std::fs::metadata(dir.join(&f.path))
+                        .is_ok_and(|m| m.is_file() && m.len() == f.size)
+                })
+                .collect();
+            if missing.is_empty() {
+                return None;
+            }
+            let (title, _) = component_meta(id);
+            Some(NeededModel {
+                id: id.clone(),
+                title: title.to_string(),
+                files: if files.is_empty() || !installed {
+                    Vec::new()
+                } else {
+                    missing.iter().map(|f| f.path.clone()).collect()
+                },
+                bytes: missing.iter().map(|f| f.size).sum(),
+            })
+        })
+        .collect()
+}
+
 /// Resolves `"full"`, `"minimal"`, `"lite"`, or a single component id against `catalog`.
+/// `"needed"` (0.4.3) is resolved by the caller into [`DownloadContext::needed`].
 fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Component>> {
     for set in [ModelSet::Full, ModelSet::Minimal, ModelSet::Lite] {
         if target.eq_ignore_ascii_case(set.as_str()) {
@@ -121,6 +178,22 @@ fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Comp
         }
     }
     catalog.component(target).map(|c| vec![c])
+}
+
+/// Removes `dir` and its subfolders when none of them holds a file; returns true if removed.
+pub fn remove_empty_dir_tree(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut empty = true;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !(is_dir && remove_empty_dir_tree(&path)) {
+            empty = false;
+        }
+    }
+    empty && std::fs::remove_dir(dir).is_ok()
 }
 
 /// Installed components the edition no longer uses (plan 0.4.2 item 9).
@@ -135,14 +208,22 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     let present = |id: &str| state.get(id).is_some_and(|s| *s != ComponentState::Missing);
     let full_embedder = "embeddinggemma-2";
     match edition {
-        Edition::Lite => catalog
-            .components
-            .iter()
-            .filter(|c| !c.sets.iter().any(|s| s == ModelSet::Lite.as_str()))
-            .filter(|c| present(&c.id))
-            .filter(|c| c.id != full_embedder || complete(LITE_EMBEDDER))
-            .map(|c| c.id.clone())
-            .collect(),
+        Edition::Lite => {
+            let in_lite = |c: &&br_fetch::Component| c.sets.iter().any(|s| s == ModelSet::Lite.as_str());
+            // Sweep 10 N1: nothing goes until the whole Lite set is in (an offline switch keeps
+            // the Full models, as the confirm dialog promises).
+            if !catalog.components.iter().filter(in_lite).all(|c| complete(&c.id)) {
+                return Vec::new();
+            }
+            catalog
+                .components
+                .iter()
+                .filter(|c| !in_lite(c))
+                .filter(|c| present(&c.id))
+                .filter(|c| c.id != full_embedder || complete(LITE_EMBEDDER))
+                .map(|c| c.id.clone())
+                .collect()
+        }
         Edition::Full => {
             if present(LITE_EMBEDDER) && complete(full_embedder) {
                 vec![LITE_EMBEDDER.to_string()]
@@ -168,6 +249,8 @@ struct ThrottledSink<'a> {
     done: RefCell<u64>,
     total: RefCell<u64>,
     file: RefCell<Option<String>>,
+    /// Bytes done when the current file started (sweep 10 L12: `position` restarts count from it).
+    file_base: RefCell<u64>,
     last_emit: RefCell<Option<Instant>>,
 }
 
@@ -178,6 +261,7 @@ impl<'a> ThrottledSink<'a> {
             done: RefCell::new(0),
             total: RefCell::new(0),
             file: RefCell::new(None),
+            file_base: RefCell::new(0),
             last_emit: RefCell::new(None),
         }
     }
@@ -212,6 +296,14 @@ impl FetchProgress for ThrottledSink<'_> {
 
     fn file(&self, rel_path: &str) {
         *self.file.borrow_mut() = Some(rel_path.to_string());
+        *self.file_base.borrow_mut() = *self.done.borrow();
+    }
+
+    /// A connection restarts the current file at `offset` (0 after a bad resume): bytes counted
+    /// past it would be counted twice, so the total never overshoots.
+    fn position(&self, offset: u64) {
+        let base = *self.file_base.borrow();
+        *self.done.borrow_mut() = base.saturating_add(offset);
     }
 
     fn bytes(&self, delta: u64) {
@@ -269,6 +361,8 @@ pub struct DownloadContext<'a> {
     pub update_downloading_flag: Option<&'a AtomicBool>,
     /// Sweep 8 S2-9 part 3: true while an update is being applied (Setup about to close the agent).
     pub update_applying: Option<&'a dyn Fn() -> bool>,
+    /// 0.4.3: components of `models download needed`.
+    pub needed: Option<&'a [String]>,
 }
 
 /// Runs a single model download against `ctx.catalog` into `ctx.models_dir`, streaming throttled
@@ -281,7 +375,15 @@ pub fn download_models(
     ct: &CancelToken,
     on_fetched: impl FnOnce(),
 ) -> Result<(), AgentError> {
-    let Some(components) = resolve_target(ctx.catalog, target) else {
+    let resolved = match ctx.needed {
+        Some(ids) if target.eq_ignore_ascii_case("needed") => Some(
+            ids.iter()
+                .filter_map(|id| ctx.catalog.component(id))
+                .collect::<Vec<_>>(),
+        ),
+        _ => resolve_target(ctx.catalog, target),
+    };
+    let Some(components) = resolved else {
         return Err(AgentError::InvalidOperation(
             CommandProcessor::USAGE_MODELS.to_string(),
         ));
@@ -347,7 +449,15 @@ pub fn download_models(
     };
 
     let cancel = || ct.is_cancelled();
-    match install_components(ctx.models_dir, &components, &opts, &sink, &cancel) {
+    let result = install_components(ctx.models_dir, &components, &opts, &sink, &cancel);
+    // Sweep 11: a download that stopped before a component's first byte (offline, cancelled)
+    // leaves no empty folder behind; a folder with a partial file stays for resume.
+    for c in components.iter() {
+        if before.get(&c.id).copied() != Some(ComponentState::Complete) {
+            remove_empty_dir_tree(&ctx.models_dir.join(&c.id));
+        }
+    }
+    match result {
         Ok(report) => {
             AgentLog::info(&format!(
                 "models download done: target={target}, fetched={} files, skipped={} files, bytes={}",

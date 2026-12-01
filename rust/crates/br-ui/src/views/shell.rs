@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
@@ -24,7 +24,7 @@ use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
 };
 use crate::fluent::icons::{
-    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, SETTINGS, SPEED_HIGH, VIDEO, WARNING,
+    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, ROBOT, SETTINGS, VIDEO, WARNING,
 };
 use crate::fluent::nav_view::{
     COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
@@ -46,7 +46,7 @@ use crate::views::danger::DangerZoneView;
 use crate::views::consent::ConsentEvent;
 use crate::views::onboarding::{OnboardingEvent, OnboardingMode, OnboardingView};
 use crate::views::help::{HelpEvent, HelpView};
-use crate::views::home::{HomeAgentCall, HomeCallbacks, render_home_page};
+use crate::views::home::{HomeAgentCall, HomeCallbacks, home_banners, render_home_page};
 use crate::views::templates::{flush_retired_images, flush_retired_images_later};
 use crate::views::mcp::McpView;
 use crate::views::player::PlayerView;
@@ -59,16 +59,27 @@ use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// U27: the banner stack under the page takes at most this share of the content height.
+/// Recheck W8: a third still hid much of Home at 740 px; a quarter holds one banner and scrolls.
+const BANNER_STACK_MAX_FRACTION: f32 = 0.25;
+
 const NAV_MENU: [(Page, &str, &str, &str); 8] = [
     (Page::Home, "home", "Home", HOME),
     (Page::Timeline, "timeline", "Timeline", HISTORY),
     (Page::Chat, "chat", "Ask", CHAT),
     (Page::Replays, "replays", "Replays", VIDEO),
-    (Page::Bench, "bench", "Benchmark", SPEED_HIGH),
     (Page::Danger, "danger", "Danger zone", WARNING),
     (Page::Audit, "audit", "Audit log", DIAGNOSTIC),
     (Page::Shortcuts, "shortcuts", "Shortcuts", KEYBOARD),
+    // U2: MCP was reachable only through `--page`. Benchmark, Help and About are Settings
+    // groups since 0.4.3 (`settings_schema::PAGE_GROUPS`).
+    (Page::Mcp, "mcp", "MCP", ROBOT),
 ];
+
+/// Pages shown inside the Settings frame (main pane folded to icons).
+fn in_settings(page: Page) -> bool {
+    page == Page::Settings || crate::views::settings_schema::group_of_page(page).is_some()
+}
 
 fn is_data_page(page: Page) -> bool {
     matches!(
@@ -92,13 +103,27 @@ pub struct MainShell {
     pane_open: bool,
     last_display_mode: Option<NavDisplayMode>,
     storage_bar_closed: bool,
-    /// Warning codes whose closable banner the user closed; reset when the agent's list changes (WinUI rebuilds then).
-    closed_warnings: Vec<String>,
+    /// "BetterRecall is not running" closed for this outage; shows again after the next one.
+    offline_bar_closed: bool,
+    /// Store-error bar closed (not the lost-key bar); shows again when the reason comes back.
+    store_bar_closed: bool,
+    /// Warning codes whose banner the user closed this session, with when the agent last reported
+    /// them. A code leaves the list once the agent has not reported it for `CLOSED_WARNING_GRACE`,
+    /// so a warning that really goes away and comes back shows again (U11: a status without the
+    /// code, as around a page change, no longer brings a closed banner back).
+    closed_warnings: Vec<(String, std::time::Instant)>,
+    /// Retry on a text recognition banner is running (0.4.3).
+    ocr_retry_busy: bool,
+    /// The last Retry found the OCR or NER model missing: the banners offer Settings > Models.
+    ocr_models_missing: bool,
     last_warning_codes: Vec<String>,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
     start_busy: bool,
     reset_confirm_open: bool,
+    /// U33: whether the last frame had a page dialog, and when the last one closed (its smoke
+    /// fades out over the window instead of vanishing).
+    modal_exit: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>>,
     /// Hello fix 3: "Use a recovery code" dialog on the keylost bar.
     recovery_open: bool,
     recovery_input: Entity<InputState>,
@@ -121,11 +146,9 @@ pub struct MainShell {
     shortcuts_view: Entity<ShortcutsView>,
     consent_view: Entity<ConsentView>,
     unlock_view: Entity<UnlockPanelView>,
-    // Extra views reachable via --page player|mcp|about|help and Help -> Show introduction
+    // Extra views reachable via --page player|mcp (About and Help live in `settings_view`)
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
-    about_view: Entity<AboutView>,
-    help_view: Entity<HelpView>,
     onboarding_view: Entity<OnboardingView>,
     /// "What's new" was checked once this session (plan 0.4.2 item 4).
     whats_new_checked: bool,
@@ -148,6 +171,7 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::presence::watch(crate::presence::Slot::Main, window, cx);
         let on_settings_changed_shell: SettingsChangedCallback = {
             let ext = on_settings_changed.clone();
             let weak = cx.entity().downgrade();
@@ -247,6 +271,15 @@ impl MainShell {
             )
         });
 
+        // V13: the settings save bar's Unlock opens the unlock screen.
+        let weak_settings_unlock = cx.entity().downgrade();
+        settings_view.update(cx, |v, _| {
+            v.set_on_unlock(Rc::new(move |window, cx| {
+                let _ = weak_settings_unlock
+                    .update(cx, |this, cx| this.show_unlock_overlay(window, cx));
+            }));
+        });
+
         let shortcuts_view =
             cx.new(|cx| ShortcutsView::new(agent.clone(), on_settings_changed_shell.clone(), cx));
 
@@ -302,6 +335,11 @@ impl MainShell {
         let about_agent = agent.clone();
         let about_view = cx.new(|_| AboutView::new(no_shell, about_agent));
         let help_view = cx.new(|_| HelpView::new(no_shell));
+        settings_view.update(cx, |v, _| {
+            v.set_page_view("bench", bench_view.clone().into());
+            v.set_page_view("help", help_view.clone().into());
+            v.set_page_view("about", about_view.clone().into());
+        });
         let _ = assets_dir;
         let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
 
@@ -364,7 +402,10 @@ impl MainShell {
         };
         window.focus(&initial_focus, cx);
 
-        let initial_pane_open = initial_page != Page::Settings;
+        let initial_pane_open = !in_settings(initial_page);
+        if let Some(g) = crate::views::settings_schema::group_of_page(initial_page) {
+            settings_view.update(cx, |v, cx| v.show_page_group(g, cx));
+        }
 
         let mock_onboarding_page = args
             .mock_onboarding
@@ -385,12 +426,17 @@ impl MainShell {
             pane_open: initial_pane_open,
             last_display_mode: None,
             storage_bar_closed: false,
+            offline_bar_closed: false,
+            store_bar_closed: false,
             closed_warnings: Vec::new(),
+            ocr_retry_busy: false,
+            ocr_models_missing: false,
             last_warning_codes: Vec::new(),
             action_bar: None,
             home_error: None,
             start_busy: false,
             reset_confirm_open: false,
+            modal_exit: Rc::new(std::cell::Cell::new((false, None))),
             recovery_open: false,
             recovery_input: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX")
@@ -414,8 +460,6 @@ impl MainShell {
             unlock_view,
             player_view,
             mcp_view,
-            about_view,
-            help_view,
             onboarding_view,
             whats_new_checked: false,
             focus_handle,
@@ -444,6 +488,8 @@ impl MainShell {
                 .danger_view
                 .update(cx, |v, cx| v.reload(self.danger_wipe_mode, window, cx)),
             Page::Audit => self.audit_view.update(cx, |v, cx| v.reload(cx)),
+            // U5: the approvals list loads on unlock and reconnect too, not only on navigation.
+            Page::Mcp => self.mcp_view.update(cx, |v, cx| v.refresh(cx)),
             _ => {}
         }
     }
@@ -572,6 +618,34 @@ impl MainShell {
         .detach();
     }
 
+    /// Retry on the text recognition banners (0.4.3): the agent clears the OCR failure state and
+    /// restarts its worker; the banner comes back if the next keyframe still fails.
+    fn retry_text_recognition(&mut self, cx: &mut Context<Self>) {
+        if self.ocr_retry_busy {
+            return;
+        }
+        self.ocr_retry_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.ocr_retry() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.ocr_retry_busy = false;
+                match res {
+                    Ok(r) => {
+                        this.ocr_models_missing = !r.models_missing.is_empty();
+                        this.action_bar = Some(ocr_retry_message(&r));
+                    }
+                    Err(e) => {
+                        this.action_bar = Some((InfoBarSeverity::Warning, e.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn toggle_pause_from_status_bar(
         &mut self,
         resume: bool,
@@ -673,7 +747,13 @@ impl MainShell {
                 .update(cx, |v, cx| v.on_settings_loaded(window, cx));
         } else if self.active_page == Page::Shortcuts {
             self.shortcuts_view.update(cx, |v, cx| v.on_settings_loaded(cx));
+        } else if self.active_page == Page::Mcp {
+            // U5: MCP as the start page never ran `navigate`, so its approvals were never read.
+            self.mcp_view.update(cx, |v, cx| v.refresh(cx));
         }
+        // Sweep 10 M11: Chat and MCP read Bypass from the cache at render; repaint them.
+        self.chat_view.update(cx, |_, cx| cx.notify());
+        self.mcp_view.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -703,6 +783,14 @@ impl MainShell {
         } else {
             page
         };
+        // A Settings link to a page group (`--page settings` with group bench) opens that page.
+        let (page, param) = match param
+            .as_deref()
+            .and_then(crate::views::settings_schema::page_of_group)
+        {
+            Some(p) if page == Page::Settings => (p, None),
+            _ => (page, param),
+        };
         let prev = self.active_page;
         if prev == Page::Player && page != Page::Player {
             self.player_view.update(cx, |p, cx| {
@@ -724,11 +812,15 @@ impl MainShell {
         }
 
         self.active_page = page;
+        if let Some(g) = crate::views::settings_schema::group_of_page(page) {
+            self.settings_view
+                .update(cx, |v, cx| v.show_page_group(g, cx));
+        }
         self.explicit_unlock_overlay = false;
         self.danger_wipe_mode =
             page == Page::Danger && param.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("wipe"));
 
-        if page == Page::Settings {
+        if in_settings(page) {
             // MainWindow.xaml.cs: fold the main pane to compact icons when entering Settings.
             self.pane_open = false;
         } else {
@@ -894,7 +986,13 @@ impl MainShell {
                     .items_center()
                     .child(
                         FluentButton::new("status-pause-btn")
-                            .disabled(is_offline || is_connecting || call_busy)
+                            // Sweep 12 Dc7: like Home, Resume is greyed during the panic pause (unlock resumes).
+                            .disabled(
+                                is_offline
+                                    || is_connecting
+                                    || call_busy
+                                    || crate::mock::types::is_panic_paused(&st),
+                            )
                             .label(pause_button_label(&st))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.toggle_pause_from_status_bar(user_paused, window, cx);
@@ -923,10 +1021,52 @@ impl MainShell {
     }
 }
 
+impl MainShell {
+    /// U33: WinUI ContentDialog fades out when it closes. Page dialogs are plain elements that are
+    /// simply not rendered once closed, so the shell notes the frame a modal disappears in and
+    /// paints the dialog smoke over the window, fading out over `motion::FAST`. Reduced motion
+    /// skips it. It never takes the mouse.
+    fn modal_exit_layer(&self, t: &FluentTheme, reduced: bool) -> impl IntoElement {
+        let state = self.modal_exit.clone();
+        let smoke = t.smoke_fill_default;
+        gpui::canvas(
+            move |_, _, _| {
+                let now_modal = crate::fluent::controls::modal_shown();
+                let (was_modal, start) = state.get();
+                let start = if now_modal {
+                    None
+                } else if was_modal && !reduced {
+                    Some(std::time::Instant::now())
+                } else {
+                    start
+                };
+                state.set((now_modal, start));
+                start
+            },
+            move |bounds, start, window, _| {
+                let Some(start) = start else { return };
+                if let Some(f) = crate::motion::exit_fade(start.elapsed(), reduced) {
+                    let mut c = smoke;
+                    c.alpha *= f;
+                    window.paint_quad(gpui::PaintQuad::new(bounds).background(c));
+                    window.request_animation_frame();
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A1: free atlas tiles of images nothing holds any more (before this frame paints).
         flush_retired_images(Some(window), cx);
+        crate::fluent::controls::begin_modal_frame();
+        // U21/U12: drop hover colours the pointer left behind when it left or the window hid.
+        if !window.is_window_hovered() {
+            crate::platform::schedule_hover_check(window, cx);
+        }
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(1.0);
         let display_mode = NavDisplayMode::from_width(viewport_w);
@@ -934,7 +1074,7 @@ impl Render for MainShell {
         if self.last_display_mode != Some(display_mode) {
             self.last_display_mode = Some(display_mode);
             self.pane_open = match display_mode {
-                NavDisplayMode::Expanded => self.active_page != Page::Settings,
+                NavDisplayMode::Expanded => !in_settings(self.active_page),
                 NavDisplayMode::Compact | NavDisplayMode::Minimal => false,
             };
         }
@@ -978,13 +1118,14 @@ impl Render for MainShell {
                 selected: !self.show_intro_wizard && self.active_page == *page,
             })
             .collect();
-        // WinUI MainWindow leaves the left-rail Settings footer unhighlighted while a Settings
-        // group is open (selection is shown in SettingsShellPage's inner group nav).
+        // V36: the rail shows where you are: the Settings footer item is selected while any
+        // Settings page is open (groups, Models, Update, Benchmark, Help, About). WinUI's
+        // MainWindow left it plain, but then no rail item was selected on those pages.
         let footer_item = Some(NavItemSpec {
             id: "settings",
             label: "Settings",
             glyph: SETTINGS,
-            selected: false,
+            selected: !self.show_intro_wizard && in_settings(self.active_page),
         });
 
         let st = self.agent.status();
@@ -1021,19 +1162,30 @@ impl Render for MainShell {
             self.recovery_set = None;
         }
         let recovery_set = self.recovery_set == Some(true);
+        if !is_offline {
+            self.offline_bar_closed = false;
+        }
+        if store_reason.as_deref() != Some("storeerror") {
+            self.store_bar_closed = false;
+        }
+        update_closed_warnings(&mut self.closed_warnings, &st.warnings, std::time::Instant::now());
         if st.warnings != self.last_warning_codes {
             self.last_warning_codes = st.warnings.clone();
-            self.closed_warnings.clear();
+            if !st.warnings.iter().any(|c| is_text_recognition_warning(c)) {
+                self.ocr_models_missing = false;
+            }
         }
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
             warning_banners(&st.warnings)
                 .into_iter()
-                .filter(|w| !self.closed_warnings.contains(&w.code))
+                .filter(|w| !self.closed_warnings.iter().any(|(c, _)| *c == w.code))
                 .collect()
         } else {
             Vec::new()
         };
         let action_bar = self.action_bar.clone();
+        let ocr_retry_busy = self.ocr_retry_busy;
+        let ocr_models_missing = self.ocr_models_missing;
         let dim_data_page = is_offline && is_data_page(self.active_page);
 
         // MainWindow.xaml.cs UpdateLock: show UnlockPanel over data pages while locked
@@ -1052,7 +1204,6 @@ impl Render for MainShell {
                 Page::Home => {
                     let entity_nav = cx.entity().downgrade();
                     let entity_unlock = cx.entity().downgrade();
-                    let entity_dismiss = cx.entity().downgrade();
                     let entity_call = cx.entity().downgrade();
                     let show_launcher = self.on_show_launcher.clone();
                     let callbacks = HomeCallbacks {
@@ -1067,12 +1218,6 @@ impl Render for MainShell {
                                 this.show_unlock_overlay(window, cx);
                             });
                         }),
-                        on_dismiss_error: Rc::new(move |_window, cx| {
-                            let _ = entity_dismiss.update(cx, |this, cx| {
-                                this.home_error = None;
-                                cx.notify();
-                            });
-                        }),
                         on_agent_call: Rc::new(move |call, window, cx| {
                             let _ = entity_call.update(cx, |this, cx| {
                                 this.run_home_call(call, window, cx);
@@ -1082,7 +1227,6 @@ impl Render for MainShell {
                     render_home_page(
                         &self.agent,
                         content_width,
-                        self.home_error.as_deref(),
                         self.agent_call_busy,
                         callbacks,
                         window,
@@ -1093,26 +1237,33 @@ impl Render for MainShell {
                 Page::Timeline => self.timeline_view.clone().into_any_element(),
                 Page::Chat => self.chat_view.clone().into_any_element(),
                 Page::Replays => self.replays_view.clone().into_any_element(),
-                Page::Bench => self.bench_view.clone().into_any_element(),
                 Page::Danger => self.danger_view.clone().into_any_element(),
                 Page::Audit => self.audit_view.clone().into_any_element(),
-                Page::Settings => self.settings_view.clone().into_any_element(),
+                Page::Settings | Page::Bench | Page::Help | Page::About => {
+                    self.settings_view.clone().into_any_element()
+                }
                 Page::Shortcuts => self.shortcuts_view.clone().into_any_element(),
                 Page::Consent => self.consent_view.clone().into_any_element(),
                 Page::Player => self.player_view.clone().into_any_element(),
                 Page::Mcp => self.mcp_view.clone().into_any_element(),
-                Page::About => self.about_view.clone().into_any_element(),
-                Page::Help => self.help_view.clone().into_any_element(),
             }
         };
 
         let bar_avail_w = (content_width - 48.0).max(240.0);
-        let content_host = v_flex()
-            .id("content-host")
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .when(is_offline && show_banners, |d| {
+        // V6: app-wide banners sit in a stack under the page, not above it. A banner that shows up
+        // mid-interaction then only shortens the page from below; the page title, sub-nav and the
+        // control under the pointer stay where they are (above, it pushed everything down 129-148
+        // px and a dropdown pick missed). Same rule on every page.
+        // U27: however many there are, the stack takes at most a third of the content height
+        // and scrolls inside it, so stacked banners never squeeze the page away.
+        let banner_stack = v_flex()
+            .id("content-banners")
+            .relative()
+            .w_full()
+            .flex_shrink_0()
+            .max_h(gpui::relative(BANNER_STACK_MAX_FRACTION))
+            .overflow_y_scroll()
+            .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
                     "Start BetterRecall to resume capturing and searching."
@@ -1125,8 +1276,12 @@ impl Render for MainShell {
                     title,
                     msg,
                 )
-                .closable(false)
-                .available_width(bar_avail_w);
+                .closable(true)
+                .available_width(bar_avail_w)
+                .on_close(cx.listener(|this, _, _window, cx| {
+                    this.offline_bar_closed = true;
+                    cx.notify();
+                }));
                 if conn == AgentErrorKind::NotRunning
                     && let Some(exe_dir) = self.agent.ui_exe_dir()
                     && !self.start_busy
@@ -1156,9 +1311,9 @@ impl Render for MainShell {
                         }),
                     );
                 }
-                d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
+                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
-            .when_some(store_reason, |d, reason| {
+            .when_some(store_reason.filter(|_| !self.store_bar_closed), |d, reason| {
                 let lost = reason == "keylost";
                 let (title, message) = key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set);
                 let mut bar = FluentInfoBar::new(
@@ -1167,8 +1322,14 @@ impl Render for MainShell {
                     title,
                     message,
                 )
-                .closable(false)
-                .available_width(bar_avail_w);
+                // The lost-key bar stays: it is the way to the recovery code, without which the
+                // history cannot be opened again. A store error can be closed for this session.
+                .closable(!lost)
+                .available_width(bar_avail_w)
+                .on_close(cx.listener(|this, _, _window, cx| {
+                    this.store_bar_closed = true;
+                    cx.notify();
+                }));
                 if lost && recovery_set {
                     bar = bar.action(
                         "Use a recovery code",
@@ -1189,7 +1350,7 @@ impl Render for MainShell {
                         }),
                     );
                 }
-                d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
+                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
             .when(!warnings.is_empty(), |d| {
                 d.children(warnings.into_iter().enumerate().map(|(idx, w)| {
@@ -1200,7 +1361,7 @@ impl Render for MainShell {
                         w.title,
                         w.message,
                     )
-                    .closable(!w.error)
+                    .closable(true)
                     .available_width(bar_avail_w)
                     .on_close(cx.listener(move |this, _, _window, cx| {
                         if code == "key-protection-dpapi" {
@@ -1209,7 +1370,7 @@ impl Render for MainShell {
                             cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
                                 .detach();
                         }
-                        this.closed_warnings.push(code.clone());
+                        this.closed_warnings.push((code.clone(), std::time::Instant::now()));
                         cx.notify();
                     }));
                     if w.code == "os-integrity" {
@@ -1246,6 +1407,25 @@ impl Render for MainShell {
                             }),
                         );
                     }
+                    if is_text_recognition_warning(&w.code) {
+                        bar = bar.action(
+                            if ocr_retry_busy { "Retrying..." } else { "Retry" },
+                            cx.listener(|this, _, _window, cx| this.retry_text_recognition(cx)),
+                        );
+                        if ocr_models_missing {
+                            bar = bar.secondary_action(
+                                "Open Models",
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(
+                                        Page::Settings,
+                                        Some("models".to_string()),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            );
+                        }
+                    }
                     if w.can_reset {
                         bar = bar.action(
                             "Reset settings",
@@ -1255,12 +1435,40 @@ impl Render for MainShell {
                             }),
                         );
                     }
-                    div().pt(px(9.0)).px(px(24.0)).child(bar)
+                    div().pb(px(9.0)).px(px(24.0)).child(bar)
                 }))
             })
+            // V6 / V39: Home's own bars go in the same stack.
+            .when(
+                self.active_page == Page::Home && show_banners && !show_unlock,
+                |d| {
+                    let entity_dismiss = cx.entity().downgrade();
+                    let entity_nav = cx.entity().downgrade();
+                    d.children(
+                        home_banners(
+                            &self.agent,
+                            self.home_error.as_deref(),
+                            Rc::new(move |_window, cx| {
+                                let _ = entity_dismiss.update(cx, |this, cx| {
+                                    this.home_error = None;
+                                    cx.notify();
+                                });
+                            }),
+                            Rc::new(move |page, group, window, cx| {
+                                let _ = entity_nav.update(cx, |this, cx| {
+                                    this.navigate(page, group, window, cx);
+                                });
+                            }),
+                            bar_avail_w,
+                        )
+                        .into_iter()
+                        .map(|bar| div().pb(px(9.0)).px(px(24.0)).child(bar)),
+                    )
+                },
+            )
             .when(show_storage_bar, |d| {
                 d.child(
-                    div().pt(px(9.0)).px(px(24.0)).child(
+                    div().pb(px(9.0)).px(px(24.0)).child(
                         FluentInfoBar::new(
                             "main-storage-bar",
                             InfoBarSeverity::Warning,
@@ -1289,7 +1497,7 @@ impl Render for MainShell {
             })
             .when_some(action_bar, |d, (sev, msg)| {
                 d.child(
-                    div().pt(px(9.0)).px(px(24.0)).child(
+                    div().pb(px(9.0)).px(px(24.0)).child(
                         FluentInfoBar::new("main-action-bar", sev, "", msg)
                             .closable(true)
                             .available_width(bar_avail_w)
@@ -1299,7 +1507,12 @@ impl Render for MainShell {
                             })),
                     ),
                 )
-            })
+            });
+        let content_host = v_flex()
+            .id("content-host")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
             .child(
                 div()
                     .flex_1()
@@ -1307,7 +1520,22 @@ impl Render for MainShell {
                     .min_h_0()
                     .when(dim_data_page, |d| d.opacity(0.5))
                     .child(page_body),
-            );
+            )
+            .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
+            // V9: the status bar belongs to the content area, not the window: the nav pane keeps
+            // its full height on every page, so its footer item no longer moves 41 px between
+            // Home (no status bar) and the other pages.
+            .when(show_status_bar, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .flex_shrink_0()
+                        .child(self.render_status_bar(content_width, &t, cx))
+                        // U6: a page's modal dialog greys out and blocks the status bar too.
+                        .child(crate::fluent::controls::modal_smoke_layer(&t)),
+                )
+            });
 
         let entity_select = cx.entity().downgrade();
         let entity_toggle = cx.entity().downgrade();
@@ -1339,19 +1567,20 @@ impl Render for MainShell {
             .id("shell-root")
             .relative()
             .track_focus(&self.focus_handle)
+            .on_mouse_move(|_, _, cx| crate::presence::input(cx))
+            .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
+            .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
             .size_full()
             .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)
-            .when(show_status_bar, |d| {
-                d.child(self.render_status_bar(viewport_w, &t, cx))
-            })
+            .child(self.modal_exit_layer(&t, crate::motion::is_reduced(cx)))
             .when(self.recovery_open, |d| {
                 d.child(self.render_recovery_dialog(&t, window, cx))
             })
             .when(self.reset_confirm_open, |d| {
-                d.child(
+                d.child(crate::motion::fade_in(
                     div()
                         .id("shell-reset-backdrop")
                         .absolute()
@@ -1418,7 +1647,9 @@ impl Render for MainShell {
                                         ),
                                 ),
                         ),
-                )
+                    "shell-reset-enter",
+                    crate::motion::FAST,
+                ))
             })
     }
 }
@@ -1431,7 +1662,7 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        div()
+        let backdrop = div()
             .id("shell-recovery-backdrop")
             .absolute()
             .inset_0()
@@ -1521,8 +1752,8 @@ impl MainShell {
                                 ),
                         ),
                 ),
-            )
-            .into_any_element()
+            );
+        crate::motion::fade_in(backdrop, "shell-recovery-enter", crate::motion::FAST).into_any_element()
     }
 }
 
@@ -1560,6 +1791,32 @@ fn key_lost_texts(
     )
 }
 
+/// Warning codes whose banner offers Retry: text recognition is not working (0.4.3).
+pub fn is_text_recognition_warning(code: &str) -> bool {
+    matches!(code, "replay-text-unchecked" | "ocr-failing" | "ner-unavailable")
+}
+
+/// Result line after Retry on a text recognition banner.
+pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String) {
+    let missing = |id: &str| r.models_missing.iter().any(|m| m == id);
+    if !r.retried || missing("ocr") {
+        return (
+            InfoBarSeverity::Warning,
+            "Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Models.".to_string(),
+        );
+    }
+    if missing("ner") {
+        return (
+            InfoBarSeverity::Warning,
+            "Text recognition is tried again, but the name and address detector (NER) is not installed. Download it in Settings > Models.".to_string(),
+        );
+    }
+    (
+        InfoBarSeverity::Informational,
+        "Text recognition is tried again now. If it still fails, the warning comes back.".to_string(),
+    )
+}
+
 /// One banner per status warning code (WinUI `WarningBanners.For`): settings.json unreadable (with Reset),
 /// names and addresses not redacted, OCR failing, VC++ runtime missing, replay text unchecked. Unknown codes get a
 /// generic banner that names the code, so a warning added later is never silent.
@@ -1570,6 +1827,23 @@ pub struct WarningBanner {
     pub message: String,
     pub error: bool,
     pub can_reset: bool,
+}
+
+/// How long a closed warning stays closed after the agent stopped reporting it.
+const CLOSED_WARNING_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Refresh when each closed warning was last reported and forget the ones gone for the grace time.
+fn update_closed_warnings(
+    closed: &mut Vec<(String, std::time::Instant)>,
+    reported: &[String],
+    now: std::time::Instant,
+) {
+    for (code, seen) in closed.iter_mut() {
+        if reported.contains(code) {
+            *seen = now;
+        }
+    }
+    closed.retain(|(_, seen)| now.saturating_duration_since(*seen) < CLOSED_WARNING_GRACE);
 }
 
 pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
@@ -1614,6 +1888,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 false,
                 false,
             ),
+            "capture-stalled" => (
+                "Screen capture gets no images".to_string(),
+                "Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.".to_string(),
+                false,
+                false,
+            ),
             "vc-runtime-missing" => (
                 "Visual C++ runtime missing".to_string(),
                 "Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.".to_string(),
@@ -1622,7 +1902,7 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             ),
             "os-integrity" => (
                 crate::views::os_integrity_page::CRITICAL_TITLE.to_string(),
-                "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and fix it, or ignore it if you made this change yourself.".to_string(),
+                "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.".to_string(),
                 true,
                 false,
             ),
@@ -1659,6 +1939,76 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn settings_rail_item_covers_every_settings_page_v36() {
+        for page in [Page::Settings, Page::Bench, Page::Help, Page::About] {
+            assert!(in_settings(page), "{page:?}");
+        }
+        assert!(!in_settings(Page::Home));
+        assert!(!in_settings(Page::Mcp));
+    }
+
+    #[test]
+    fn closed_warning_survives_a_status_without_it_and_expires_after_grace() {
+        let t0 = std::time::Instant::now();
+        let mut closed = vec![("ocr-failing".to_string(), t0)];
+        // U11: a status that briefly lacks the code (page change) keeps the banner closed.
+        update_closed_warnings(&mut closed, &[], t0 + std::time::Duration::from_secs(2));
+        assert_eq!(closed.len(), 1);
+        // Reported again: the clock restarts.
+        let t1 = t0 + std::time::Duration::from_secs(50);
+        update_closed_warnings(&mut closed, &["ocr-failing".to_string()], t1);
+        update_closed_warnings(&mut closed, &[], t1 + std::time::Duration::from_secs(30));
+        assert_eq!(closed.len(), 1);
+        // Gone for the whole grace time: it may show again when it comes back.
+        update_closed_warnings(&mut closed, &[], t1 + CLOSED_WARNING_GRACE);
+        assert!(closed.is_empty());
+    }
+
+    #[test]
+    fn nav_menu_reaches_mcp_and_settings_reaches_bench_help_and_about() {
+        let item = NAV_MENU
+            .iter()
+            .find(|(p, ..)| *p == Page::Mcp)
+            .expect("in nav menu");
+        assert_eq!(Page::from_nav_id(item.1), Some(Page::Mcp));
+        for (page, id) in [(Page::Bench, "bench"), (Page::Help, "help"), (Page::About, "about")] {
+            assert!(
+                NAV_MENU.iter().all(|(p, ..)| *p != page),
+                "{id} left the main nav"
+            );
+            assert_eq!(crate::views::settings_schema::group_of_page(page), Some(id));
+            assert_eq!(crate::views::settings_schema::page_of_group(id), Some(page));
+            assert!(
+                crate::views::settings_schema::SETTINGS_NAV_GROUPS
+                    .iter()
+                    .any(|g| g.id == id),
+                "{id} in the Settings group list"
+            );
+            assert!(in_settings(page));
+            // `--page bench|help|about` deep links keep working.
+            assert_eq!(Page::from_nav_id(id), Some(page));
+        }
+    }
+
+    #[test]
+    fn text_recognition_codes_get_retry_and_retry_results_read_right() {
+        for c in ["replay-text-unchecked", "ocr-failing", "ner-unavailable"] {
+            assert!(is_text_recognition_warning(c), "{c}");
+        }
+        for c in ["settings-unreadable", "tpm-key-at-risk", "os-integrity", ""] {
+            assert!(!is_text_recognition_warning(c), "{c}");
+        }
+        let ok = br_contracts::OcrRetry { retried: true, models_missing: Vec::new() };
+        assert_eq!(InfoBarSeverity::Informational, ocr_retry_message(&ok).0);
+        let no_ocr = br_contracts::OcrRetry { retried: false, models_missing: vec!["ocr".into()] };
+        let (sev, msg) = ocr_retry_message(&no_ocr);
+        assert_eq!(InfoBarSeverity::Warning, sev);
+        assert!(msg.contains("Settings > Models") && msg.contains("OCR"));
+        let no_ner = br_contracts::OcrRetry { retried: true, models_missing: vec!["ner".into()] };
+        assert!(ocr_retry_message(&no_ner).1.contains("NER"));
+    }
 
     #[test]
     fn codes_map_to_winui_banners_in_order_without_duplicates() {

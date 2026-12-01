@@ -17,7 +17,7 @@ use std::time::Duration;
 use br_contracts::{
     AgentStatus, AudioState, BenchDevice, BenchReport, BenchResult, CaptureBench, CaptureMeta,
     EncoderBench, Envelope, GpuInfo, HardwareInfo, ModelsList, ModelsProgress, MonitorInfo,
-    NpuInfo, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress, UpdateStatus,
+    NpuInfo, OcrRetry, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, BlobCipher, CancelToken, ClientSession, CommandDeps,
@@ -291,6 +291,12 @@ impl HttpTransport for MockTransport {
 /// Fake [`AgentControl`] matching `TestSupport.cs`.
 pub struct FakeAgent {
     pub unlocked: AtomicBool,
+    /// Sweep 12 Fc1: Lock/Panic held until an unlock.
+    pub user_locked: AtomicBool,
+    /// 0.4.3: the pipe window (MCP, CLI); `None` follows `unlocked`.
+    pub pipes_unlocked: Mutex<Option<bool>>,
+    /// 0.4.3: `presence` reports received from the UI pipe.
+    pub presence: Mutex<Vec<String>>,
     pub unlock_result: AtomicBool,
     pub unlock_detailed_result: Mutex<Option<HelloVerifyResult>>,
     pub key_recovered_calls: AtomicI32,
@@ -305,6 +311,8 @@ pub struct FakeAgent {
     pub on_save_replay: Mutex<Option<Box<dyn Fn(&CancelToken) -> Result<ReplayClip, AgentError> + Send + Sync>>>,
     pub on_export_replay: Mutex<Option<Box<dyn Fn(&str, &Path, &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub models_list_reply: Mutex<Option<ModelsList>>,
+    /// `ocr retry` answer (`None` = Not supported).
+    pub ocr_retry_reply: Mutex<Option<OcrRetry>>,
     pub on_models_download: Mutex<Option<Arc<dyn Fn(&str, &mut dyn FnMut(ModelsProgress), &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub update_status_reply: Mutex<Option<UpdateStatus>>,
     pub on_update_check: Mutex<Option<Arc<dyn Fn(&CancelToken) -> Result<UpdateStatus, AgentError> + Send + Sync>>>,
@@ -315,6 +323,10 @@ pub struct FakeAgent {
     pub mcp_prompts: Mutex<Vec<String>>,
     /// Verified MCP client key (`None` = unknown program).
     pub mcp_client_key: Mutex<Option<String>>,
+    /// Locks and unlocks again while the MCP prompt is open (sweep 10 M5).
+    pub lock_during_prompt: AtomicBool,
+    /// Sweep 11: what `abandoned()` said when the mock prompt answered.
+    pub abandoned_seen: AtomicBool,
     next_id: AtomicU64,
     status_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&AgentStatus) + Send + Sync>)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&CaptureMeta) + Send + Sync>)>>>,
@@ -331,6 +343,9 @@ impl FakeAgent {
     pub fn new() -> Self {
         Self {
             unlocked: AtomicBool::new(true),
+            user_locked: AtomicBool::new(false),
+            pipes_unlocked: Mutex::new(None),
+            presence: Mutex::new(Vec::new()),
             unlock_result: AtomicBool::new(true),
             unlock_detailed_result: Mutex::new(None),
             key_recovered_calls: AtomicI32::new(0),
@@ -366,9 +381,12 @@ impl FakeAgent {
             mcp_answer: Mutex::new(None),
             mcp_prompts: Mutex::new(Vec::new()),
             mcp_client_key: Mutex::new(None),
+            lock_during_prompt: AtomicBool::new(false),
+            abandoned_seen: AtomicBool::new(false),
             on_save_replay: Mutex::new(None),
             on_export_replay: Mutex::new(None),
             models_list_reply: Mutex::new(None),
+            ocr_retry_reply: Mutex::new(None),
             on_models_download: Mutex::new(None),
             update_status_reply: Mutex::new(None),
             on_update_check: Mutex::new(None),
@@ -437,6 +455,21 @@ impl AgentControl for FakeAgent {
         self.unlocked.load(Ordering::Acquire)
     }
 
+    fn is_user_locked(&self) -> bool {
+        self.user_locked.load(Ordering::Acquire)
+    }
+
+    fn is_unlocked_for_pipes(&self) -> bool {
+        self.pipes_unlocked
+            .lock()
+            .unwrap()
+            .unwrap_or_else(|| self.unlocked.load(Ordering::Acquire))
+    }
+
+    fn ui_presence(&self, presence: &str) {
+        self.presence.lock().unwrap().push(presence.to_string());
+    }
+
     fn unlock(&self, _ct: &CancelToken) -> bool {
         self.calls.lock().unwrap().push("unlock".to_string());
         let ok = self.unlock_result.load(Ordering::Acquire);
@@ -474,18 +507,29 @@ impl AgentControl for FakeAgent {
             .push("warnings_changed".to_string());
     }
 
+    fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {
+        self.calls.lock().unwrap().push("ocr_retry".to_string());
+        self.ocr_retry_reply
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(AgentError::NotSupported)
+    }
+
     fn mcp_client(&self, _server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
         let key = self.mcp_client_key.lock().unwrap().clone();
         br_core::ipc::mcp_gate::McpClientInfo {
             display: if key.is_some() { "Claude (Claude.exe, signed by Anthropic, PBC)".to_string() } else { "An unknown program".to_string() },
             key,
             claim: None,
+            ..Default::default()
         }
     }
 
     fn mcp_approve(
         &self,
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
+        abandoned: &dyn Fn() -> bool,
     ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
         self.mcp_prompts.lock().unwrap().push(format!(
             "{}|{}|{}",
@@ -493,6 +537,16 @@ impl AgentControl for FakeAgent {
             req.client.display,
             req.client.claim.clone().unwrap_or_default()
         ));
+        if self.lock_during_prompt.load(Ordering::Acquire) {
+            // A full lock (pipes too), undone at once by an unlock.
+            let pipes = self.pipes_unlocked.lock().unwrap().replace(false);
+            self.status.lock().unwrap().locked = true;
+            self.raise_status();
+            self.status.lock().unwrap().locked = false;
+            *self.pipes_unlocked.lock().unwrap() = pipes;
+        }
+        self.abandoned_seen
+            .store(abandoned(), Ordering::Release);
         self.mcp_answer
             .lock()
             .unwrap()

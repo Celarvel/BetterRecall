@@ -61,7 +61,8 @@ use crate::wizard::ids::{
     IDC_READY_INSTALL_PATH, IDC_READY_MODELS_LABEL, IDC_READY_MODELS_PATH, IDC_READY_START_CHECK,
     IDC_SYSCHECK_EDITION_NOTE, IDC_SYSCHECK_FULL, IDC_SYSCHECK_FULL_DESC, IDC_SYSCHECK_INTRO,
     IDC_SYSCHECK_LIST, IDC_SYSCHECK_LITE, IDC_SYSCHECK_LITE_DESC, IDC_SYSCHECK_NOTE,
-    IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
+    IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_KEEP_MODELS,
+    IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
     IDC_TOUR_BACK, IDC_TOUR_IMAGE, IDC_TOUR_NEXT, IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
@@ -73,6 +74,9 @@ use crate::wizard::model::{
 const WM_APP_STEP: u32 = WM_APP + 1;
 const WM_APP_BYTES: u32 = WM_APP + 2;
 const WM_APP_DONE: u32 = WM_APP + 3;
+/// Posted by `apply_buttons` on end pages: runs [`expose_finish_button`] after the sheet
+/// has shown Finish.
+const WM_APP_FINISH_BUTTON: u32 = WM_APP + 4;
 
 // On 64-bit Windows, DWLP_MSGRESULT = 0, DWLP_DLGPROC = 8, DWLP_USER = 16.
 const DWLP_MSGRESULT_IDX: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(DWLP_MSGRESULT as i32);
@@ -200,7 +204,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     // Plan 0.4.2 item 9: edition choice. A build below every floor is shown on the System check
     // page (Next disabled); `/edition=full` on a Lite-only build is refused before the wizard.
     let windows_build = effective_build(args.dev_windows_build);
-    let fresh_install = read_install_marker(&ctx.install_dir).is_none();
+    let fresh_install = read_install_marker(&ctx.install_dir).is_none()
+        && crate::edition::kept_data_edition(&ctx).is_none();
     let choice = install_choice(windows_build);
     if args.action == Action::Install
         && choice != InstallChoice::Refuse
@@ -228,6 +233,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         existing_model_mode,
         cli_model_mode: args.model_mode,
         cli_delete_data: args.delete_data,
+        cli_keep_models: args.keep_models,
         // A dev or test root never starts the app (`Ctx::from_dev_root` sets `start_after` false).
         cli_no_run: args.no_run || !ctx.start_after,
         licence_found,
@@ -598,16 +604,27 @@ unsafe extern "system" fn uninstall_confirm_proc(
             };
             let keep_label = strings::uninstall_keep_label(&state.ctx.home);
             set_item_text(hwnd, IDC_UNINSTALL_KEEP, &keep_label);
+            set_item_text(
+                hwnd,
+                IDC_UNINSTALL_KEEP_MODELS,
+                strings::UNINSTALL_KEEP_MODELS,
+            );
             set_item_text(hwnd, IDC_UNINSTALL_DELETE, strings::UNINSTALL_DELETE);
-            set_item_text(hwnd, IDC_UNINSTALL_WARNING, strings::UNINSTALL_WARNING);
+            set_delete_warning_text(hwnd, state.model.keep_models);
             set_item_text(
                 hwnd,
                 IDC_UNINSTALL_UNDERSTAND,
                 strings::UNINSTALL_UNDERSTAND,
             );
 
-            set_checked(hwnd, IDC_UNINSTALL_KEEP, !state.model.delete_data);
-            set_checked(hwnd, IDC_UNINSTALL_DELETE, state.model.delete_data);
+            let m = &state.model;
+            set_checked(hwnd, IDC_UNINSTALL_KEEP, !m.delete_data);
+            set_checked(
+                hwnd,
+                IDC_UNINSTALL_KEEP_MODELS,
+                m.delete_data && m.keep_models,
+            );
+            set_checked(hwnd, IDC_UNINSTALL_DELETE, m.delete_data && !m.keep_models);
             set_checked(hwnd, IDC_UNINSTALL_UNDERSTAND, state.model.delete_understood);
             sync_delete_warning_visibility(hwnd, state.model.show_delete_warning());
             1
@@ -621,12 +638,16 @@ unsafe extern "system" fn uninstall_confirm_proc(
                 match id {
                     IDC_UNINSTALL_KEEP => {
                         state.model.delete_data = false;
+                        state.model.keep_models = false;
                         sync_delete_warning_visibility(hwnd, false);
                         apply_buttons(hwnd, state.model.buttons_for(PageId::UninstallConfirm));
                         return 1;
                     }
-                    IDC_UNINSTALL_DELETE => {
+                    IDC_UNINSTALL_KEEP_MODELS | IDC_UNINSTALL_DELETE => {
+                        let keep_models = id == IDC_UNINSTALL_KEEP_MODELS;
                         state.model.delete_data = true;
+                        state.model.keep_models = keep_models;
+                        set_delete_warning_text(hwnd, keep_models);
                         sync_delete_warning_visibility(hwnd, true);
                         apply_buttons(hwnd, state.model.buttons_for(PageId::UninstallConfirm));
                         return 1;
@@ -898,6 +919,16 @@ unsafe extern "system" fn finish_proc(
             }
             0
         }
+        WM_APP_FINISH_BUTTON => {
+            let found = expose_finish_button(hwnd);
+            if let Some(state) = unsafe { page_state(hwnd) } {
+                log_line(
+                    &state.ctx.home,
+                    &format!("wizard: Finish button found={found}"),
+                );
+            }
+            1
+        }
         _ => 0,
     }
 }
@@ -911,6 +942,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
     let model_mode = state.model.model_mode;
     let edition = state.model.edition_for_install();
     let delete_data = state.model.delete_data;
+    let keep_models = delete_data && state.model.keep_models;
     let hwnd_raw = hwnd.0 as isize;
     let gate = Arc::clone(&state.gate);
     let bytes_done = Arc::clone(&state.bytes_done);
@@ -954,6 +986,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
                 &ctx,
                 &UninstallOpts {
                     delete_data,
+                    keep_models,
                     trust_root: None,
                 },
                 &progress,
@@ -1013,6 +1046,30 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
             WPARAM(0),
             LPARAM(flags as isize),
         );
+        // Posted after PSM_SETWIZBUTTONS so it runs after it: hides the dead Back arrow and
+        // shows Finish on end pages (sweep 12 V28).
+        let (show, mask) = WizardModel::show_flags(&buttons);
+        let _ = PostMessageW(
+            Some(sheet),
+            PSM_SHOWWIZBUTTONS,
+            WPARAM(show as usize),
+            LPARAM(mask as isize),
+        );
+        if buttons.finish {
+            let _ = PostMessageW(Some(hwnd), WM_APP_FINISH_BUTTON, WPARAM(0), LPARAM(0));
+        }
+    }
+    if buttons.finish {
+        // An explicit label also gives the Finish button its accessible name (sweep 11 U34).
+        let finish_wide = to_wide_nul(strings::BTN_FINISH);
+        unsafe {
+            SendMessageW(
+                sheet,
+                PSM_SETBUTTONTEXTW,
+                Some(WPARAM(PSWIZB_FINISH as usize)),
+                Some(LPARAM(finish_wide.as_ptr() as isize)),
+            );
+        }
     }
     let cancel_wide = to_wide_nul(buttons.cancel_label.unwrap_or(strings::BTN_CANCEL));
     unsafe {
@@ -1029,11 +1086,79 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
 
 /// `PSWIZB_CANCEL`: the Cancel button for `PSM_SETBUTTONTEXTW`.
 const PSWIZB_CANCEL_BTN: usize = 0x10;
+/// Aero wizard only: show or hide wizard buttons (`wParam` shown, `lParam` affected).
+const PSM_SHOWWIZBUTTONS: u32 = 0x0400 + 138;
+
+/// The sheet's Finish button: the Win32 button labelled Finish anywhere under the sheet (the
+/// Aero wizard nests its command buttons in a child window, so `GetDlgItem(sheet, ..)` misses it).
+fn find_finish_button(sheet: HWND) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetClassNameW, GetWindowTextW,
+    };
+    unsafe extern "system" fn visit(child: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let mut class = [0u16; 32];
+        let n = unsafe { GetClassNameW(child, &mut class) }.max(0) as usize;
+        let mut text = [0u16; 32];
+        let t = unsafe { GetWindowTextW(child, &mut text) }.max(0) as usize;
+        let label: String = String::from_utf16_lossy(&text[..t]).replace('&', "");
+        if String::from_utf16_lossy(&class[..n]).eq_ignore_ascii_case("Button")
+            && label == strings::BTN_FINISH
+        {
+            unsafe { *(lparam.0 as *mut isize) = child.0 as isize };
+            return false.into();
+        }
+        true.into()
+    }
+    let mut found: isize = 0;
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(sheet),
+            Some(visit),
+            LPARAM(&mut found as *mut isize as isize),
+        );
+    }
+    (found != 0).then_some(HWND(found as *mut c_void))
+}
+
+/// Sweep 11 U34: UI Automation did not list Finish on the Complete page. Make sure the Finish
+/// button is a shown, enabled tab stop and the default button, and give it the focus.
+fn expose_finish_button(page: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DM_SETDEFID, GetDlgCtrlID, WM_NEXTDLGCTL, WS_TABSTOP,
+    };
+    let Ok(sheet) = (unsafe { GetParent(page) }) else {
+        return false;
+    };
+    let Some(button) = find_finish_button(sheet) else {
+        return false;
+    };
+    unsafe {
+        let _ = ShowWindow(button, SW_SHOW);
+        let _ = EnableWindow(button, true);
+        let style = GetWindowLongW(button, GWL_STYLE);
+        let _ = SetWindowLongW(button, GWL_STYLE, style | WS_TABSTOP.0 as i32);
+        let id = GetDlgCtrlID(button);
+        if id != 0 {
+            SendMessageW(
+                sheet,
+                DM_SETDEFID,
+                Some(WPARAM(id as usize)),
+                Some(LPARAM(0)),
+            );
+        }
+        SendMessageW(
+            sheet,
+            WM_NEXTDLGCTL,
+            Some(WPARAM(button.0 as usize)),
+            Some(LPARAM(1)),
+        );
+    }
+    true
+}
 
 fn set_sheet_cancel(hwnd: HWND, enabled: bool, visible: bool) {
     // Aero wizard buttons have no control id, so `GetDlgItem(sheet, IDCANCEL)` finds nothing
     // (sweep 6 retest of N7). The sheet's own messages show/hide and enable/disable them.
-    const PSM_SHOWWIZBUTTONS: u32 = 0x0400 + 138;
     const PSM_ENABLEWIZBUTTONS: u32 = 0x0400 + 139;
     const PSWIZB_CANCEL: usize = 0x10;
     let Ok(sheet) = (unsafe { GetParent(hwnd) }) else {
@@ -1089,6 +1214,15 @@ fn set_progress_marquee(hwnd: HWND, enabled: bool) {
             Some(LPARAM(if enabled { 30 } else { 0 })),
         );
     }
+}
+
+fn set_delete_warning_text(hwnd: HWND, keep_models: bool) {
+    let text = if keep_models {
+        strings::UNINSTALL_WARNING_KEEP_MODELS
+    } else {
+        strings::UNINSTALL_WARNING
+    };
+    set_item_text(hwnd, IDC_UNINSTALL_WARNING, text);
 }
 
 fn sync_delete_warning_visibility(hwnd: HWND, visible: bool) {
@@ -1184,6 +1318,7 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
     for id in [IDC_MODELS_MINIMAL, IDC_MODELS_MINIMAL_DESC] {
         show_item(hwnd, id, !lite);
     }
+    restack_later_radio(hwnd, lite);
     let later_label = strings::model_mode_radio_label(ModelMode::Later, cat);
     set_item_text(hwnd, IDC_MODELS_LATER, &later_label);
     set_item_text(
@@ -1200,6 +1335,59 @@ fn ready_summary(state: &WizardState) -> String {
     match state.model.edition {
         Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat),
         Edition::Full => strings::ready_models_summary(state.model.model_mode, cat),
+    }
+}
+
+/// Top of a dialog control in its parent's client coordinates.
+fn item_top(hwnd: HWND, id: u16) -> Option<(HWND, i32, i32)> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let ctrl = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) }.ok()?;
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(ctrl, &mut r) }.ok()?;
+    let mut p = POINT {
+        x: r.left,
+        y: r.top,
+    };
+    let _ = unsafe { ScreenToClient(hwnd, &mut p) };
+    Some((ctrl, p.x, p.y))
+}
+
+/// Recheck W5: in Lite the Minimal radio is hidden; Later moves up into its slot so no gap is
+/// left, and goes back below Minimal in Full. Stateless: the template spaces the three radios
+/// evenly, so Later sits one step (Full to Minimal) below Minimal.
+fn restack_later_radio(hwnd: HWND, lite: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    let (Some((_, _, full_y)), Some((_, _, min_y)), Some((_, _, min_desc_y))) = (
+        item_top(hwnd, IDC_MODELS_FULL),
+        item_top(hwnd, IDC_MODELS_MINIMAL),
+        item_top(hwnd, IDC_MODELS_MINIMAL_DESC),
+    ) else {
+        return;
+    };
+    let later_y = if lite {
+        min_y
+    } else {
+        min_y + (min_y - full_y)
+    };
+    let desc_y = later_y + (min_desc_y - min_y);
+    for (id, y) in [(IDC_MODELS_LATER, later_y), (IDC_MODELS_LATER_DESC, desc_y)] {
+        if let Some((ctrl, x, _)) = item_top(hwnd, id) {
+            unsafe {
+                let _ = SetWindowPos(
+                    ctrl,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
     }
 }
 

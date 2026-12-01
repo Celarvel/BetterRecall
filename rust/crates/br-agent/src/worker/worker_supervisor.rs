@@ -39,6 +39,9 @@ use crate::worker::kill_on_close_job::KillOnCloseJob;
 use crate::worker::vc_runtime::VcRuntime;
 use crate::worker::worker_connection::{PipeWorkerStream, WorkerConnection, WorkerError};
 
+/// Error text while an edition prune holds the worker (sweep 11 U10: not an OCR failure).
+pub const MODELS_REMOVED_PAUSE: &str = "Worker paused while models are removed.";
+
 /// Starts and stops the worker process. Abstracted so tests can run a fake worker in-process.
 pub trait WorkerLauncher: Send + Sync {
     /// Starts a worker that connects to `pipe_name`. Returns its process id.
@@ -332,6 +335,8 @@ struct SupervisorInner {
     timer_stop: Mutex<bool>,
     timer_cv: Condvar,
     integrity_failed: AtomicBool,
+    /// Sweep 10 L10: while > 0 no worker starts (model cleanup holds the models folder).
+    holds: AtomicI32,
 }
 
 /// Owns the worker process: private pipe (DACL current user only, NETWORK denied), launch with
@@ -385,6 +390,7 @@ impl WorkerSupervisor {
             timer_stop: Mutex::new(false),
             timer_cv: Condvar::new(),
             integrity_failed: AtomicBool::new(false),
+            holds: AtomicI32::new(0),
         });
 
         let sup = Arc::new(Self {
@@ -498,6 +504,13 @@ impl WorkerSupervisor {
         self.inner.failures.store(0, Ordering::Release);
     }
 
+    /// The user asked to try again (0.4.3 OCR Retry): the next request starts the worker at once
+    /// instead of waiting out the restart backoff. A failed install integrity check stays.
+    pub fn clear_backoff(&self) {
+        self.inner.failures.store(0, Ordering::Release);
+        self.inner.next_attempt_ticks.store(0, Ordering::Release);
+    }
+
     /// Starts the worker when not running. Shared start runs under the supervisor's lifetime
     /// (never cancelled by a caller's `ct`; `ct` only ends this caller's wait).
     pub fn ensure(self: &Arc<Self>, ct: &CancelToken) -> Result<Arc<WorkerConnection>, WorkerError> {
@@ -520,6 +533,9 @@ impl WorkerSupervisor {
             if self.integrity_failed() {
                 return Err(WorkerError::Transport(integrity_message()));
             }
+            if self.inner.holds.load(Ordering::Acquire) > 0 {
+                return Err(WorkerError::Transport(MODELS_REMOVED_PAUSE.to_string()));
+            }
             if let Some(ref s) = st.in_flight {
                 s.clone()
             } else {
@@ -540,13 +556,21 @@ impl WorkerSupervisor {
                 let _ = thread::Builder::new()
                     .name("BetterRecall.WorkerStart".to_string())
                     .spawn(move || {
-                        let res = sup.start_shared();
+                        let mut res = sup.start_shared();
                         {
                             let mut g = sup
                                 .inner
                                 .start_gate
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
+                            // Sweep 12 Cc4: a hold taken while this start ran (it waits at most
+                            // 30 s) means the models folder is going: do not publish the worker.
+                            if let Ok(ref conn) = res
+                                && sup.inner.holds.load(Ordering::Acquire) > 0
+                            {
+                                conn.dispose();
+                                res = Err(WorkerError::Transport(MODELS_REMOVED_PAUSE.to_string()));
+                            }
                             if let Ok(ref conn) = res
                                 && !sup.inner.disposed.load(Ordering::Acquire)
                             {
@@ -996,6 +1020,29 @@ impl WorkerSupervisor {
         c.dispose();
     }
 
+    /// Stops the worker and keeps it stopped until the returned guard drops (sweep 10 L10:
+    /// an edition prune deletes model folders the worker would open). Waits for a start
+    /// already under way so it cannot slip in after the stop.
+    pub fn hold_stopped(&self) -> WorkerHold<'_> {
+        self.inner.holds.fetch_add(1, Ordering::AcqRel);
+        let hold = WorkerHold { inner: &self.inner };
+        for _ in 0..300 {
+            let busy = self
+                .inner
+                .start_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .in_flight
+                .is_some();
+            if !busy {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        self.shutdown();
+        hold
+    }
+
     pub fn shutdown(&self) {
         let (c, pid) = {
             let mut st = self
@@ -1238,4 +1285,15 @@ fn wait_with_timeout<T, E>(
         let _ = h.join();
     }
     res
+}
+
+/// Keeps the worker stopped while alive (see [`WorkerSupervisor::hold_stopped`]).
+pub struct WorkerHold<'a> {
+    inner: &'a SupervisorInner,
+}
+
+impl Drop for WorkerHold<'_> {
+    fn drop(&mut self) {
+        self.inner.holds.fetch_sub(1, Ordering::AcqRel);
+    }
 }

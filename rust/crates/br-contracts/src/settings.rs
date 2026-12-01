@@ -584,7 +584,14 @@ impl Default for GovernanceSettings {
 pub struct SecuritySettings {
     pub exclude_own_windows: bool,
     pub require_unlock: bool,
+    /// MCP and CLI read window after an unlock, in minutes (the UI follows the relock timers).
     pub unlock_timeout_min: i32,
+    /// 0.4.3: the UI relocks after this many idle minutes while a BetterRecall window is in
+    /// front (15, 30 or 60).
+    pub foreground_relock_min: i32,
+    /// 0.4.3: the UI relocks this many minutes after no BetterRecall window is in front
+    /// (0 = at once; 5, 10, 15, 30 or 60).
+    pub background_relock_min: i32,
     pub memory_isolation: bool,
     pub lock_on_session_lock: bool,
     #[serde(deserialize_with = "deser_string_default_on_null")]
@@ -601,6 +608,8 @@ impl Default for SecuritySettings {
             exclude_own_windows: true,
             require_unlock: true,
             unlock_timeout_min: 15,
+            foreground_relock_min: 30,
+            background_relock_min: 0,
             memory_isolation: true,
             lock_on_session_lock: true,
             key_protection: "auto".to_string(),
@@ -967,6 +976,11 @@ fn non_empty_trimmed_len_128(s: &str) -> bool {
     (1..=128).contains(&n) && !s.trim().is_empty()
 }
 
+/// Allowed `security.foregroundRelockMin` values (0.4.3).
+pub const FOREGROUND_RELOCK_MIN: [i32; 3] = [15, 30, 60];
+/// Allowed `security.backgroundRelockMin` values; 0 relocks at once (0.4.3).
+pub const BACKGROUND_RELOCK_MIN: [i32; 6] = [0, 5, 10, 15, 30, 60];
+
 fn range_i32(v: i32, lo: i32, hi: i32) -> bool {
     (lo..=hi).contains(&v)
 }
@@ -981,7 +995,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 77] = [
+    let rules: [(&'static str, bool); 79] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1072,6 +1086,14 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
         ("security.unlockTimeoutMin", range_i32(s.security.unlock_timeout_min, 1, 1440)),
+        (
+            "security.foregroundRelockMin",
+            FOREGROUND_RELOCK_MIN.contains(&s.security.foreground_relock_min),
+        ),
+        (
+            "security.backgroundRelockMin",
+            BACKGROUND_RELOCK_MIN.contains(&s.security.background_relock_min),
+        ),
         (
             "security.keyProtection",
             ["auto", "tpm", "passphrase", "dpapi"].contains(&s.security.key_protection.as_str()),

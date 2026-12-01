@@ -31,6 +31,8 @@ pub struct MockOptions {
     pub onboarded: Option<String>,
     /// `--mock-edition lite|full` (plan 0.4.2 item 9 screenshots).
     pub edition: Option<String>,
+    /// `--mock-ocr failing|no-models|ner` (0.4.3 Retry on the text recognition banners).
+    pub ocr: Option<String>,
 }
 
 impl Default for MockOptions {
@@ -47,6 +49,7 @@ impl Default for MockOptions {
             os_integrity: None,
             onboarded: None,
             edition: None,
+            ocr: None,
         }
     }
 }
@@ -186,8 +189,9 @@ struct MockState {
     osi_clean: bool,
     osi_ran: bool,
     osi_ignored: HashSet<(String, String)>,
-    osi_fixed: HashSet<(String, String)>,
-    osi_last_fix: Option<String>,
+    /// `--mock-ocr`: failing (cleared by Retry) | no-models (OCR model missing, Retry cannot
+    /// help until it is downloaded) | ner (name detector missing).
+    ocr_state: Option<String>,
 }
 
 pub struct MockAgent {
@@ -712,7 +716,11 @@ impl MockAgent {
                 last_unlock: None,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
-                models_downloaded: ["embedder", "ocr"].into_iter().map(String::from).collect(),
+                models_downloaded: ["embedder", "ocr"]
+                    .into_iter()
+                    .filter(|m| !(*m == "ocr" && options.ocr.as_deref() == Some("no-models")))
+                    .map(String::from)
+                    .collect(),
                 update_last_check: Some(now - Duration::hours(3)),
                 token_seq: 1,
                 recovery_set: matches!(
@@ -723,8 +731,7 @@ impl MockAgent {
                 osi_clean: options.os_integrity.as_deref() == Some("clean"),
                 osi_ran: options.os_integrity.is_some(),
                 osi_ignored: HashSet::new(),
-                osi_fixed: HashSet::new(),
-                osi_last_fix: None,
+                ocr_state: options.ocr.clone(),
                 mcp_approvals: vec![McpStandingApproval {
                     client: "signer:Anthropic, PBC|claude.exe".to_string(),
                     display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
@@ -906,6 +913,7 @@ impl AgentApi for MockAgent {
                 if st.settings.security.os_integrity && mock_os_integrity(&st).critical_open > 0 {
                     w.push("os-integrity".to_string());
                 }
+                w.extend(mock_ocr_warnings(&st));
                 w
             },
             user_paused: st.paused && matches!(st.pause_reason.as_deref(), Some("user" | "ipc")),
@@ -1085,6 +1093,8 @@ impl AgentApi for MockAgent {
         match key {
             "retention.days" => s.retention.days = value as i32,
             "security.unlockTimeoutMin" => s.security.unlock_timeout_min = value as i32,
+            "security.foregroundRelockMin" => s.security.foreground_relock_min = value as i32,
+            "security.backgroundRelockMin" => s.security.background_relock_min = value as i32,
             "capture.intervalMs" => s.capture.interval_ms = value as i32,
             "replay.seconds" => s.replay.seconds = value as i32,
             "replay.fps" => s.replay.fps = value as i32,
@@ -1944,7 +1954,9 @@ impl AgentApi for MockAgent {
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
         if next.len() < 6 || next.len() > 256 {
-            return Err(AgentError::server("The password must be 6 to 256 characters."));
+            return Err(AgentError::server(
+                "The password must be 6 to 256 characters.",
+            ));
         }
         if st.password_set && current.unwrap_or("") == WRONG_PASSPHRASE {
             return Err(AgentError::server("That password is not correct."));
@@ -1953,6 +1965,48 @@ impl AgentApi for MockAgent {
         st.password_failures = 0;
         st.password_blocked_until = None;
         Ok(())
+    }
+
+    fn password_setup(&self, next: &str) -> Result<bool, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if st.password_set {
+            return Err(AgentError::server(
+                "An unlock password is already set. Use Forgot password to reset it.",
+            ));
+        }
+        if next.chars().count() < 6 || next.chars().count() > 256 {
+            return Err(AgentError::server(
+                "The password must be 6 to 256 characters.",
+            ));
+        }
+        st.password_set = true;
+        st.settings.security.unlock_method = "password".to_string();
+        st.locked = false;
+        Ok(true)
+    }
+
+    fn password_reset(&self, code: Option<&str>, next: &str) -> Result<bool, AgentError> {
+        if next.chars().count() < 6 || next.chars().count() > 256 {
+            return Err(AgentError::server(
+                "The password must be 6 to 256 characters.",
+            ));
+        }
+        if let Some(code) = code {
+            let norm: String = code
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            if norm != MOCK_RECOVERY_CODE.replace('-', "") {
+                return Err(AgentError::server("Wrong recovery code."));
+            }
+        }
+        let mut st = self.state.lock().unwrap();
+        st.password_set = true;
+        st.password_failures = 0;
+        st.password_blocked_until = None;
+        st.locked = false;
+        Ok(true)
     }
 
     fn password_clear(&self, current: &str) -> Result<(), AgentError> {
@@ -2059,47 +2113,20 @@ impl AgentApi for MockAgent {
         Ok(mock_os_integrity(&st))
     }
 
-    fn os_integrity_plan(
-        &self,
-        items: &[(String, String)],
-    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
-        let st = self.state.lock().unwrap();
-        let state = mock_os_integrity(&st);
-        let mut plan = br_contracts::OsIntegrityPlan::default();
-        for r in &state.rows {
-            for f in &r.findings {
-                if f.fix.is_none() || !items.contains(&(r.check.clone(), f.fingerprint.clone())) {
-                    continue;
-                }
-                let (changes, restart) = match r.check.as_str() {
-                    "winlogon" => (vec![r"Set HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon Shell to explorer.exe".to_string()], false),
-                    "uac-off" => (vec![r"Set HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System EnableLUA to 1".to_string()], true),
-                    _ => (vec![format!("Fix: {}", f.title)], false),
-                };
-                plan.items.push(br_contracts::OsIntegrityPlanItem {
-                    check: r.check.clone(),
-                    fingerprint: f.fingerprint.clone(),
-                    title: f.title.clone(),
-                    changes,
-                    restart_needed: restart,
-                });
-            }
+    fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let mut models_missing = Vec::new();
+        if !st.models_downloaded.contains("ocr") {
+            models_missing.push("ocr".to_string());
         }
-        Ok(plan)
-    }
-
-    fn os_integrity_fix(&self, items: &[(String, String)]) -> Result<(), AgentError> {
-        let mut st = self.state.lock().unwrap();
-        st.osi_fixed.extend(items.iter().cloned());
-        st.osi_last_fix = Some("backup-20261130T120000Z".to_string());
-        Ok(())
-    }
-
-    fn os_integrity_undo(&self, _backup: &str) -> Result<(), AgentError> {
-        let mut st = self.state.lock().unwrap();
-        st.osi_fixed.clear();
-        st.osi_last_fix = None;
-        Ok(())
+        if st.ocr_state.as_deref() == Some("ner") {
+            models_missing.push("ner".to_string());
+        }
+        let retried = models_missing.iter().all(|m| m != "ocr");
+        if retried && st.ocr_state.as_deref() == Some("failing") {
+            st.ocr_state = None;
+        }
+        Ok(br_contracts::OcrRetry { retried, models_missing })
     }
 
     fn notice_dismiss(&self, code: &str) {
@@ -2158,6 +2185,12 @@ impl AgentApi for MockAgent {
                 st.models_downloaded.insert(id.to_string());
             }
         }
+        Ok(build_models_list(&st.models_downloaded))
+    }
+
+    fn models_remove(&self, id: &str) -> Result<ModelsList, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.models_downloaded.remove(id);
         Ok(build_models_list(&st.models_downloaded))
     }
 
@@ -2245,6 +2278,7 @@ fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
         lite_bytes: 450_000_000,
         free_bytes: 128_000_000_000,
         downloading: false,
+        needed: Vec::new(),
     }
 }
 
@@ -2642,6 +2676,9 @@ pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
     if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
         return EffectiveUnlockMode::Passphrase;
     }
+    if st.unlock_needs.eq_ignore_ascii_case("newpassphrase") {
+        return EffectiveUnlockMode::NewPassphrase;
+    }
     if st.unlock_needs.eq_ignore_ascii_case("password") {
         return EffectiveUnlockMode::Password;
     }
@@ -2699,21 +2736,31 @@ const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
     ("hosts-redirect", "Hosts file redirects", "warning"),
 ];
 
-/// (check, severity, title, detail, fix, manual steps).
+/// (check, severity, title, detail, manual steps).
 type MockOsiSample = (
     &'static str,
     &'static str,
     &'static str,
     &'static str,
-    Option<&'static str>,
-    Option<&'static str>,
+    &'static str,
 );
+
+/// Warning codes of `--mock-ocr`, as the agent reports them. A missing OCR model only keeps
+/// the replay warning while the model is still missing (a download clears it, as in the agent).
+fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
+    let codes: &[&str] = match st.ocr_state.as_deref() {
+        Some("failing") => &["ocr-failing", "replay-text-unchecked"],
+        Some("no-models") if !st.models_downloaded.contains("ocr") => &["replay-text-unchecked"],
+        Some("ner") => &["ner-unavailable"],
+        _ => &[],
+    };
+    codes.iter().map(|c| c.to_string()).collect()
+}
 
 fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
     use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
     let mut out = OsIntegrityState {
         enabled: st.settings.security.os_integrity,
-        last_fix: st.osi_last_fix.clone(),
         ..Default::default()
     };
     if !st.osi_ran {
@@ -2727,32 +2774,28 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
             "critical",
             "Winlogon Shell is not explorer.exe",
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell = explorer.exe, C:\Users\Public\svc.exe",
-            Some("restoreWinlogon"),
-            None,
+            r"Set HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell back to explorer.exe.",
         ),
         (
             "uac-off",
             "warning",
             "User Account Control (EnableLUA) is off",
             r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA = 0",
-            Some("enableUac"),
-            None,
+            "Enable User Account Control in Control Panel (requires a restart).",
         ),
         (
             "defender-off",
             "warning",
             "Defender real-time protection is off",
             "Real-time protection: off; tamper protection: on",
-            None,
-            Some("Turn real-time protection on in Windows Security > Virus & threat protection."),
+            "Turn real-time protection on in Windows Security > Virus & threat protection.",
         ),
         (
             "secure-boot-off",
             "info",
             "Secure Boot is off",
             r"HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled = 0",
-            None,
-            Some("Turn on Secure Boot in the PC's UEFI firmware settings."),
+            "Turn on Secure Boot in the PC's UEFI firmware settings.",
         ),
     ];
     for (i, (id, title, sev)) in MOCK_OSI_CHECKS.iter().enumerate() {
@@ -2768,9 +2811,9 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
             row.reason = Some("access denied: root\\subscription".to_string());
         }
         if !st.osi_clean {
-            for (sid, fsev, ftitle, detail, fix, manual) in samples.iter() {
+            for (sid, fsev, ftitle, detail, manual) in samples.iter() {
                 let fp = format!("{:064x}", i + 1);
-                if sid != id || st.osi_fixed.contains(&(id.to_string(), fp.clone())) {
+                if sid != id {
                     continue;
                 }
                 let ignored = st.osi_ignored.contains(&(id.to_string(), fp.clone()));
@@ -2787,8 +2830,7 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
                     title: ftitle.to_string(),
                     detail: detail.to_string(),
                     fingerprint: fp,
-                    fix: fix.map(str::to_string),
-                    manual: manual.map(str::to_string),
+                    manual: Some(manual.to_string()),
                     ignored,
                 });
             }
@@ -2908,6 +2950,33 @@ mod tests {
         assert!(!st2.locked);
         let res = agent.search(&SearchQuery::simple("invoice")).unwrap();
         assert!(res.count > 0);
+    }
+
+    #[test]
+    fn mock_ocr_banners_and_retry_follow_the_agent() {
+        let has = |a: &MockAgent, code: &str| a.status().warnings.iter().any(|w| w == code);
+
+        let failing = MockAgent::new(MockOptions { ocr: Some("failing".into()), ..Default::default() });
+        assert!(has(&failing, "ocr-failing") && has(&failing, "replay-text-unchecked"));
+        let r = failing.ocr_retry().unwrap();
+        assert!(r.retried && r.models_missing.is_empty());
+        assert!(!has(&failing, "ocr-failing") && !has(&failing, "replay-text-unchecked"));
+
+        // "Download later": Retry cannot help, the banner stays until the model is in.
+        let no_models = MockAgent::new(MockOptions { ocr: Some("no-models".into()), ..Default::default() });
+        assert!(has(&no_models, "replay-text-unchecked"));
+        let r = no_models.ocr_retry().unwrap();
+        assert!(!r.retried);
+        assert_eq!(r.models_missing, vec!["ocr".to_string()]);
+        assert!(has(&no_models, "replay-text-unchecked"));
+        no_models.models_download("ocr").unwrap();
+        assert!(!has(&no_models, "replay-text-unchecked"));
+
+        let ner = MockAgent::new(MockOptions { ocr: Some("ner".into()), ..Default::default() });
+        let r = ner.ocr_retry().unwrap();
+        assert!(r.retried);
+        assert_eq!(r.models_missing, vec!["ner".to_string()]);
+        assert!(has(&ner, "ner-unavailable"));
     }
 
     #[test]

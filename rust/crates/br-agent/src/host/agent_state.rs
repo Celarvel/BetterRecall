@@ -17,10 +17,58 @@ struct GateState {
     until: Option<DateTime<Utc>>,
     until_mono: i64,
     user_locked: bool,
+    /// 0.4.3: the UI side of the gate (see [`ReadGate::presence`]).
+    ui_open: bool,
+    ui_until_mono: i64,
+    ui_in_front: bool,
+    /// When the UI side last opened (monotonic ms), for [`UNLOCK_GRACE_MS`].
+    ui_opened_mono: i64,
+    /// Long UI requests running (sweep 12 Ac1); a background report waits for them.
+    ui_holds: u32,
+    ui_background_pending: bool,
 }
 
-/// Windows Hello / password read gate: open for `security.unlockTimeoutMin` after an unlock,
-/// closed on lock or session lock. Timeout runs on a monotonic clock (counts sleep, ignores wall-clock steps).
+/// Sweep 12: the unlock prompt (Windows Hello) takes the front, so br-ui reports "background"
+/// during it and focus comes back only after the prompt closes. An instant background relock
+/// waits this long after an unlock; coming back in front within it keeps the UI open.
+pub const UNLOCK_GRACE_MS: i64 = 10_000;
+
+/// How long the UI stays unlocked (0.4.3, `security.foregroundRelockMin` /
+/// `security.backgroundRelockMin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiRelock {
+    /// Idle minutes while a BetterRecall window is in front.
+    pub foreground_min: i32,
+    /// Minutes after no BetterRecall window is in front; 0 relocks at once.
+    pub background_min: i32,
+}
+
+/// What br-ui reports about its windows (`presence` verb, 0.4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiPresence {
+    /// A BetterRecall window came to the front.
+    Foreground,
+    /// No BetterRecall window is in front any more.
+    Background,
+    /// Mouse or key input in a BetterRecall window (sent at most every 30 s).
+    Activity,
+}
+
+impl UiPresence {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "foreground" => Some(Self::Foreground),
+            "background" => Some(Self::Background),
+            "activity" => Some(Self::Activity),
+            _ => None,
+        }
+    }
+}
+
+/// Windows Hello / password read gate, closed on lock or session lock. Two windows open at an
+/// unlock (0.4.3): pipes (MCP, CLI) read for `security.unlockTimeoutMin`; the UI stays open while
+/// it is in use in front (idle timer) and for a short time in the background, as br-ui reports.
+/// Timeouts run on a monotonic clock (counts sleep, ignores wall-clock steps).
 pub struct ReadGate {
     now: WallClock,
     mono_ms: MonoClock,
@@ -52,10 +100,95 @@ impl ReadGate {
                 until: None,
                 until_mono: 0,
                 user_locked: false,
+                ui_open: false,
+                ui_until_mono: 0,
+                ui_opened_mono: 0,
+                ui_holds: 0,
+                ui_background_pending: false,
+                ui_in_front: false,
             }),
         }
     }
 
+    fn ui_live(&self, st: &GateState) -> bool {
+        st.ui_open && !st.user_locked && (self.mono_ms)() < st.ui_until_mono
+    }
+
+    /// The UI side of the gate (Ui pipe, status `locked`).
+    pub fn is_ui_open(&self, require_unlock: bool) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.user_locked {
+            return false;
+        }
+        !require_unlock || self.ui_live(&st)
+    }
+
+    /// br-ui's windows came to the front, left it, or saw input. Moves only the UI deadline and
+    /// never reopens a closed gate. Background with `background_min` 0 closes the UI side at once.
+    pub fn presence(&self, p: UiPresence, relock: UiRelock) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let live = self.ui_live(&st);
+        let now = (self.mono_ms)();
+        match p {
+            UiPresence::Foreground | UiPresence::Activity => {
+                st.ui_in_front = true;
+                st.ui_background_pending = false;
+                if live {
+                    st.ui_until_mono = now + minutes_ms(relock.foreground_min.max(1));
+                }
+            }
+            UiPresence::Background => {
+                st.ui_in_front = false;
+                if live && st.ui_holds > 0 {
+                    // An export or chat answer the user started is still running.
+                    st.ui_background_pending = true;
+                } else if live {
+                    st.ui_until_mono = now + minutes_ms(relock.background_min.max(0));
+                    if relock.background_min <= 0 {
+                        let grace_end = st.ui_opened_mono + UNLOCK_GRACE_MS;
+                        if now < grace_end {
+                            st.ui_until_mono = grace_end;
+                        } else {
+                            st.ui_open = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lock, Panic or session lock and no unlock since.
+    pub fn is_user_locked(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).user_locked
+    }
+
+    /// A long UI request started (sweep 12 Ac1).
+    pub fn hold_ui(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.ui_holds += 1;
+    }
+
+    /// A long UI request ended. When it was the last one and the UI went to the background
+    /// meanwhile, the background rule applies now. Returns true when the UI side closed.
+    pub fn release_ui(&self, relock: UiRelock) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.ui_holds = st.ui_holds.saturating_sub(1);
+        if st.ui_holds > 0 || !std::mem::take(&mut st.ui_background_pending) || st.ui_in_front {
+            return false;
+        }
+        if !self.ui_live(&st) {
+            return false;
+        }
+        let now = (self.mono_ms)();
+        st.ui_until_mono = now + minutes_ms(relock.background_min.max(0));
+        if relock.background_min <= 0 {
+            st.ui_open = false;
+            return true;
+        }
+        false
+    }
+
+    /// Pipes (MCP, CLI): open for `security.unlockTimeoutMin` after an unlock.
     pub fn is_open(&self, require_unlock: bool) -> bool {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.user_locked {
@@ -84,6 +217,7 @@ impl ReadGate {
     pub fn lock_by_user(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.until = None;
+        st.ui_open = false;
         st.user_locked = true;
     }
 
@@ -93,11 +227,19 @@ impl ReadGate {
         st.user_locked = false;
     }
 
-    pub fn open(&self, timeout_min: i32) -> DateTime<Utc> {
+    /// Unlock: opens the pipe window for `timeout_min` and the UI side on its foreground idle
+    /// timer (an unlock is done in front; the Hello prompt may hold the front meanwhile, and br-ui
+    /// reports where it really is right after).
+    pub fn open(&self, timeout_min: i32, relock: UiRelock) -> DateTime<Utc> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let span = Duration::minutes(timeout_min.max(1) as i64);
+        let now = (self.mono_ms)();
         st.user_locked = false;
-        st.until_mono = (self.mono_ms)() + span.num_milliseconds();
+        st.until_mono = now + span.num_milliseconds();
+        st.ui_open = true;
+        st.ui_in_front = true;
+        st.ui_until_mono = now + minutes_ms(relock.foreground_min.max(1));
+        st.ui_opened_mono = now;
         let u = (self.now)() + span;
         st.until = Some(u);
         u
@@ -106,7 +248,12 @@ impl ReadGate {
     pub fn close(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.until = None;
+        st.ui_open = false;
     }
+}
+
+fn minutes_ms(min: i32) -> i64 {
+    i64::from(min) * 60_000
 }
 
 pub type ChangedCallback = Arc<dyn Fn() + Send + Sync>;
@@ -140,6 +287,7 @@ impl PauseController {
         "keylost",
         "storeerror",
         "lock",
+        "panic",
         "storage",
         "user",
         "ipc",

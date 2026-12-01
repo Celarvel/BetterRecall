@@ -28,7 +28,16 @@ pub fn hex_argb(v: u32) -> Hsla {
 
 /// Text color for a fill: black on light fills, white on dark ones (WCAG relative luminance above 0.5).
 pub fn text_on(fill: Hsla) -> Hsla {
-    let c = gpui::hsla_to_rgba(fill);
+    if luminance(fill) > 0.5 {
+        hex_argb(0xFF000000)
+    } else {
+        hex_argb(0xFFFFFFFF)
+    }
+}
+
+/// WCAG relative luminance of an opaque color.
+pub fn luminance(c: Hsla) -> f32 {
+    let c = gpui::hsla_to_rgba(c);
     let lin = |v: f32| {
         if v <= 0.040_45 {
             v / 12.92
@@ -36,12 +45,32 @@ pub fn text_on(fill: Hsla) -> Hsla {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     };
-    let l = 0.2126 * lin(c.red) + 0.7152 * lin(c.green) + 0.0722 * lin(c.blue);
-    if l > 0.5 {
-        hex_argb(0xFF000000)
-    } else {
-        hex_argb(0xFFFFFFFF)
-    }
+    0.2126 * lin(c.red) + 0.7152 * lin(c.green) + 0.0722 * lin(c.blue)
+}
+
+/// WCAG contrast ratio of two opaque colors (1.0..=21.0).
+pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Destructive button fill in the Windows Dark and Light themes: WinUI's light-theme critical red.
+/// The dark-theme critical color (#FF99A4) is a text color; white on it is 2:1.
+pub const DANGER_FILL: u32 = 0xFFC42B1C;
+
+/// Destructive button states from one opaque fill: the label is black or white (whichever has the
+/// higher contrast on the fill), and hover / pressed shade the fill away from the label so contrast only grows.
+/// Returns `(rest, hover, pressed, text)`.
+pub fn danger_states(fill: Hsla) -> (Hsla, Hsla, Hsla, Hsla) {
+    let (black, white) = (hex_argb(0xFF000000), hex_argb(0xFFFFFFFF));
+    let text = if contrast_ratio(fill, black) > contrast_ratio(fill, white) { black } else { white };
+    let away = if luminance(text) > luminance(fill) { 0.0 } else { 1.0 };
+    let shade = |amount: f32| {
+        let c = gpui::hsla_to_rgba(fill);
+        let m = |v: f32| v + (away - v) * amount;
+        rgb_to_hsla(Rgba::new(m(c.red), m(c.green), m(c.blue), 1.0))
+    };
+    (fill, shade(0.1), shade(0.2), text)
 }
 
 /// Apply an opacity multiplier to an `Hsla` color.
@@ -294,6 +323,13 @@ pub struct FluentTheme {
     pub system_critical_bg: Hsla,
     pub system_attention_bg: Hsla,
 
+    // ---- Destructive button (one rule for every theme: an opaque red fill whose label is at least
+    // 4.5:1 at rest, hover and pressed; see `danger_states`) ----
+    pub danger_fill: Hsla,
+    pub danger_fill_hover: Hsla,
+    pub danger_fill_pressed: Hsla,
+    pub text_on_danger: Hsla,
+
     // ---- Control-specific overrides (primarily for High Contrast fidelity) ----
     pub subtle_button_bg: Hsla,
     pub subtle_button_border: Hsla,
@@ -341,6 +377,7 @@ impl FluentTheme {
     /// selection): they use the Windows accent color itself (`base`) instead of WinUI's lighter `Light2`
     /// step (user, 2026-11-30). Accent text keeps `Light3`/`Light2` so links stay readable on dark.
     pub fn dark(accent: AccentPalette) -> Self {
+        let danger = danger_states(hex_argb(DANGER_FILL));
         let accent_default = accent.base;
         let accent_secondary = with_opacity(accent.base, 0.9);
         let accent_tertiary = with_opacity(accent.base, 0.8);
@@ -450,6 +487,11 @@ impl FluentTheme {
             system_critical_bg: hex_argb(0xFF442726),
             system_attention_bg: hex_argb(0x08FFFFFF),
 
+            danger_fill: danger.0,
+            danger_fill_hover: danger.1,
+            danger_fill_pressed: danger.2,
+            text_on_danger: danger.3,
+
             subtle_button_bg: subtle_transparent,
             subtle_button_border: subtle_transparent,
             nav_content_bg: layer_fill_default,
@@ -491,6 +533,7 @@ impl FluentTheme {
 
     /// Construct the exact WinUI 3 Light palette from `generic.xaml`.
     pub fn light(accent: AccentPalette) -> Self {
+        let danger = danger_states(hex_argb(DANGER_FILL));
         let accent_default = accent.dark1;
         let accent_secondary = with_opacity(accent.dark1, 0.9);
         let accent_tertiary = with_opacity(accent.dark1, 0.8);
@@ -598,6 +641,11 @@ impl FluentTheme {
             system_caution_bg: hex_argb(0xFFFFF4CE),
             system_critical_bg: hex_argb(0xFFFDE7E9),
             system_attention_bg: hex_argb(0x80F6F6F6),
+
+            danger_fill: danger.0,
+            danger_fill_hover: danger.1,
+            danger_fill_pressed: danger.2,
+            text_on_danger: danger.3,
 
             subtle_button_bg: subtle_transparent,
             subtle_button_border: subtle_transparent,
@@ -724,6 +772,12 @@ impl FluentTheme {
             system_critical_bg: hc.window,
             system_attention_bg: hc.window,
 
+            // High Contrast: the system highlight pair, like the accent button.
+            danger_fill: hc.highlight,
+            danger_fill_hover: hc.highlight,
+            danger_fill_pressed: hc.highlight,
+            text_on_danger: hc.highlight_text,
+
             // App.xaml HighContrast SubtleButtonStyle: visible button edge
             subtle_button_bg: hc.button_face,
             subtle_button_border: hc.button_text,
@@ -821,6 +875,25 @@ mod tests {
         let dark = FluentTheme::dark(accent);
         assert_eq!(dark.accent_fill_default, accent.base);
         assert_eq!(dark.text_on_accent_primary, hex_argb(0xFF000000));
+    }
+
+    #[test]
+    fn destructive_buttons_read_in_dark_and_light() {
+        // V1: white on #FF99A4 was 2.03:1. Every state must be 4.5:1 or more in both Windows themes.
+        for t in [
+            FluentTheme::dark(AccentPalette::default()),
+            FluentTheme::light(AccentPalette::default()),
+        ] {
+            assert_eq!(t.danger_fill.alpha, 1.0);
+            for fill in [t.danger_fill, t.danger_fill_hover, t.danger_fill_pressed] {
+                let ratio = contrast_ratio(fill, t.text_on_danger);
+                assert!(ratio >= 4.5, "{:?}: {ratio}", t.variant);
+            }
+        }
+        let dark = FluentTheme::dark(AccentPalette::default());
+        assert_eq!(dark.danger_fill, hex_argb(DANGER_FILL));
+        assert_eq!(dark.text_on_danger, hex_argb(0xFFFFFFFF));
+        assert!(contrast_ratio(hex_argb(0xFFFF99A4), hex_argb(0xFFFFFFFF)) < 2.1);
     }
 
     #[test]

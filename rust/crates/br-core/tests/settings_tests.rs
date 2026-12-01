@@ -102,6 +102,10 @@ fn try_update_rejects_bad_values_and_saves_nothing() {
         (r#"{"inference":{"gpuAdapter":"   "}}"#, "Invalid inference.gpuAdapter."),
         (r#"{"privacy":{"panicPurgeMinutes":1441}}"#, "Invalid privacy.panicPurgeMinutes."),
         (r#"{"security":{"unlockTimeoutMin":0}}"#, "Invalid security.unlockTimeoutMin."),
+        (r#"{"security":{"foregroundRelockMin":20}}"#, "Invalid security.foregroundRelockMin."),
+        (r#"{"security":{"foregroundRelockMin":0}}"#, "Invalid security.foregroundRelockMin."),
+        (r#"{"security":{"backgroundRelockMin":1}}"#, "Invalid security.backgroundRelockMin."),
+        (r#"{"security":{"backgroundRelockMin":-5}}"#, "Invalid security.backgroundRelockMin."),
         (r#"{"capture":{"monitors":[64]}}"#, "Invalid capture.monitors."),
         (r#"{"privacy":{"denyPathPrefixes":["x"]}}"#, "Invalid privacy.denyPathPrefixes."),
         (r#"{"inference":{"device":"tpu"}}"#, "Invalid inference.device."),
@@ -751,4 +755,20 @@ fn conflicting_hotkeys_are_repaired_not_saved_invalid_s3_2() {
     let s = SettingsStore::load(h.path());
     assert!(SettingsStore::validate(&s.current()).is_none());
     assert!(s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)).is_none());
+}
+
+/// Sweep 10 M4: a patch naming one MCP tool keeps every other tool switch.
+#[test]
+fn try_update_merges_mcp_tools_entry_by_entry() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!(
+        None,
+        s.try_update(&j(r#"{"mcp":{"tools":{"search_history":false,"get_transcript":false}}}"#))
+    );
+    assert_eq!(None, s.try_update(&j(r#"{"mcp":{"tools":{"get_images":true}}}"#)));
+    let t = &s.current().mcp.tools;
+    assert_eq!(Some(&false), t.get("search_history"));
+    assert_eq!(Some(&false), t.get("get_transcript"));
+    assert_eq!(Some(&true), t.get("get_images"));
 }

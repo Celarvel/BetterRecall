@@ -11,12 +11,13 @@ use std::path::Path;
 use gpui::Keystroke;
 
 use crate::fluent::icons::{
-    CLOCK, CLOUD, COLOR_PALETTE, DOCUMENT, DOWNLOAD, FONT_SIZE, LIGHTNING, LINK, LOCK, MONITOR,
-    PHOTO, SEARCH, SHIELD, STOPWATCH, STORAGE, SYNC, VIDEO, VOLUME,
+    CLOCK, CLOUD, COLOR_PALETTE, DOCUMENT, DOWNLOAD, FONT_SIZE, HELP, INFO, LIGHTNING, LINK, LOCK,
+    MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH, STORAGE, SYNC, VIDEO, VOLUME,
 };
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
-/// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`).
+/// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`,
+/// then the Benchmark, Help and About pages, which moved here from the main nav in 0.4.3).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsNavGroup {
     pub id: &'static str,
@@ -44,7 +45,29 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
     SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
     SettingsNavGroup { id: "update", label: "Update", glyph: SYNC },
+    SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
+    SettingsNavGroup { id: "help", label: "Help", glyph: HELP },
+    SettingsNavGroup { id: "about", label: "About", glyph: INFO },
 ];
+
+/// Settings groups that show a whole page owned by the main shell (its own lifecycle: Benchmark
+/// stops its run on leave, and so on). Picking one navigates to that page.
+pub const PAGE_GROUPS: [(&str, crate::args::Page); 3] = [
+    ("bench", crate::args::Page::Bench),
+    ("help", crate::args::Page::Help),
+    ("about", crate::args::Page::About),
+];
+
+pub fn page_of_group(id: &str) -> Option<crate::args::Page> {
+    PAGE_GROUPS.iter().find(|(g, _)| *g == id).map(|(_, p)| *p)
+}
+
+pub fn group_of_page(page: crate::args::Page) -> Option<&'static str> {
+    PAGE_GROUPS
+        .iter()
+        .find(|(_, p)| *p == page)
+        .map(|(g, _)| *g)
+}
 
 pub fn group_label(id: &str) -> &'static str {
     SETTINGS_NAV_GROUPS
@@ -266,6 +289,19 @@ const CHOICES_INF_DEV: &[SettingChoice] = &[
     SettingChoice { value: "npu", label: "NPU" },
     SettingChoice { value: "gpu", label: "GPU" },
     SettingChoice { value: "cpu", label: "CPU" },
+];
+const CHOICES_FG_RELOCK: &[SettingChoice] = &[
+    SettingChoice { value: "15", label: "15 minutes" },
+    SettingChoice { value: "30", label: "30 minutes" },
+    SettingChoice { value: "60", label: "1 hour" },
+];
+const CHOICES_BG_RELOCK: &[SettingChoice] = &[
+    SettingChoice { value: "0", label: "Instant" },
+    SettingChoice { value: "5", label: "5 minutes" },
+    SettingChoice { value: "10", label: "10 minutes" },
+    SettingChoice { value: "15", label: "15 minutes" },
+    SettingChoice { value: "30", label: "30 minutes" },
+    SettingChoice { value: "60", label: "1 hour" },
 ];
 const CHOICES_INF_TOKENS: &[SettingChoice] = &[
     SettingChoice { value: "70", label: "70 (fastest)" },
@@ -820,9 +856,21 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: None,
     },
     SettingDescriptor {
+        key: "security.foregroundRelockMin", group: "security", kind: SettingKind::IntChoice,
+        label: "Relock while open after",
+        description: Some("Time with no mouse or keyboard input while BetterRecall is in front."),
+        min: None, max: None, choices: CHOICES_FG_RELOCK, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "security.backgroundRelockMin", group: "security", kind: SettingKind::IntChoice,
+        label: "Relock in the background after",
+        description: Some("Time after you switch away from BetterRecall. Instant locks as soon as you switch."),
+        min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
-        label: "Stay unlocked for (minutes)",
-        description: None,
+        label: "MCP and command line stay unlocked for (minutes)",
+        description: Some("After each unlock, AI apps and scripts can read your history this long, whether or not BetterRecall is in front."),
         min: Some(1.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1209,6 +1257,8 @@ pub fn get_int(s: &Settings, key: &str) -> i64 {
         "governance.deferCpuPercent" => i64::from(s.governance.defer_cpu_percent),
         "governance.deferGpuPercent" => i64::from(s.governance.defer_gpu_percent),
         "security.unlockTimeoutMin" => i64::from(s.security.unlock_timeout_min),
+        "security.foregroundRelockMin" => i64::from(s.security.foreground_relock_min),
+        "security.backgroundRelockMin" => i64::from(s.security.background_relock_min),
         "ipc.maxPauseS" => i64::from(s.ipc.max_pause_s),
         "ipc.maxResults" => i64::from(s.ipc.max_results),
         "ipc.defaultResults" => i64::from(s.ipc.default_results),
@@ -1250,6 +1300,8 @@ pub fn set_int(s: &mut Settings, key: &str, v: i64) {
         "governance.deferCpuPercent" => s.governance.defer_cpu_percent = v as i32,
         "governance.deferGpuPercent" => s.governance.defer_gpu_percent = v as i32,
         "security.unlockTimeoutMin" => s.security.unlock_timeout_min = v as i32,
+        "security.foregroundRelockMin" => s.security.foreground_relock_min = v as i32,
+        "security.backgroundRelockMin" => s.security.background_relock_min = v as i32,
         "ipc.maxPauseS" => s.ipc.max_pause_s = v as i32,
         "ipc.maxResults" => s.ipc.max_results = v as i32,
         "ipc.defaultResults" => s.ipc.default_results = v as i32,
@@ -2032,10 +2084,9 @@ mod tests {
 
     #[test]
     fn all_sixteen_schema_groups_have_descriptors() {
-        for g in SETTINGS_NAV_GROUPS
-            .iter()
-            .filter(|g| !matches!(g.id, "osIntegrity" | "models" | "update"))
-        {
+        for g in SETTINGS_NAV_GROUPS.iter().filter(|g| {
+            !matches!(g.id, "osIntegrity" | "models" | "update") && page_of_group(g.id).is_none()
+        }) {
             assert!(
                 descriptors_in_group(g.id).next().is_some(),
                 "group {} should have descriptors",

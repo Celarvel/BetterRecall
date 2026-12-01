@@ -7,7 +7,7 @@
 
 use gpui::Hsla;
 
-use super::tokens::{AccentPalette, FluentTheme, hex_argb, with_opacity};
+use super::tokens::{AccentPalette, FluentTheme, danger_states, hex_argb, with_opacity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flavor {
@@ -240,6 +240,9 @@ impl FluentTheme {
         t.system_caution_bg = with_opacity(yellow, tint);
         t.system_critical_bg = with_opacity(red, tint);
         t.system_attention_bg = with_opacity(surface0, 0.5);
+        // Destructive button: the flavor's red with the label color that reads on it (black on the
+        // pastel reds, white on Latte's), same rule as the Windows themes.
+        (t.danger_fill, t.danger_fill_hover, t.danger_fill_pressed, t.text_on_danger) = danger_states(red);
 
         t.nav_content_bg = base;
         t.nav_content_border = stroke;
@@ -310,6 +313,18 @@ mod tests {
         assert_eq!(t.variant, ThemeVariant::Light);
         assert_eq!(t.accent_fill_default, opaque(0x8839ef));
         assert_eq!(t.window_bg, opaque(0xe6e9ef));
+    }
+
+    #[test]
+    fn destructive_buttons_read_in_every_flavor() {
+        use crate::fluent::tokens::contrast_ratio;
+        for flavor in [Flavor::Latte, Flavor::Frappe, Flavor::Macchiato, Flavor::Mocha] {
+            let t = FluentTheme::catppuccin(flavor, "mauve");
+            for fill in [t.danger_fill, t.danger_fill_hover, t.danger_fill_pressed] {
+                let ratio = contrast_ratio(fill, t.text_on_danger);
+                assert!(ratio >= 4.5, "{flavor:?}: {ratio}");
+            }
+        }
     }
 
     #[test]

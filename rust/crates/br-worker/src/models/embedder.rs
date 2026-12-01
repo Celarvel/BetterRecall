@@ -173,6 +173,15 @@ impl Embedder {
             }
         }
         let key = raw_key.to_ascii_lowercase();
+        if !self.sessions.contains_key(&key) && self.manifest.is_absent(&file) {
+            // 0.4.3: this backend's graphs were left out on this PC; the device fails over and the
+            // agent offers the download.
+            crate::models::needs::need(&self.manifest, &[&file]);
+            return Err(WorkerError::DeviceFailed(format!(
+                "{} graph {file} is not installed on this PC",
+                self.manifest.name
+            )));
+        }
         if !self.sessions.contains_key(&key) {
             let map: Option<HashMap<String, Vec<i64>>> =
                 shapes.map(|sh| sh.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
@@ -497,9 +506,11 @@ impl Embedder {
         }
     }
 
-    /// Error of `embed_image` on a text-only embedder.
+    /// Error of `embed_image` on a text-only embedder. Sweep 10 M1: "model not installed", so
+    /// the agent keeps the screen queued until the Full embedder is in (a Lite -> Full switch
+    /// saves the edition before its download finishes) instead of failing it for good.
     pub fn no_image_model() -> WorkerError {
-        WorkerError::bad_request("this embedder has no image model")
+        WorkerError::ModelNotInstalled("image embedder".to_string())
     }
 
     fn take(

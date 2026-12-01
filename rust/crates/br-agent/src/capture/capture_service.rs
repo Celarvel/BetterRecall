@@ -63,6 +63,8 @@ pub struct CaptureService {
     engine: Mutex<Option<Arc<ReplayEngine>>>,
     audio: Mutex<Option<Arc<AudioReplayEncoder>>>,
     audio_retry: Mutex<RetryBackoff>,
+    /// Serializes `sync_replay_audio` (sweep 12 Bc1).
+    audio_sync: Mutex<()>,
     outputs: Mutex<OutputsState>,
     tick_state: Mutex<TickState>,
     pending_trigger_at: AtomicI64,
@@ -140,6 +142,7 @@ impl CaptureService {
             engine: Mutex::new(None),
             audio: Mutex::new(None),
             audio_retry: Mutex::new(RetryBackoff::new(2000, 120_000)),
+            audio_sync: Mutex::new(()),
             outputs: Mutex::new(OutputsState {
                 outputs: Vec::new(),
                 layout_gen: 0,
@@ -207,6 +210,25 @@ impl CaptureService {
             .unwrap_or_else(|e| e.into_inner())
             .outputs
             .clone()
+    }
+
+    /// Every output is stalled (no frames, see [`OutputCapture::stalled`]); `false` with no
+    /// outputs. Pure (sweep 12 V14).
+    pub fn all_stalled(stalled: &[bool]) -> bool {
+        !stalled.is_empty() && stalled.iter().all(|s| *s)
+    }
+
+    /// Capture runs but no output delivers frames, so nothing new is stored.
+    pub fn capture_stalled(&self) -> bool {
+        let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
+        Self::all_stalled(&flags)
+    }
+
+    /// After a session unlock: try new duplications now instead of waiting out the back-off.
+    pub fn retry_duplication_now(&self) {
+        for o in self.outputs() {
+            o.retry_duplication_now();
+        }
     }
 
     /// Test helper: installs synthetic [`OutputCapture`]s and bumps layout generation.
@@ -369,52 +391,74 @@ impl CaptureService {
     }
 
     fn sync_replay_audio(&self, s: &Settings, replay_paused: bool) {
+        // Sweep 12 Bc1: opening or stopping the WASAPI device can take seconds. Do it outside the
+        // `audio` lock so panic, lock and forget_recent never wait on it; `audio_sync` keeps two
+        // syncs from racing each other.
+        let _sync = self.audio_sync.lock().unwrap_or_else(|e| e.into_inner());
         let r = &s.replay;
         let clamped_seconds = r.seconds.clamp(15, 600);
         let want_audio = r.enabled && r.audio;
-        let mut audio_slot = self.audio.lock().unwrap_or_else(|e| e.into_inner());
-        let retry = self.audio_retry.lock().unwrap_or_else(|e| e.into_inner());
-        if want_audio
-            && audio_slot
-                .as_ref()
-                .is_none_or(|a| a.seconds() != clamped_seconds)
-        {
-            let now = tick_count64();
-            if audio_slot.is_some() || retry.due(now) {
-                if let Some(old) = audio_slot.take() {
-                    old.stop();
+        let now = tick_count64();
+        let (old, start_new) = {
+            let mut audio_slot = self.audio.lock().unwrap_or_else(|e| e.into_inner());
+            let retry = self.audio_retry.lock().unwrap_or_else(|e| e.into_inner());
+            if want_audio
+                && audio_slot
+                    .as_ref()
+                    .is_none_or(|a| a.seconds() != clamped_seconds)
+            {
+                if audio_slot.is_some() || retry.due(now) {
+                    (audio_slot.take(), true)
+                } else {
+                    (None, false)
                 }
-                let guard = self.guard.clone();
-                let muted: BoolProvider =
-                    Arc::new(move || guard.audio_now().gate != AudioGate::Allowed);
-                match AudioReplayEncoder::new(
-                    self.loopback.clone(),
-                    clamped_seconds,
-                    self.lock_memory.load(Ordering::Acquire),
-                    muted,
-                ) {
-                    Ok(enc) => {
-                        *audio_slot = Some(Arc::new(enc));
-                        retry.succeeded();
-                    }
-                    Err(e) => {
-                        let next_s = retry.failed(now) / 1000;
-                        AgentLog::warn_err(
-                            &format!("replay audio unavailable (retry in {next_s} s)"),
-                            &e,
-                        );
-                    }
-                }
+            } else if !want_audio {
+                (audio_slot.take(), false)
+            } else {
+                (None, false)
             }
-        } else if !want_audio
-            && let Some(old) = audio_slot.take()
-        {
+        };
+        if let Some(old) = old {
             old.stop();
         }
-        if !want_audio {
-            retry.succeeded();
+        if start_new {
+            let guard = self.guard.clone();
+            let muted: BoolProvider =
+                Arc::new(move || guard.audio_now().gate != AudioGate::Allowed);
+            match AudioReplayEncoder::new(
+                self.loopback.clone(),
+                clamped_seconds,
+                self.lock_memory.load(Ordering::Acquire),
+                muted,
+            ) {
+                Ok(enc) => {
+                    *self.audio.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(enc));
+                    self.audio_retry
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .succeeded();
+                }
+                Err(e) => {
+                    let next_s = self
+                        .audio_retry
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .failed(now)
+                        / 1000;
+                    AgentLog::warn_err(
+                        &format!("replay audio unavailable (retry in {next_s} s)"),
+                        &e,
+                    );
+                }
+            }
         }
-        if let Some(ref a) = *audio_slot {
+        if !want_audio {
+            self.audio_retry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .succeeded();
+        }
+        if let Some(ref a) = *self.audio.lock().unwrap_or_else(|e| e.into_inner()) {
             a.set_paused(replay_paused);
         }
     }
@@ -892,6 +936,10 @@ impl CaptureService {
     }
 
     pub fn panic(&self) {
+        // Sweep 12 Bc2: a request queued (or a grab staged) before the press is not stored.
+        for o in &self.outputs.lock().unwrap_or_else(|e| e.into_inner()).outputs {
+            o.discard_pending_keyframe();
+        }
         if let Some(eng) = self.engine() {
             eng.panic();
         }

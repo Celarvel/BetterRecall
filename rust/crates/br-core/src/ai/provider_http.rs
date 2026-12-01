@@ -147,8 +147,16 @@ pub trait HttpTransport: Send + Sync {
 pub struct UreqTransport;
 
 impl UreqTransport {
-    fn build_agent(header_timeout: Duration) -> ureq::Agent {
+    fn build_agent(header_timeout: Duration, url: &str) -> ureq::Agent {
+        // Sweep 12 Ac4: a local endpoint is plain http on this PC; never hand it to a proxy
+        // from HTTP_PROXY/ALL_PROXY (the UI promises the data stays on this PC).
+        let proxy = if ProviderHttp::is_loopback(url) {
+            None
+        } else {
+            ureq::Proxy::try_from_env()
+        };
         let config = ureq::Agent::config_builder()
+            .proxy(proxy)
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_connect(Some(header_timeout))
@@ -179,7 +187,7 @@ impl HttpTransport for UreqTransport {
         if let Err(e) = std::thread::Builder::new()
             .name("BetterRecall.HttpSend".to_string())
             .spawn(move || {
-                let agent = Self::build_agent(header_timeout);
+                let agent = Self::build_agent(header_timeout, &req.url);
                 let res = if req.method.eq_ignore_ascii_case("POST") {
                     let mut builder = agent.post(&req.url);
                     if let Some(ref ct_hdr) = req.content_type {

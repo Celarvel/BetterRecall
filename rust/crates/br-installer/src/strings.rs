@@ -85,8 +85,10 @@ pub const READY_MODELS_LABEL: &str = "Models folder:";
 pub const READY_START_CHECK: &str = "Start BetterRecall when Setup finishes";
 
 pub const UNINSTALL_HEADER: &str = "Uninstall BetterRecall";
-pub const UNINSTALL_DELETE: &str = "Delete my data";
-pub const UNINSTALL_WARNING: &str = "This permanently deletes your screen history, replays, keys and downloaded models. It cannot be undone.";
+pub const UNINSTALL_KEEP_MODELS: &str = "Delete my data, keep the downloaded models";
+pub const UNINSTALL_DELETE: &str = "Delete everything";
+pub const UNINSTALL_WARNING: &str = "This permanently deletes your screen history, replays, settings, keys and downloaded models. It cannot be undone.";
+pub const UNINSTALL_WARNING_KEEP_MODELS: &str = "This permanently deletes your screen history, replays, settings and keys. It cannot be undone.";
 pub const UNINSTALL_UNDERSTAND: &str = "I understand";
 
 pub const PROGRESS_HEADER_INSTALL: &str = "Installing BetterRecall";
@@ -104,6 +106,7 @@ pub const FINISH_HEADER_ERROR: &str = "Setup Failed";
 pub const BTN_INSTALL: &str = "Install";
 pub const BTN_UNINSTALL: &str = "Uninstall";
 pub const BTN_NEXT: &str = "Next";
+pub const BTN_FINISH: &str = "Finish";
 pub const BTN_CANCEL: &str = "Cancel";
 /// Cancel button label while models download: it stops only the download.
 pub const BTN_STOP_DOWNLOAD: &str = "Stop download";
@@ -119,15 +122,15 @@ pub const FINISH_UNINSTALLED_REBOOT: &str =
 pub const FINISH_CANCELLED: &str = "Setup was cancelled. Nothing was changed.";
 pub const FINISH_NOTHING_TO_DO: &str = "Nothing to modify.";
 
-pub const FINISH_MODELS_OFFLINE: &str = "Models were not downloaded because there is no internet connection. Add them later from the Models page or by running Setup again.";
-pub const FINISH_MODELS_CANCELLED: &str = "The model download was stopped. BetterRecall is installed and your model choice was saved. Partly downloaded models are kept: the Models page in the app resumes them, or run Setup again (Apps > Installed apps > Modify).";
+pub const FINISH_MODELS_OFFLINE: &str = "Models were not downloaded because there is no internet connection. Add them later in Settings > Models or by running Setup again.";
+pub const FINISH_MODELS_CANCELLED: &str = "The model download was stopped. BetterRecall is installed and your model choice was saved. Partly downloaded models are kept: Settings > Models in the app resumes them, or run Setup again (Apps > Installed apps > Modify).";
 
 pub const HINT_IN_USE: &str = "Quit BetterRecall from the tray and run Setup again.";
 pub const HINT_ALREADY_RUNNING: &str =
     "Another BetterRecall Setup window is already open. Close it and try again.";
 pub const HINT_PAYLOAD: &str =
     "The installer file may be incomplete or damaged. Download BetterRecall Setup again.";
-pub const HINT_MODELS: &str = "Run Setup again (Apps > Installed apps > Modify) or open the Models page in the app to try again.";
+pub const HINT_MODELS: &str = "Run Setup again (Apps > Installed apps > Modify) or open Settings > Models in the app to try again.";
 pub const HINT_INTEGRITY: &str =
     "BetterRecall's files were changed or are damaged. Download BetterRecall Setup again and reinstall.";
 
@@ -159,6 +162,23 @@ pub fn modify_removal_notice(component_ids: &[&str], total_bytes: u64) -> String
 
 /// N2: Detail line shown on the Finish page when delete-data uninstall left the data folder
 /// in place because unknown files remained inside it.
+pub fn finish_uninstalled_models_kept(dir: &Path) -> String {
+    format!("The downloaded models were kept in {}.", dir.display())
+}
+
+/// Finish detail after "Keep my data and models" (sweep 12 V38); `models` is a custom models
+/// folder outside `home`.
+pub fn finish_uninstalled_kept_all(home: &Path, models: Option<&Path>) -> String {
+    match models {
+        Some(m) => format!(
+            "Your data is still in {} and your models in {}.",
+            home.display(),
+            m.display()
+        ),
+        None => format!("Your data and models are still in {}.", home.display()),
+    }
+}
+
 pub fn finish_uninstalled_data_kept(home: &Path) -> String {
     format!(
         "Some files were not created by BetterRecall, so {} was kept.",
@@ -221,7 +241,7 @@ pub fn model_mode_description(mode: ModelMode) -> &'static str {
             "Search, OCR and privacy filters; no audio transcription or SigLIP 2 fallback."
         }
         ModelMode::Later => {
-            "Nothing is downloaded now; add models later from the app's Models page or by running Setup again from Apps > Installed apps."
+            "Nothing is downloaded now; add models later in the app's Settings > Models or by running Setup again from Apps > Installed apps."
         }
     }
 }
@@ -269,7 +289,7 @@ fn format_size(bytes: u64) -> String {
 
 pub fn uninstall_keep_label(home: &Path) -> String {
     format!(
-        "Keep my data (screen history, settings and keys stay in {})",
+        "Keep my data and models (they stay in {} for a later install)",
         home.display()
     )
 }
@@ -316,7 +336,7 @@ pub fn short_failure_reason(reason: &str) -> String {
 pub fn finish_models_failed(reason: &str) -> String {
     let reason = short_failure_reason(reason);
     format!(
-        "Model download did not finish ({reason}). BetterRecall is installed; run Setup again (Apps > Installed apps > Modify) or open the Models page in the app to try again."
+        "Model download did not finish ({reason}). BetterRecall is installed; run Setup again (Apps > Installed apps > Modify) or open Settings > Models in the app to try again."
     )
 }
 

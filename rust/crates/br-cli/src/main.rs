@@ -71,25 +71,6 @@ fn main() {
         std::process::exit(code);
     }
 
-    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("os-fix")) {
-        // OS Integrity fix helper (0.4.2 item 1): started elevated by the UI through UAC, after the
-        // install integrity check above; changes only what --items names, or replays one undo log.
-        let mut stdout = io::stdout().lock();
-        let mut stderr = io::stderr().lock();
-        let code = br_cli::run_os_fix(
-            &args[1..],
-            br_cli::OsFixEnv {
-                provider: &br_osintegrity::WindowsProvider,
-                writer: &br_osintegrity::WindowsWriter,
-                elevated: br_osintegrity::fix::process_is_elevated(),
-                now: std::time::SystemTime::now(),
-                stdout: &mut stdout,
-                stderr: &mut stderr,
-            },
-        );
-        std::process::exit(code);
-    }
-
     if args.first().is_some_and(|a| a.eq_ignore_ascii_case("mcp")) {
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();

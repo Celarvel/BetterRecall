@@ -268,6 +268,9 @@ fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
     assert!(g.dropped.is_empty());
     assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
     assert!(!g.vectors.contains_key(&blank), "no OCR text, no vector");
+    // Sweep 10 M2: kept (shown in the timeline), not failed.
+    assert!(!g.failed.contains_key(&blank));
+    assert_eq!(vec![blank.clone()], g.settled_no_vector);
     drop(g);
     sched.stop();
     sup.dispose();

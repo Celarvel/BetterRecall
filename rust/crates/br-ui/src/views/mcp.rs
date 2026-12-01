@@ -21,6 +21,7 @@ use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, ROBOT, glyph_icon};
 use crate::mock::{AgentApi, McpStandingApproval};
 use crate::views::bypass::{self, BypassFlow};
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::platform;
@@ -548,7 +549,13 @@ impl McpView {
         let backend = build_backend(&mode);
         let (clients, target_hints, server) = collect_clients_and_hints(backend.as_ref());
         let focus_handle = cx.focus_handle();
-        let approvals = agent.mcp_approvals().unwrap_or_default();
+        // Sweep 10 L6: no pipe round trip on the GPUI thread while the main window opens; the
+        // page loads its approvals when it is opened (`refresh`). The mock answers in memory.
+        let approvals = if agent.is_live() {
+            Default::default()
+        } else {
+            agent.mcp_approvals().unwrap_or_default()
+        };
         Self {
             bypass: BypassFlow::new(window, cx),
             agent,
@@ -677,6 +684,13 @@ impl McpView {
     fn set_switch(&mut self, key: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if key == bypass::MCP_KEY && on {
             self.bypass.open(bypass::MCP_KEY, self.agent.as_ref());
+            self.bypass.focus_first(window, cx);
+            BypassFlow::refresh_after_open(
+                self.agent.clone(),
+                |v: &mut Self| &mut v.bypass,
+                window,
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -872,6 +886,11 @@ fn expander_shell(t: &FluentTheme) -> gpui::Div {
 impl Render for McpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        // Sweep 11: a lock ends every standing approval in the agent; drop the shown copy too
+        // (the page reloads the real list when it is opened again).
+        if self.agent.status().locked && !self.approvals.is_empty() {
+            self.approvals.clear();
+        }
         let bypass_on = self.agent.settings().mcp.bypass_permissions;
         let settings_cards = self.render_settings(&t, cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
@@ -963,9 +982,11 @@ impl Render for McpView {
                                     h_flex()
                                         .gap(px(8.0))
                                         .items_center()
+                                        // V37: one accent button per screen; every client row has
+                                        // its own Add, so they are standard buttons (like list
+                                        // rows in Windows Settings).
                                         .children(add_label.map(|label| {
                                             FluentButton::new(("mcp-primary", idx))
-                                                .accent()
                                                 .disabled(primary_disabled || primary_loading)
                                                 .label(if primary_loading { "..." } else { label })
                                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1041,12 +1062,7 @@ impl Render for McpView {
                 }
             }))
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(900.0))
-                    .pt(px(8.0))
-                    .px(px(24.0))
-                    .pb(px(24.0))
+                page_column()
                     .gap(px(12.0))
                     .children(self.tip_visible.then(|| {
                         render_tip(

@@ -78,6 +78,15 @@ fn chosen_row(bench: &BenchResult) -> Option<&BenchDevice> {
 }
 
 /// Judges the worker's benchmark. `None` when the chosen row or its model is unknown.
+/// 0.4.3: true when the benchmark measured EmbeddingGemma 2 on the NPU and it failed there.
+pub fn npu_rejects_embedder(bench: &BenchResult) -> bool {
+    bench.devices.iter().any(|d| {
+        d.device.eq_ignore_ascii_case("NPU")
+            && d.model.as_deref() == Some("embeddinggemma-2")
+            && !d.ok
+    })
+}
+
 pub fn evaluate_speed(bench: &BenchResult, tokens: i32, whisper: bool) -> Option<SpeedCheck> {
     let row = chosen_row(bench)?;
     let model = row.model.clone().unwrap_or_default();
@@ -270,5 +279,22 @@ mod tests {
         let dir = std::path::PathBuf::from(env!("OUT_DIR")).join("br-speed-missing");
         let r = run_bench(&dir.join("nope.exe"), &dir, Duration::from_secs(1), &|| false);
         assert!(r.unwrap_err().starts_with("starting "));
+    }
+
+    // 0.4.3 two-phase NPU fallback: only an EmbeddingGemma 2 failure on the NPU asks for SigLIP 2.
+    #[test]
+    fn npu_rejection_of_the_embedder_is_detected() {
+        let fail = bench(
+            "CPU",
+            vec![
+                row("CPU", "embeddinggemma-2", 90.0, true),
+                row("NPU", "embeddinggemma-2", 0.0, false),
+            ],
+        );
+        assert!(npu_rejects_embedder(&fail));
+        let pass = bench("NPU", vec![row("NPU", "embeddinggemma-2", 20.0, true)]);
+        assert!(!npu_rejects_embedder(&pass));
+        let gpu = bench("GPU", vec![row("GPU", "embeddinggemma-2", 0.0, false)]);
+        assert!(!npu_rejects_embedder(&gpu));
     }
 }

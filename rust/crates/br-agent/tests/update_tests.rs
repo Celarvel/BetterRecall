@@ -781,11 +781,13 @@ fn update_download_rejects_concurrent_update_and_models_running() {
                     path: "manifest.json".to_string(),
                     size: manifest.len() as u64,
                     sha256: sha256_hex(&manifest),
+                    backend: None,
                 },
                 CatalogFile {
                     path: "silero_vad.onnx".to_string(),
                     size: weights.len() as u64,
                     sha256: sha256_hex(&weights),
+                    backend: None,
                 },
             ],
         }],
@@ -1134,11 +1136,13 @@ fn apply_refuses_while_models_downloading() {
                     path: "manifest.json".to_string(),
                     size: manifest.len() as u64,
                     sha256: sha256_hex(&manifest),
+                    backend: None,
                 },
                 CatalogFile {
                     path: "silero_vad.onnx".to_string(),
                     size: weights.len() as u64,
                     sha256: sha256_hex(&weights),
+                    backend: None,
                 },
             ],
         }],
@@ -1585,6 +1589,48 @@ fn d3_check_at_keeps_applying_state() {
     host.shutdown();
 }
 
+// Sweep 12 Cc5: `update download` during an apply neither overwrites `applying` nor runs.
+#[test]
+fn cc5_download_during_apply_keeps_applying_state() {
+    let dir = TempDir::new("upd-cc5-applying");
+    let host = make_test_host(&dir);
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    let rel = make_signed_release(
+        "0.3.0",
+        "BetterRecall-Setup-0.3.0.exe",
+        vec![0x42u8; 1024],
+        &priv_pem,
+    );
+    let gh_rel = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+    server.set_file("/releases", serde_json::to_vec(&vec![gh_rel]).unwrap());
+
+    let (_launches, hook) = make_launcher();
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.2.0".to_string()),
+        fast_retries: true,
+        launcher: Some(hook),
+        now_override: None,
+    }));
+
+    host.update_check(&CancelToken::none()).unwrap();
+    host.update_download(&mut |_| {}, &CancelToken::none())
+        .unwrap();
+    assert_eq!(host.update_apply().unwrap().state, "applying");
+
+    assert!(
+        host.update_download(&mut |_| {}, &CancelToken::none())
+            .is_err()
+    );
+    let after = host.update_check(&CancelToken::none()).unwrap();
+    assert_eq!(after.state, "applying");
+
+    host.shutdown();
+}
+
 // D3: Two concurrent apply calls with the launcher seam produce exactly one launch.
 #[test]
 fn d3_concurrent_apply_calls_launch_once() {
@@ -1843,4 +1889,339 @@ fn k3_dev_only_key_refused_for_stable() {
     serve_release(&server, "0.4.0-rc.1", &a, true);
     assert!(host.update_check(&CancelToken::none()).unwrap().available);
     host.shutdown();
+}
+
+// Sweep 10 L17: a published next trust file that has already expired is not adopted while the
+// current one is valid (adopting it would refuse every update).
+#[test]
+fn k3_expired_next_trust_is_not_adopted() {
+    let dir = TempDir::new("k3-expired-next");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let root = root_of(&chain);
+    chain.next("2026-01-01T00:00:00Z", |_| {});
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_trust(&server, &chain, 2, 2);
+    serve_release(&server, "0.3.0", &a, false);
+    let now = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", Some(now))));
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(
+        server.request_paths().iter().any(|p| p.ends_with("/trust/trust-2.json")),
+        "trust v2 was offered"
+    );
+    assert_eq!(st.trust_version, Some(1), "{st:?}");
+    assert!(st.available, "updates still accepted under v1: {st:?}");
+    assert!(!trust_dir(&dir).join("trust-2.json").exists());
+    host.shutdown();
+}
+
+// ---------------- Installer download: resume, stall detection, Range validation ----------------
+mod resume {
+    use super::*;
+    use std::time::Instant;
+
+    use br_agent::host::AgentHost;
+
+    const EXE: &str = "/releases/download/v0.3.0/Setup.exe";
+
+    struct Fixture {
+        dir: TempDir,
+        host: Arc<AgentHost>,
+        server: LocalHttpServer,
+        payload: Vec<u8>,
+    }
+
+    impl Fixture {
+        fn new(label: &str) -> Self {
+            let dir = TempDir::new(label);
+            let host = make_test_host(&dir);
+            let (priv_pem, pub_pem) = gen_keypair();
+            let server = LocalHttpServer::start(HashMap::new());
+            let payload: Vec<u8> = (0..262_144u32).map(|i| (i % 253) as u8).collect();
+            let rel = make_signed_release("0.3.0", "Setup.exe", payload.clone(), &priv_pem);
+            let entry = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+            server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+            host.set_update_test_config(Some(UpdateTestConfig {
+                feed_url: server.feed_url(),
+                allowed_prefix: server.release_prefix(),
+                trust_root: Some(pub_pem),
+                current_version: Some("0.3.0-dev".to_string()),
+                fast_retries: true,
+                launcher: None,
+                now_override: None,
+            }));
+            Self {
+                dir,
+                host,
+                server,
+                payload,
+            }
+        }
+
+        fn ver_dir(&self) -> PathBuf {
+            DataPaths::updates_dir(&self.dir.path().join("home")).join("0.3.0")
+        }
+
+        fn part(&self) -> PathBuf {
+            self.ver_dir().join("Setup.exe.part")
+        }
+
+        fn meta(&self) -> PathBuf {
+            self.ver_dir().join("Setup.exe.part.json")
+        }
+
+        fn installer(&self) -> PathBuf {
+            self.ver_dir().join("Setup.exe")
+        }
+
+        fn exe_requests(&self) -> Vec<common::RecordedReq> {
+            self.server
+                .requests()
+                .into_iter()
+                .filter(|r| r.path == EXE)
+                .collect()
+        }
+
+        /// Runs a download that the server stalls after `first` bytes and cancels it once the
+        /// part holds them. Leaves `.part` + resume info behind; returns the part length.
+        fn leave_partial(&self, first: usize) -> u64 {
+            self.server.stall_once(EXE, first, Duration::from_secs(8));
+            let cts = CancelSource::new();
+            let token = cts.token();
+            let part = self.part();
+            let mut events = Vec::new();
+            thread::scope(|s| {
+                s.spawn(|| {
+                    assert!(
+                        until(
+                            || fs::metadata(&part).is_ok_and(|m| m.len() >= first as u64),
+                            Duration::from_secs(5),
+                        ),
+                        "partial installer never reached {first} bytes"
+                    );
+                    cts.cancel();
+                });
+                self.host
+                    .update_download(&mut |p| events.push(p), &token)
+                    .unwrap();
+            });
+            assert_eq!(events.last().map(|e| e.phase.as_str()), Some("cancelled"));
+            assert!(self.meta().is_file(), "resume info must stay with the partial");
+            fs::metadata(&part).unwrap().len()
+        }
+
+        fn download(&self) -> Vec<UpdateProgress> {
+            let mut events = Vec::new();
+            self.host
+                .update_download(&mut |p| events.push(p), &CancelToken::none())
+                .unwrap();
+            events
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.host.shutdown();
+        }
+    }
+
+    fn assert_monotonic(events: &[UpdateProgress]) {
+        let mut last = 0u64;
+        for e in events
+            .iter()
+            .filter(|e| matches!(e.phase.as_str(), "downloading" | "verifying" | "done"))
+        {
+            assert!(
+                e.done_bytes >= last,
+                "done_bytes went back from {last} to {} ({events:?})",
+                e.done_bytes
+            );
+            last = e.done_bytes;
+        }
+    }
+
+    // A kept partial is resumed: the server sees `Range: bytes=<part len>-` and answers 206.
+    #[test]
+    fn kept_partial_resumes_with_range_and_206() {
+        let fx = Fixture::new("upd-resume206");
+        let have = fx.leave_partial(65_536);
+        assert!(have >= 65_536);
+
+        let events = fx.download();
+        assert_eq!(events.last().map(|e| e.phase.as_str()), Some("done"), "{events:?}");
+        assert_eq!(fs::read(fx.installer()).unwrap(), fx.payload);
+        assert!(!fx.part().exists());
+        assert!(!fx.meta().exists(), "resume info is removed after success");
+
+        let reqs = fx.exe_requests();
+        let last = reqs.last().unwrap();
+        assert_eq!(last.range.as_deref(), Some(format!("bytes={have}-").as_str()));
+        assert_eq!(last.status, 206);
+        let first_dl = events.iter().find(|e| e.phase == "downloading").unwrap();
+        assert_eq!(first_dl.done_bytes, have, "progress starts from the kept bytes");
+        assert_monotonic(&events);
+    }
+
+    // The server goes silent mid-body; the updater drops the connection, reconnects with Range,
+    // and finishes without waiting for the server's own timeout.
+    #[test]
+    fn stalled_connection_reconnects_with_range_and_completes() {
+        let fx = Fixture::new("upd-stall");
+        fx.server.stall_once(EXE, 32_768, Duration::from_secs(20));
+
+        let started = Instant::now();
+        let events = fx.download();
+        let took = started.elapsed();
+        assert_eq!(events.last().map(|e| e.phase.as_str()), Some("done"), "{events:?}");
+        assert_eq!(fs::read(fx.installer()).unwrap(), fx.payload);
+        assert!(took < Duration::from_secs(15), "stall was not detected early: {took:?}");
+
+        let reqs = fx.exe_requests();
+        assert_eq!(reqs.len(), 2, "{reqs:?}");
+        assert!(reqs[0].range.is_none());
+        assert_eq!(reqs[1].range.as_deref(), Some("bytes=32768-"));
+        assert_eq!(reqs[1].status, 206);
+        assert_monotonic(&events);
+    }
+
+    // A server that ignores Range (200) gets a fresh download; the result is still verified.
+    #[test]
+    fn server_ignoring_range_falls_back_to_fresh_download() {
+        let fx = Fixture::new("upd-norange");
+        let have = fx.leave_partial(65_536);
+        fx.server.ignore_range(EXE);
+
+        let events = fx.download();
+        assert_eq!(events.last().map(|e| e.phase.as_str()), Some("done"), "{events:?}");
+        assert_eq!(fs::read(fx.installer()).unwrap(), fx.payload);
+        let last = fx.exe_requests().pop().unwrap();
+        assert_eq!(last.range.as_deref(), Some(format!("bytes={have}-").as_str()));
+        assert_eq!(last.status, 200);
+        assert_monotonic(&events);
+    }
+
+    // A 206 whose Content-Range does not start at the part's end is not appended; the updater
+    // starts over without Range.
+    #[test]
+    fn mismatched_content_range_restarts_from_zero() {
+        let fx = Fixture::new("upd-badrange");
+        fx.leave_partial(65_536);
+        fx.server.bad_content_range(EXE);
+
+        let events = fx.download();
+        assert_eq!(events.last().map(|e| e.phase.as_str()), Some("done"), "{events:?}");
+        assert_eq!(fs::read(fx.installer()).unwrap(), fx.payload);
+        let reqs = fx.exe_requests();
+        let n = reqs.len();
+        assert!(reqs[n - 2].range.is_some() && reqs[n - 2].status == 206, "{reqs:?}");
+        assert!(reqs[n - 1].range.is_none() && reqs[n - 1].status == 200, "{reqs:?}");
+        assert_monotonic(&events);
+    }
+
+    // A resumed part whose bytes are wrong fails the signed sha256 and is deleted with its
+    // resume info; nothing is marked ready.
+    #[test]
+    fn sha_mismatch_after_resume_is_rejected_and_partial_deleted() {
+        let fx = Fixture::new("upd-badsha");
+        let have = fx.leave_partial(65_536) as usize;
+        fs::write(fx.part(), vec![0xEEu8; have]).unwrap();
+
+        let events = fx.download();
+        let last = events.last().unwrap();
+        assert_eq!(last.phase, "failed", "{events:?}");
+        assert!(!fx.part().exists(), "bad partial must be deleted");
+        assert!(!fx.meta().exists(), "resume info must be deleted with it");
+        assert!(!fx.installer().exists());
+        assert!(fx.exe_requests().last().unwrap().range.is_some());
+        let st = fx.host.update_status().unwrap();
+        assert_ne!(st.state, "ready", "{st:?}");
+    }
+
+    // A partial left for another installer (different sha256 in its resume info) is discarded
+    // and the download starts without Range.
+    #[test]
+    fn partial_for_other_installer_is_discarded() {
+        let fx = Fixture::new("upd-othermeta");
+        fx.leave_partial(65_536);
+        let raw = fs::read_to_string(fx.meta()).unwrap();
+        let mut meta: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        meta["sha256"] = serde_json::Value::String("00".repeat(32));
+        fs::write(fx.meta(), serde_json::to_vec(&meta).unwrap()).unwrap();
+
+        let events = fx.download();
+        assert_eq!(events.last().map(|e| e.phase.as_str()), Some("done"), "{events:?}");
+        assert_eq!(fs::read(fx.installer()).unwrap(), fx.payload);
+        let last = fx.exe_requests().pop().unwrap();
+        assert!(last.range.is_none(), "{last:?}");
+    }
+
+    // Cancel while the server is stalled returns within about a second and keeps the partial.
+    #[test]
+    fn cancel_during_stall_returns_promptly() {
+        let fx = Fixture::new("upd-cancelstall");
+        fx.server.stall_once(EXE, 16_384, Duration::from_secs(20));
+        let cts = CancelSource::new();
+        let token = cts.token();
+        let part = fx.part();
+        let mut events = Vec::new();
+        let mut lag = None;
+        thread::scope(|s| {
+            let h = s.spawn(|| {
+                assert!(until(
+                    || fs::metadata(&part).is_ok_and(|m| m.len() >= 16_384),
+                    Duration::from_secs(5),
+                ));
+                // Let the connection sit silent for a moment, then cancel mid-stall.
+                thread::sleep(Duration::from_millis(500));
+                let at = Instant::now();
+                cts.cancel();
+                at
+            });
+            fx.host
+                .update_download(&mut |p| events.push(p), &token)
+                .unwrap();
+            let returned = Instant::now();
+            lag = Some(returned - h.join().unwrap());
+        });
+        let lag = lag.unwrap();
+        assert!(lag < Duration::from_secs(2), "cancel took {lag:?}");
+        assert_eq!(events.last().map(|e| e.phase.as_str()), Some("cancelled"));
+        assert_eq!(fs::metadata(fx.part()).unwrap().len(), 16_384);
+        assert!(fx.meta().is_file());
+        assert_eq!(fx.exe_requests().len(), 1, "no reconnect before cancel");
+    }
+}
+
+/// Sweep 10 M19: Setup reported success for a newer version, but the old version still runs: the
+/// updater records a failure (backoff) instead of reinstalling the same payload at every wake.
+#[test]
+fn installed_report_for_a_version_that_did_not_arrive_records_a_failure() {
+    let dir = TempDir::new("upd-same-version");
+    let updates_dir = DataPaths::updates_dir(&dir.path().join("home"));
+    fs::create_dir_all(&updates_dir).unwrap();
+    let state_path = updates_dir.join("state.json");
+    fs::write(
+        &state_path,
+        serde_json::to_vec(&serde_json::json!({ "downloaded": "99.0.0" })).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        updates_dir.join("last-install.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": "99.0.0",
+            "exitCode": 0,
+            "utc": "2026-12-01T01:00:00Z"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let host = make_test_host(&dir);
+    let status = host.update_status().unwrap();
+    assert_eq!(status.state, "error");
+    assert!(status.error.as_deref().unwrap_or("").contains("did not change"), "{:?}", status.error);
+    let st: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert_eq!(st["failedVersion"], "99.0.0");
+    assert_eq!(st["failedCount"], 1);
 }

@@ -15,6 +15,7 @@ use super::icons::{
 };
 use super::tokens::FluentTheme;
 use super::typography::caption;
+use crate::motion;
 
 /// Exact WinUI 3 `TitleBarHeightOption.Tall` height (48 DIPs).
 pub const FLUENT_TITLE_BAR_HEIGHT: f32 = 48.0;
@@ -78,6 +79,7 @@ impl RenderOnce for FluentTitleBar {
             };
             div()
                 .id(id)
+                .bg(motion::clear_of(h_bg))
                 .w(px(48.0))
                 .h(px(FLUENT_TITLE_BAR_HEIGHT))
                 .flex_shrink_0()
@@ -85,6 +87,7 @@ impl RenderOnce for FluentTitleBar {
                 .items_center()
                 .justify_center()
                 .text_color(caption_fg)
+                .transitions(motion::brushes)
                 .hover(move |s| s.bg(h_bg).text_color(h_fg))
                 .active(move |s| s.bg(p_bg).text_color(h_fg))
                 .window_control_area(area)

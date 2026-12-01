@@ -91,6 +91,8 @@ pub struct BypassFlow {
     pub show_pass: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// Sweep 11: neither Hello nor a password can confirm; the Hello/password line is hidden.
+    pub no_method: bool,
 }
 
 impl BypassFlow {
@@ -112,20 +114,60 @@ impl BypassFlow {
             show_pass: false,
             busy: false,
             error: None,
+            no_method: false,
         }
     }
 
     pub fn open(&mut self, key: &'static str, agent: &dyn AgentApi) {
         self.key = Some(key);
-        self.show_pass = effective_unlock_mode(agent) != EffectiveUnlockMode::Hello;
         self.busy = false;
-        self.error = None;
+        (self.show_pass, self.no_method) = confirm_way(agent);
+        // U14: no Hello and no password: say so at once instead of "Windows Hello confirms it is you."
+        self.error = self.no_method.then(|| NO_METHOD_TEXT.to_string());
+    }
+
+    /// V11: [`open`](Self::open) works from the cached password state, which can be a step behind
+    /// (a password removed a moment ago still asked for). Read it again off the UI thread and,
+    /// while the dialog is still open and idle, open it again from the fresh state.
+    pub fn refresh_after_open<V: 'static>(
+        agent: Arc<dyn AgentApi>,
+        flow: fn(&mut V) -> &mut BypassFlow,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        cx.spawn_in(window, async move |weak, cx| {
+            let a = agent.clone();
+            cx.background_spawn(async move {
+                a.refresh_password_status();
+                a.refresh_status();
+            })
+            .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                let f = flow(this);
+                if let Some(key) = f.key
+                    && !f.busy
+                {
+                    f.open(key, agent.as_ref());
+                    f.focus_first(window, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// U7: typing right after the dialog opens goes into the password box.
+    pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
+        if self.show_pass {
+            self.pass_input.update(cx, |i, cx| i.focus(window, cx));
+        }
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut gpui::App) {
         self.key = None;
         self.busy = false;
         self.error = None;
+        self.no_method = false;
         self.pass_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
     }
@@ -139,11 +181,22 @@ impl BypassFlow {
     /// After a failed unlock: Hello could not verify, so ask for the password next time.
     pub fn failed(&mut self, e: &AgentError) {
         self.busy = false;
-        if [AgentErrors::UNLOCK_REQUIRED, AgentErrors::HELLO_MISSING]
-            .iter()
-            .any(|m| e.message.contains(m))
-        {
+        // Sweep 12 Dc14: live errors carry the friendly text; match it and the wire string.
+        if error_is_one_of(&e.message, &[AgentErrors::UNLOCK_REQUIRED, AgentErrors::HELLO_MISSING]) {
             self.show_pass = true;
+        }
+        // Sweep 10 L7: no Hello and no password is a dead end; say how to get out of it.
+        if error_is_one_of(
+            &e.message,
+            &[
+                AgentErrors::NO_PASSWORD,
+                AgentErrors::HELLO_NOT_CONFIGURED,
+                AgentErrors::HELLO_DISABLED_BY_POLICY,
+            ],
+        ) {
+            self.no_method = true;
+            self.error = Some(NO_METHOD_TEXT.to_string());
+            return;
         }
         self.error = Some(e.message.clone());
     }
@@ -178,14 +231,16 @@ impl BypassFlow {
                 })
                 .text_color(t.text_secondary),
             )
-            .child(
-                caption(if self.show_pass {
-                    "Enter your unlock password to turn it on."
-                } else {
-                    "Windows Hello confirms it is you."
-                })
-                .text_color(t.text_secondary),
-            )
+            .when(!self.no_method, |d| {
+                d.child(
+                    caption(if self.show_pass {
+                        "Enter your unlock password to turn it on."
+                    } else {
+                        "Windows Hello confirms it is you."
+                    })
+                    .text_color(t.text_secondary),
+                )
+            })
             .when(self.show_pass, |d| {
                 d.child(render_fluent_text_box(
                     (id, 9usize),
@@ -208,13 +263,33 @@ impl BypassFlow {
             if self.busy { "Waiting..." } else { "Turn on" },
             "Cancel",
             true,
-            self.busy || (self.show_pass && pass_empty),
+            // V11: nothing can confirm without Hello or a password, so Turn on stays disabled.
+            self.busy || self.no_method || (self.show_pass && pass_empty),
             t,
             on_confirm,
             on_cancel,
         ))
     }
 }
+
+/// `message` is one of the wire errors `raw`, as sent or as its friendly text.
+pub(crate) fn error_is_one_of(message: &str, raw: &[&str]) -> bool {
+    raw.iter().any(|r| {
+        message.contains(r) || message == crate::mock::friendly_server_error(Some(r))
+    })
+}
+
+/// How the turn-on is confirmed: `(password box shown, nothing can confirm)`.
+fn confirm_way(agent: &dyn AgentApi) -> (bool, bool) {
+    let pw = agent.password_status();
+    if !pw.hello_available && !pw.set {
+        return (false, true);
+    }
+    (effective_unlock_mode(agent) != EffectiveUnlockMode::Hello, false)
+}
+
+const NO_METHOD_TEXT: &str =
+    "This needs an unlock password. Set one in Settings > Security, then try again.";
 
 /// Confirms it is the user (Hello, or the password when given), then turns `key` on. The agent
 /// refuses the change without an unlock in the last 60 s.
@@ -225,4 +300,35 @@ pub fn turn_on(
 ) -> Result<Settings, AgentError> {
     agent.unlock(secret)?;
     agent.set_bool_setting(key, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::error_is_one_of;
+    use crate::mock::{AgentErrors, friendly_server_error};
+
+    #[test]
+    fn no_password_left_means_no_password_box_v11() {
+        use super::confirm_way;
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let agent = MockAgent::new(MockOptions {
+            password_unlock: true,
+            ..Default::default()
+        });
+        assert_eq!(confirm_way(&agent), (true, false));
+        agent
+            .set_string_setting("security.unlockMethod", "hello".into())
+            .unwrap();
+        agent.password_clear("secret1").unwrap();
+        assert_eq!(confirm_way(&agent), (false, true));
+    }
+
+    #[test]
+    fn friendly_and_wire_errors_both_match() {
+        let friendly = friendly_server_error(Some(AgentErrors::HELLO_MISSING));
+        assert!(error_is_one_of(&friendly, &[AgentErrors::HELLO_MISSING]));
+        assert!(error_is_one_of(AgentErrors::HELLO_MISSING, &[AgentErrors::HELLO_MISSING]));
+        assert!(error_is_one_of("Windows Hello is disabled by policy.", &[AgentErrors::HELLO_DISABLED_BY_POLICY]));
+        assert!(!error_is_one_of("Wrong password.", &[AgentErrors::HELLO_MISSING, AgentErrors::NO_PASSWORD]));
+    }
 }

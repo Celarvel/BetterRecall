@@ -103,6 +103,7 @@ impl Render for AuditView {
 
                 h_flex()
                     .id(("audit-row", i))
+                    .bg(crate::motion::clear_of(hover_bg))
                     .relative()
                     .w_full()
                     .h(px(43.0))
@@ -113,6 +114,7 @@ impl Render for AuditView {
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .when(is_sel, |r| r.bg(sel_bg))
+                    .transitions(crate::motion::brushes)
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_idx = Some(i);

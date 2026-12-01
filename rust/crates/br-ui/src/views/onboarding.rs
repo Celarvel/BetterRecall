@@ -12,16 +12,17 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentHyperlinkButton, FluentToggleButton, FluentToggleSwitch,
-    fluent_card,
+    FluentButton, FluentCheckBox, FluentHyperlinkButton, FluentToggleSwitch, fluent_card,
+    focus_visual_shadows, render_fluent_text_box,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
@@ -55,6 +56,20 @@ pub struct Card {
     /// `(model id, name)` the option needs; without it the card offers Download instead.
     pub needs_model: Option<(&'static str, &'static str)>,
     pub recommended: bool,
+}
+
+/// Recheck W3, W4: card lines that name a feature this PC lacks get the variant that fits it
+/// (Lite searches text only; without Hello the password is the only way back in).
+fn adapted_text(text: &'static str, lite: bool, hello_available: bool) -> &'static str {
+    match text {
+        "Finds captures by their text and by what they look like." if lite => {
+            "Finds captures by their text."
+        }
+        "Unlock again with Hello or your password." if !hello_available => {
+            "Unlock again with your password."
+        }
+        _ => text,
+    }
 }
 
 const fn card(
@@ -99,7 +114,7 @@ fn language_text(s: &Settings) -> String {
 
 fn excluded_text(s: &Settings) -> String {
     format!(
-        "{} apps and {} window titles are never captured",
+        "{} apps, {} window titles",
         s.privacy.deny_processes.len(),
         s.privacy.deny_title_patterns.len()
     )
@@ -107,9 +122,10 @@ fn excluded_text(s: &Settings) -> String {
 
 fn key_protection_text(s: &Settings) -> String {
     match s.security.key_protection.as_str() {
-        "passphrase" => "Passphrase: you can open your history on another PC with it.".to_string(),
-        "dpapi" => "Windows: only this Windows account on this PC can open your history.".to_string(),
-        _ => "TPM when this PC has one: only this PC can open your history. Create a recovery code to keep a way back.".to_string(),
+        "passphrase" => "Passphrase".to_string(),
+        "dpapi" => "Windows account".to_string(),
+        "tpm" => "TPM".to_string(),
+        _ => "Automatic".to_string(),
     }
 }
 
@@ -118,7 +134,7 @@ const SPEECH: Option<(&str, &str)> = Some(("whisper", "speech"));
 pub const PAGES: &[OnboardingPage] = &[
     OnboardingPage {
         title: "Capture",
-        intro: "What BetterRecall keeps. You can pause anytime from the tray.",
+        intro: "What BetterRecall keeps.",
         cards: &[
             card(
                 "Screen capture",
@@ -130,14 +146,14 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Monitors",
                 "Which screens are captured.",
-                "Change it in Settings.",
+                "",
                 Ctl::Info(monitors_text),
                 "capture",
             ),
             card(
                 "Pause in full screen",
                 "Stops capture while a game or video fills the screen.",
-                "Saves battery and keeps games private.",
+                "",
                 Ctl::Toggle("capture.pauseOnFullscreen"),
                 "capture",
             ),
@@ -164,7 +180,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Speech language",
                 "The language of what is said.",
-                "Change it in Settings.",
+                "",
                 Ctl::Info(language_text),
                 "audio",
             ),
@@ -213,22 +229,22 @@ pub const PAGES: &[OnboardingPage] = &[
         cards: &[
             card(
                 "Excluded apps and sites",
-                "Password managers, remote desktops and private windows are excluded.",
-                "Never captured.",
+                "Password managers, remote desktops and private windows are not captured.",
+                "",
                 Ctl::Info(excluded_text),
                 "privacy",
             ),
             card(
                 "Private windows",
-                "Detects private browser windows by their badge.",
-                "Never captured.",
+                "Detects private browser windows by their badge and skips them.",
+                "",
                 Ctl::Toggle("privacy.browserBadgeDetection"),
                 "privacy",
             ),
             card(
                 "Redaction",
                 "Hides these in text and images before anything is saved.",
-                "Hidden before anything is saved.",
+                "",
                 Ctl::Checks(&[
                     ("privacy.redactPasswords", "Passwords"),
                     ("privacy.redactCards", "Card numbers"),
@@ -272,12 +288,22 @@ pub const PAGES: &[OnboardingPage] = &[
                 "security",
             ),
             card(
-                "Stay unlocked for",
-                "Locks again after this time.",
-                "Shorter is safer.",
+                "Stay unlocked while you use it",
+                "Locks again after this long with no input while BetterRecall is in front.",
+                "",
                 Ctl::IntChips(
-                    "security.unlockTimeoutMin",
-                    &[(5, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 hour")],
+                    "security.foregroundRelockMin",
+                    &[(15, "15 min"), (30, "30 min"), (60, "1 hour")],
+                ),
+                "security",
+            ),
+            card(
+                "Lock when you switch away",
+                "Locks again after this long once BetterRecall is behind other windows.",
+                "",
+                Ctl::IntChips(
+                    "security.backgroundRelockMin",
+                    &[(0, "Instant"), (5, "5 min"), (15, "15 min"), (60, "1 hour")],
                 ),
                 "security",
             ),
@@ -285,7 +311,7 @@ pub const PAGES: &[OnboardingPage] = &[
                 recommended: true,
                 ..card(
                     "Key and recovery",
-                    "Where the key that opens your history is kept.",
+                    "Where the key that opens your history is kept. Automatic uses the TPM when this PC has one.",
                     "Create a recovery code in Settings so you can still open it after a TPM clear or a Windows reinstall.",
                     Ctl::Info(key_protection_text),
                     "security",
@@ -317,7 +343,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "Cloud describe and chat",
                 "Sends captures you approve to an AI provider.",
-                "Off. Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
+                "Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
                 Ctl::Info(|s| {
                     if s.ai.enabled {
                         "On".to_string()
@@ -336,14 +362,14 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "MCP server for AI tools",
                 "Lets Claude, Cursor and other AI tools search your history. Add clients on the MCP page.",
-                "Off by default; AI tools can only search, never change or delete.",
+                "Off by default. Each tool has its own switch.",
                 Ctl::Toggle("mcp.enabled"),
                 "ipc",
             ),
             card(
                 "Automatic update checks",
                 "Checks GitHub for signed updates.",
-                "Nothing installs without you.",
+                "",
                 Ctl::Toggle("update.auto"),
                 "update",
             ),
@@ -351,7 +377,7 @@ pub const PAGES: &[OnboardingPage] = &[
     },
     OnboardingPage {
         title: "Look",
-        intro: "Changes show at once.",
+        intro: "",
         cards: &[
             card(
                 "Theme",
@@ -388,6 +414,17 @@ pub const PAGES: &[OnboardingPage] = &[
         ],
     },
 ];
+
+/// Left and right padding of the scrolling card column and of the button row, so cards and
+/// buttons share both edges.
+pub const PAGE_PAD_X: f32 = 24.0;
+
+/// Outer width of the card column. Its `PAGE_PAD_X` padding is inside this width (border box),
+/// like the button row's, so the column takes the whole window. Sweep 12 V34: c595833 used
+/// `viewport - 48` and then padded inside it again, so cards ended 48 px before the buttons.
+pub fn column_width(viewport_w: f32) -> f32 {
+    viewport_w.max(360.0)
+}
 
 /// The last page (summary) comes after `PAGES`.
 pub const TOTAL_PAGES: usize = PAGES.len() + 1;
@@ -433,7 +470,7 @@ pub const WHATS_NEW: &[WhatsNew] = &[
         card: card(
             "Panic key",
             "The first press locks at once; a second press within 10 seconds deletes recent history.",
-            "Nothing is deleted by one press.",
+            "",
             Ctl::Info(|s| s.hotkeys.panic.clone()),
             "appearance",
         ),
@@ -496,6 +533,12 @@ pub struct OnboardingView {
     settings: Settings,
     error: Option<String>,
     focus_handle: FocusHandle,
+    /// New unlock password and confirmation, made on first render (a PC with no Windows Hello
+    /// and no password sets one on the security page).
+    pw_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    pw_busy: bool,
+    /// `(ok, text)` after Set password.
+    pw_msg: Option<(bool, String)>,
 }
 
 impl EventEmitter<OnboardingEvent> for OnboardingView {}
@@ -510,7 +553,129 @@ impl OnboardingView {
             settings,
             error: None,
             focus_handle: cx.focus_handle().tab_stop(true),
+            pw_inputs: None,
+            pw_busy: false,
+            pw_msg: None,
         }
+    }
+
+    /// No Windows Hello and no unlock password: without one the history cannot be opened after
+    /// a lock, so the unlock card asks for it here (agent `password setup`).
+    fn render_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = FluentTheme::of(cx);
+        let (new_in, confirm_in) = self
+            .pw_inputs
+            .get_or_insert_with(|| {
+                let a = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder("New password")
+                });
+                let b = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder("Confirm password")
+                });
+                (a, b)
+            })
+            .clone();
+        v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .child(
+                caption("Set an unlock password. You type it to open your history after a lock.")
+                    .text_color(t.text_secondary),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(render_fluent_text_box(
+                        "onb-pw-new",
+                        &new_in,
+                        self.pw_busy,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    )))
+                    .child(div().flex_1().child(render_fluent_text_box(
+                        "onb-pw-confirm",
+                        &confirm_in,
+                        self.pw_busy,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(
+                        FluentButton::new("onb-pw-set")
+                            .label("Set password")
+                            .disabled(self.pw_busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.submit_password(window, cx);
+                            })),
+                    )
+                    .child(caption("6 to 256 characters.").text_color(t.text_secondary)),
+            )
+            .into_any_element()
+    }
+
+    fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((new_in, confirm_in)) = self.pw_inputs.clone() else {
+            return;
+        };
+        if self.pw_busy {
+            return;
+        }
+        let next = new_in.read(cx).value().to_string();
+        let confirm = confirm_in.read(cx).value().to_string();
+        let n = next.chars().count();
+        let problem = if !(6..=256).contains(&n) {
+            Some("The password must be 6 to 256 characters.")
+        } else if next != confirm {
+            Some("The passwords do not match.")
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            self.pw_msg = Some((false, p.to_string()));
+            cx.notify();
+            return;
+        }
+        self.pw_busy = true;
+        self.pw_msg = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.password_setup(&next) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.pw_busy = false;
+                match res {
+                    Ok(_) => {
+                        this.settings = this.agent.settings();
+                        this.pw_msg = Some((
+                            true,
+                            "Password set. It now unlocks your history.".to_string(),
+                        ));
+                        for inp in [&new_in, &confirm_in] {
+                            inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                        }
+                    }
+                    Err(e) => this.pw_msg = Some((false, e.message)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -598,6 +763,7 @@ impl OnboardingView {
         idx: usize,
         c: &Card,
         t: &FluentTheme,
+        extra: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = &self.settings;
@@ -612,8 +778,10 @@ impl OnboardingView {
                 .iter()
                 .any(|m| m.id == *id && m.state == "complete")
         });
-        let hello_missing = matches!(c.ctl, Ctl::Chips("security.unlockMethod", _))
-            && !self.agent.password_status().hello_available;
+        let hello_available = self.agent.password_status().hello_available;
+        let lite = crate::views::edition::edition(s) == br_contracts::edition::Edition::Lite;
+        let hello_missing =
+            matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)) && !hello_available;
 
         // BetterRecall Lite (or an old Windows): the option is shown, with why it is off.
         let gated = written_keys(c)
@@ -621,7 +789,9 @@ impl OnboardingView {
             .and_then(|k| crate::views::edition::key_reason(k, s));
 
         let control: AnyElement = if let Some(why) = gated {
-            caption(why).text_color(t.text_secondary).into_any_element()
+            value_box()
+                .child(caption(why).text_color(t.text_secondary).text_right())
+                .into_any_element()
         } else if let Some((_, name)) = missing_model {
             let weak = weak.clone();
             v_flex()
@@ -652,19 +822,15 @@ impl OnboardingView {
                         })
                         .into_any_element()
                 }
+                // One of a few values: radio buttons, so the page keeps one accent button (Next).
                 Ctl::Chips(key, options) => {
                     let cur = crate::views::settings_schema::get_string(s, key);
-                    h_flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(px(4.0))
+                    value_box()
                         .children(options.iter().enumerate().map(|(i, (value, label))| {
                             let weak = weak.clone();
                             let disabled = blocked || (hello_missing && *value == "hello");
-                            FluentToggleButton::new(("onb-chip", idx * 16 + i), cur == *value)
-                                .label(*label)
-                                .disabled(disabled)
-                                .on_toggle(move |_, _, cx| {
+                            Radio::new(("onb-chip", idx * 16 + i), label, cur == *value, disabled)
+                                .on_select(move |_, cx| {
                                     let _ = weak.update(cx, |this, cx| {
                                         this.write(Write::Str(key, value), cx)
                                     });
@@ -674,17 +840,12 @@ impl OnboardingView {
                 }
                 Ctl::IntChips(key, options) => {
                     let cur = crate::views::settings_schema::get_int(s, key);
-                    h_flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(px(4.0))
+                    value_box()
                         .children(options.iter().enumerate().map(|(i, (value, label))| {
                             let weak = weak.clone();
                             let value = *value;
-                            FluentToggleButton::new(("onb-int", idx * 16 + i), cur == value)
-                                .label(*label)
-                                .disabled(blocked)
-                                .on_toggle(move |_, _, cx| {
+                            Radio::new(("onb-int", idx * 16 + i), label, cur == value, blocked)
+                                .on_select(move |_, cx| {
                                     let _ = weak.update(cx, |this, cx| {
                                         this.write(Write::Int(key, value), cx)
                                     });
@@ -697,13 +858,16 @@ impl OnboardingView {
                     .children(list.iter().enumerate().map(|(i, (key, label))| {
                         let weak = weak.clone();
                         let key = *key;
+                        // Sweep 12 Dc15: each box is gated on its own key (Lite: Names, Addresses).
+                        let key_gated = crate::views::edition::key_reason(key, s).is_some();
                         FluentCheckBox::new(
                             ("onb-check", idx * 16 + i),
-                            s.get_bool(key).unwrap_or(false),
+                            !key_gated && s.get_bool(key).unwrap_or(false),
                         )
                         .label(*label)
+                        .disabled(key_gated)
                         .on_toggle(move |next, _, cx| {
-                            if blocked {
+                            if blocked || key_gated {
                                 return;
                             }
                             let _ =
@@ -711,12 +875,16 @@ impl OnboardingView {
                         })
                     }))
                     .into_any_element(),
-                Ctl::Info(f) => body(f(s)).text_color(t.text_primary).into_any_element(),
+                Ctl::Info(f) => value_box()
+                    .child(body(f(s)).text_color(t.text_secondary).text_right())
+                    .into_any_element(),
             }
         };
 
         let group = c.group;
-        let wide = matches!(c.ctl, Ctl::Checks(_)) || matches!(c.ctl, Ctl::Info(_));
+        // Values sit in the right column on every card; only the check box list (eight boxes)
+        // goes under the text.
+        let wide = matches!(c.ctl, Ctl::Checks(_));
         let text_col = v_flex()
             .flex_1()
             .min_w_0()
@@ -729,21 +897,33 @@ impl OnboardingView {
                         d.child(caption("Recommended").text_color(t.accent_text_primary))
                     }),
             )
-            .child(caption(c.what).text_color(t.text_secondary))
-            .child(caption(c.note).text_color(t.text_secondary))
+            .child(
+                caption(adapted_text(c.what, lite, hello_available)).text_color(t.text_secondary),
+            )
+            .when(!c.note.is_empty(), |d| {
+                d.child(
+                    caption(adapted_text(c.note, lite, hello_available))
+                        .text_color(t.text_secondary),
+                )
+            })
             .when(hello_missing, |d| {
                 d.child(
                     caption("Windows Hello is not set up on this PC.").text_color(t.text_secondary),
                 )
             })
+            .when_some(extra, |d, e| d.child(e))
+            // Left-aligned on every card: a bare child of the column would stretch and centre it
+            // under text of varying width.
             .child(
-                FluentHyperlinkButton::new(("onb-more", idx), "More in Settings")
-                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                    .on_click(move |_, _, cx| {
-                        let _ = link_weak.update(cx, |this, cx| {
-                            this.done(Page::Settings, Some(group.to_string()), cx)
-                        });
-                    }),
+                h_flex().child(
+                    FluentHyperlinkButton::new(("onb-more", idx), "More in Settings")
+                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                        .on_click(move |_, _, cx| {
+                            let _ = link_weak.update(cx, |this, cx| {
+                                this.done(Page::Settings, Some(group.to_string()), cx)
+                            });
+                        }),
+                ),
             );
         let row = if wide {
             v_flex()
@@ -769,13 +949,22 @@ impl OnboardingView {
     fn render_summary(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.settings;
         let on = |b: bool| if b { "On" } else { "Off" };
+        // Recheck W2: in Lite (or on an old Windows) a feature that cannot run says why, as on its
+        // own page, instead of its stored On.
+        let gate = |key: &str, v: String| crate::views::edition::key_reason(key, s).unwrap_or(v);
         let rows = [
             ("Screen capture", on(s.capture.enabled).to_string()),
             (
                 "Microphone / PC sound",
-                format!("{} / {}", on(s.audio.mic), on(s.audio.system)),
+                gate(
+                    "audio.mic",
+                    format!("{} / {}", on(s.audio.mic), on(s.audio.system)),
+                ),
             ),
-            ("Instant replay", on(s.replay.enabled).to_string()),
+            (
+                "Instant replay",
+                gate("replay.enabled", on(s.replay.enabled).to_string()),
+            ),
             ("Cloud AI", on(s.ai.enabled).to_string()),
             ("MCP server", on(s.mcp.enabled).to_string()),
             (
@@ -785,7 +974,10 @@ impl OnboardingView {
         ];
         let keys = [
             ("Search", s.hotkeys.search.clone()),
-            ("Save replay", s.hotkeys.replay.clone()),
+            (
+                "Save replay",
+                gate("replay.enabled", s.hotkeys.replay.clone()),
+            ),
             ("Lock", s.hotkeys.lock.clone()),
             ("Panic", s.hotkeys.panic.clone()),
         ];
@@ -859,6 +1051,136 @@ impl OnboardingView {
     }
 }
 
+/// Widest a card's value column gets; a longer value or radio row wraps inside it.
+pub const VALUE_MAX_W: f32 = 360.0;
+
+/// Right column of a card: every value, switch and radio row sits here, right-aligned.
+fn value_box() -> gpui::Div {
+    h_flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap_x(px(16.0))
+        .gap_y(px(4.0))
+        .max_w(px(VALUE_MAX_W))
+}
+
+type SelectHandler = std::rc::Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
+/// WinUI 3 `RadioButton`: 20 px circle (`ControlStrongStroke` ring at rest; `AccentFill` with a
+/// 12 px `TextOnAccent` dot when checked), 8 px to the label, 32 px row.
+#[derive(IntoElement)]
+struct Radio {
+    id: gpui::ElementId,
+    label: &'static str,
+    checked: bool,
+    disabled: bool,
+    on_select: Option<SelectHandler>,
+}
+
+impl Radio {
+    fn new(
+        id: impl Into<gpui::ElementId>,
+        label: &'static str,
+        checked: bool,
+        disabled: bool,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label,
+            checked,
+            disabled,
+            on_select: None,
+        }
+    }
+
+    fn on_select(mut self, f: impl Fn(&mut Window, &mut gpui::App) + 'static) -> Self {
+        self.on_select = Some(std::rc::Rc::new(f));
+        self
+    }
+}
+
+impl gpui::RenderOnce for Radio {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus = window
+            .use_keyed_state(
+                gpui::ElementId::NamedChild(Arc::new(self.id.clone()), "onb-radio-focus".into()),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+        let (checked, disabled) = (self.checked, self.disabled);
+        let (ring_bg, ring_bd) = match (checked, disabled) {
+            (true, false) => (t.accent_fill_default, t.accent_fill_default),
+            (true, true) => (t.accent_fill_disabled, t.accent_fill_disabled),
+            (false, false) => (
+                t.control_alt_fill_secondary,
+                t.control_strong_stroke_default,
+            ),
+            (false, true) => (t.control_fill_disabled, t.control_stroke_default),
+        };
+        let shadows = focus_visual_shadows(&t);
+        let on_click = self.on_select.clone();
+        let on_key = self.on_select;
+        h_flex()
+            .id(self.id)
+            .role(gpui::Role::RadioButton)
+            .aria_toggled(if checked {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .aria_label(self.label)
+            .aria_disabled(disabled)
+            .min_h(px(32.0))
+            .gap(px(8.0))
+            .items_center()
+            .rounded(px(4.0))
+            .when(!disabled, |d| {
+                d.cursor_pointer()
+                    .track_focus(&focus)
+                    .focus_visible(move |s| s.shadow(shadows.clone()))
+                    .when_some(on_click.filter(|_| !checked), |d, cb| {
+                        d.on_click(move |_, window, cx| cb(window, cx))
+                    })
+                    .when_some(on_key.filter(|_| !checked), |d, cb| {
+                        d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                                cb(window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+            })
+            .child(
+                div()
+                    .size(px(20.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ring_bd)
+                    .bg(ring_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |d| {
+                        d.child(div().size(px(12.0)).rounded_full().bg(if disabled {
+                            t.text_on_accent_disabled
+                        } else {
+                            t.text_on_accent_primary
+                        }))
+                    }),
+            )
+            .child(body(self.label).text_color(if disabled {
+                t.text_disabled
+            } else {
+                t.text_primary
+            }))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Write {
     Bool(&'static str, bool),
@@ -870,7 +1192,8 @@ impl Render for OnboardingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let col_w = (viewport_w - 48.0).clamp(320.0, 860.0);
+        // Cards span the window like the button row below them (no narrower column).
+        let col_w = column_width(viewport_w);
         let blocked = self.blocked();
         let whats_new = self.mode == OnboardingMode::WhatsNew;
         let last = if whats_new { 0 } else { TOTAL_PAGES - 1 };
@@ -883,31 +1206,52 @@ impl Render for OnboardingView {
                 .collect();
             (
                 "What's new".to_string(),
-                "Options added since your last version. Everything else is as you left it."
-                    .to_string(),
+                "Options added since your last version.".to_string(),
                 list,
             )
         } else if on_summary {
-            (
-                "You're set".to_string(),
-                "Change anything later in Settings.".to_string(),
-                Vec::new(),
-            )
+            ("You're set".to_string(), String::new(), Vec::new())
         } else {
             let p = &PAGES[self.page];
             (p.title.to_string(), p.intro.to_string(), p.cards.to_vec())
+        };
+        // No Windows Hello and no password: the unlock card carries the set-password form.
+        let pw_status = self.agent.password_status();
+        let has_unlock_card = cards
+            .iter()
+            .any(|c| matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)));
+        let mut pw_extra: Option<AnyElement> = if !has_unlock_card || blocked.is_some() {
+            None
+        } else if !pw_status.set && !pw_status.hello_available {
+            let form = self.render_password_form(window, cx);
+            Some(match self.pw_msg.clone() {
+                Some((_, msg)) => v_flex()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(form)
+                    .child(caption(msg).text_color(t.system_critical))
+                    .into_any_element(),
+                None => form,
+            })
+        } else {
+            self.pw_msg
+                .clone()
+                .filter(|(ok, _)| *ok)
+                .map(|(_, msg)| caption(msg).text_color(t.system_success).into_any_element())
         };
         let body_el: AnyElement = if on_summary {
             self.render_summary(&t, cx)
         } else {
             v_flex()
                 .gap(px(8.0))
-                .children(
-                    cards
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| self.render_card(self.page * 32 + i, c, &t, cx)),
-                )
+                .children(cards.iter().enumerate().map(|(i, c)| {
+                    let extra = if matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)) {
+                        pw_extra.take()
+                    } else {
+                        None
+                    };
+                    self.render_card(self.page * 32 + i, c, &t, extra, cx)
+                }))
                 .into_any_element()
         };
 
@@ -935,7 +1279,6 @@ impl Render for OnboardingView {
             .id("onboarding-root")
             .track_focus(&self.focus_handle)
             .size_full()
-            .overflow_y_scroll()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
                     this.done(Page::Home, None, cx);
@@ -943,66 +1286,81 @@ impl Render for OnboardingView {
                 }
             }))
             .child(
+                // The content scrolls; the button row below stays at the window's bottom edge.
                 v_flex()
-                    .w(px(col_w))
-                    .pt(px(8.0))
-                    .px(px(24.0))
-                    .pb(px(24.0))
-                    .gap(px(12.0))
+                    .id("onboarding-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
                     .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .child(caption(step_text).text_color(t.text_secondary))
-                            .children(dots),
-                    )
-                    .child(title(heading).text_color(t.text_primary).min_h(px(38.0)))
-                    .child(body(intro).text_color(t.text_secondary))
-                    .when_some(blocked.clone(), |d, msg| {
-                        d.child(body(msg).text_color(t.system_critical))
-                    })
-                    .when_some(self.error.clone(), |d, msg| {
-                        d.child(caption(msg).text_color(t.system_critical))
-                    })
-                    .child(body_el)
-                    .child(
-                        h_flex()
-                            .w_full()
+                        v_flex()
+                            .w(px(col_w))
                             .pt(px(8.0))
-                            .gap(px(8.0))
-                            .justify_between()
+                            .px(px(PAGE_PAD_X))
+                            .pb(px(24.0))
+                            .gap(px(12.0))
                             .child(
-                                FluentButton::new("onb-skip")
-                                    .label("Skip")
-                                    .accessible_name("Skip the rest and keep the defaults")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.done(Page::Home, None, cx)
-                                    })),
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(caption(step_text).text_color(t.text_secondary))
+                                    .children(dots),
                             )
-                            .when(blocked.is_none(), |d| {
-                                d.child(
-                                    h_flex()
-                                        .gap(px(8.0))
-                                        .child(
-                                            FluentButton::new("onb-back")
-                                                .label("Back")
-                                                .disabled(self.page == 0)
-                                                .on_click(
-                                                    cx.listener(|this, _, _, cx| this.go(-1, cx)),
-                                                ),
-                                        )
-                                        .child(
-                                            FluentButton::new("onb-next")
-                                                .accent()
-                                                .label(next_label)
-                                                .on_click(
-                                                    cx.listener(|this, _, _, cx| this.go(1, cx)),
-                                                ),
-                                        ),
-                                )
-                            }),
+                            .child(title(heading).text_color(t.text_primary).min_h(px(38.0)))
+                            .when(!intro.is_empty(), |d| {
+                                d.child(body(intro).text_color(t.text_secondary))
+                            })
+                            .when_some(blocked.clone(), |d, msg| {
+                                d.child(body(msg).text_color(t.system_critical))
+                            })
+                            .when_some(self.error.clone(), |d, msg| {
+                                d.child(caption(msg).text_color(t.system_critical))
+                            })
+                            .child(body_el),
                     ),
+            )
+            .child(
+                // Skip at the bottom-left edge, Back and Next/Finish at the bottom-right edge.
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .px(px(PAGE_PAD_X))
+                    .py(px(16.0))
+                    .gap(px(8.0))
+                    .justify_between()
+                    .child(
+                        FluentButton::new("onb-skip")
+                            .label("Skip")
+                            .accessible_name("Skip the rest and keep the defaults")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.done(Page::Home, None, cx)),
+                            ),
+                    )
+                    .when(blocked.is_none(), |d| {
+                        d.child(
+                            h_flex()
+                                .gap(px(8.0))
+                                // A one-step "What's new" has nowhere to go back to.
+                                .when(!whats_new, |d| {
+                                    d.child(
+                                        FluentButton::new("onb-back")
+                                            .label("Back")
+                                            .disabled(self.page == 0)
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.go(-1, cx)),
+                                            ),
+                                    )
+                                })
+                                .child(
+                                    FluentButton::new("onb-next")
+                                        .accent()
+                                        .label(next_label)
+                                        .on_click(cx.listener(|this, _, _, cx| this.go(1, cx))),
+                                ),
+                        )
+                    }),
             )
     }
 }
@@ -1011,6 +1369,18 @@ impl Render for OnboardingView {
 mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn w3_w4_card_text_fits_the_pc() {
+        let all = PAGES.iter().flat_map(|p| p.cards.iter());
+        let texts: Vec<&str> = all.flat_map(|c| [c.what, c.note]).collect();
+        for t in texts {
+            let lite_no_hello = adapted_text(t, true, false);
+            assert!(!lite_no_hello.contains("what they look like"), "{t}");
+            assert!(!lite_no_hello.contains("Hello or"), "{t}");
+            assert_eq!(adapted_text(t, false, true), t);
+        }
+    }
 
     #[test]
     fn every_card_writes_a_real_setting_key() {
@@ -1061,14 +1431,69 @@ mod tests {
                         assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
                     }
                 }
-                Ctl::IntChips("security.unlockTimeoutMin", opts) => {
+                Ctl::IntChips("security.foregroundRelockMin", opts) => {
                     for (v, _) in opts {
-                        s.security.unlock_timeout_min = *v as i32;
+                        s.security.foreground_relock_min = *v as i32;
+                        assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
+                    }
+                }
+                Ctl::IntChips("security.backgroundRelockMin", opts) => {
+                    for (v, _) in opts {
+                        s.security.background_relock_min = *v as i32;
                         assert!(br_contracts::validate_settings(&s).is_none(), "{v}");
                     }
                 }
                 Ctl::Chips(k, _) | Ctl::IntChips(k, _) => panic!("no validation test for {k}"),
                 _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn cards_and_buttons_share_both_edges() {
+        for vw in [360.0_f32, 800.0, 1196.0, 1920.0] {
+            // Border box: the column's right content edge is its width minus its own padding.
+            let cards_right = column_width(vw) - PAGE_PAD_X;
+            let buttons_right = vw - PAGE_PAD_X;
+            assert_eq!(cards_right, buttons_right, "viewport {vw}");
+        }
+    }
+
+    #[test]
+    fn no_filler_lines_and_state_neutral_notes() {
+        let fillers = [
+            "Never captured.",
+            "Shorter is safer.",
+            "Instant is safest.",
+            "Hidden before anything is saved.",
+        ];
+        for c in PAGES
+            .iter()
+            .flat_map(|p| p.cards.iter())
+            .chain(WHATS_NEW.iter().map(|w| &w.card))
+        {
+            assert!(!fillers.contains(&c.note), "{}: {}", c.title, c.note);
+            // A note under a value that can change must not state the value (V4).
+            if matches!(c.ctl, Ctl::Info(_) | Ctl::Toggle(_)) {
+                assert!(
+                    !c.note.starts_with("Off.") && !c.note.starts_with("On."),
+                    "{}",
+                    c.title
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn info_values_fit_the_value_column() {
+        let s = Settings::default();
+        for c in PAGES
+            .iter()
+            .flat_map(|p| p.cards.iter())
+            .chain(WHATS_NEW.iter().map(|w| &w.card))
+        {
+            if let Ctl::Info(f) = c.ctl {
+                assert!(f(&s).chars().count() <= 40, "{}: {}", c.title, f(&s));
             }
         }
     }

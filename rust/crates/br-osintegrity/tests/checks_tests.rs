@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use br_osintegrity::{
-    CHECKS, CheckId, DateYmd, DefenderStatus, FakeProvider, FirewallProfiles, FirmwareKind, FixId,
+    CHECKS, CheckId, DateYmd, DefenderStatus, FakeProvider, FirewallProfiles, FirmwareKind,
     LocalAccount, OsVersionInfo, Outcome, ProviderError, Report, ScheduledTaskEntry, ServiceEntry,
     Severity, SigState, WindowsProvider, WmiConsumer, run_all, run_check,
 };
@@ -81,7 +81,7 @@ fn accessibility_binary_catches_cmd_copied_over_sethc() {
     let findings = findings_of(res.outcome);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Critical);
-    assert_eq!(findings[0].fix, Some(FixId::RepairAccessibilityBinary));
+    assert!(findings[0].manual_steps.is_some());
     assert!(findings[0].detail.contains("Cmd.Exe"));
 }
 
@@ -96,7 +96,7 @@ fn accessibility_binary_catches_unsigned_replacement() {
     let findings = findings_of(run_check(CheckId::AccessibilityBinary, &provider).outcome);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Critical);
-    assert_eq!(findings[0].fix, Some(FixId::RepairAccessibilityBinary));
+    assert!(findings[0].manual_steps.is_some());
 }
 
 #[test]
@@ -106,7 +106,6 @@ fn lite_build_missing_magnify_gives_info() {
     let findings = findings_of(run_check(CheckId::AccessibilityBinary, &provider).outcome);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Info);
-    assert_eq!(findings[0].fix, None);
     assert!(findings[0].manual_steps.is_some());
     assert!(findings[0].detail.contains("magnify.exe"));
 }
@@ -128,7 +127,7 @@ fn ifeo_debugger_on_sethc_and_silent_process_exit_on_agent() {
     let findings = findings_of(run_check(CheckId::IfeoDebugger, &provider).outcome);
     assert_eq!(findings.len(), 2);
     assert!(findings.iter().all(|f| f.severity == Severity::Critical));
-    assert!(findings.iter().all(|f| f.fix == Some(FixId::RemoveIfeoValue)));
+    assert!(findings.iter().all(|f| f.manual_steps.is_some()));
 }
 
 #[test]
@@ -141,7 +140,7 @@ fn winlogon_shell_userinit_taskman_detected() {
     let f1 = findings_of(run_check(CheckId::Winlogon, &bad_shell).outcome);
     assert_eq!(f1.len(), 1);
     assert_eq!(f1[0].severity, Severity::Critical);
-    assert_eq!(f1[0].fix, Some(FixId::RestoreWinlogon));
+    assert!(f1[0].manual_steps.is_some());
 
     let bad_userinit = FakeProvider::clean().with_reg_string(
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
@@ -188,7 +187,7 @@ fn appinit_dlls_fires_only_when_set_and_enabled() {
     let findings = findings_of(run_check(CheckId::AppInitDlls, &enabled).outcome);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Critical);
-    assert_eq!(findings[0].fix, Some(FixId::DisableAppInitDlls));
+    assert!(findings[0].manual_steps.is_some());
 
     let appcert = FakeProvider::clean().with_reg_string(
         r"SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls",
@@ -217,7 +216,7 @@ fn lsa_packages_catches_unsigned_package() {
     let findings = findings_of(run_check(CheckId::LsaPackages, &provider).outcome);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Critical);
-    assert_eq!(findings[0].fix, Some(FixId::RemoveUnsignedLsaPackage));
+    assert!(findings[0].manual_steps.is_some());
     assert!(findings[0].detail.contains("evilssp"));
 }
 
@@ -250,7 +249,7 @@ fn system_shell_service_catches_powershell_enc_from_user_writable_folder() {
     let findings = findings_of(run_check(CheckId::SystemShellService, &provider).outcome);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Critical);
-    assert_eq!(findings[0].fix, Some(FixId::DisableSuspiciousService));
+    assert!(findings[0].manual_steps.is_some());
     assert!(findings[0].detail.contains("EvilSvc"));
 }
 
@@ -264,7 +263,6 @@ fn wmi_persistence_fires_on_consumer_and_skips_on_access_denied() {
     let findings = findings_of(run_check(CheckId::WmiPersistence, &present).outcome);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].severity, Severity::Critical);
-    assert_eq!(findings[0].fix, None, "no automatic fix for WMI consumers");
     assert!(findings[0].manual_steps.is_some());
 
     let denied = FakeProvider::clean().with_wmi_consumers(Err(ProviderError::AccessDenied(
@@ -308,7 +306,7 @@ fn system_shell_task_fires_on_encoded_or_writable_and_clean_on_good() {
     assert!(
         findings
             .iter()
-            .all(|f| f.fix == Some(FixId::DisableSuspiciousTask))
+            .all(|f| f.manual_steps.is_some())
     );
 }
 
@@ -389,7 +387,7 @@ fn builtin_admin_and_admin_no_password_checks() {
     assert!(
         f_builtin
             .iter()
-            .all(|f| f.fix == Some(FixId::DisableBuiltinAccount))
+            .all(|f| f.manual_steps.is_some())
     );
 
     let f_nopw = findings_of(run_check(CheckId::AdminNoPassword, &weak).outcome);
@@ -425,12 +423,12 @@ fn uac_wdigest_lsa_protection_checks() {
     let f_wd = findings_of(run_check(CheckId::Wdigest, &weak).outcome);
     assert_eq!(f_wd.len(), 1);
     assert_eq!(f_wd[0].severity, Severity::Warning);
-    assert_eq!(f_wd[0].fix, Some(FixId::DisableWdigest));
+    assert!(f_wd[0].manual_steps.is_some());
 
     let f_ppl = findings_of(run_check(CheckId::LsaProtection, &weak).outcome);
     assert_eq!(f_ppl.len(), 1);
     assert_eq!(f_ppl[0].severity, Severity::Info);
-    assert_eq!(f_ppl[0].fix, None);
+    assert!(f_ppl[0].manual_steps.is_some());
 
     // RunAsPPL = 2 (Windows 11 UEFI-unlocked PPL) is also clean.
     let ppl2 = FakeProvider::clean().with_reg_dword(
@@ -454,7 +452,7 @@ fn defender_and_firewall_checks() {
     let f_def = findings_of(run_check(CheckId::DefenderOff, &weak_def).outcome);
     assert_eq!(f_def.len(), 2);
     assert!(f_def.iter().all(|f| f.severity == Severity::Warning));
-    assert!(f_def.iter().all(|f| f.fix.is_none()));
+    assert!(f_def.iter().all(|f| f.manual_steps.is_some()));
 
     // When third-party AV is active, Defender off is not a finding.
     let third_party = FakeProvider::clean().with_defender(Ok(Some(DefenderStatus {
@@ -477,7 +475,7 @@ fn defender_and_firewall_checks() {
     assert!(f_fw.iter().all(|f| f.severity == Severity::Warning));
     assert!(
         f_fw.iter()
-            .all(|f| f.fix == Some(FixId::EnableFirewallProfile))
+            .all(|f| f.manual_steps.is_some())
     );
 }
 
@@ -498,7 +496,7 @@ fn rdp_smb1_and_secure_boot_checks() {
     let f_rdp = findings_of(run_check(CheckId::RdpNoNla, &rdp_weak).outcome);
     assert_eq!(f_rdp.len(), 1);
     assert_eq!(f_rdp[0].severity, Severity::Warning);
-    assert_eq!(f_rdp[0].fix, Some(FixId::RequireRdpNla));
+    assert!(f_rdp[0].manual_steps.is_some());
 
     // RDP enabled WITH NLA -> Clean.
     let rdp_good = rdp_weak.with_reg_dword(
@@ -517,7 +515,7 @@ fn rdp_smb1_and_secure_boot_checks() {
     let f_smb = findings_of(run_check(CheckId::Smb1, &smb_weak).outcome);
     assert_eq!(f_smb.len(), 1);
     assert_eq!(f_smb[0].severity, Severity::Warning);
-    assert_eq!(f_smb[0].fix, Some(FixId::DisableSmb1));
+    assert!(f_smb[0].manual_steps.is_some());
 
     // Secure Boot off on UEFI -> Info.
     let sb_off = FakeProvider::clean()
@@ -530,7 +528,7 @@ fn rdp_smb1_and_secure_boot_checks() {
     let f_sb = findings_of(run_check(CheckId::SecureBootOff, &sb_off).outcome);
     assert_eq!(f_sb.len(), 1);
     assert_eq!(f_sb[0].severity, Severity::Info);
-    assert_eq!(f_sb[0].fix, None);
+    assert!(f_sb[0].manual_steps.is_some());
 
     // Secure Boot off on BIOS -> NotPresent (only UEFI PCs).
     let sb_bios = sb_off.with_firmware(Ok(FirmwareKind::Bios));
@@ -604,7 +602,7 @@ fn hosts_redirect_matches_only_watched_domains() {
     assert!(
         findings
             .iter()
-            .all(|f| f.fix == Some(FixId::CleanHostsEntries))
+            .all(|f| f.manual_steps.is_some())
     );
 }
 

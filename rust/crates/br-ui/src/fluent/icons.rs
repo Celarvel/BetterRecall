@@ -25,6 +25,8 @@ pub const WARNING: &str = "\u{E7BA}"; // Danger zone
 pub const DIAGNOSTIC: &str = "\u{E9D9}"; // Audit log
 pub const KEYBOARD: &str = "\u{E765}"; // Shortcuts
 pub const SETTINGS: &str = "\u{E713}"; // Settings footer & quick access
+pub const HELP: &str = "\u{E897}"; // Help nav item
+pub const INFO: &str = "\u{E946}"; // About nav item
 
 // HomePage Quick access & Features
 pub const SEARCH: &str = "\u{E721}";

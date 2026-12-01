@@ -45,6 +45,8 @@ impl AgentErrors {
     pub const INVALID_JSON: &'static str = "Invalid JSON.";
     pub const WRONG_PASSWORD: &'static str = "Wrong password.";
     pub const NO_PASSWORD: &'static str = "No unlock password is set.";
+    pub const HELLO_NOT_CONFIGURED: &'static str = "Windows Hello is not set up.";
+    pub const HELLO_DISABLED_BY_POLICY: &'static str = "Windows Hello is disabled by policy.";
     pub const HELLO_MISSING: &'static str =
         "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
     pub const PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
@@ -125,6 +127,20 @@ pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize
                 FreshPurge::More(rows)
             }
         }
+    }
+}
+
+impl AgentErrors {
+    /// Sweep 12 Dc3: the `unlock` answers that mean "no Hello and no password", after which the
+    /// agent accepts `purge all DELETE` (store closed, Delete everything escape hatch).
+    pub fn is_no_unlock_method(error: Option<&str>) -> bool {
+        matches!(
+            error,
+            Some(Self::NO_PASSWORD)
+                | Some(Self::HELLO_MISSING)
+                | Some(Self::HELLO_NOT_CONFIGURED)
+                | Some(Self::HELLO_DISABLED_BY_POLICY)
+        )
     }
 }
 
@@ -332,6 +348,9 @@ pub trait AgentApi: Send + Sync {
     fn resume(&self) -> Result<(), AgentError>;
     fn lock(&self) -> Result<(), AgentError>;
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError>;
+    /// 0.4.3: `foreground`, `background` or `activity` for the UI relock timers (blocking; call
+    /// it off the UI thread).
+    fn ui_presence(&self, _presence: &'static str) {}
     fn consent(&self) -> Result<(), AgentError>;
     fn panic_flush(&self) -> Result<(), AgentError>;
 
@@ -461,6 +480,16 @@ pub trait AgentApi: Send + Sync {
     fn password_status(&self) -> PasswordStatus;
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;
     fn password_clear(&self, current: &str) -> Result<(), AgentError>;
+    /// No Windows Hello and no password: sets the first password, makes it the unlock method
+    /// and unlocks (lock screen, onboarding). `Ok(true)` when the store is now unlocked.
+    fn password_setup(&self, _next: &str) -> Result<bool, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// Forgotten password: a new one after Windows Hello (`code` None) or the recovery code.
+    /// `Ok(true)` when the store is now unlocked.
+    fn password_reset(&self, _code: Option<&str>, _next: &str) -> Result<bool, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
     /// Recovery code state (Settings > Security, keylost screen).
     fn recovery_status(&self) -> RecoveryStatus {
@@ -483,6 +512,10 @@ pub trait AgentApi: Send + Sync {
     }
     /// Dismisses a one-time notice warning (`key-protection-dpapi`).
     fn notice_dismiss(&self, _code: &str) {}
+    /// Tries text recognition again now (Retry on the OCR warning banners, 0.4.3).
+    fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     /// Programs with stored MCP "Always" approvals.
     fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
         Ok(Vec::new())
@@ -518,26 +551,15 @@ pub trait AgentApi: Send + Sync {
     fn os_integrity_ignore_all(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    /// What a fix of these `(check, fingerprint)` pairs would change (confirm dialog).
-    fn os_integrity_plan(
-        &self,
-        _items: &[(String, String)],
-    ) -> Result<br_contracts::OsIntegrityPlan, AgentError> {
-        Err(AgentError::server("Not supported."))
-    }
-    /// Runs the elevated fix helper (one UAC prompt) and waits for it.
-    fn os_integrity_fix(&self, _items: &[(String, String)]) -> Result<(), AgentError> {
-        Err(AgentError::server("Not supported."))
-    }
-    /// Runs the elevated helper to undo the fix saved in `backup`.
-    fn os_integrity_undo(&self, _backup: &str) -> Result<(), AgentError> {
-        Err(AgentError::server("Not supported."))
-    }
     fn ai_status(&self) -> AiStatus;
     fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;
     fn models_list(&self) -> ModelsList;
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError>;
+    /// `models remove <id>` (0.4.3 Uninstall button).
+    fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn models_download_stream(
         &self,
         target: &str,

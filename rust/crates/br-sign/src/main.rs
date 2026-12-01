@@ -55,6 +55,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "pack" => cmd_pack(&args[1..]),
         "update" => cmd_update(&args[1..]),
         "trust" => cmd_trust(&args[1..]),
+        "key-check" => cmd_key_check(&args[1..]),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(())
@@ -73,7 +74,8 @@ fn usage() -> &'static str {
      br-sign trust init --root <pub.pem>... --threshold <n> --release <pub.pem> --owner \"<name (@handle)>\" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>\n  \
      br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner \"...\" [--channels dev|dev,stable]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old keyid> <new pub.pem>] [--expires <RFC3339>] --out <dir>\n  \
      br-sign trust sign --key <priv.pem> <trust-N.json>\n  \
-     br-sign trust verify <dir>"
+     br-sign trust verify <dir>
+       br-sign key-check --key <private.pem> [--trust <trust dir> [--version <v>]]"
 }
 
 /// Environment variable holding the passphrase of encrypted private keys. A wrapper script
@@ -793,7 +795,64 @@ fn parse_trust_filename(name: &str) -> Option<u64> {
     }
 }
 
-fn require_active_release_key(priv_pem: &str, trust_dir: &Path) -> Result<(String, String), String> {
+/// `key-check`: decrypts a private key (passphrase from `BR_SIGN_PASSPHRASE`) and prints its keyid,
+/// with `--trust` also that it is an active release key. Signs nothing; `release_keys.py sign` runs it
+/// before the build so a mistyped passphrase fails in seconds, not after the whole build.
+fn cmd_key_check(args: &[String]) -> Result<(), String> {
+    let mut key: Option<PathBuf> = None;
+    let mut trust: Option<PathBuf> = None;
+    let mut version: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--key" if i + 1 < args.len() => {
+                i += 1;
+                key = Some(PathBuf::from(&args[i]));
+            }
+            "--trust" if i + 1 < args.len() => {
+                i += 1;
+                trust = Some(PathBuf::from(&args[i]));
+            }
+            "--version" if i + 1 < args.len() => {
+                i += 1;
+                version = Some(args[i].clone());
+            }
+            other => return Err(format!("unexpected argument '{other}'")),
+        }
+        i += 1;
+    }
+    let key = key.ok_or("--key is required")?;
+    let pem = read_private_pem(&key)?;
+    match trust {
+        Some(dir) => {
+            let (id, owner) = require_active_release_key(&pem, &dir, version.as_deref())?;
+            println!("ok: {id} active owner=\"{owner}\"");
+        }
+        None => {
+            let sk = SigningKey::from_pkcs8_pem(pem.trim())
+                .map_err(|e| format!("invalid private key PEM: {e}"))?;
+            let pub_pem = sk
+                .verifying_key()
+                .to_public_key_pem(LineEnding::LF)
+                .map_err(|e| format!("encoding public key PEM: {e}"))?;
+            println!("ok: {}", keyid(&pub_pem).map_err(|e| format!("computing key fingerprint: {e}"))?);
+        }
+    }
+    Ok(())
+}
+
+/// The release channel a client derives from a version: `dev` with a prerelease part, else `stable`.
+fn channel_of(version: &str) -> &'static str {
+    if version.contains('-') { "dev" } else { "stable" }
+}
+
+/// Sweep 10 M16: refuse what every client would reject: an expired newest trust file, or a key
+/// whose channels exclude this version's channel (`version` = `None` for `key-check`).
+fn require_active_release_key(
+    priv_pem: &str,
+    trust_dir: &Path,
+    version: Option<&str>,
+) -> Result<(String, String), String> {
     let verified = load_trust_dir(trust_dir, SystemTime::now())
         .map_err(|e| format!("verifying trust dir '{}': {e}", trust_dir.display()))?;
     let sk = SigningKey::from_pkcs8_pem(priv_pem.trim())
@@ -804,8 +863,23 @@ fn require_active_release_key(priv_pem: &str, trust_dir: &Path) -> Result<(Strin
         .map_err(|e| format!("encoding public key PEM: {e}"))?;
     let id = keyid(&pub_pem).map_err(|e| format!("computing key fingerprint: {e}"))?;
     let ver = verified.trust.version;
+    if verified.expired {
+        return Err(format!(
+            "refusing to sign: trust v{ver} has expired; publish the next trust file first"
+        ));
+    }
     match verified.release_key_status(&id) {
-        Some((KeyStatus::Active, entry)) => Ok((id, entry.owner.clone().unwrap_or_default())),
+        Some((KeyStatus::Active, entry)) => {
+            if let Some(v) = version {
+                let ch = channel_of(v);
+                if !entry.allows_channel(ch) {
+                    return Err(format!(
+                        "refusing to sign: release key {id} is not allowed on the {ch} channel (version {v}) in trust v{ver}"
+                    ));
+                }
+            }
+            Ok((id, entry.owner.clone().unwrap_or_default()))
+        }
         Some((status, _)) => Err(format!(
             "refusing to sign: release key {id} is {status} (must be active) in trust v{ver}"
         )),
@@ -886,7 +960,7 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
     let ver = version.ok_or("manifest requires --version <v>")?;
 
     let priv_pem = read_private_pem(&key_p)?;
-    let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p)?;
+    let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p, Some(ver.as_str()))?;
 
     let manifest = build_manifest(&dir, &ver).map_err(|e| format!("building manifest: {e}"))?;
     let manifest_bytes = manifest
@@ -1150,7 +1224,7 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let out = out_dir.ok_or("update requires --out <dir>")?;
 
     let priv_pem = read_private_pem(&key_p)?;
-    let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p)?;
+    let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p, Some(ver.as_str()))?;
 
     let manifest = UpdateManifest::from_installer(&inst, &ver)
         .map_err(|e| format!("building update manifest: {e}"))?;

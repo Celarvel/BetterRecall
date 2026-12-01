@@ -30,15 +30,41 @@ import release_layout  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 SETUP_EXE = "BetterRecall-Setup.exe"
 VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
+# Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
+BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/dev_build.py",
+                "Scripts/release_layout.py", "Scripts/native_deps.py"]
+BUILD_STAMP = "build-stamp.json"
 
 
-def read_props_version(props_path: Path | None = None) -> str:
-    path = props_path or (ROOT / "Directory.Build.props")
-    text = path.read_text(encoding="utf-8")
-    m = re.search(r"<Version>\s*([^<\s]+)\s*</Version>", text)
-    if not m:
-        raise SystemExit(f"build_installer: <Version> not found in {path}")
-    return m.group(1)
+def build_inputs_id(trust_dir: Path | None) -> str | None:
+    """Hash of the committed build inputs (git tree entries) plus the embedded trust-1.json.
+
+    None when the inputs have uncommitted changes (the stamp could not describe them) or git is
+    unavailable. Same inputs and same trust root -> same id -> the built layout can be re-signed
+    without a rebuild.
+    """
+    paths = [p for p in BUILD_INPUTS if (ROOT / p).exists()]
+    try:
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", *paths], cwd=ROOT,
+                               capture_output=True, text=True, check=True).stdout.strip()
+        tree = subprocess.run(["git", "ls-tree", "-r", "HEAD", "--", *paths], cwd=ROOT,
+                              capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if dirty:
+        return None
+    h = hashlib.sha256(tree.encode("utf-8"))
+    if trust_dir is not None:
+        h.update((trust_dir / "trust-1.json").read_bytes())
+    return h.hexdigest()
+
+
+def read_build_stamp(out_dir: Path) -> dict:
+    try:
+        import json
+        return json.loads((out_dir / BUILD_STAMP).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def read_cargo_version(cargo_path: Path | None = None) -> str:
@@ -50,13 +76,21 @@ def read_cargo_version(cargo_path: Path | None = None) -> str:
     return ver.strip()
 
 
-def check_versions(props_ver: str, cargo_ver: str) -> str:
-    if props_ver != cargo_ver:
-        raise SystemExit(
-            f"build_installer: version mismatch: Directory.Build.props has '{props_ver}' "
-            f"but rust/Cargo.toml has '{cargo_ver}'"
-        )
-    return props_ver
+def check_version(ver: str) -> str:
+    """The app version (rust/Cargo.toml [workspace.package], the single version source since 0.4.3)."""
+    # Sweep 10 L15: semver compares "hotfix10" < "hotfix9" as text. Numbers inside a prerelease
+    # identifier must be their own dot-separated part ("Prerelease.hotfix.10") to sort as numbers.
+    pre = ver.partition("-")[2]
+    if pre:
+        for ident in pre.split("."):
+            m = re.fullmatch(r"([A-Za-z]+)([0-9]{2,})", ident)
+            if m:
+                fixed = f"{m.group(1)}.{m.group(2)}"
+                raise SystemExit(
+                    f"build_installer: prerelease part '{ident}' in '{ver}' sorts as text "
+                    f"(10 before 9); write it as '{fixed}'"
+                )
+    return ver
 
 
 def pe_imports(data: bytes) -> list[str]:
@@ -346,13 +380,13 @@ def _make_synthetic_pe(dll_names: list[str]) -> bytes:
 
 
 def _self_test() -> None:
-    # 1. Version check on this repo and mismatch rejection.
-    props_ver = read_props_version()
+    # 1. Version check on this repo; a numbered prerelease part glued to letters is refused (L15).
     cargo_ver = read_cargo_version()
-    assert check_versions(props_ver, cargo_ver) == props_ver
+    assert check_version(cargo_ver) == cargo_ver
+    assert check_version("0.4.3-Prerelease.hotfix.10") == "0.4.3-Prerelease.hotfix.10"
     try:
-        check_versions("0.3.0-dev", "0.3.1")
-        raise AssertionError("check_versions must fail on mismatch")
+        check_version("0.4.3-Prerelease.hotfix10")
+        raise AssertionError("check_version must refuse hotfix10")
     except SystemExit:
         pass
 
@@ -384,7 +418,12 @@ def _self_test() -> None:
     assert embeds_trust(b"MZ.." + trust_v1 + b"..tail", trust_v1)
     assert not embeds_trust(b"MZ..no-trust..", trust_v1)
     assert not embeds_trust(b"anything", b"")
+    assert _without_passphrase({"PATH": "x", "br_sign_passphrase": "p"}) == {"PATH": "x"}
     print("build_installer self-test ok")
+
+
+def _without_passphrase(env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k.upper() != "BR_SIGN_PASSPHRASE"}
 
 
 def _strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
@@ -429,7 +468,7 @@ def main() -> None:
     else:
         print("build_installer: building UNSIGNED dev installer (no --trust/--key supplied)", flush=True)
 
-    app_version = check_versions(read_props_version(), read_cargo_version())
+    app_version = check_version(read_cargo_version())
     payload_version = a.payload_version.strip() or app_version
 
     out_dir = Path(a.out).resolve()
@@ -450,16 +489,20 @@ def main() -> None:
     static_mcp_exe = static_release / "betterrecall-mcp.exe"
 
     if not a.skip_build:
+        (out_dir / BUILD_STAMP).unlink(missing_ok=True)
         if layout_dir.exists():
             shutil.rmtree(layout_dir)
         dev_cmd = [sys.executable, str(ROOT / "Scripts" / "dev_build.py"), "--release", "--out", str(layout_dir)]
         if signed and trust_dir is not None:
             dev_cmd += ["--trust-root", str(trust_dir)]
-        run(dev_cmd, env)
+        # Sweep 12 Ec1: the release-key passphrase (release_keys.py) is for br-sign only; build
+        # scripts and proc macros of every crate run under these builds and must not see it.
+        build_env = _without_passphrase(env)
+        run(dev_cmd, build_env)
 
         if not shutil.which("cargo"):
             raise SystemExit("build_installer: cargo not found on PATH")
-        static_env = _strip_trust_root_env(env.copy())
+        static_env = _strip_trust_root_env(build_env.copy())
         existing_flags = static_env.get("RUSTFLAGS", "").strip()
         static_env["RUSTFLAGS"] = (existing_flags + " -C target-feature=+crt-static").strip()
         if signed and trust_dir is not None:
@@ -490,6 +533,11 @@ def main() -> None:
     if not layout_dir.is_dir():
         raise SystemExit(f"build_installer: layout folder not found: {layout_dir}")
 
+    # Sweep 12 Ec3: a signed release must carry the Whisper runtime (OpenVINO GenAI); without it
+    # transcription fails on every PC. Stage it with Scripts/models/stage_genai_runtime.py.
+    if signed and not (layout_dir / "worker" / "openvino_genai_c.dll").is_file():
+        raise SystemExit("build_installer: worker/openvino_genai_c.dll missing from the layout; run "
+                         "Scripts/models/stage_genai_runtime.py before a signed build")
     layout_mcp = layout_dir / "betterrecall-mcp.exe"
     shutil.copy2(static_mcp_exe, layout_mcp)
 
@@ -512,6 +560,22 @@ def main() -> None:
     assert_no_vcruntime(installer_stub)
     assert_no_vcruntime(layout_mcp)
     assert_unsigned_stub_header(installer_stub)
+
+    if a.skip_build:
+        # Sweep 10 M19: never pack an old layout under a new version (clients would reinstall it
+        # again and again). The stamp written by the full build names the version it built.
+        built = read_build_stamp(out_dir).get("version")
+        if built != app_version:
+            raise SystemExit(
+                f"build_installer: --skip-build: {layout_dir} was built for {built or 'an unknown version'}, "
+                f"not {app_version}; run a full build"
+            )
+    else:
+        # The layout is complete: a later run with the same inputs may re-sign it (--skip-build),
+        # even if signing below fails (a mistyped passphrase).
+        import json
+        stamp = {"inputs": build_inputs_id(trust_dir), "version": app_version, "signedLayout": signed}
+        (out_dir / BUILD_STAMP).write_text(json.dumps(stamp, indent=1) + "\n", encoding="utf-8")
 
     signed_layout_files: list[Path] = []
     if a.sign and signtool is not None:

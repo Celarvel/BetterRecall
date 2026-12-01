@@ -21,6 +21,7 @@ use crate::fluent::controls::{
     render_content_dialog,
 };
 use crate::fluent::icons::{DELETE, WARNING, glyph_icon};
+use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, title};
 use crate::mock::{AgentApi, Settings, friendly_error_text};
@@ -319,20 +320,15 @@ impl ShortcutsView {
 }
 
 impl Render for ShortcutsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let nav_w = if viewport_w >= 1008.0 {
-            261.0
-        } else if viewport_w >= 641.0 {
-            49.0
-        } else {
-            28.0
-        };
-        let col_w = (viewport_w - nav_w).clamp(320.0, 692.0);
 
+        // V25: BetterRecall Lite has no Instant replay, so no "Save instant replay" shortcut.
+        let replays_on =
+            crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.settings);
         let rows: Vec<AnyElement> = SHORTCUT_SPECS
             .iter()
+            .filter(|spec| shortcut_shown(spec.action, replays_on))
             .enumerate()
             .map(|(i, &spec)| {
                 let keys = self.settings.hotkeys.get(spec.action).to_string();
@@ -421,12 +417,7 @@ impl Render for ShortcutsView {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .child(
-                        v_flex()
-                            .w(px(col_w))
-                            .min_w_0()
-                            .pt(px(8.0))
-                            .px(px(24.0))
-                            .pb(px(24.0))
+                        page_column()
                             .gap(px(12.0))
                             .child(
                                 title("Shortcuts")
@@ -468,5 +459,22 @@ impl Render for ShortcutsView {
                     ),
             )
             .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
+
+/// V25: whether the Shortcuts page lists `action` (no replay shortcut without Instant replay).
+fn shortcut_shown(action: &str, replays_on: bool) -> bool {
+    action != "replay" || replays_on
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcut_shown;
+
+    #[test]
+    fn lite_hides_the_replay_shortcut_v25() {
+        assert!(!shortcut_shown("replay", false));
+        assert!(shortcut_shown("replay", true));
+        assert!(shortcut_shown("search", false));
     }
 }

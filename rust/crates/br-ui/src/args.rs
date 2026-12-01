@@ -92,6 +92,8 @@ pub struct LaunchArgs {
     pub mock_key_state: Option<String>,
     /// `--mock-os-integrity <on|clean>`: OS Integrity switched on with sample findings / nothing found.
     pub mock_os_integrity: Option<String>,
+    /// `--mock-ocr <failing|no-models|ner>`: text recognition warning banners with Retry (0.4.3).
+    pub mock_ocr: Option<String>,
     /// `--mock-onboarding <1-8|new>`: open onboarding at that page, or "What's new" after an
     /// upgrade from 0.4.1 (plan 0.4.2 item 4 screenshots).
     pub mock_onboarding: Option<String>,
@@ -135,6 +137,7 @@ impl Default for LaunchArgs {
             mock_storage: false,
             mock_key_state: None,
             mock_os_integrity: None,
+            mock_ocr: None,
             mock_onboarding: None,
             mock_edition: None,
             mock_build: None,
@@ -175,13 +178,14 @@ impl LaunchArgs {
             os_integrity: self.mock_os_integrity.clone(),
             onboarded: (self.mock_onboarding.as_deref() == Some("new")).then(|| "0.4.1".to_string()),
             edition: self.mock_edition.clone(),
+            ocr: self.mock_ocr.clone(),
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
 
@@ -287,6 +291,16 @@ impl LaunchArgs {
                         ));
                     }
                     args.mock_os_integrity = Some(val);
+                }
+                "--mock-ocr" => {
+                    args.mock = true;
+                    let val = next_value("--mock-ocr", &mut it)?;
+                    if !matches!(val.as_str(), "failing" | "no-models" | "ner") {
+                        return Err(format!(
+                            "--mock-ocr expects failing, no-models or ner (got '{val}')"
+                        ));
+                    }
+                    args.mock_ocr = Some(val);
                 }
                 "--mock-key-state" => {
                     args.mock = true;
@@ -460,6 +474,12 @@ mod tests {
 
         let e = parse_slice(&["--mock-storage"]).unwrap();
         assert!(e.mock && e.mock_storage);
+
+        let o = parse_slice(&["--mock-ocr", "no-models"]).unwrap();
+        assert!(o.mock);
+        assert_eq!(o.mock_options().ocr.as_deref(), Some("no-models"));
+        assert!(parse_slice(&["--mock-ocr", "broken"]).is_err());
+        assert!(parse_slice(&["--mock-ocr"]).is_err());
 
         let f = parse_slice(&["--mock-query", "invoice", "--mock-menu"]).unwrap();
         assert!(f.mock && f.mock_menu);

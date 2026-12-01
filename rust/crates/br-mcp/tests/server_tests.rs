@@ -506,6 +506,7 @@ fn stale_server_relayed_exits_75_while_idle() {
         &ToggleStale(stale_flag),
         HostOptions {
             poll_interval: Duration::from_millis(25),
+            ..HostOptions::default()
         },
     );
     let _ = done_tx.send(());

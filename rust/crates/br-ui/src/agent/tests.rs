@@ -251,6 +251,18 @@ fn status_reply_parses_into_the_ui_status() {
 }
 
 #[test]
+fn ocr_retry_sends_the_verb_and_parses_the_reply() {
+    let server = FakeLineServer::new(|line| {
+        (line == "ocr retry").then(|| Envelope::ok_raw(r#"{"retried":false,"modelsMissing":["ocr"]}"#))
+    });
+    let c = server.client();
+    let r = WireAgentApi::new(&c).ocr_retry(&none()).expect("ocr retry");
+    assert!(!r.retried);
+    assert_eq!(r.models_missing, vec!["ocr".to_string()]);
+    assert_eq!(server.received(), vec!["ocr retry".to_string()]);
+}
+
+#[test]
 fn removed_match_covers_ids_and_the_purged_window() {
     use chrono::TimeZone;
     let t = |h| chrono::Utc.with_ymd_and_hms(2026, 11, 28, h, 0, 0).unwrap();
@@ -282,4 +294,22 @@ fn single_setting_json_nests_tool_switches() {
             .unwrap()
     );
     assert!(crate::agent::convert::single_setting_json("mcp..x", serde_json::json!(1)).is_none());
+}
+
+#[test]
+fn every_no_unlock_method_answer_opens_the_delete_everything_fallback() {
+    use crate::mock::AgentErrors;
+    // Sweep 12 Dc3: the agent answers `unlock` with any of these when there is no Hello and no password.
+    for e in [
+        "No unlock password is set.",
+        "Windows Hello is not set up.",
+        "Windows Hello is disabled by policy.",
+        AgentErrors::HELLO_MISSING,
+    ] {
+        assert!(AgentErrors::is_no_unlock_method(Some(e)), "{e}");
+    }
+    for e in [AgentErrors::WRONG_PASSWORD, AgentErrors::UNLOCK_CANCELLED] {
+        assert!(!AgentErrors::is_no_unlock_method(Some(e)), "{e}");
+    }
+    assert!(!AgentErrors::is_no_unlock_method(None));
 }

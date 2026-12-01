@@ -5,7 +5,8 @@
 //! `ServerTrust.cs`, and `AgentApi.cs` verb wrappers).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::time::Instant;
 use std::sync::{Arc, Mutex};
 
 use br_contracts as c;
@@ -70,13 +71,39 @@ impl PipeTrust {
             Self::OwnProcess => std::env::current_exe().unwrap_or_default(),
         };
         let expected_str = expected.to_string_lossy();
+        // Sweep 10 L6: once a full wait found no agent, later connects in the next few seconds
+        // try once instead of waiting again, so startup calls queued behind each other do not
+        // add up to seconds before the first window.
+        let timeout_ms = if agent_recently_absent() { 0 } else { timeout_ms };
         let (res, client) = PipeClient::connect(pipe_name, &expected_str, timeout_ms, ct);
         match (res, client) {
-            (PipeConnectResult::Ok, Some(c)) => Ok(c),
+            (PipeConnectResult::Ok, Some(c)) => {
+                LAST_ABSENT_MS.store(0, Ordering::Release);
+                Ok(c)
+            }
             (PipeConnectResult::NotTrusted, _) => Err(AgentErrorKind::NotTrusted),
-            _ => Err(AgentErrorKind::NotRunning),
+            _ => {
+                if timeout_ms > 0 && !ct.is_cancelled() {
+                    LAST_ABSENT_MS.store(process_ms().max(1), Ordering::Release);
+                }
+                Err(AgentErrorKind::NotRunning)
+            }
         }
     }
+}
+
+/// Process-relative ms of the last full connect wait that found no agent (0: none).
+static LAST_ABSENT_MS: AtomicU64 = AtomicU64::new(0);
+const ABSENT_FAST_FAIL_MS: u64 = 3000;
+
+fn process_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn agent_recently_absent() -> bool {
+    let t = LAST_ABSENT_MS.load(Ordering::Acquire);
+    t != 0 && process_ms().saturating_sub(t) < ABSENT_FAST_FAIL_MS
 }
 
 /// Raw parsed envelope response matching `BetterRecall.UI.Logic.AgentResult`.
@@ -915,6 +942,35 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client.send(&line, ct).into_unit()
     }
 
+    /// `password setup`: first password on a PC with no Windows Hello; unlocks.
+    pub fn password_setup(
+        &self,
+        next: &str,
+        ct: &CancelToken,
+    ) -> Result<c::UnlockReply, AgentError> {
+        let line = format!("password setup {}", serde_json::json!({ "new": next }));
+        self.client
+            .send(&line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    /// `password reset`: forgotten password, confirmed by Windows Hello (`code` None) or the
+    /// recovery code; unlocks.
+    pub fn password_reset(
+        &self,
+        code: Option<&str>,
+        next: &str,
+        ct: &CancelToken,
+    ) -> Result<c::UnlockReply, AgentError> {
+        let body = match code {
+            Some(code) => serde_json::json!({ "code": code, "new": next }),
+            None => serde_json::json!({ "new": next }),
+        };
+        self.client
+            .send(&format!("password reset {body}"), ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn password_clear(&self, current: &str, ct: &CancelToken) -> Result<(), AgentError> {
         let line = format!(
             "password clear {}",
@@ -997,26 +1053,17 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
-    /// `os-integrity plan check:fp,...`.
-    pub fn os_integrity_plan(
-        &self,
-        items: &[(String, String)],
-        ct: &CancelToken,
-    ) -> Result<c::OsIntegrityPlan, AgentError> {
-        let list = items
-            .iter()
-            .map(|(c, f)| format!("{c}:{f}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        self.client
-            .send(&format!("os-integrity plan {list}"), ct)
-            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
-    }
-
     pub fn notice_dismiss(&self, code: &str, ct: &CancelToken) -> Result<(), AgentError> {
         self.client
             .send(&format!("notice dismiss {code}"), ct)
             .into_unit()
+    }
+
+    /// `ocr retry` (0.4.3).
+    pub fn ocr_retry(&self, ct: &CancelToken) -> Result<c::OcrRetry, AgentError> {
+        self.client
+            .send("ocr retry", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
     pub fn ai_status(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {

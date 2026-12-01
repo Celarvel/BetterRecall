@@ -8,17 +8,18 @@ use std::path::PathBuf;
 
 use gpui::{App, DisplayId, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
     HWND_NOTOPMOST, HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -166,49 +167,139 @@ pub fn center_launcher_on_cursor_monitor(
         let s = if scale > 0.0 { scale } else { 1.0 };
         let w = ((client_width_dip * s).round() as i32 + nc_w).min(work_w - 32);
         let h = ((client_height_dip * s).round() as i32 + nc_h).min(work_h - 32);
-        let x = work.left + (work_w - w) / 2;
-        let y = work.top + (work_h - h) / 3;
-        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        // Sweep 12 V16: the measured non-client size is not the same on every show (21 px more
+        // on some), which moved the window by a third of it (7 px). Size first, then place it
+        // from the size the window really has.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+        );
+        let (w, h) = if GetWindowRect(hwnd, &mut wr).is_ok() {
+            (wr.right - wr.left, wr.bottom - wr.top)
+        } else {
+            (w, h)
+        };
+        let (x, y) = launcher_origin(work.left, work.top, work_w, work_h, w, h);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+        );
     }
 }
 
-/// Apply `WDA_EXCLUDEFROMCAPTURE` unless `capturable` is true (clears exclusion when `capturable`).
-/// Called before the window's first show so no frame can be captured, and when
-/// `security.exclude_own_windows` changes at runtime.
-pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, IsWindowVisible};
+/// Launcher top-left on the work area: centred horizontally, a third of the way down.
+pub fn launcher_origin(
+    work_left: i32,
+    work_top: i32,
+    work_w: i32,
+    work_h: i32,
+    w: i32,
+    h: i32,
+) -> (i32, i32) {
+    (work_left + (work_w - w) / 2, work_top + (work_h - h) / 3)
+}
+
+/// Wanted capture state per window (`true` = capturable), applied when the window is shown.
+static WANTED_CAPTURABLE: std::sync::Mutex<Vec<(isize, bool)>> = std::sync::Mutex::new(Vec::new());
+
+fn set_wanted(hwnd: HWND, capturable: bool) {
+    let mut w = WANTED_CAPTURABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = hwnd.0 as isize;
+    match w.iter_mut().find(|(h, _)| *h == key) {
+        Some(e) => e.1 = capturable,
+        None => w.push((key, capturable)),
+    }
+}
+
+fn wanted(hwnd: HWND) -> bool {
+    let w = WANTED_CAPTURABLE.lock().unwrap_or_else(|e| e.into_inner());
+    w.iter().find(|(h, _)| *h == hwnd.0 as isize).is_some_and(|e| e.1)
+}
+
+fn set_affinity(hwnd: HWND, capturable: bool, tag: &str) {
     let affinity = if capturable {
         windows::Win32::UI::WindowsAndMessaging::WINDOW_DISPLAY_AFFINITY(0)
     } else {
         WDA_EXCLUDEFROMCAPTURE
     };
-    unsafe {
-        let mut old = 0u32;
-        let had = GetWindowDisplayAffinity(hwnd, &mut old).is_ok();
-        let _ = SetWindowDisplayAffinity(hwnd, affinity);
-        // GPUI draws through DirectComposition (WS_EX_NOREDIRECTIONBITMAP). Clearing
-        // WDA_EXCLUDEFROMCAPTURE on a shown window leaves it black in screen captures until DWM
-        // rebuilds its visual, so rebuild it now (hotfix1).
-        if capturable && had && old != 0 && IsWindowVisible(hwnd).as_bool() {
-            refresh_capture_visual(hwnd);
+    let r = unsafe { SetWindowDisplayAffinity(hwnd, affinity) };
+    if let Ok(path) = std::env::var("BR_UI_AFFINITY_LOG") {
+        use std::io::Write;
+        let vis = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() };
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{} {tag} hwnd={:?} capturable={capturable} visible={vis} ok={}",
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
+                hwnd.0, r.is_ok());
         }
     }
 }
 
-/// Makes DWM rebuild a shown window's composition visual after its display affinity changed:
-/// hide and show it again, keeping it in front if it was.
-fn refresh_capture_visual(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, SW_HIDE, SW_SHOW, SW_SHOWNA,
-    };
-    unsafe {
-        let was_foreground = GetForegroundWindow() == hwnd;
-        let _ = ShowWindow(hwnd, SW_HIDE);
-        let _ = ShowWindow(hwnd, if was_foreground { SW_SHOW } else { SW_SHOWNA });
-        if was_foreground {
-            let _ = SetForegroundWindow(hwnd);
-        }
+/// Records whether a window may be captured (`security.excludeOwnWindows` off) and applies it.
+///
+/// A hidden window always stays excluded: GPUI draws through DirectComposition
+/// (`WS_EX_NOREDIRECTIONBITMAP`), and a hidden launcher whose exclusion was cleared showed up as a
+/// black 1204x732 box in screen shares and screenshots (0.4.2-Prerelease, still in hotfix1). So
+/// the exclusion is only cleared on a shown window, or by [`show_hwnd`] right before it shows one.
+pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    set_wanted(hwnd, capturable);
+    let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    set_affinity(hwnd, capturable && visible, "apply");
+}
+
+/// Show count per window, bumped by every [`show_hwnd`] of that window, so a hide's helper thread
+/// stops once that same window is shown again (sweep 10 L9: it must never exclude a window that
+/// is visible and capturable). Per window: with one global count, showing the main window for
+/// consent right after the launcher's start-up hide stopped the launcher's thread before its
+/// `after_hide`, and the hidden launcher sat at affinity none (sweep 12 Dc13).
+static SHOW_GENERATION: std::sync::Mutex<Vec<(isize, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn show_generation(key: isize) -> u64 {
+    let g = SHOW_GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter().find(|(h, _)| *h == key).map_or(0, |e| e.1)
+}
+
+fn bump_show_generation(key: isize) {
+    let mut g = SHOW_GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+    match g.iter_mut().find(|(h, _)| *h == key) {
+        Some(e) => e.1 += 1,
+        None => g.push((key, 1)),
     }
+}
+
+/// Call before a window is hidden: excludes it from capture while it is still shown, so the
+/// hidden window can never appear in a capture.
+pub fn exclude_before_hide(hwnd: HWND) {
+    set_affinity(hwnd, false, "before_hide");
+    let raw = hwnd.0 as isize;
+    let generation = show_generation(raw);
+    // GPUI hides with ShowWindowAsync(SW_HIDE) on a task, and the hide drops the window's
+    // affinity back to none (sandbox trace, 2026-11-30). Set the exclusion again once it is hidden.
+    std::thread::spawn(move || {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let hwnd = HWND(raw as *mut c_void);
+        // Up to 10 s: a slow PC at start-up can take seconds to run GPUI's hide task.
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if show_generation(raw) != generation {
+                return;
+            }
+            if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+                set_affinity(hwnd, false, "after_hide");
+                return;
+            }
+        }
+    });
 }
 
 /// Directory containing the current `br-ui` executable (`AppContext.BaseDirectory` parity).
@@ -223,8 +314,13 @@ pub fn current_exe_dir() -> PathBuf {
 ///
 /// GPUI keeps the placement of a hidden-created window and `Window::set_visible(true)` only
 /// re-applies that placement, which leaves the window hidden (checkpoint 5b sandbox run). The
-/// display affinity must be applied before this call so the first frame is excluded too.
+/// display affinity must be applied before this call so the first frame is excluded too; a
+/// window recorded as capturable has its exclusion cleared here, just before it shows.
 pub fn show_hwnd(hwnd: HWND) {
+    bump_show_generation(hwnd.0 as isize);
+    if wanted(hwnd) {
+        set_affinity(hwnd, true, "show");
+    }
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(hwnd);
@@ -274,6 +370,120 @@ where
         .into_iter()
         .flatten()
         .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
+/// 0.4.3: turn Windows' own window open/close/show/hide animations on or off for `hwnd`
+/// (`DWMWA_TRANSITIONS_FORCEDISABLED`). Windows still skips them when its Animation effects are off.
+pub fn set_window_transitions(hwnd: HWND, enabled: bool) {
+    let disabled: i32 = if enabled { 0 } else { 1 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&disabled as *const i32) as *const c_void,
+            size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// Sweep 11 U1: dark or light window frame and Mica for `hwnd` (`DWMWA_USE_IMMERSIVE_DARK_MODE`).
+/// GPUI sets it from the Windows app mode, so a Dark app theme on a light-mode PC got a light Mica
+/// backdrop under light text. WinUI's backdrop follows the app's `RequestedTheme`.
+pub fn set_dark_frame(hwnd: HWND, dark: bool) {
+    let value: i32 = i32::from(dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&value as *const i32) as *const c_void,
+            size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// `set_dark_frame` on every top-level window of the UI thread (main window and search window, shown or
+/// hidden). Runs from the theme code, which can be inside a window update where GPUI cannot reach that window.
+pub fn set_dark_frame_all(dark: bool) {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        set_dark_frame(hwnd, lparam.0 != 0);
+        true.into()
+    }
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(isize::from(dark)));
+    }
+}
+
+/// Sweep 12 Dc2: whether the foreground window belongs to this process (a common file dialog
+/// BetterRecall opened is in-process; it must not count as leaving BetterRecall).
+pub fn foreground_is_own_process() -> bool {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        pid != 0 && pid == GetCurrentProcessId()
+    }
+}
+
+/// True when the pointer is over `hwnd` (or one of its children) and nothing covers it there.
+fn pointer_over(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, IsWindowVisible, WindowFromPoint};
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return true;
+        }
+        let under = WindowFromPoint(pt);
+        !under.is_invalid() && (under == hwnd || GetAncestor(under, GA_ROOT) == hwnd)
+    }
+}
+
+/// Whether GPUI's last pointer position lies inside the window (its hover state is live).
+pub(crate) fn hover_is_stale(pointer_inside: bool, pointer_over_window: bool, dragging: bool) -> bool {
+    pointer_inside && !pointer_over_window && !dragging
+}
+
+/// Sweep 11 U21/U12: Windows sends GPUI no pointer-exit event, so after the pointer left the window
+/// (or the window was hidden under it) GPUI kept the last position and the hover colours stayed on.
+/// Move GPUI's pointer off the window once when the real pointer is no longer over it.
+pub fn clear_stale_hover(window: &mut Window, cx: &mut App) {
+    let pos = window.mouse_position();
+    let size = window.viewport_size();
+    let inside = pos.x >= gpui::px(0.0)
+        && pos.y >= gpui::px(0.0)
+        && pos.x < size.width
+        && pos.y < size.height;
+    if !inside {
+        return;
+    }
+    let Some(hwnd) = hwnd_from_window(window) else {
+        return;
+    };
+    if !hover_is_stale(inside, pointer_over(hwnd), cx.has_active_drag()) {
+        return;
+    }
+    let modifiers = window.modifiers();
+    window.dispatch_event(
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: gpui::point(gpui::px(-10_000.0), gpui::px(-10_000.0)),
+            pressed_button: None,
+            modifiers,
+        }),
+        cx,
+    );
+    window.refresh();
+}
+
+/// `clear_stale_hover` after the current update (safe from render and event handlers).
+pub fn schedule_hover_check(window: &Window, cx: &mut App) {
+    window.defer(cx, clear_stale_hover);
 }
 
 /// Query Windows "Animation effects" (`SPI_GETCLIENTAREAANIMATION`).
@@ -328,7 +538,35 @@ mod tests {
     }
 
     #[test]
+    fn show_generation_is_per_window() {
+        // Fake keys, never real windows.
+        let (launcher, main) = (0x7fff_0001_isize, 0x7fff_0002_isize);
+        let launcher_gen = show_generation(launcher);
+        bump_show_generation(main);
+        assert_eq!(
+            launcher_gen,
+            show_generation(launcher),
+            "showing another window must not stop the launcher's hide thread"
+        );
+        bump_show_generation(launcher);
+        assert_ne!(launcher_gen, show_generation(launcher));
+    }
+
+    #[test]
     fn save_dialog_dir_is_never_empty() {
         assert!(!save_dialog_dir().as_os_str().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::hover_is_stale;
+
+    #[test]
+    fn stale_hover_only_when_pointer_left_and_no_drag() {
+        assert!(hover_is_stale(true, false, false));
+        assert!(!hover_is_stale(true, true, false));
+        assert!(!hover_is_stale(true, false, true));
+        assert!(!hover_is_stale(false, false, false));
     }
 }

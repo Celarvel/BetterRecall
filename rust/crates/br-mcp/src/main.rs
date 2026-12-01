@@ -53,7 +53,11 @@ fn run_server(exe_dir: &Path) -> i32 {
 
     let stdin = BufReader::new(io::stdin());
     let mut stdout = io::stdout().lock();
-    McpHost::run(stdin, &mut stdout, &mut server, &pipe, HostOptions::default())
+    let opts = HostOptions {
+        on_client_gone: Some(|| std::process::exit(0)),
+        ..HostOptions::default()
+    };
+    McpHost::run(stdin, &mut stdout, &mut server, &pipe, opts)
 }
 
 fn run_relay_role(exe_dir: &Path) -> i32 {
