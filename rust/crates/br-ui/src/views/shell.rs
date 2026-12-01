@@ -1203,11 +1203,14 @@ impl Render for MainShell {
         };
 
         let bar_avail_w = (content_width - 48.0).max(240.0);
-        let content_host = v_flex()
-            .id("content-host")
-            .size_full()
-            .min_w_0()
-            .min_h_0()
+        // V6: app-wide banners sit in a stack under the page, not above it. A banner that shows up
+        // mid-interaction then only shortens the page from below; the page title, sub-nav and the
+        // control under the pointer stay where they are (above, it pushed everything down 129-148
+        // px and a dropdown pick missed). Same rule on every page.
+        let banner_stack = v_flex()
+            .id("content-banners")
+            .w_full()
+            .flex_shrink_0()
             .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
@@ -1256,7 +1259,7 @@ impl Render for MainShell {
                         }),
                     );
                 }
-                d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
+                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
             .when_some(store_reason.filter(|_| !self.store_bar_closed), |d, reason| {
                 let lost = reason == "keylost";
@@ -1295,7 +1298,7 @@ impl Render for MainShell {
                         }),
                     );
                 }
-                d.child(div().pt(px(9.0)).px(px(24.0)).child(bar))
+                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
             .when(!warnings.is_empty(), |d| {
                 d.children(warnings.into_iter().enumerate().map(|(idx, w)| {
@@ -1380,12 +1383,12 @@ impl Render for MainShell {
                             }),
                         );
                     }
-                    div().pt(px(9.0)).px(px(24.0)).child(bar)
+                    div().pb(px(9.0)).px(px(24.0)).child(bar)
                 }))
             })
             .when(show_storage_bar, |d| {
                 d.child(
-                    div().pt(px(9.0)).px(px(24.0)).child(
+                    div().pb(px(9.0)).px(px(24.0)).child(
                         FluentInfoBar::new(
                             "main-storage-bar",
                             InfoBarSeverity::Warning,
@@ -1414,7 +1417,7 @@ impl Render for MainShell {
             })
             .when_some(action_bar, |d, (sev, msg)| {
                 d.child(
-                    div().pt(px(9.0)).px(px(24.0)).child(
+                    div().pb(px(9.0)).px(px(24.0)).child(
                         FluentInfoBar::new("main-action-bar", sev, "", msg)
                             .closable(true)
                             .available_width(bar_avail_w)
@@ -1424,7 +1427,12 @@ impl Render for MainShell {
                             })),
                     ),
                 )
-            })
+            });
+        let content_host = v_flex()
+            .id("content-host")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
             .child(
                 div()
                     .flex_1()
@@ -1432,7 +1440,8 @@ impl Render for MainShell {
                     .min_h_0()
                     .when(dim_data_page, |d| d.opacity(0.5))
                     .child(page_body),
-            );
+            )
+            .child(banner_stack);
 
         let entity_select = cx.entity().downgrade();
         let entity_toggle = cx.entity().downgrade();
