@@ -73,6 +73,10 @@ pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
     ]
 }
 
+/// V18 / U32: space between a toggle switch row's edge and its track / On-Off text, so the 3 px
+/// inset focus ring has 3 px of clearance and never touches or cuts them.
+pub const TOGGLE_FOCUS_PAD: f32 = 6.0;
+
 /// Sweep 11: the same two rings drawn inside the element, for controls whose outer ring would
 /// cover a neighbouring label (toggle switch rows).
 pub fn focus_visual_shadows_inset(t: &FluentTheme) -> Vec<BoxShadow> {
@@ -712,14 +716,19 @@ impl RenderOnce for FluentToggleSwitch {
 
         // WinUI ToggleSwitch hit container: 40px tall; 52px min width when no on/off text
         // (HomePage UIA 52x40), 72px min width with "On"/"Off" text (Settings UIA 72x40).
+        // V18 / U32: the inset focus ring needs room of its own: TOGGLE_FOCUS_PAD inside the row
+        // keeps the 3 px ring clear of the track and the On/Off text, and the same negative
+        // margin keeps the switch where it was in its column.
         let switch_row = h_flex()
             .id(self.id)
             .role(Role::Switch)
             .when_some(self.accessible_name.clone().or_else(|| self.header.clone()), |d, n| d.aria_label(n))
             .aria_toggled(if checked { Toggled::True } else { Toggled::False })
             .h(px(40.0))
-            .when(state_label.is_none(), |d| d.min_w(px(52.0)))
-            .when(state_label.is_some(), |d| d.min_w(px(72.0)))
+            .px(px(TOGGLE_FOCUS_PAD))
+            .mx(px(-TOGGLE_FOCUS_PAD))
+            .when(state_label.is_none(), |d| d.min_w(px(52.0 + 2.0 * TOGGLE_FOCUS_PAD)))
+            .when(state_label.is_some(), |d| d.min_w(px(72.0 + 2.0 * TOGGLE_FOCUS_PAD)))
             .items_center()
             .rounded(px(4.0))
             .when(!disabled, |d| {

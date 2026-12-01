@@ -230,25 +230,35 @@ impl Render for OsIntegrityView {
             fluent_card(&t)
                 .py(px(12.0))
                 .px(px(16.0))
+                // V19: laid out like every settings row: text on the left (title, then the
+                // descriptions 2 px apart), the switch in the right column; "Recommended" in plain
+                // accent text as on the onboarding cards.
                 .child(
-                    v_flex()
+                    h_flex()
                         .w_full()
-                        .gap(px(6.0))
+                        .gap(px(16.0))
+                        .items_center()
                         .child(
-                            h_flex()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(body_strong("Check Windows for backdoors").text_color(t.text_primary))
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
                                 .child(
-                                    div()
-                                        .px(px(6.0))
-                                        .rounded(px(4.0))
-                                        .bg(t.accent_fill_default)
-                                        .child(caption("Recommended").text_color(t.text_on_accent_primary)),
-                                ),
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(
+                                            body("Check Windows for backdoors")
+                                                .text_color(t.text_primary),
+                                        )
+                                        .child(
+                                            caption("Recommended")
+                                                .text_color(t.accent_text_primary),
+                                        ),
+                                )
+                                .child(caption(INTRO).text_color(t.text_secondary))
+                                .child(caption(CHECK_ONLY).text_color(t.text_secondary)),
                         )
-                        .child(caption(INTRO).text_color(t.text_secondary))
-                        .child(caption(CHECK_ONLY).text_color(t.text_primary))
                         .child(
                             FluentToggleSwitch::new("osi-toggle", st.enabled)
                                 .on_off_content("On", "Off")
