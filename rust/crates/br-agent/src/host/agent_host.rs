@@ -2563,7 +2563,10 @@ impl AgentHost {
         match st.queue_vectorless_screens() {
             Ok(0) => {}
             Ok(n) => {
-                AgentLog::info(&format!("{n} screens without a vector queued for the image model"));
+                AgentLog::info(&format!(
+                    "{n} screen{} without a vector queued for the image model",
+                    if n == 1 { "" } else { "s" }
+                ));
                 if let Some(sc) = self.scheduler() {
                     sc.signal();
                 }
