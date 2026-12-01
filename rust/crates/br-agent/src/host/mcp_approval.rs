@@ -20,17 +20,19 @@ use br_contracts::InstallLayout;
 use br_core::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalRequest, McpClientCheck, McpClientInfo};
 use br_osintegrity::{SigState, SystemProvider, WindowsProvider};
 use sha2::{Digest, Sha256};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, S_OK, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, S_OK, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TD_WARNING_ICON,
-    TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDM_CLICK_BUTTON, TDN_CREATED, TDN_TIMER,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_USE_HICON_MAIN, TDM_CLICK_BUTTON,
+    TDN_CREATED, TDN_TIMER,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowPos,
+    HWND_TOPMOST, LoadIconW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow,
+    SetWindowPos,
 };
 use windows::core::{HRESULT, PCWSTR};
 
@@ -326,6 +328,24 @@ fn check_note(client: &McpClientInfo) -> Option<&'static str> {
     }
 }
 
+/// Footer of the prompt: what happens without an answer.
+pub const PROMPT_FOOTER: &str = "No answer in 60 seconds counts as Don't allow.";
+
+/// Button text for an answer, in the in-app dialogs' words ("Allow ...", "Don't ...").
+pub fn answer_label(answer: McpApprovalAnswer) -> &'static str {
+    match answer {
+        McpApprovalAnswer::Once => "Allow once",
+        McpApprovalAnswer::Always => "Always allow this program",
+        McpApprovalAnswer::For15Minutes => "Allow for 15 minutes",
+        McpApprovalAnswer::Deny => "Don't allow",
+    }
+}
+
+/// The prompt's whole content: the request line, then the body.
+pub fn prompt_content(main: &str, body: &str) -> String {
+    format!("{main}.\n\n{body}")
+}
+
 /// Main line and body of the prompt (also used by tests).
 pub fn prompt_text(req: &McpApprovalRequest) -> (String, String) {
     let main = format!("{} wants to {}", req.client.label(), req.action);
@@ -399,13 +419,13 @@ impl McpPrompter {
             .answers()
             .into_iter()
             .map(|a| {
-                let (id, text) = match a {
-                    McpApprovalAnswer::Once => (ID_ONCE, "Allow once"),
-                    McpApprovalAnswer::Always => (ID_ALWAYS, "Always for this program"),
-                    McpApprovalAnswer::For15Minutes => (ID_15MIN, "Allow for 15 minutes"),
-                    McpApprovalAnswer::Deny => (ID_DENY, "Deny"),
+                let id = match a {
+                    McpApprovalAnswer::Once => ID_ONCE,
+                    McpApprovalAnswer::Always => ID_ALWAYS,
+                    McpApprovalAnswer::For15Minutes => ID_15MIN,
+                    McpApprovalAnswer::Deny => ID_DENY,
                 };
-                (id, a, wide(text))
+                (id, a, wide(answer_label(a)))
             })
             .collect();
         let buttons: Vec<TASKDIALOG_BUTTON> = labels
@@ -416,14 +436,25 @@ impl McpPrompter {
             })
             .collect();
         let title = wide("BetterRecall");
-        let main_w = wide(&main);
-        let body_w = wide(&body);
-        let footer = wide("Denied automatically after 60 seconds.");
+        // Sweep 12 V27: no main instruction, so no blue heading beside the Fluent dialogs; the
+        // request line leads the content instead.
+        let body_w = wide(&prompt_content(&main, &body));
+        let footer = wide(PROMPT_FOOTER);
+        let app_icon = unsafe {
+            LoadIconW(
+                GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)),
+                PCWSTR(1 as *const u16),
+            )
+        }
+        .ok();
+        let mut flags = TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION;
+        if app_icon.is_some() {
+            flags |= TDF_USE_HICON_MAIN;
+        }
         let mut cfg = TASKDIALOGCONFIG {
             cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
-            dwFlags: TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION,
+            dwFlags: flags,
             pszWindowTitle: PCWSTR(title.as_ptr()),
-            pszMainInstruction: PCWSTR(main_w.as_ptr()),
             pszContent: PCWSTR(body_w.as_ptr()),
             cButtons: buttons.len() as u32,
             pButtons: buttons.as_ptr(),
@@ -433,7 +464,12 @@ impl McpPrompter {
             lpCallbackData: (&abandoned_ref as *const &dyn Fn() -> bool) as isize,
             ..Default::default()
         };
-        cfg.Anonymous1.pszMainIcon = TD_WARNING_ICON;
+        // The app icon (resource 1, as on the windows and the tray); the warning icon only when
+        // the exe has none.
+        match app_icon {
+            Some(icon) => cfg.Anonymous1.hMainIcon = icon,
+            None => cfg.Anonymous1.pszMainIcon = TD_WARNING_ICON,
+        }
         let mut pressed = 0i32;
         let hr = match task_dialog_indirect() {
             Some(f) => unsafe {

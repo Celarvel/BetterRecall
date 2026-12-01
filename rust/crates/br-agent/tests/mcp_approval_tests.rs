@@ -3,9 +3,28 @@
 
 //! MCP client identity walk on real processes, and the approval prompt text.
 
-use br_agent::host::mcp_approval::{McpIdentity, prompt_text};
+use br_agent::host::mcp_approval::{
+    McpIdentity, PROMPT_FOOTER, answer_label, prompt_content, prompt_text,
+};
 use br_contracts::mcp_tools::{McpApproval, mcp_tool};
-use br_core::ipc::mcp_gate::{McpApprovalRequest, McpClientCheck, McpClientInfo};
+use br_core::ipc::mcp_gate::{
+    McpApprovalAnswer, McpApprovalRequest, McpClientCheck, McpClientInfo,
+};
+
+// Sweep 12 V27: the agent's TaskDialog uses the in-app dialogs' words ("Allow ...", "Don't ...")
+// and leads with the request line in plain content (no blue main instruction).
+#[test]
+fn prompt_buttons_and_content_match_the_in_app_dialogs() {
+    assert_eq!("Allow once", answer_label(McpApprovalAnswer::Once));
+    assert_eq!("Always allow this program", answer_label(McpApprovalAnswer::Always));
+    assert_eq!("Allow for 15 minutes", answer_label(McpApprovalAnswer::For15Minutes));
+    assert_eq!("Don't allow", answer_label(McpApprovalAnswer::Deny));
+    assert!(PROMPT_FOOTER.contains("Don't allow"));
+    assert_eq!(
+        "A wants to b.\n\nProgram: c",
+        prompt_content("A wants to b", "Program: c")
+    );
+}
 
 #[test]
 fn walk_reaches_this_process_parent_and_rejects_dead_pids() {
