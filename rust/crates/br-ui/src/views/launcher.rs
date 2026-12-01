@@ -821,26 +821,7 @@ impl LauncherView {
                         this.groups = ResultGroup::build(items);
                         this.rebuild_flat();
                         let total = this.total_result_count();
-                        this.message_text = match (total, resp.degraded.as_deref()) {
-                            (0, Some("vector")) => {
-                                "No text matches. Visual search is starting; try again in a few seconds."
-                                    .to_string()
-                            }
-                            (0, Some("vector-unavailable")) => {
-                                "No text matches. Visual search is unavailable right now."
-                                    .to_string()
-                            }
-                            (0, _) => "No matches.".to_string(),
-                            (n, Some("vector")) => format!(
-                                "{n} results in {} ms, text matches only: visual search is starting, try again in a few seconds",
-                                resp.took_ms
-                            ),
-                            (n, Some("vector-unavailable")) => format!(
-                                "{n} results in {} ms, text matches only: visual search is unavailable",
-                                resp.took_ms
-                            ),
-                            (n, _) => format!("{n} results in {} ms", resp.took_ms),
-                        };
+                        this.message_text = result_message(total, resp.degraded.as_deref());
                         if this.flat_results.is_empty() {
                             this.set_selected_index(None, cx);
                         } else {
@@ -2037,6 +2018,8 @@ impl LauncherView {
             .map(|(l, _)| l.clone())
             .unwrap_or_else(|| "All apps".to_string());
         let app_enabled = !self.facets.apps.is_empty() || !self.app_filter.is_empty();
+        // Sweep 12 V26: a greyed filter says why: nothing to pick in this period.
+        let app_sel_label = if app_enabled { app_sel_label } else { "No apps".to_string() };
 
         let site_opts = self.site_options();
         let site_sel_label = site_opts
@@ -2045,6 +2028,11 @@ impl LauncherView {
             .map(|(l, _)| l.clone())
             .unwrap_or_else(|| "All websites".to_string());
         let site_enabled = !self.facets.sites.is_empty() || !self.site_filter.is_empty();
+        let site_sel_label = if site_enabled {
+            site_sel_label
+        } else {
+            "No websites".to_string()
+        };
 
         let open_kind = self.active_dropdown.map(|(w, _)| w);
 
@@ -2329,8 +2317,12 @@ impl LauncherView {
                         .max_w(px(620.0))
                         .gap(px(4.0))
                         .child(
+                            // Same side insets as the rows below, so "Clear history" ends where
+                            // the rows' X buttons end (sweep 12 V26).
                             h_flex()
                                 .w_full()
+                                .pl(px(16.0))
+                                .pr(px(8.0))
                                 .items_center()
                                 .justify_between()
                                 .child(
@@ -2956,6 +2948,32 @@ impl Render for LauncherView {
     }
 }
 
+/// Result line next to the filters: the count and why visual matches are missing, never the
+/// search time (sweep 12 V16: "60 results in 2345 ms" was developer text).
+fn result_message(total: usize, degraded: Option<&str>) -> String {
+    let count = if total == 1 {
+        "1 result".to_string()
+    } else {
+        format!("{total} results")
+    };
+    match (total, degraded) {
+        (0, Some("vector")) => {
+            "No text matches. Visual search is starting; try again in a few seconds.".to_string()
+        }
+        (0, Some("vector-unavailable")) => {
+            "No text matches. Visual search is unavailable right now.".to_string()
+        }
+        (0, _) => "No matches.".to_string(),
+        (_, Some("vector")) => format!(
+            "{count}, text matches only: visual search is starting, try again in a few seconds"
+        ),
+        (_, Some("vector-unavailable")) => {
+            format!("{count}, text matches only: visual search is unavailable")
+        }
+        _ => count,
+    }
+}
+
 /// U9: Enter repeats a search only when the query or a filter changed since the one running or shown.
 fn same_search(running_or_shown: Option<&str>, next: &str) -> bool {
     running_or_shown == Some(next)
@@ -2964,6 +2982,15 @@ fn same_search(running_or_shown: Option<&str>, next: &str) -> bool {
 #[cfg(test)]
 mod search_key_tests {
     use super::same_search;
+
+    #[test]
+    fn result_line_has_no_timing() {
+        use super::result_message;
+        assert_eq!("60 results", result_message(60, None));
+        assert_eq!("1 result", result_message(1, None));
+        assert_eq!("No matches.", result_message(0, None));
+        assert!(!result_message(5, Some("vector")).contains(" ms"));
+    }
 
     #[test]
     fn enter_repeats_only_a_changed_search() {

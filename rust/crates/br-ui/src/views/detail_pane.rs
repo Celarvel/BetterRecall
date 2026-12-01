@@ -266,9 +266,12 @@ pub fn render_detail_pane(
         });
 
     let show_transcript = item.is_audio() && !state.detail_text.is_empty();
-    let show_ocr_text = !item.is_audio()
-        && !state.detail_text.trim().is_empty()
-        && state.detail_text.trim() != item.display_title().trim();
+    let ocr_text = if item.is_audio() || state.detail_text.trim() == item.display_title().trim() {
+        Vec::new()
+    } else {
+        ocr_paragraphs(&state.detail_text)
+    };
+    let show_ocr_text = !ocr_text.is_empty();
 
     div()
         .id("detail-pane-scroll")
@@ -288,9 +291,10 @@ pub fn render_detail_pane(
                             .mt(px(4.0))
                             .gap(px(4.0))
                             .child(body_strong("On-screen text").text_color(t.text_primary))
-                            .child(v_flex().w_full().children(
-                                state.detail_text.split('\n').map(|line| {
-                                    body(line.to_string())
+                            .child(v_flex().w_full().gap(px(8.0)).children(
+                                ocr_text.into_iter().map(|para| {
+                                    body(para)
+                                        .w_full()
                                         .line_height(px(19.0))
                                         .text_color(t.text_primary)
                                 }),
@@ -310,4 +314,74 @@ pub fn render_detail_pane(
                 }),
         )
         .into_any_element()
+}
+
+/// A character OCR read from an icon or a missing glyph rather than from text: controls,
+/// private-use icon fonts, the replacement character, box drawing and geometric shapes (tofu).
+fn is_junk_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
+            0xE000..=0xF8FF        // private use (icon fonts)
+            | 0xFFFD | 0xFFFC      // replacement / object
+            | 0x2500..=0x25FF      // box drawing, block elements, geometric shapes
+            | 0x200B..=0x200F      // zero-width and direction marks
+            | 0xFE00..=0xFE0F)     // variation selectors
+}
+
+/// OCR boxes (one per line from the agent) as readable paragraphs (sweep 12 V22, sweep 11 U25):
+/// junk glyphs are dropped, boxes with fewer than two letters or digits (icons read as "X",
+/// "<", "1") are skipped, and the rest flow together; a paragraph ends after a sentence.
+pub fn ocr_paragraphs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for raw in text.lines() {
+        let clean: String = raw.chars().filter(|c| !is_junk_char(*c)).collect();
+        let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+            continue;
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(&clean);
+        if clean.ends_with(['.', '!', '?', '\u{3002}']) {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+#[cfg(test)]
+mod ocr_text_tests {
+    use super::ocr_paragraphs;
+
+    #[test]
+    fn tokens_flow_into_paragraphs_without_junk() {
+        let raw = "1\nBetterRecall\n\u{25A1}\nX\nRecycle Bin\n\u{E700}\nTimeline\n<\n12/1/2026\nHome\u{0007}";
+        assert_eq!(
+            vec!["BetterRecall Recycle Bin Timeline 12/1/2026 Home".to_string()],
+            ocr_paragraphs(raw)
+        );
+    }
+
+    #[test]
+    fn a_sentence_ends_a_paragraph() {
+        let raw = "Save the file.\nThen close\nthe window.\nDone";
+        assert_eq!(
+            vec![
+                "Save the file.".to_string(),
+                "Then close the window.".to_string(),
+                "Done".to_string()
+            ],
+            ocr_paragraphs(raw)
+        );
+    }
+
+    #[test]
+    fn only_junk_gives_nothing() {
+        assert!(ocr_paragraphs("\u{25A1}\n<\n>\nX").is_empty());
+    }
 }
