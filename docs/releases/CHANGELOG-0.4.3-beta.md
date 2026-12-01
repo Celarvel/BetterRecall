@@ -127,7 +127,7 @@ Status is "fixed" unless an entry says otherwise. "Sandbox" notes come from the 
 - **Sweep 11 U28 / U31** (low / cosmetic). Symptom: consent content in a narrow column; "More in Settings" placed at a different x per card. Fix: `c595833` (consent width, left-aligned link). Sandbox: link fixed; onboarding card width still differs (V34).
 - **Sweep 11 U20, U22, U26, U30, U33, B1**. Dropdown popup ~140 px below its control (now V7); launcher Tab stops with no visible focus; Ask query stays in the top box; nav pane fades instead of sliding; dialog close has no fade; dialog rise distance and page change from a blank frame. Fixes: U20 with V7 (`fa45a3a`); U22 focus rings and U26 Ask takes the query (`528a78e`); U30 overlay pane slides in, U33 dialog smoke fades out on close, B1 visible 16 px dialog rise and pages enter from 40% opacity, never a blank frame (`60b299c`). Limits: the dialog box itself still closes without a fade, and a page change is not a true crossfade.
 - **Sweep 11 U13, U25, U27, U29, U32**. "Found settings" card text for an unrelated query; OCR detail one token per line with tofu glyphs (now V22); two stacked banners push Home down; minimum width 656 px; focus ring tight on the switch track. Fixes: U13 old results dim while a new query searches (`528a78e`); U25 with V22 (`78601f7`) and one status line (`528a78e`); U27 with V6, banner stack capped (`6af2ddf`); U29 minimum width 500 px, settings rows stack their control below 641 px (`6f1de45`); U32 with V18 (`9547ee3`).
-- **Sweep 11 U34** (low). Symptom: installer Finish not exposed to UI Automation as a button. Fix: Finish labelled, enabled and the default tab stop on end pages; the dead Back arrow is hidden (`84fe146`).
+- **Sweep 11 U34** (low). Symptom: installer Finish not exposed to UI Automation as a button. Fix: Finish labelled, enabled and the default tab stop on end pages; the dead Back arrow is hidden (`84fe146`). Sandbox recheck: Finish is labelled, enabled and focusable, but UI Automation still reports every wizard control as a pane without Invoke.
 - **Backlog**: closable banners (error ones too), compact 32 px saved bar, `--mock-ocr`. Commit `23b6c48`.
 - **Backlog**: animations (`motion.rs`, WinUI timings, reduced motion). Commit `cfdd8c9`. Sandbox (sweep 11 Part B): pass with the gaps listed under U3, U30, U33, B1; window show/hide animation and 120 Hz pacing not observable.
 - **Backlog**: filler lines removed from UI copy; onboarding, What's new and consent buttons at the window edges. Commits `23592aa`, `c595833`.
@@ -225,42 +225,59 @@ Status is "fixed" unless an entry says otherwise. "Sandbox" notes come from the 
 
 | ID | Page | Problem | Severity | Status |
 |---|---|---|---|---|
-| V1 | Dialogs, dark theme (Timeline Delete, Remove password, Bypass Turn on, Danger zone) | White label on #FF99A4 destructive button = 2.03:1 contrast; looks disabled | High | fixed in c0585d6 (sandbox recheck pending) |
-| V2 | Settings > Security (no Hello) | Remove password asks to switch to Windows Hello, but the dropdown offers only Password: password can never be removed in the UI | Medium | fixed in 8f057d5, 159fd02 (sandbox recheck pending) |
-| V3 | MCP agent prompts | "Only the program above is verified." right after "(... not signed)"; copy-relay prompt contradicts itself | Medium | fixed in 97d0742 (sandbox recheck pending) |
-| V4 | Onboarding AI step | "Cloud describe and chat" text starts "Off..." while the value reads "On" | Medium | fixed in 9b2dcaa (sandbox recheck pending) |
-| V5 | All pages with dialogs | Dialog smoke does not dim the main nav pane / rail | Medium | fixed in c0585d6 (sandbox recheck pending) |
-| V6 | Home, Settings, MCP | App-wide error banner inserted above the title shifts the page mid-interaction (moved a dropdown under the pointer) | Medium | fixed in 4f4015c, 6af2ddf (sandbox recheck pending) |
-| V7 | Settings dropdowns | Popup opens at a fixed x, detached from its control (U20 leftover) | Medium | fixed in fa45a3a (sandbox recheck pending) |
-| V8 | Settings, MCP, About, Home | Content width differs per page (right edge 1114 / 1297 / 1335) | Medium | fixed in 0d7ac6e (sandbox recheck pending) |
-| V9 | Main window nav | No status bar on Home, so the nav Settings item jumps 41 px on page change | Medium | fixed in e3feca7 (sandbox recheck pending) |
-| V10 | Timeline menu, Replays row | Delete actions look like plain items; Replays Delete sits next to Play | Medium | fixed in 2b8a7df (sandbox recheck pending) |
-| V11 | MCP > Bypass Permissions | Right after Remove password the dialog still asks for the password; after restart "Turn on" stays enabled though nothing can confirm | Medium | fixed in 8f057d5 (sandbox recheck pending) |
-| V12 | About > Copy diagnostics | "Warnings: none" while a warning was active and its banner shown | Medium | fixed in d0538e8 (sandbox recheck pending) |
-| V13 | Settings save bar | "The store is locked." with no Unlock action | Medium | fixed in 9f532a5 (sandbox recheck pending) |
-| V14 | Agent capture | After an agent restart, "duplication on output 0 lost" every 15 s while UI says Capturing; count stuck (may be sandbox-only) | Medium | fixed in 7206a67 (sandbox recheck pending) |
-| V15 | Lock page | Lock panel at three heights on different pages; body line restates the title | Low | fixed in 214cdbb (sandbox recheck pending) |
-| V16 | Search window | Window top moves 7 px between states; "60 results in 2345 ms" developer timing shown | Low | fixed in 78601f7 (sandbox recheck pending) |
-| V17 | Settings > Appearance | Theme combo width follows its value, description reflows | Low | fixed in fa45a3a (sandbox recheck pending) |
-| V18 | Settings rows | Toggle focus ring cuts through its "On" label | Low | fixed in 9547ee3 (sandbox recheck pending) |
-| V19 | Settings > OS Integrity | Switch below the text on the left; "Recommended" styled differently | Low | fixed in 9547ee3 (sandbox recheck pending) |
-| V20 | Settings rows | Title-to-description gap 25 px on three rows vs 20 px elsewhere | Low | fixed in 8f057d5 (sandbox recheck pending) |
-| V21 | Settings > Security | Garbled "A recovery code can: keep it somewhere safe..." (U16 still there) | Low | fixed in 8f057d5 (sandbox recheck pending) |
-| V22 | Timeline detail, search detail | On-screen text one OCR token per line incl. tofu glyphs (U25 leftover) | Low | fixed in 78601f7 (sandbox recheck pending) |
-| V23 | Timeline | Header "113 captures" vs status bar "115 captures" | Low | fixed in 2b8a7df (sandbox recheck pending) |
-| V24 | Onboarding (mock Lite) | Filler lines, three filled accent buttons on Security step, value placement differs (partly addressed after that build) | Low | fixed in 9b2dcaa (sandbox recheck pending) |
-| V25 | Home (mock Lite) | Hero stats wrap 5+1; Shortcuts lists Save instant replay in Lite | Low | fixed in 7048818 (sandbox recheck pending) |
-| V26 | Search window | "All websites" filter greyed with no reason; Clear history misaligned | Low | fixed in 78601f7 (sandbox recheck pending) |
-| V27 | MCP prompts, toasts | Win32 TaskDialogs beside Fluent dialogs; toast source "BetterRecall.Agent" | Low | fixed in 4a30d72 (sandbox recheck pending) |
-| V28 | Installer | "Add them later from the Models page" (it is Settings > Models); disabled Back arrow drawn on Installing / Complete | Low | fixed in 84fe146 (sandbox recheck pending) |
-| V29 | Remove password dialog | Enter does not submit | Low | fixed in 29a4b7a (sandbox recheck pending) |
-| V30 | Lock page (hand-edited settings only) | `keyProtection: passphrase` with a non-passphrase key asks for a passphrase that never existed; Wipe all data loops on "Unlock again" | Low | fixed in 214cdbb, 159fd02, 66f6326, 0a9408f (sandbox recheck pending) |
-| V31 | Consent page | Narrow column (fixed after build); "The limit" card names Windows Hello on a no-Hello PC | Low | fixed in 9b2dcaa (sandbox recheck pending) |
-| V32 | Danger zone | Time boxes "0" and "00" (hour not padded) | Low | fixed in 214cdbb (sandbox recheck pending) |
-| V33 | Settings > Benchmark | Content right edge 1258 vs 1325 / 1335 in the same Settings frame | Medium | fixed in 0d7ac6e (sandbox recheck pending) |
-| V34 | Onboarding, What's new | Cards end 48 px short of the button row; value placement differs per card; Back shown disabled on the 1-step What's new | Medium | fixed in 9b2dcaa (sandbox recheck pending) |
-| V35 | Lock page, Forgot password | Focus on "New password", not "Recovery code"; error appears under Back to unlock; panel jumps 32 px | Low | fixed in 214cdbb (sandbox recheck pending) |
-| V36 | Main rail on Settings pages | Rail gear has no selected pill while a Settings page is open | Low | fixed in e3feca7 (sandbox recheck pending) |
-| V37 | MCP clients | Every detected client gets a filled accent "Add" | Low | fixed in 7048818 (sandbox recheck pending) |
-| V38 | Uninstall wizard | "Delete my data, keep models" warning sits under the third radio; "keep" Finish does not say where the data stayed | Low | fixed in 84fe146 (sandbox recheck pending) |
-| V39 | Fresh install | "Captures 0 / Waiting to index 30" while Capturing with no models; no banner says why | Low | fixed in 12c6607, 6af2ddf (sandbox recheck pending) |
+| V1 | Dialogs, dark theme (Timeline Delete, Remove password, Bypass Turn on, Danger zone) | White label on #FF99A4 destructive button = 2.03:1 contrast; looks disabled | High | fixed in c0585d6 (sandbox recheck: fixed) |
+| V2 | Settings > Security (no Hello) | Remove password asks to switch to Windows Hello, but the dropdown offers only Password: password can never be removed in the UI | Medium | fixed in 8f057d5, 159fd02 (sandbox recheck: fixed) |
+| V3 | MCP agent prompts | "Only the program above is verified." right after "(... not signed)"; copy-relay prompt contradicts itself | Medium | fixed in 97d0742 (sandbox recheck: fixed) |
+| V4 | Onboarding AI step | "Cloud describe and chat" text starts "Off..." while the value reads "On" | Medium | fixed in 9b2dcaa (sandbox recheck: fixed) |
+| V5 | All pages with dialogs | Dialog smoke does not dim the main nav pane / rail | Medium | fixed in c0585d6 (sandbox recheck: fixed) |
+| V6 | Home, Settings, MCP | App-wide error banner inserted above the title shifts the page mid-interaction (moved a dropdown under the pointer) | Medium | fixed in 4f4015c, 6af2ddf (sandbox recheck: fixed) |
+| V7 | Settings dropdowns | Popup opens at a fixed x, detached from its control (U20 leftover) | Medium | fixed in fa45a3a (not rechecked in the sandbox) |
+| V8 | Settings, MCP, About, Home | Content width differs per page (right edge 1114 / 1297 / 1335) | Medium | fixed in 0d7ac6e (sandbox recheck: fixed) |
+| V9 | Main window nav | No status bar on Home, so the nav Settings item jumps 41 px on page change | Medium | fixed in e3feca7 (sandbox recheck: fixed) |
+| V10 | Timeline menu, Replays row | Delete actions look like plain items; Replays Delete sits next to Play | Medium | fixed in 2b8a7df (not rechecked in the sandbox) |
+| V11 | MCP > Bypass Permissions | Right after Remove password the dialog still asks for the password; after restart "Turn on" stays enabled though nothing can confirm | Medium | fixed in 8f057d5 (sandbox recheck: fixed) |
+| V12 | About > Copy diagnostics | "Warnings: none" while a warning was active and its banner shown | Medium | fixed in d0538e8 (not rechecked in the sandbox) |
+| V13 | Settings save bar | "The store is locked." with no Unlock action | Medium | fixed in 9f532a5 (not rechecked in the sandbox) |
+| V14 | Agent capture | After an agent restart, "duplication on output 0 lost" every 15 s while UI says Capturing; count stuck (may be sandbox-only) | Medium | fixed in 7206a67 (sandbox recheck: capture failure now shows a banner and "Not capturing"; root cause on real hardware unproven) |
+| V15 | Lock page | Lock panel at three heights on different pages; body line restates the title | Low | fixed in 214cdbb (sandbox recheck: fixed) |
+| V16 | Search window | Window top moves 7 px between states; "60 results in 2345 ms" developer timing shown | Low | fixed in 78601f7 (not rechecked in the sandbox) |
+| V17 | Settings > Appearance | Theme combo width follows its value, description reflows | Low | fixed in fa45a3a (not rechecked in the sandbox) |
+| V18 | Settings rows | Toggle focus ring cuts through its "On" label | Low | fixed in 9547ee3 (not rechecked in the sandbox) |
+| V19 | Settings > OS Integrity | Switch below the text on the left; "Recommended" styled differently | Low | fixed in 9547ee3 (not rechecked in the sandbox) |
+| V20 | Settings rows | Title-to-description gap 25 px on three rows vs 20 px elsewhere | Low | fixed in 8f057d5 (not rechecked in the sandbox) |
+| V21 | Settings > Security | Garbled "A recovery code can: keep it somewhere safe..." (U16 still there) | Low | fixed in 8f057d5 (not rechecked in the sandbox) |
+| V22 | Timeline detail, search detail | On-screen text one OCR token per line incl. tofu glyphs (U25 leftover) | Low | fixed in 78601f7 (not rechecked in the sandbox) |
+| V23 | Timeline | Header "113 captures" vs status bar "115 captures" | Low | fixed in 2b8a7df (not rechecked in the sandbox) |
+| V24 | Onboarding (mock Lite) | Filler lines, three filled accent buttons on Security step, value placement differs (partly addressed after that build) | Low | fixed in 9b2dcaa (sandbox recheck: fixed) |
+| V25 | Home (mock Lite) | Hero stats wrap 5+1; Shortcuts lists Save instant replay in Lite | Low | fixed in 7048818 (not rechecked in the sandbox) |
+| V26 | Search window | "All websites" filter greyed with no reason; Clear history misaligned | Low | fixed in 78601f7 (not rechecked in the sandbox) |
+| V27 | MCP prompts, toasts | Win32 TaskDialogs beside Fluent dialogs; toast source "BetterRecall.Agent" | Low | fixed in 4a30d72 (sandbox recheck: partly; prompts are still Win32 TaskDialogs, with the app's button words) |
+| V28 | Installer | "Add them later from the Models page" (it is Settings > Models); disabled Back arrow drawn on Installing / Complete | Low | fixed in 84fe146 (sandbox recheck: fixed) |
+| V29 | Remove password dialog | Enter does not submit | Low | fixed in 29a4b7a (sandbox recheck: fixed) |
+| V30 | Lock page (hand-edited settings only) | `keyProtection: passphrase` with a non-passphrase key asks for a passphrase that never existed; Wipe all data loops on "Unlock again" | Low | fixed in 214cdbb, 159fd02, 66f6326, 0a9408f (not rechecked in the sandbox) |
+| V31 | Consent page | Narrow column (fixed after build); "The limit" card names Windows Hello on a no-Hello PC | Low | fixed in 9b2dcaa (not rechecked in the sandbox) |
+| V32 | Danger zone | Time boxes "0" and "00" (hour not padded) | Low | fixed in 214cdbb (sandbox recheck: fixed) |
+| V33 | Settings > Benchmark | Content right edge 1258 vs 1325 / 1335 in the same Settings frame | Medium | fixed in 0d7ac6e (sandbox recheck: fixed) |
+| V34 | Onboarding, What's new | Cards end 48 px short of the button row; value placement differs per card; Back shown disabled on the 1-step What's new | Medium | fixed in 9b2dcaa (sandbox recheck: fixed) |
+| V35 | Lock page, Forgot password | Focus on "New password", not "Recovery code"; error appears under Back to unlock; panel jumps 32 px | Low | fixed in 214cdbb (not rechecked: the sandbox had no recovery code) |
+| V36 | Main rail on Settings pages | Rail gear has no selected pill while a Settings page is open | Low | fixed in e3feca7 (sandbox recheck: fixed) |
+| V37 | MCP clients | Every detected client gets a filled accent "Add" | Low | fixed in 7048818 (not rechecked in the sandbox) |
+| V38 | Uninstall wizard | "Delete my data, keep models" warning sits under the third radio; "keep" Finish does not say where the data stayed | Low | fixed in 84fe146 (sandbox recheck: fixed) |
+| V39 | Fresh install | "Captures 0 / Waiting to index 30" while Capturing with no models; no banner says why | Low | fixed in 12c6607, 6af2ddf (sandbox recheck: fixed) |
+
+### Found in the 0.4.3-beta sandbox recheck
+
+Recheck of `efb5253` (setup4) and `02367f0` (setup5) in Windows Sandbox: installer wizard, onboarding with a password, every page and Settings group at 1200 and 560 px, dark theme, lock page, Remove password, Bypass, MCP prompts for a program and a PowerShell script, killing a client during its prompt, uninstall wizard.
+
+| ID | Page | Problem | Severity | Status |
+|---|---|---|---|---|
+| W1 | Onboarding > Security | "Unlock with" showed neither option selected, also after the password was set: the UI kept its settings from before the agent switched the method | Medium | fixed in 02367f0 (password setup, reset and clear refresh the settings), rechecked |
+| W2 | Onboarding summary, Lite | "Instant replay On" and "Save replay Ctrl+Alt+R" while step 2 says Not in BetterRecall Lite | Low | fixed in 02367f0, rechecked |
+| W9 | Settings > Security, no Hello | After Remove password the Unlock method box read "Windows Hello" | Medium | fixed in 02367f0 (Hello never offered without Hello; the box reads Password), rechecked |
+| W3 | Onboarding > AI, Lite | "Finds captures by their text and by what they look like" though Lite searches text only | Low | open |
+| W4 | Onboarding > Security, no Hello | "Unlock again with Hello or your password." | Low | open |
+| W5 | Installer > Choose Models, Lite | Empty gap where the full-edition option sits | Low | open |
+| W6 | Settings sub-navigation | The list does not scroll to the open group; Storage and below, Benchmark, Help and About are off screen at 740 px | Low | open |
+| W7 | Home at 560 px | Status line cut ("Not capturing · Unl") without an ellipsis | Low | open |
+| W8 | Home at 740 px height | Two banners cover about a third of the page | Low | open |
+| W10 | Settings while locked | Settings stay usable while the history is locked (Remove password still asks for the current password) | Low | open, by design so far |

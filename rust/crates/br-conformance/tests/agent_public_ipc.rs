@@ -124,16 +124,18 @@ fn public_pipe_require_unlocked_refuses_while_locked_and_allows_when_disabled() 
 
     assert!(ui.request("ui", &format!("unlock {}", h.password)).ok);
     assert!(ui.request("ui", r#"settings set {"ipc":{"requireUnlocked":false}}"#).ok);
-    assert!(ui.request("ui", "lock").ok);
+    let r = pub_req(&mut pipe, r#"search {"q":"acme","mode":"text"}"#);
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.data_as::<SearchResponse>().count, 0);
 
-    // UI pipe still sees the store as locked, while the public pipe may search.
+    // Sweep 12 Fc1: requireUnlocked off skips the pipe unlock timeout, not an explicit Lock.
+    assert!(ui.request("ui", "lock").ok);
     assert_eq!(
         ui.request("ui", r#"search {"q":"acme","mode":"text"}"#).error.as_deref(),
         Some("Store is locked.")
     );
     let r = pub_req(&mut pipe, r#"search {"q":"acme","mode":"text"}"#);
-    assert!(r.ok, "{:?}", r.error);
-    assert_eq!(r.data_as::<SearchResponse>().count, 0);
+    assert_eq!(r.error.as_deref(), Some("Store is locked."));
 }
 
 #[test]

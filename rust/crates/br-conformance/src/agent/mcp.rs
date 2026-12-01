@@ -106,13 +106,29 @@ impl McpProcessClient {
     }
 
     /// Next reply line, or `None` when none came within `timeout`. Panics when the server exited.
+    /// Next reply (a message with an `id`); notifications such as `tools/list_changed`, which the
+    /// relay sends after a server restart (sweep 12 Fc4), are skipped.
     pub fn recv_reply(&mut self, timeout: Duration) -> Option<Value> {
-        match self.lines.recv_timeout(timeout) {
-            Ok(line) => Some(
-                serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad JSON from betterrecall-mcp '{line}': {e}")),
-            ),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    let v: Value = serde_json::from_str(&line)
+                        .unwrap_or_else(|e| panic!("bad JSON from betterrecall-mcp '{line}': {e}"));
+                    if v.get("id").is_some() {
+                        return Some(v);
+                    }
+                }
+                Err(e) => return self.recv_failed(e),
+            }
+        }
+    }
+
+    fn recv_failed(&mut self, e: RecvTimeoutError) -> Option<Value> {
+        match e {
+            RecvTimeoutError::Timeout => None,
+            RecvTimeoutError::Disconnected => {
                 let _ = self.child.wait();
                 std::thread::sleep(Duration::from_millis(100));
                 panic!(
