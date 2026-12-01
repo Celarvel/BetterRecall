@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -78,7 +78,24 @@ impl AboutView {
         }
     }
 
+    /// Sweep 12 V12: the cached status can lag the agent (a warning such as
+    /// `replay-text-unchecked` that appeared with no status push), so the status is read fresh
+    /// before the warning codes are written.
     fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if !self.agent.is_live() {
+            self.write_diagnostics(cx);
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            cx.background_spawn(async move { agent.refresh_status() })
+                .await;
+            let _ = weak.update(cx, |this, cx| this.write_diagnostics(cx));
+        })
+        .detach();
+    }
+
+    fn write_diagnostics(&mut self, cx: &mut Context<Self>) {
         let theme_mode = match cx.try_global::<NativeThemeInfo>() {
             Some(NativeThemeInfo { label: Some(l), .. }) => l,
             Some(i) if i.high_contrast => "High Contrast",
