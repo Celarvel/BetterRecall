@@ -660,6 +660,36 @@ impl KeyframePipeline {
         self.inner.monitor_unchecked(monitor)
     }
 
+    /// 0.4.4 diagnostics: the text-mask state of each tracked monitor, for the log line written
+    /// when the replay-text warning turns on.
+    pub fn mask_state_text(&self) -> String {
+        let ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<_> = ms.by_monitor.keys().copied().collect();
+        ids.sort_unstable();
+        let monitors: Vec<String> = ids
+            .iter()
+            .map(|m| {
+                let v = ms.by_monitor[m];
+                if v == MASK_CHECKED {
+                    format!("{m} checked")
+                } else {
+                    format!("{m} unchecked since stamp {v}")
+                }
+            })
+            .collect();
+        format!(
+            "masks: [{}], no_text_masks {}, worker_starting {}, reader {}",
+            monitors.join(", "),
+            ms.no_text_masks,
+            ms.worker_starting,
+            self.inner.reader.is_some()
+        )
+    }
+
     /// The user asked to try text recognition again (0.4.3 OCR Retry): forget the failure streak,
     /// the missing-NER flag and the grown OCR timeout so the next keyframe tests OCR afresh, and
     /// restart the replay warning's delay. Masks stay unchecked until a read really succeeds.

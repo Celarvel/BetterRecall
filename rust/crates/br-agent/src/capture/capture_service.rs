@@ -70,6 +70,8 @@ pub struct CaptureService {
     pending_trigger_at: AtomicI64,
     replay_paused_cached: AtomicBool,
     skipped_by_guard: AtomicI64,
+    /// 0.4.4: the replay-text warning's diagnostics were logged for this warning period.
+    text_unchecked_logged: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
@@ -161,6 +163,7 @@ impl CaptureService {
             pending_trigger_at: AtomicI64::new(0),
             replay_paused_cached: AtomicBool::new(false),
             skipped_by_guard: AtomicI64::new(0),
+            text_unchecked_logged: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
@@ -571,13 +574,39 @@ impl CaptureService {
     /// C2 (D2): replay is recording while text masks have been unchecked for `WARN_AFTER_MS`+.
     pub fn replay_text_unchecked(&self) -> bool {
         let s = (self.settings)();
-        s.replay.enabled
+        let on = s.replay.enabled
             && !self.replay_paused_cached.load(Ordering::Acquire)
             && self
                 .pipeline
                 .as_ref()
                 .is_some_and(|p| p.masks_unchecked() && p.unchecked_for_ms() >= Self::WARN_AFTER_MS)
-            && Self::text_masks_needed(&s)
+            && Self::text_masks_needed(&s);
+        // 0.4.4: once per warning period, log why (which monitor never had a text read, and
+        // what its output did), so a warning on a real PC can be traced from the log.
+        if !on {
+            self.text_unchecked_logged.store(false, Ordering::Release);
+        } else if !self.text_unchecked_logged.swap(true, Ordering::AcqRel) {
+            let masks = self
+                .pipeline
+                .as_ref()
+                .map(|p| p.mask_state_text())
+                .unwrap_or_default();
+            let outputs =
+                <Self as crate::seams::CaptureSubsystem>::diagnostics(self).unwrap_or_default();
+            AgentLog::warn(&format!(
+                "replay text unchecked: {masks}; {}",
+                outputs.trim_end().replace('\n', "; ")
+            ));
+        }
+        on
+    }
+
+    /// 0.4.4: a sample for an output whose text masks are unchecked is forced, so "nothing
+    /// changed on that screen" cannot keep it unchecked (and the replay warning on) for good.
+    fn force_for_unchecked(&self, index: i32) -> bool {
+        self.pipeline
+            .as_ref()
+            .is_some_and(|p| p.monitor_unchecked(index))
     }
 
     /// Pure mask merge (`CaptureService.MergeMasks`).
@@ -776,7 +805,7 @@ impl CaptureService {
                 exe_path: exe.to_string(),
                 title: title.to_string(),
                 context: format!("{app}\u{0001}{title}"),
-                force,
+                force: force || (sample && self.force_for_unchecked(info.index)),
                 max_width: s.capture.max_width.clamp(640, 3840),
                 dirty_min_percent: s
                     .capture
@@ -854,7 +883,7 @@ impl CaptureService {
                 exe_path: String::new(),
                 title: String::new(),
                 context: String::new(),
-                force: false,
+                force: self.force_for_unchecked(info.index),
                 max_width: s.capture.max_width.clamp(640, 3840),
                 dirty_min_percent: s
                     .capture

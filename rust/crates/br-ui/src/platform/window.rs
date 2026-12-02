@@ -413,6 +413,53 @@ pub fn set_dark_frame_all(dark: bool) {
     }
 }
 
+/// 0.4.4: whether a BetterRecall window is still on screen: shown, not minimized, not cloaked,
+/// larger than a helper window. Leaving BetterRecall (for the background relock) means closing
+/// it to the tray or minimizing it, not switching to another program. Call on the UI thread: it
+/// looks at this thread's top-level windows.
+pub fn own_window_shown() -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        if shown_on_screen(hwnd) {
+            // SAFETY: lparam points at `found` in `own_window_shown` for the whole enumeration.
+            unsafe { *(lparam.0 as *mut bool) = true };
+            return false.into();
+        }
+        true.into()
+    }
+    fn shown_on_screen(hwnd: HWND) -> bool {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return false;
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&mut cloaked as *mut u32).cast(),
+                size_of::<u32>() as u32,
+            )
+            .is_ok()
+                && cloaked != 0
+            {
+                return false;
+            }
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r).is_ok() && r.right - r.left > 64 && r.bottom - r.top > 64
+        }
+    }
+    let mut found = false;
+    unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(each),
+            LPARAM(&mut found as *mut bool as isize),
+        );
+    }
+    found
+}
+
 /// Sweep 12 Dc2: whether the foreground window belongs to this process (a common file dialog
 /// BetterRecall opened is in-process; it must not count as leaving BetterRecall).
 pub fn foreground_is_own_process() -> bool {

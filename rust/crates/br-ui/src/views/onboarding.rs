@@ -289,7 +289,7 @@ pub const PAGES: &[OnboardingPage] = &[
             ),
             card(
                 "Stay unlocked while you use it",
-                "Locks again after this long with no input while BetterRecall is in front.",
+                "Locks again after this long with no input while BetterRecall is open.",
                 "",
                 Ctl::IntChips(
                     "security.foregroundRelockMin",
@@ -298,8 +298,8 @@ pub const PAGES: &[OnboardingPage] = &[
                 "security",
             ),
             card(
-                "Lock when you switch away",
-                "Locks again after this long once BetterRecall is behind other windows.",
+                "Lock when you close it",
+                "Locks again after this long once BetterRecall is closed to the tray or minimized.",
                 "",
                 Ctl::IntChips(
                     "security.backgroundRelockMin",

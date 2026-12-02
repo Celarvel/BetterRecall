@@ -19,24 +19,34 @@ const ACTIVITY_EVERY: Duration = Duration::from_secs(30);
 /// "background" waits this long so that hop is not reported.
 const BACKGROUND_DELAY: Duration = Duration::from_millis(400);
 
-/// While one of BetterRecall's own dialogs (a save picker) holds the front, "background" is
-/// checked again this often, so leaving the dialog for another program is still reported.
-const OWN_DIALOG_RECHECK: Duration = Duration::from_secs(1);
+/// While a BetterRecall window is still on screen (or one of its own dialogs holds the front),
+/// "background" is checked again this often, so closing it to the tray or minimizing it later is
+/// still reported.
+const STILL_SHOWN_RECHECK: Duration = Duration::from_secs(1);
 
 /// What the delayed "background" check does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackgroundStep {
     /// A newer activation change or an active window: nothing to report.
     Stop,
-    /// Dc2: the front window is BetterRecall's own (a file dialog); look again later.
+    /// Dc2: the front window is BetterRecall's own (a file dialog), or 0.4.4: a BetterRecall
+    /// window is still on screen behind another program; look again later.
     Wait,
     Report,
 }
 
-fn background_step(current: bool, any_active: bool, foreground_own: bool) -> BackgroundStep {
+/// 0.4.4 (user): leaving BetterRecall means closing it to the tray or minimizing it. Switching to
+/// another program while a BetterRecall window stays on screen is not leaving; the foreground
+/// idle relock (`security.foregroundRelockMin`) covers that time.
+fn background_step(
+    current: bool,
+    any_active: bool,
+    foreground_own: bool,
+    own_window_shown: bool,
+) -> BackgroundStep {
     if !current || any_active {
         BackgroundStep::Stop
-    } else if foreground_own {
+    } else if foreground_own || own_window_shown {
         BackgroundStep::Wait
     } else {
         BackgroundStep::Report
@@ -139,7 +149,7 @@ pub fn window_active(slot: Slot, active: bool, cx: &mut App) {
         let mut wait = BACKGROUND_DELAY;
         loop {
             cx.background_executor().timer(wait).await;
-            wait = OWN_DIALOG_RECHECK;
+            wait = STILL_SHOWN_RECHECK;
             let done = cx.update(|cx| {
                 let Some(p) = cx.try_global::<Presence>() else {
                     return true;
@@ -148,6 +158,7 @@ pub fn window_active(slot: Slot, active: bool, cx: &mut App) {
                     p.generation == generation,
                     p.active.iter().any(|a| *a),
                     crate::platform::foreground_is_own_process(),
+                    crate::platform::own_window_shown(),
                 );
                 match step {
                     BackgroundStep::Stop => true,
@@ -196,11 +207,32 @@ mod tests {
     #[test]
     fn own_dialog_in_front_is_not_leaving_betterrecall() {
         // Dc2: a save picker of BetterRecall in front: wait, do not report.
-        assert_eq!(background_step(true, false, true), BackgroundStep::Wait);
-        // Another program in front: report.
-        assert_eq!(background_step(true, false, false), BackgroundStep::Report);
+        assert_eq!(
+            background_step(true, false, true, false),
+            BackgroundStep::Wait
+        );
         // A BetterRecall window active again, or a newer change: stop.
-        assert_eq!(background_step(true, true, true), BackgroundStep::Stop);
-        assert_eq!(background_step(false, false, false), BackgroundStep::Stop);
+        assert_eq!(
+            background_step(true, true, true, true),
+            BackgroundStep::Stop
+        );
+        assert_eq!(
+            background_step(false, false, false, false),
+            BackgroundStep::Stop
+        );
+    }
+
+    #[test]
+    fn only_tray_or_minimize_is_leaving_betterrecall() {
+        // 0.4.4: another program in front while BetterRecall stays on screen: wait, not leave.
+        assert_eq!(
+            background_step(true, false, false, true),
+            BackgroundStep::Wait
+        );
+        // Closed to the tray or minimized (no BetterRecall window on screen): report.
+        assert_eq!(
+            background_step(true, false, false, false),
+            BackgroundStep::Report
+        );
     }
 }

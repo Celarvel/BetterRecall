@@ -586,11 +586,12 @@ pub struct SecuritySettings {
     pub require_unlock: bool,
     /// MCP and CLI read window after an unlock, in minutes (the UI follows the relock timers).
     pub unlock_timeout_min: i32,
-    /// 0.4.3: the UI relocks after this many idle minutes while a BetterRecall window is in
-    /// front (15, 30 or 60).
+    /// 0.4.3: the UI relocks after this many idle minutes while a BetterRecall window is open,
+    /// in front or behind other programs (15, 30 or 60; "in front" until 0.4.4).
     pub foreground_relock_min: i32,
-    /// 0.4.3: the UI relocks this many minutes after no BetterRecall window is in front
-    /// (0 = at once; 5, 10, 15, 30 or 60).
+    /// 0.4.3: the UI relocks this many minutes after BetterRecall is closed to the tray or
+    /// minimized (0 = at once; 5, 10, 15, 30 or 60). 0.4.4: switching to another program while
+    /// a BetterRecall window stays on screen is not leaving it.
     pub background_relock_min: i32,
     pub memory_isolation: bool,
     pub lock_on_session_lock: bool,

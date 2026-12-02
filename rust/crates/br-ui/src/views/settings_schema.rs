@@ -858,13 +858,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.foregroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock while open after",
-        description: Some("Time with no mouse or keyboard input while BetterRecall is in front."),
+        description: Some("Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs."),
         min: None, max: None, choices: CHOICES_FG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "security.backgroundRelockMin", group: "security", kind: SettingKind::IntChoice,
-        label: "Relock in the background after",
-        description: Some("Time after you switch away from BetterRecall. Instant locks as soon as you switch."),
+        label: "Relock after closing or minimizing",
+        description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it."),
         min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {

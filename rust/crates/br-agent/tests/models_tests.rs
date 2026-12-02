@@ -408,6 +408,58 @@ fn f2_ui_bytes_count_only_incomplete_components() {
     host.shutdown();
 }
 
+/// 0.4.4: with every kept model installed and SigLIP 2 left out by `selection.json`, the set
+/// totals are 0 (the UI shows "Full installed", not "Download Full (0.0 MB)") and the left-out
+/// model is "not-needed" with its full catalog size, not "missing" at 0 bytes.
+#[test]
+fn left_out_model_is_not_needed_and_installed_sets_have_nothing_left() {
+    let dir = TempDir::new("not-needed");
+    let host = make_test_host(&dir);
+
+    let m_a = br#"{"id":"ocr"}"#.to_vec();
+    let m_s = br#"{"id":"siglip2-base"}"#.to_vec();
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            Component {
+                id: "ocr".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 100,
+                files: vec![catalog_file("manifest.json", &m_a)],
+            },
+            Component {
+                id: "siglip2-base".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 400,
+                files: vec![catalog_file("manifest.json", &m_s)],
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    let models_dir = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    fs::create_dir_all(models_dir.join("ocr")).unwrap();
+    fs::write(models_dir.join("ocr").join("manifest.json"), &m_a).unwrap();
+    let mut sel = br_fetch::Selection::default();
+    sel.exclude("siglip2-base", None);
+    sel.save(&models_dir).unwrap();
+
+    let list = host.models_list().expect("models_list ok");
+    assert_eq!(list.full_bytes, 0);
+    assert_eq!(list.minimal_bytes, 0);
+    let siglip = list
+        .components
+        .iter()
+        .find(|c| c.id == "siglip2-base")
+        .unwrap();
+    assert_eq!(siglip.state, br_agent::host::models::NOT_NEEDED);
+    assert_eq!(siglip.bytes, 400);
+    let ocr = list.components.iter().find(|c| c.id == "ocr").unwrap();
+    assert_eq!(ocr.state, "complete");
+
+    host.shutdown();
+}
+
 #[test]
 fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
     let dir = TempDir::new("c7-models");

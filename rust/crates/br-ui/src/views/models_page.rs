@@ -515,9 +515,10 @@ impl Render for ModelsView {
                                 FluentButton::new("models-dl-lite")
                                     .accent()
                                     .disabled(!can_lite)
-                                    .label(format!(
-                                        "Download Lite ({})",
-                                        format_decimal_size(self.list.lite_bytes)
+                                    .label(set_button_label(
+                                        "Lite",
+                                        self.list.lite_bytes,
+                                        !self.list.components.is_empty(),
                                     ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.request_download(
@@ -532,9 +533,10 @@ impl Render for ModelsView {
                             FluentButton::new("models-dl-minimal")
                                 .accent()
                                 .disabled(!can_minimal)
-                                .label(format!(
-                                    "Download Minimal ({})",
-                                    format_decimal_size(self.list.minimal_bytes)
+                                .label(set_button_label(
+                                    "Minimal",
+                                    self.list.minimal_bytes,
+                                    !self.list.components.is_empty(),
                                 ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.request_download(
@@ -547,9 +549,10 @@ impl Render for ModelsView {
                         .when(!lite, |d| d.child(
                             FluentButton::new("models-dl-full")
                                 .disabled(!can_full)
-                                .label(format!(
-                                    "Download Full ({})",
-                                    format_decimal_size(self.list.full_bytes)
+                                .label(set_button_label(
+                                    "Full",
+                                    self.list.full_bytes,
+                                    !self.list.components.is_empty(),
                                 ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.request_download(
@@ -621,6 +624,8 @@ impl Render for ModelsView {
                 let state_label = match c.state.as_str() {
                     "complete" => "Installed",
                     "partial" => "Partly downloaded",
+                    // 0.4.4: left out on this PC by the per-PC model selection.
+                    "not-needed" => "Not needed on this PC",
                     _ => "Not installed",
                 };
                 let mut sets = Vec::new();
@@ -954,6 +959,35 @@ impl ModelsView {
             format!("{:.1} of {:.1} MB, {speed}", done / 1e6, total / 1e6)
         };
         Some(((done.min(total) / total) as f32, text))
+    }
+}
+
+/// 0.4.4: the label of a set's Download button. A set with nothing left to download on this PC
+/// (every file it keeps is installed; per-PC selection leaves the rest out) reads "<Set> installed"
+/// instead of "Download <Set> (0.0 MB)". Before the list loads there is no size to show. Pure.
+pub fn set_button_label(set: &str, bytes: i64, list_loaded: bool) -> String {
+    if !list_loaded {
+        format!("Download {set}")
+    } else if bytes <= 0 {
+        format!("{set} installed")
+    } else {
+        format!("Download {set} ({})", format_decimal_size(bytes))
+    }
+}
+
+#[cfg(test)]
+mod set_button_tests {
+    use super::set_button_label;
+
+    #[test]
+    fn set_buttons_never_offer_a_zero_size_download() {
+        assert_eq!(set_button_label("Full", 0, true), "Full installed");
+        assert_eq!(set_button_label("Minimal", 0, false), "Download Minimal");
+        let l = set_button_label("Full", 1_500_000_000, true);
+        assert!(
+            l.starts_with("Download Full (") && !l.contains("0.0 MB"),
+            "{l}"
+        );
     }
 }
 

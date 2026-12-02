@@ -3051,6 +3051,11 @@ impl AgentControl for AgentHost {
         if let Some(k) = self.keyframes() {
             k.retry_ocr();
         }
+        // 0.4.4: sample every output again now (as turning text detection on does), so a screen
+        // whose picture has not changed since the last failure is read again too.
+        if let Some(c) = self.capture() {
+            c.retry_all();
+        }
         self.supervisor.clear_backoff();
         // A worker that failed to load a model keeps failing: restart it once idle (it starts
         // again on the next request), unless a model download is about to restart it anyway.
