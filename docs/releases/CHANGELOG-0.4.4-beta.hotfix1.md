@@ -23,4 +23,5 @@ Status is "fixed" unless an entry says otherwise. This hotfix skips the sandbox 
 ## Checked
 
 - Tests and clippy (`-D warnings`) for `br-core`, `br-worker`, `br-agent` and `br-ui`: all pass.
-- Main PC, signed hotfix installer: pending.
+- Main PC, signed hotfix installer (2026-12-03): installed over 0.4.4-beta; the worker logged `cpu: hybrid, 20 logical, 12 efficiency`, and OCR, the embedder and the NSFW gate loaded on the NPU in the background. Synthetic speech played through the speakers started the Whisper load: `whisper: loading in the background`, the transcription requests got "Model loading" at once, the worker ran at full speed and logged `preload: whisper ready in 5796 ms` (compile cache warm). No `ocr took over` lines and no OCR timeouts. The segments held during the load filled the 8-segment queue once and the oldest was dropped, as before.
+- Not checked: a cold Whisper compile (empty cache) with this build, and the "Replay cannot check screen text right now" banner on screen (the agent logs the warning only when it starts, not when it clears).
