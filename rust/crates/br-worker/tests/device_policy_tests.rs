@@ -772,6 +772,38 @@ fn compiled_dir_prunes_stale_blobs_of_the_same_model() {
     assert!(other.exists());
 }
 
+#[test]
+fn compiled_dir_prunes_only_its_own_model_ids() {
+    let root = ScopedDir::new("compiled-names");
+    let detector = DeviceCache::compiled_dir(root.path(), "nsfw-detector", "aaaaaaaaaaaaaaaa");
+    let lite = DeviceCache::compiled_dir(root.path(), "embeddinggemma-2-lite", "bbbbbbbbbbbbbbbb");
+    let odd = root.path().join("nsfw-notes");
+    fs::create_dir_all(&odd).unwrap();
+    let stale = DeviceCache::compiled_dir(root.path(), "nsfw", "1111111111111111");
+    let now = DeviceCache::compiled_dir(root.path(), "nsfw", "2222222222222222");
+    let gemma = DeviceCache::compiled_dir(root.path(), "embeddinggemma-2", "cccccccccccccccc");
+    assert!(now.exists());
+    assert!(!stale.exists());
+    assert!(detector.exists(), "tag nsfw must not prune nsfw-detector-<id>");
+    assert!(odd.exists());
+    assert!(gemma.exists());
+    assert!(lite.exists(), "embeddinggemma-2 must not prune embeddinggemma-2-lite-<id>");
+}
+
+#[test]
+fn stale_sibling_needs_the_model_name_and_sixteen_hex_digits() {
+    let keep = "nsfw-2222222222222222";
+    assert!(DeviceCache::is_stale_sibling("nsfw-1111111111111111", "nsfw", keep));
+    assert!(DeviceCache::is_stale_sibling("NSFW-ABCDEF0123456789", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling(keep, "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw-detector-1111111111111111", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw-111111111111111", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw-11111111111111111", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw-11111111111111zz", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("ocr-1111111111111111", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw_1111111111111111", "nsfw", keep));
+}
+
 
 #[test]
 fn bench_device_reports_model_split_and_compile_fields() {
