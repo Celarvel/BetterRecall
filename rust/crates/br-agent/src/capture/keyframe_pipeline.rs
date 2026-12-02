@@ -668,6 +668,15 @@ impl KeyframePipeline {
         self.inner.any_unchecked.load(Ordering::Acquire)
     }
 
+    /// The OCR worker is starting (after its idle stop, or at first use) and loading its model.
+    pub fn worker_starting(&self) -> bool {
+        self.inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .worker_starting
+    }
+
     pub fn unchecked_for_ms(&self) -> i64 {
         if self.inner.any_unchecked.load(Ordering::Acquire) {
             tick_count64() - self.inner.any_unchecked_at_ms.load(Ordering::Acquire)
@@ -1443,6 +1452,11 @@ fn read_ocr(
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             ms.worker_starting = false;
+            // Real user report (one screen, 0.4.3-beta): the start itself must not count toward
+            // the replay-text warning, so its clock starts again once the worker is ready.
+            if inner.any_unchecked.load(Ordering::Acquire) {
+                inner.any_unchecked_at_ms.store(tick_count64(), Ordering::Release);
+            }
         }
         if let Err(e) = ready_res {
             return map_worker_err(e);

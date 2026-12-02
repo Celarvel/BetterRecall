@@ -1373,3 +1373,14 @@ fn unchecked_still_screen_sample_is_forced_item2() {
     // An explicit force stays forced.
     assert!(CaptureService::sample_forced(true, false, false));
 }
+
+/// Real user report (one screen, 0.4.3-beta): the replay text warning showed while OCR worked,
+/// because the idle-stopped OCR worker's restart counted toward the 5 s warning delay.
+#[test]
+fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
+    use br_agent::capture::CaptureService;
+    assert!(CaptureService::text_warning_due(5_000, false), "working worker: 5 s as before");
+    assert!(!CaptureService::text_warning_due(4_999, false));
+    assert!(!CaptureService::text_warning_due(30_000, true), "model still loading");
+    assert!(CaptureService::text_warning_due(90_000, true), "a start that hangs still warns");
+}

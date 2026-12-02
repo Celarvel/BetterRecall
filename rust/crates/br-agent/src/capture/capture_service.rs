@@ -96,6 +96,9 @@ impl CaptureService {
 
     /// Status warning waits this long so the first read after start does not flash it (S11).
     pub const WARN_AFTER_MS: i64 = 5000;
+    /// While the OCR worker starts and loads its model (it stops after 120 s idle), the warning
+    /// waits this long instead: a cold PaddleOCR start on the NPU easily takes more than 5 s.
+    pub const WARN_AFTER_STARTING_MS: i64 = 90_000;
 
     pub fn new(
         settings: SettingsProvider,
@@ -257,6 +260,19 @@ impl CaptureService {
     /// "Replay cannot check screen text" warning stays on. Pure.
     pub const fn sample_forced(force: bool, sample: bool, unchecked: bool) -> bool {
         force || (sample && unchecked)
+    }
+
+    /// Whether masks unchecked for `unchecked_ms` are old enough to warn about. A real user with
+    /// one screen saw "Replay cannot check screen text" with OCR working: every restart of the
+    /// idle-stopped OCR worker marked the screen unchecked, and loading the model took longer
+    /// than the 5 s warning delay. Pure.
+    pub const fn text_warning_due(unchecked_ms: i64, worker_starting: bool) -> bool {
+        unchecked_ms
+            >= if worker_starting {
+                Self::WARN_AFTER_STARTING_MS
+            } else {
+                Self::WARN_AFTER_MS
+            }
     }
 
     /// Capture runs but no output delivers frames, so nothing new is stored.
@@ -638,7 +654,7 @@ impl CaptureService {
                 .as_ref()
                 .is_some_and(|p| {
                     p.masks_unchecked()
-                        && p.unchecked_for_ms() >= Self::WARN_AFTER_MS
+                        && Self::text_warning_due(p.unchecked_for_ms(), p.worker_starting())
                         && Self::text_warning_applies(
                             &p.unchecked_monitors(),
                             &self.stalled_outputs(),
