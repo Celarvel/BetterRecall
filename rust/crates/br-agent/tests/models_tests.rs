@@ -1022,6 +1022,13 @@ fn needed_files_are_listed_and_downloaded_on_request() {
         &["rec-th.onnx", "dict-th.txt"],
     )
     .unwrap();
+    // The worker loaded only the main OCR files before (what the startup prune goes by).
+    br_contracts::ModelFileList::record_set(
+        &DataPaths::models_used(&home),
+        "ocr",
+        &["rec-main.onnx"],
+    )
+    .unwrap();
     // Offline: the download ends without the files and the list stays.
     host.set_catalog_for_test(Some(make_test_catalog("http://127.0.0.1:1/", catalog.components.clone())));
     let _ = host.models_download("needed", &mut |_| {}, &CancelToken::none());
@@ -1042,6 +1049,13 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     assert!(!DataPaths::models_needed(&home).exists());
     assert!(host.models_list().unwrap().needed.is_empty());
     assert!(br_fetch::Selection::load(&models).exclude_files.is_empty());
+    // Sweep 13 N16: the old "used" record is gone, so a restart before the worker loads the new
+    // files does not prune them again.
+    assert!(
+        !br_contracts::ModelFileList::load(&DataPaths::models_used(&home))
+            .components
+            .contains_key("ocr")
+    );
 
     // Sweep 13 N19: nothing left to fetch still ends the stream with "done".
     let mut phases = Vec::new();

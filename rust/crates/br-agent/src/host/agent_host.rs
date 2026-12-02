@@ -3471,6 +3471,24 @@ impl AgentControl for AgentHost {
             }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
+        // Sweep 13 N16: what the worker loaded before says nothing about files taken back in now;
+        // without this an agent restart before the worker loads them prunes them again.
+        {
+            let used_path = DataPaths::models_used(&self.opt.home);
+            let mut used = br_contracts::ModelFileList::load(&used_path);
+            let taken: Vec<&str> = if target.eq_ignore_ascii_case("needed") {
+                needed_ids.iter().map(String::as_str).collect()
+            } else {
+                vec![target]
+            };
+            let mut changed = false;
+            for id in taken {
+                changed |= used.components.remove(id).is_some();
+            }
+            if changed && let Err(e) = used.save(&used_path) {
+                AgentLog::warn(&format!("models-used.json: {e}"));
+            }
+        }
         let ctx = crate::host::models::DownloadContext {
             models_dir: &models_dir,
             catalog: &catalog,
