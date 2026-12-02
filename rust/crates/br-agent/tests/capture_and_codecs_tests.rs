@@ -1358,3 +1358,18 @@ fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
     // Nothing tracked yet keeps the warning (masks stay closed).
     assert!(CaptureService::text_warning_applies(&[], &[1]));
 }
+
+/// 0.4.4 item 2 (main PC, three screens): a still screen with unchecked text masks gets a forced
+/// sample, so "nothing changed" cannot keep the replay text warning on for good.
+#[test]
+fn unchecked_still_screen_sample_is_forced_item2() {
+    use br_agent::capture::CaptureService;
+    // Replay sample tick, screen unchecked: forced past the change gate.
+    assert!(CaptureService::sample_forced(false, true, true));
+    // Checked screen: the change gate decides as before.
+    assert!(!CaptureService::sample_forced(false, true, false));
+    // A keyframe-only tick is not forced for text masks.
+    assert!(!CaptureService::sample_forced(false, false, true));
+    // An explicit force stays forced.
+    assert!(CaptureService::sample_forced(true, false, false));
+}

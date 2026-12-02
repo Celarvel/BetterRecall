@@ -251,6 +251,14 @@ impl CaptureService {
         unchecked.is_empty() || unchecked.iter().any(|m| !stalled.contains(m))
     }
 
+    /// 0.4.4 item 2: whether a request skips the "nothing changed" gate. A replay sample for a
+    /// screen whose text masks are unchecked is forced: a still second monitor delivers almost no
+    /// frames (79 an hour on the main PC), so without it the screen is never read again and the
+    /// "Replay cannot check screen text" warning stays on. Pure.
+    pub const fn sample_forced(force: bool, sample: bool, unchecked: bool) -> bool {
+        force || (sample && unchecked)
+    }
+
     /// Capture runs but no output delivers frames, so nothing new is stored.
     pub fn capture_stalled(&self) -> bool {
         let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
@@ -861,7 +869,7 @@ impl CaptureService {
                 exe_path: exe.to_string(),
                 title: title.to_string(),
                 context: format!("{app}\u{0001}{title}"),
-                force: force || (sample && self.force_for_unchecked(info.index)),
+                force: Self::sample_forced(force, sample, self.force_for_unchecked(info.index)),
                 max_width: s.capture.max_width.clamp(640, 3840),
                 dirty_min_percent: s
                     .capture
