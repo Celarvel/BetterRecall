@@ -930,6 +930,44 @@ fn siglip_installed_after_the_benchmark_is_kept() {
     host.shutdown();
 }
 
+/// Sweep 13 N4: in Lite, a model outside the Lite set that the worker asked for before a switch
+/// is neither offered as "needed" nor downloaded by `models download needed` (the next start
+/// would delete it again).
+#[test]
+fn lite_does_not_offer_or_download_full_only_needed_models() {
+    let dir = TempDir::new("needed-lite");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            Component {
+                id: "siglip2-base".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 400,
+                files: vec![catalog_file("manifest.json", b"s")],
+            },
+            Component {
+                id: "ocr".to_string(),
+                sets: vec!["lite".to_string(), "minimal".to_string(), "full".to_string()],
+                bytes: 100,
+                files: vec![catalog_file("manifest.json", b"o")],
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog));
+    host.apply_setup_edition("lite");
+    let mut needed = br_contracts::ModelFileList::default();
+    needed.add("siglip2-base", &[]);
+    needed.add("ocr", &[]);
+    needed.save(&DataPaths::models_needed(&home)).unwrap();
+
+    let list = host.models_list().expect("models_list ok");
+    let ids: Vec<&str> = list.needed.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, vec!["ocr"], "Lite offers only Lite models");
+    host.shutdown();
+}
+
 // 0.4.3: what the worker wanted but this PC left out is listed with its size and comes only with
 // `models download needed`, which takes it back into the selection.
 #[test]

@@ -3368,7 +3368,12 @@ impl AgentControl for AgentHost {
         // Sweep 9 E1: also busy while Setup downloads into the same folder.
         let downloading = self.models_downloading.load(Ordering::Acquire)
             || br_fetch::models_download_running(&models_dir);
-        let needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home));
+        let needed = crate::host::models::needed_for_edition(
+            br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home)),
+            &catalog,
+            br_contracts::Edition::parse(&live_settings.inference.edition)
+                == br_contracts::Edition::Lite,
+        );
         Ok(crate::host::models::list_models(
             &models_dir,
             &catalog,
@@ -3411,7 +3416,13 @@ impl AgentControl for AgentHost {
         // 0.4.3: an explicit download takes what it names back into `selection.json`: a single
         // component wholly, `needed` the files the worker asked for. A set keeps what was pruned.
         let needed_path = DataPaths::models_needed(&self.opt.home);
-        let needed_list = br_contracts::ModelFileList::load(&needed_path);
+        // Sweep 13 N4: Lite never fetches a "needed" model outside its set.
+        let needed_list = crate::host::models::needed_for_edition(
+            br_contracts::ModelFileList::load(&needed_path),
+            &catalog,
+            br_contracts::Edition::parse(&live_settings.inference.edition)
+                == br_contracts::Edition::Lite,
+        );
         let needed_ids: Vec<String> = if target.eq_ignore_ascii_case("needed") {
             crate::host::models::needed_models(&models_dir, &catalog, &needed_list)
                 .into_iter()

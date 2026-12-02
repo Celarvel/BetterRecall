@@ -133,6 +133,19 @@ pub fn list_models(
     }
 }
 
+/// Sweep 13 N4: the worker's wish list without the models outside BetterRecall Lite when Lite
+/// runs (asked for before a switch to Lite; the next start would delete them again).
+pub fn needed_for_edition(mut list: ModelFileList, catalog: &Catalog, lite: bool) -> ModelFileList {
+    if lite {
+        list.components.retain(|id, _| {
+            catalog
+                .component(id)
+                .is_some_and(|c| c.sets.iter().any(|s| s == br_fetch::ModelSet::Lite.as_str()))
+        });
+    }
+    list
+}
+
 /// 0.4.3: the entries of `cache\models-needed.json` still missing on disk, with their size.
 pub fn needed_models(
     models_dir: &Path,
