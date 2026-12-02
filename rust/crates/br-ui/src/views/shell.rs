@@ -1022,10 +1022,11 @@ impl MainShell {
 }
 
 impl MainShell {
-    /// U33: WinUI ContentDialog fades out when it closes. Page dialogs are plain elements that are
-    /// simply not rendered once closed, so the shell notes the frame a modal disappears in and
-    /// paints the dialog smoke over the window, fading out over `motion::FAST`. Reduced motion
-    /// skips it. It never takes the mouse.
+    /// U33: WinUI ContentDialog fades out when it closes. A dialog closed by its buttons fades out
+    /// itself (`render_content_dialog`); one closed any other way (Escape, a lock) is simply not
+    /// rendered any more, so the shell notes the frame it disappears in and paints the dialog
+    /// smoke over the window, fading out over `motion::FAST`. Reduced motion skips it. It never
+    /// takes the mouse.
     fn modal_exit_layer(&self, t: &FluentTheme, reduced: bool) -> impl IntoElement {
         let state = self.modal_exit.clone();
         let smoke = t.smoke_fill_default;
@@ -1033,9 +1034,11 @@ impl MainShell {
             move |_, _, _| {
                 let now_modal = crate::fluent::controls::modal_shown();
                 let (was_modal, start) = state.get();
+                // U33: a dialog closed by its buttons faded out itself (smoke included).
+                let faded = !now_modal && was_modal && crate::fluent::controls::take_faded_out();
                 let start = if now_modal {
                     None
-                } else if was_modal && !reduced {
+                } else if was_modal && !reduced && !faded {
                     Some(std::time::Instant::now())
                 } else {
                     start
