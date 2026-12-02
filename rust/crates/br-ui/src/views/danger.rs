@@ -21,7 +21,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
-    render_content_dialog, render_fluent_text_box,
+    render_content_dialog_focused, render_fluent_text_box,
 };
 use crate::fluent::icons::{CALENDAR, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -154,6 +154,8 @@ pub struct DangerZoneView {
     focus_handle: FocusHandle,
     /// The open dialog's container: Tab stays inside it (sweep 13 Part E).
     dialog_focus: FocusHandle,
+    /// The open dialog's primary and close buttons (Tab cycles between them).
+    dialog_buttons: (FocusHandle, FocusHandle),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -224,6 +226,10 @@ impl DangerZoneView {
             dialog: None,
             focus_handle,
             dialog_focus: cx.focus_handle(),
+            dialog_buttons: (
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ),
             _subscriptions: vec![sub1, sub2],
         }
     }
@@ -864,7 +870,7 @@ impl Render for DangerZoneView {
                     format_int_commas(count as i64),
                     format_int_commas(images as i64)
                 );
-                render_content_dialog(
+                render_content_dialog_focused(
                     "danger-export-warn",
                     "The export is not encrypted",
                     body(msg).text_color(t.text_primary).into_any_element(),
@@ -917,6 +923,7 @@ impl Render for DangerZoneView {
                         this.dialog = None;
                         cx.notify();
                     }),
+                    &self.dialog_buttons,
                 )
             }
             DangerDialog::PurgeConfirm { what, rows, scope, round } => {
@@ -924,7 +931,7 @@ impl Render for DangerZoneView {
                     "{what}\n\n{} captures will be deleted. This cannot be undone.",
                     format_int_commas(rows as i64)
                 );
-                render_content_dialog(
+                render_content_dialog_focused(
                     "danger-purge-confirm",
                     "Delete captures?",
                     body(msg).text_color(t.text_primary).into_any_element(),
@@ -959,6 +966,7 @@ impl Render for DangerZoneView {
                         this.dialog = None;
                         cx.notify();
                     }),
+                    &self.dialog_buttons,
                 )
             }
         });
@@ -973,9 +981,10 @@ impl Render for DangerZoneView {
         let col_w = (viewport_w - nav_w).clamp(320.0, 997.0);
 
         // Sweep 13 Part D: Escape did not close these dialogs (it did on Replays). With a dialog
-        // open, focus moves into it so Escape reaches the page and Tab starts inside it.
+        // open, focus moves into it so Escape reaches the page; it starts on Cancel, so Enter
+        // right after opening never deletes (Part F: the first Tab landed on Delete).
         if self.dialog.is_some() && !self.dialog_focus.contains_focused(window, cx) {
-            window.focus(&self.dialog_focus, cx);
+            window.focus(&self.dialog_buttons.1, cx);
         }
         div()
             .id("danger-root")
@@ -992,25 +1001,14 @@ impl Render for DangerZoneView {
                         cx.notify();
                         cx.stop_propagation();
                     }
-                    // Sweep 13 Part E: Tab walked the page behind the dialog. Move on until the
-                    // focus is inside the dialog again (a modal focus trap).
+                    // Sweep 13 Part E: Tab walked the page behind the dialog. Part F: walking the
+                    // window's tab order to get back in gave up on long pages and parked focus on
+                    // the dialog box itself. The dialog has two buttons, so Tab and Shift+Tab
+                    // switch between them (a modal focus trap).
                     "tab" => {
-                        let back = ev.keystroke.modifiers.shift;
-                        for _ in 0..64 {
-                            if back {
-                                window.focus_prev(cx);
-                            } else {
-                                window.focus_next(cx);
-                            }
-                            if this.dialog_focus.contains_focused(window, cx)
-                                && !this.dialog_focus.is_focused(window)
-                            {
-                                break;
-                            }
-                        }
-                        if !this.dialog_focus.contains_focused(window, cx) {
-                            window.focus(&this.dialog_focus, cx);
-                        }
+                        let (primary, close) = this.dialog_buttons.clone();
+                        let next = if primary.is_focused(window) { close } else { primary };
+                        window.focus(&next, cx);
                         cx.stop_propagation();
                     }
                     _ => {}

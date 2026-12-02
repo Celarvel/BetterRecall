@@ -293,8 +293,8 @@ const CHOICES_INF_DEV: &[SettingChoice] = &[
 /// 0.4.4 `inference.laptopMode` (`br_contracts::LAPTOP_MODES`).
 const CHOICES_LAPTOP_MODE: &[SettingChoice] = &[
     SettingChoice { value: "npuElseCpu", label: "NPU, else CPU" },
-    SettingChoice { value: "igpuOnAcOnly", label: "Integrated GPU on AC only" },
-    SettingChoice { value: "npuElseWindowsOcr", label: "NPU only, Windows OCR for text" },
+    SettingChoice { value: "igpuOnAcOnly", label: "iGPU on AC only" },
+    SettingChoice { value: "npuElseWindowsOcr", label: "NPU, Windows OCR" },
 ];
 const CHOICES_FG_RELOCK: &[SettingChoice] = &[
     SettingChoice { value: "15", label: "15 minutes" },
@@ -798,7 +798,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "inference.laptopMode", group: "inference", kind: SettingKind::Choice,
         label: "Laptop without a graphics card",
-        description: Some("Laptops with a battery and no graphics card only. On battery, Windows OCR reads text, image indexing waits for AC or idle time, and keyframes come half as often. Without an NPU, \"NPU only\" indexes screens by their text and skips the explicit-image filter."),
+        description: Some("Battery laptops with no graphics card. On battery, Windows OCR reads text, image indexing waits for AC or idle time, and keyframes come half as often. \"NPU, Windows OCR\" without an NPU indexes screens by text only."),
         min: None, max: None, choices: CHOICES_LAPTOP_MODE, warning: None, enabled_when: None,
     },
     SettingDescriptor {

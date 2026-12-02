@@ -189,7 +189,10 @@ unsafe extern "system" fn theme_child(child: HWND, _: LPARAM) -> BOOL {
     let class = class_name(child);
     allow_dark_for(child);
     unsafe {
-        if class.eq_ignore_ascii_case("Button") || class.eq_ignore_ascii_case("Edit") {
+        if class.eq_ignore_ascii_case("Button") && is_back_button(child) {
+            // Re-subclassing with the same proc and id only updates its data: safe per page.
+            let _ = SetWindowSubclass(child, Some(back_proc), 3, 0);
+        } else if class.eq_ignore_ascii_case("Button") || class.eq_ignore_ascii_case("Edit") {
             let _ = SetWindowTheme(child, w!("DarkMode_Explorer"), PCWSTR::null());
         } else if class.eq_ignore_ascii_case("msctls_progress32") {
             // The themed bar has no dark look: a flat bar in the accent colour.
@@ -310,6 +313,10 @@ unsafe extern "system" fn host_proc(
         }
         WM_DRAWITEM => {
             let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+            if is_back_button(dis.hwndItem) {
+                paint_back(dis.hwndItem, dis.hDC, dis.rcItem);
+                return LRESULT(1);
+            }
             if class_name(dis.hwndItem).eq_ignore_ascii_case("Button") {
                 let cd = NMCUSTOMDRAW {
                     hdc: dis.hDC,
@@ -330,6 +337,190 @@ unsafe extern "system" fn host_proc(
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// The Aero wizard's Back control id (`IDC_BACK`).
+const ID_BACK: i32 = 0x3023;
+/// Back button pressed face.
+const BACK_PRESSED: COLORREF = rgb(0x3a, 0x3a, 0x3a);
+
+/// The header's Back arrow: a frame `Button` (not on a page) with the Back id, or, failing that,
+/// one about as tall as wide (Next and Cancel are wide). It is its own child window, so the
+/// frame darkening (children clipped) never reached it and it kept the light theme: a dark arrow
+/// on the dark header and a light hover square (sweep 13 Parts E and F).
+fn is_back_button(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgCtrlID, GetParent};
+    if !class_name(hwnd).eq_ignore_ascii_case("Button") {
+        return false;
+    }
+    let Ok(parent) = (unsafe { GetParent(hwnd) }) else {
+        return false;
+    };
+    if class_name(parent) == "#32770" {
+        return false;
+    }
+    if unsafe { GetDlgCtrlID(hwnd) } == ID_BACK {
+        return true;
+    }
+    let mut rc = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut rc) };
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    w > 0 && h > 0 && w * 2 <= h * 3
+}
+
+/// Face behind the Back arrow: none at rest, lighter on hover, darker pressed. Pure.
+pub fn back_face(enabled: bool, hot: bool, pressed: bool) -> Option<COLORREF> {
+    if !enabled {
+        None
+    } else if pressed {
+        Some(BACK_PRESSED)
+    } else if hot {
+        Some(BUTTON_HOT)
+    } else {
+        None
+    }
+}
+
+/// Back button hovered by the mouse (one Back button per wizard).
+static BACK_HOT: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn back_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_ENABLE, WM_ERASEBKGND, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MOUSEMOVE, WM_PRINTCLIENT, WM_SETFOCUS,
+    };
+    const BM_SETSTATE: u32 = 0x00F3;
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    match msg {
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            paint_back(hwnd, hdc, rc);
+            let _ = EndPaint(hwnd, &ps);
+            return LRESULT(0);
+        },
+        WM_PRINTCLIENT => unsafe {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            paint_back(hwnd, HDC(wparam.0 as *mut c_void), rc);
+            return LRESULT(0);
+        },
+        WM_MOUSEMOVE => unsafe {
+            if !BACK_HOT.swap(true, Ordering::AcqRel) {
+                let mut t = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut t);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        },
+        WM_MOUSELEAVE => unsafe {
+            BACK_HOT.store(false, Ordering::Release);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        },
+        WM_NCDESTROY => unsafe {
+            BACK_HOT.store(false, Ordering::Release);
+            let _ = RemoveWindowSubclass(hwnd, Some(back_proc), 3);
+        },
+        _ => {}
+    }
+    let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    // The button repaints itself on these without going through WM_PAINT reliably.
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | BM_SETSTATE
+    ) {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+    r
+}
+
+/// The Back button in the dark look: header background, a rounded face on hover or press, and a
+/// light left arrow (Segoe MDL2 Assets `E72B`, present on Windows 10 and 11).
+fn paint_back(hwnd: HWND, hdc: HDC, rc: RECT) {
+    use windows::Win32::Graphics::Gdi::{
+        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, FW_NORMAL,
+        OUT_DEFAULT_PRECIS,
+    };
+    let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    let state = unsafe { SendMessageW(hwnd, BM_GETSTATE, None, None) }.0 as u32;
+    let hot = BACK_HOT.load(Ordering::Acquire) || state & BST_HOT != 0;
+    let pressed = state & BST_PUSHED != 0;
+    let focused = unsafe { GetFocus() } == hwnd;
+    unsafe {
+        if let Some(b) = background_brush() {
+            FillRect(hdc, &rc, b);
+        }
+        let dpi = GetDeviceCaps(Some(hdc), LOGPIXELSX).max(96);
+        if let Some(face) = back_face(enabled, hot, pressed) {
+            let side = (rc.right - rc.left).min(rc.bottom - rc.top);
+            let x = rc.left + (rc.right - rc.left - side) / 2;
+            let y = rc.top + (rc.bottom - rc.top - side) / 2;
+            let radius = 4 * dpi / 96;
+            let brush = CreateSolidBrush(face);
+            let pen = CreatePen(PS_SOLID, 1, face);
+            let old_brush = SelectObject(hdc, HGDIOBJ(brush.0));
+            let old_pen = SelectObject(hdc, HGDIOBJ(pen.0));
+            let _ = RoundRect(hdc, x, y, x + side, y + side, radius, radius);
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+            let _ = DeleteObject(HGDIOBJ(pen.0));
+        }
+        let font = CreateFontW(
+            -(16 * dpi / 96),
+            0,
+            0,
+            0,
+            FW_NORMAL.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe MDL2 Assets"),
+        );
+        let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, if enabled { TEXT } else { TEXT_DISABLED });
+        let mut arrow = [0xE72Bu16];
+        let mut text_rc = rc;
+        DrawTextW(hdc, &mut arrow, &mut text_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(hdc, old_font);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+        let hide_focus =
+            SendMessageW(hwnd, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS != 0;
+        if focused && !hide_focus {
+            let inset = 2 * dpi / 96;
+            let f = RECT {
+                left: rc.left + inset,
+                top: rc.top + inset,
+                right: rc.right - inset,
+                bottom: rc.bottom - inset,
+            };
+            let _ = DrawFocusRect(hdc, &f);
+        }
+    }
 }
 
 /// A frame push button (Next, Back, Install, Cancel, ...) in the dark look: a filled rounded
@@ -842,6 +1033,14 @@ mod tests {
         assert!(b == g && g == r, "red fringe {b:#x} {g:#x} {r:#x}");
         let (b, g, r) = darken_pixel(0xd0, 0xd0, 0x50);
         assert!(b == g && g == r, "teal fringe {b:#x} {g:#x} {r:#x}");
+    }
+
+    #[test]
+    fn back_face_only_on_hover_or_press() {
+        assert_eq!(back_face(true, false, false), None);
+        assert_eq!(back_face(true, true, false), Some(BUTTON_HOT));
+        assert_eq!(back_face(true, true, true), Some(BACK_PRESSED));
+        assert_eq!(back_face(false, true, true), None);
     }
 
     #[test]

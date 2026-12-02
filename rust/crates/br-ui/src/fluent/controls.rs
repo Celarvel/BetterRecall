@@ -1920,6 +1920,40 @@ pub fn render_content_dialog(
         on_primary,
         on_close,
         true,
+        None,
+    )
+}
+
+/// [`render_content_dialog`] with the caller's focus handles for the primary and close buttons,
+/// so a page can keep Tab inside the dialog and start focus on Close (sweep 13 Part F: Danger
+/// zone dialogs opened with Delete first in the Tab order).
+#[allow(clippy::too_many_arguments)]
+pub fn render_content_dialog_focused(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    danger: bool,
+    primary_disabled: bool,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    focus: &(FocusHandle, FocusHandle),
+) -> AnyElement {
+    render_content_dialog_with(
+        id_prefix,
+        title_text,
+        body_el,
+        primary_label,
+        close_label,
+        danger,
+        primary_disabled,
+        t,
+        on_primary,
+        on_close,
+        true,
+        Some(focus),
     )
 }
 
@@ -1950,6 +1984,7 @@ pub fn render_content_dialog_async(
         on_primary,
         on_close,
         false,
+        None,
     )
 }
 
@@ -1966,11 +2001,15 @@ fn render_content_dialog_with(
     on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     fade_primary: bool,
+    focus: Option<&(FocusHandle, FocusHandle)>,
 ) -> AnyElement {
     let on_primary: DialogHandler = Rc::new(on_primary);
     let mut primary_btn = FluentButton::new((id_prefix, 1usize))
         .label(primary_label)
         .disabled(primary_disabled);
+    if let Some((p, _)) = focus {
+        primary_btn = primary_btn.focus_handle(p.clone());
+    }
     primary_btn = if fade_primary {
         primary_btn.on_click(fade_then(id_prefix, on_primary))
     } else {
@@ -1986,9 +2025,12 @@ fn render_content_dialog_with(
         primary_btn.accent()
     };
 
-    let close_btn = FluentButton::new((id_prefix, 2usize))
+    let mut close_btn = FluentButton::new((id_prefix, 2usize))
         .label(close_label)
         .on_click(fade_then(id_prefix, Rc::new(on_close)));
+    if let Some((_, c)) = focus {
+        close_btn = close_btn.focus_handle(c.clone());
+    }
     note_modal();
     clear_faded_out();
     let exit = closing_opacity(id_prefix);
