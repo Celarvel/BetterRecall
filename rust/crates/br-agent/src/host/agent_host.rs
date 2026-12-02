@@ -3433,6 +3433,14 @@ impl AgentControl for AgentHost {
         };
         if target.eq_ignore_ascii_case("needed") && needed_ids.is_empty() {
             let _ = std::fs::remove_file(&needed_path);
+            // Sweep 13 N19: nothing left to fetch still ends the stream, or the page spins.
+            emit(ModelsProgress {
+                phase: "done".to_string(),
+                done_bytes: 0,
+                total_bytes: 0,
+                file: None,
+                error: None,
+            });
             return Ok(());
         }
         // Sweep 13 N12: changed under the selection lock.

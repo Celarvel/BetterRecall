@@ -355,6 +355,8 @@ struct CachedState {
     agent_exited: bool,
     password_fallback: bool,
     subscription_connects: u32,
+    /// Sweep 13 N8: when the models list was last refreshed from a status push.
+    models_refreshed_at: Option<std::time::Instant>,
     /// Agent PID the status subscription is connected to (sweep 12 Dc12).
     subscription_pid: i32,
     /// 0.4.3: the last `presence` sent, re-sent after an unlock (the agent assumes "in front"
@@ -448,6 +450,7 @@ impl Default for CachedState {
             agent_exited: false,
             password_fallback: false,
             subscription_connects: 0,
+            models_refreshed_at: None,
             subscription_pid: 0,
             last_presence: None,
         }
@@ -740,6 +743,25 @@ impl PipeAgent {
                 let pid = self.state.read().unwrap().subscription_pid;
                 let pid = if pid > 0 { pid } else { self.main_client.server_pid() };
                 self.apply_status(status, pid);
+                // Sweep 13 N8: the worker records "needed" files at any restart while the UI
+                // runs; the status push says nothing about them, so the models list behind
+                // Home's banner is refreshed with the status, at most once a minute.
+                let due = {
+                    let mut st = self.state.write().unwrap();
+                    let due = st
+                        .models_refreshed_at
+                        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60));
+                    if due {
+                        st.models_refreshed_at = Some(std::time::Instant::now());
+                    }
+                    due
+                };
+                if due {
+                    let this = Arc::clone(self);
+                    let _ = thread::Builder::new()
+                        .name("br-ui-models-refresh".into())
+                        .spawn(move || this.refresh_models_list());
+                }
             }
             SubscriptionEvent::Removed(rem) => {
                 self.emit(PipeUiEvent::Removed(rem));

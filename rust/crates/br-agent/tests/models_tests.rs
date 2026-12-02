@@ -1042,5 +1042,11 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     assert!(!DataPaths::models_needed(&home).exists());
     assert!(host.models_list().unwrap().needed.is_empty());
     assert!(br_fetch::Selection::load(&models).exclude_files.is_empty());
+
+    // Sweep 13 N19: nothing left to fetch still ends the stream with "done".
+    let mut phases = Vec::new();
+    host.models_download("needed", &mut |p| phases.push(p.phase), &CancelToken::none())
+        .expect("nothing needed");
+    assert_eq!(phases, vec!["done".to_string()]);
     host.shutdown();
 }
