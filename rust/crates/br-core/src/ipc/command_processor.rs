@@ -65,6 +65,30 @@ impl Drop for UiBusyGuard<'_> {
     }
 }
 
+/// Sweep 13 N17: one br-ui status stream. br-ui keeps one open while it runs, so the last one
+/// closing means br-ui quit, crashed or was killed: the UI side of the gate goes to background,
+/// as when its windows lose focus, so the next br-ui does not open unlocked.
+struct UiStreamGuard<'a> {
+    count: &'a AtomicUsize,
+    agent: &'a dyn AgentControl,
+}
+
+impl<'a> UiStreamGuard<'a> {
+    fn new(count: &'a AtomicUsize, agent: &'a dyn AgentControl) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self { count, agent }
+    }
+}
+
+impl Drop for UiStreamGuard<'_> {
+    fn drop(&mut self) {
+        if self.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            Log::info("last BetterRecall window connection closed: UI treated as background");
+            self.agent.ui_presence("background");
+        }
+    }
+}
+
 /// Per-connection state: who is connected, purge tokens, describe tokens.
 pub struct ClientSession {
     pub kind: PipeKind,
@@ -377,6 +401,8 @@ pub struct CommandProcessor {
     lock_cts: Arc<Mutex<CancelSource>>,
     unlocked_with_passphrase: AtomicBool,
     active_exports: AtomicUsize,
+    /// Open br-ui status streams (sweep 13 N17).
+    ui_status_streams: AtomicUsize,
     describe_tickets: DescribeTickets,
     /// Bumped by every [`clear_describe_tickets`] (Lock, Panic, UI relock).
     describe_epoch: Arc<AtomicU64>,
@@ -702,6 +728,7 @@ impl CommandProcessor {
             lock_cts,
             unlocked_with_passphrase: AtomicBool::new(false),
             active_exports: AtomicUsize::new(0),
+            ui_status_streams: AtomicUsize::new(0),
             describe_tickets,
             describe_epoch,
             pipe_lock_epoch,
@@ -1110,6 +1137,8 @@ impl CommandProcessor {
         ct: &CancelToken,
         kind: PipeKind,
     ) {
+        let _ui_stream = (kind == PipeKind::Ui && sub == Subscription::Status)
+            .then(|| UiStreamGuard::new(&self.ui_status_streams, self.d.agent.as_ref()));
         let (tx, rx) = mpsc::sync_channel::<String>(64);
         let cts = Arc::new(CancelSource::linked(ct));
         let sub_ct = cts.token();

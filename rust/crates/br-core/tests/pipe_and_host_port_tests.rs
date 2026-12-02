@@ -1122,3 +1122,92 @@ fn core_host_purge_all_listener_by_user_to_and_reopened_store_and_old_db_exists(
     assert!(DataPaths::store_db(h.path()).exists());
     host.shutdown();
 }
+
+// Sweep 13 N17: when br-ui's last status stream closes (quit, crash, kill), the agent hears
+// `background`; while another br-ui stream stays open it hears nothing.
+#[test]
+fn last_ui_status_stream_closing_reports_background_n17() {
+    let mut store_tmp = TempStore::new();
+    let store = Arc::new(store_tmp.store.take().unwrap());
+    let home = TempHome::new(Some("dpapi"));
+    let settings = Arc::new(SettingsStore::load(home.path()));
+    assert!(settings.try_update(&json!({"ipc": {"enabled": true}})).is_none());
+    let s_for_vault = settings.clone();
+    let vault = Arc::new(KeyVault::new(home.path(), move || s_for_vault.current(), None, false));
+    vault.try_load_silent().expect("vault load in setup");
+    let agent = Arc::new(FakeAgent::new());
+    let st_clone = store.clone();
+    let proc = Arc::new(CommandProcessor::new(CommandDeps {
+        settings: settings.clone(),
+        store: Arc::new(move || Some(st_clone.clone())),
+        keys: vault.clone(),
+        agent: agent.clone(),
+        embedder: Arc::new(FakeEmbedder::new()),
+        thumbnailer: Arc::new(FakeThumbs::new()),
+        purge_all: Arc::new(|_| 0),
+        purge_all_undeleted: None,
+        blobs: None,
+        home: Some(home.path().to_path_buf()),
+        password: None,
+        ai_key: None,
+        describer: None,
+        redactor: None,
+        chat_http: None,
+        chat_providers: None,
+    }));
+    proc.set_status_heartbeat_for_test(Duration::from_millis(120));
+    let ui_pipe = test_pipe_name("n17-ui");
+    let p_ui = proc.clone();
+    let srv_ui = PipeServer::new(
+        &ui_pipe,
+        PipeKind::Ui,
+        |_| true,
+        move |conn, ct| p_ui.serve(conn, &ct),
+        None,
+    );
+    srv_ui.start().unwrap();
+    let self_exe = ProcessInfo::current_image().unwrap();
+    let ui_sub = || {
+        let (r, c) = PipeClient::connect(&ui_pipe, &self_exe, 2000, &CancelToken::none());
+        assert_eq!(PipeConnectResult::Ok, r);
+        let mut c = c.unwrap();
+        let ack = c
+            .request_timeout("subscribe", Duration::from_secs(3), &CancelToken::none())
+            .unwrap()
+            .unwrap();
+        assert!(Envelope::parse(&ack).unwrap().0, "{ack}");
+        c
+    };
+    let backgrounds = || {
+        agent
+            .presence
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.as_str() == "background")
+            .count()
+    };
+    let wait_for = |n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && backgrounds() != n {
+            thread::sleep(Duration::from_millis(20));
+        }
+        backgrounds()
+    };
+
+    let first = ui_sub();
+    let second = ui_sub();
+    drop(first);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(0, backgrounds(), "another br-ui stream is still open");
+    drop(second);
+    assert_eq!(1, wait_for(1), "the last stream closing reports background");
+
+    // A plain request connection (no stream) never reports background.
+    let (r, c) = PipeClient::connect(&ui_pipe, &self_exe, 2000, &CancelToken::none());
+    assert_eq!(PipeConnectResult::Ok, r);
+    drop(c);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(1, backgrounds());
+    srv_ui.stop();
+}
