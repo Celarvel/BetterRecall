@@ -38,6 +38,8 @@ impl Recommender {
     pub const DUTY_LIMIT: f64 = 0.5;
     pub const REALTIME_SHARE: f64 = 0.5;
     pub const HIGH_FPS_SHARE: f64 = 0.25;
+    /// Replay's CPU budget on a still screen: 1% of the whole processor (0.4.4-beta user
+    /// decision; it was 1% of one core, which no encoder meets, so every PC got the lowest fps).
     pub const CPU_LIMIT_PERCENT: f64 = 1.0;
     pub const LOW_RAM_MB: i64 = 8 * 1024;
 
@@ -539,7 +541,18 @@ fn replay_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) -
                 if let Some(&codec) = Recommender::CODECS.iter().find(|&&c| {
                     passes(adapter, c, layout, size, base_fps, Recommender::REALTIME_SHARE)
                 }) {
-                    emit_replay(list, s, rows, adapter, codec, layout, res, size, max_refresh);
+                    emit_replay(
+                        list,
+                        s,
+                        rows,
+                        adapter,
+                        codec,
+                        layout,
+                        res,
+                        size,
+                        max_refresh,
+                        r.hardware.threads,
+                    );
                     return true;
                 }
             }
@@ -559,6 +572,7 @@ fn emit_replay(
     res: &str,
     size: (i32, i32),
     max_refresh: i32,
+    logical: i32,
 ) {
     let mut candidates: Vec<(i32, f64)> = Vec::new();
     if max_refresh >= 120 {
@@ -581,8 +595,11 @@ fn emit_replay(
         candidates.push((15, Recommender::REALTIME_SHARE));
     }
 
+    // The bench measures CPU in % of one core; the budget is a share of the whole processor.
+    let whole_cpu = |p: &EncoderProbe| p.cpu / f64::from(logical.max(1));
     let mut pick: Option<(i32, EncoderProbe)> = None;
-    let mut fallback: Option<(i32, EncoderProbe)> = None;
+    let mut current: Option<(i32, EncoderProbe)> = None;
+    let mut lowest: Option<(i32, EncoderProbe)> = None;
     for (fps, share) in candidates {
         let Some(p) = Recommender::cost(rows, adapter, codec, layout, size.0, size.1, fps) else {
             continue;
@@ -590,13 +607,16 @@ fn emit_replay(
         if !Recommender::realtime(p.p95, fps, share) {
             continue;
         }
-        fallback = Some((fps, p));
-        if p.cpu < Recommender::CPU_LIMIT_PERCENT {
+        if fps == s.replay.fps {
+            current = Some((fps, p));
+        }
+        lowest = Some((fps, p));
+        if pick.is_none() && whole_cpu(&p) < Recommender::CPU_LIMIT_PERCENT {
             pick = Some((fps, p));
-            break;
         }
     }
-    let Some((best_fps, probe)) = pick.or(fallback) else {
+    // Nothing within the budget: keep the user's fps when it keeps up, else the cheapest.
+    let Some((best_fps, probe)) = pick.or(current).or(lowest) else {
         return;
     };
 
@@ -658,7 +678,7 @@ fn emit_replay(
             best_fps.to_string(),
             fmt_ms(probe.p95),
             period,
-            fmt_num(probe.cpu),
+            fmt_fixed_trim(probe.cpu / f64::from(logical.max(1)), 2),
         ],
     );
     let bpp_text = match codec {

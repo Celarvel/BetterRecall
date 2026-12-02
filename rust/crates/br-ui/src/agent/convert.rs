@@ -534,6 +534,7 @@ pub fn to_ui_bench_result(b: c::BenchResult) -> ui::BenchResult {
                 error: d.error,
                 model: d.model,
                 compile_ms: d.compile_ms,
+                adapter: d.adapter,
             })
             .collect(),
         tokens: b

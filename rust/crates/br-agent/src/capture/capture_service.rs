@@ -74,6 +74,9 @@ pub struct CaptureService {
     skipped_by_guard: AtomicI64,
     /// 0.4.4: the replay-text warning's diagnostics were logged for this warning period.
     text_unchecked_logged: AtomicBool,
+    /// 0.4.4-beta: the benchmark's encoder runs hold keyframe capture, so its CPU reading is the
+    /// encoder's and not also the keyframe encodes'.
+    bench_hold: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
     /// 0.4.4 laptop mode: 2 on battery (the keyframe interval doubles), else 1.
@@ -172,6 +175,7 @@ impl CaptureService {
             replay_paused_cached: AtomicBool::new(false),
             skipped_by_guard: AtomicI64::new(0),
             text_unchecked_logged: AtomicBool::new(false),
+            bench_hold: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
             keyframe_interval_factor: AtomicU32::new(1),
@@ -740,7 +744,15 @@ impl CaptureService {
             .store(tick_count64() + 600, Ordering::Release);
     }
 
+    /// Holds keyframe capture while the benchmark measures encoders (no captures are stored).
+    pub fn set_bench_hold(&self, on: bool) {
+        self.bench_hold.store(on, Ordering::Release);
+    }
+
     fn tick(&self) {
+        if self.bench_hold.load(Ordering::Acquire) {
+            return;
+        }
         let s = (self.settings)();
         let now = tick_count64();
         let replay_paused = (self.replay_paused_fn)();
