@@ -109,6 +109,7 @@ Status is "fixed" unless an entry says otherwise. "Repro" notes come from the sw
 - **Danger zone Tab** (Part E): with a dialog open, Tab walked the page behind it and could reach the red Delete. Focus moves into the dialog and Tab / Shift+Tab stay inside it (`05c6981`). Part F: focus never left the dialog, but every third Tab parked on the dialog box with no visible focus, Shift+Tab stuck there, and the first Tab landed on the red Delete. Focus now starts on Cancel and Tab / Shift+Tab switch between the two buttons. Commit `4342d58`.
 - **Laptop setting width** (Part F): its dropdown was wider than Device's, so the description wrapped to four lines. Shorter choice names ("NPU, else CPU", "iGPU on AC only", "NPU, Windows OCR") and description. Commit `4342d58`.
 - **Donation prompt keyboard** (Part G2): Tab and Shift+Tab walked the page behind the prompt. gpui-component's Root binds Tab as an action, and actions run before any key handler, so the dialog's own Tab handling never ran; the Danger zone dialogs (`4342d58`) had the same dead handler. Both now catch Root's Tab actions (`trap_tab`). Escape did nothing once focus had left the prompt; focus goes back to Close while it is open. The mouse wheel over any dialog scrolled the page behind it. Commit `469713e`.
+- **Uneven dimming behind the donation prompt**: the prompt had its own window-wide smoke, and the nav pane, status bar and banners got their usual modal smoke on top, so they were dimmed twice. The prompt now sits over the page like a page's own dialog. Commit `b8b1dc1`.
 - **Enter/Space fired twice** (Part G2): GPUI turns Enter or Space pressed and released on a focused element into a click, and the Fluent controls also act on key down, so a keyboard press ran twice: a checkbox ticked and unticked again, so Space seemed to do nothing. Click handlers now skip keyboard clicks (button, hyperlink, toggle, combo box, calendar, checkbox, nav items). Commit `469713e`.
 - **MCP page** (Part D): long descriptions ran under their toggle; toggles no longer shrink. Commit `c82a638`.
 - **Tour picture size**: the GIFs showed at about 55% of their size and their text could not be read. The picture is now 212 x 119 DLU (about 78%). Commit `4a0870a`.
@@ -188,9 +189,8 @@ No retest of these fixes in the sandbox is recorded.
 - Item 1 relock (sandbox: click away 2 minutes, minimize, close to the tray).
 - Item 2 on the main PC (the banner should clear within one sample interval after start and after Retry).
 - Item 8 Hello owner (needs Hello on a real PC).
-- U33, V27, Timeline filters, Export logs, dark Setup with the `f72fbc6` frame fix.
-- Tour GIFs: still being recorded.
-- The signed 0.4.4-beta build.
+- Laptop mode and CPU topology on real hardware (battery laptop without a graphics card; AMD or older Intel CPU).
+- Checked in the sandbox (Parts D to G2): U33, V27, timeline filters, Export logs, dark Setup, tour GIFs, the laptop setting, the donation prompt and About row. The G2 keyboard fixes (`469713e`) were partly rechecked in Part G3 before it was stopped; the dimming fix (`b8b1dc1`) was checked by the user.
 
 ### Still open (need the sandbox or real hardware)
 
