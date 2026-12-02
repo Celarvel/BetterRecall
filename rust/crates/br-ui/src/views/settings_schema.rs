@@ -290,6 +290,12 @@ const CHOICES_INF_DEV: &[SettingChoice] = &[
     SettingChoice { value: "gpu", label: "GPU" },
     SettingChoice { value: "cpu", label: "CPU" },
 ];
+/// 0.4.4 `inference.laptopMode` (`br_contracts::LAPTOP_MODES`).
+const CHOICES_LAPTOP_MODE: &[SettingChoice] = &[
+    SettingChoice { value: "npuElseCpu", label: "NPU, else CPU" },
+    SettingChoice { value: "igpuOnAcOnly", label: "Integrated GPU on AC only" },
+    SettingChoice { value: "npuElseWindowsOcr", label: "NPU only, Windows OCR for text" },
+];
 const CHOICES_FG_RELOCK: &[SettingChoice] = &[
     SettingChoice { value: "15", label: "15 minutes" },
     SettingChoice { value: "30", label: "30 minutes" },
@@ -788,6 +794,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Which GPU to use when Device is GPU. Automatic uses the integrated GPU through OpenVINO when there is one, else the first graphics card."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("inference.device", "gpu")),
+    },
+    SettingDescriptor {
+        key: "inference.laptopMode", group: "inference", kind: SettingKind::Choice,
+        label: "Laptop without a graphics card",
+        description: Some("Laptops with a battery and no graphics card only. On battery, Windows OCR reads text, image indexing waits for AC or idle time, and keyframes come half as often. Without an NPU, \"NPU only\" indexes screens by their text and skips the explicit-image filter."),
+        min: None, max: None, choices: CHOICES_LAPTOP_MODE, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "inference.modelDir", group: "inference", kind: SettingKind::Path,
@@ -1361,6 +1373,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
         "inference.modelDir" => s.inference.model_dir.clone(),
         "inference.edition" => s.inference.edition.clone(),
+        "inference.laptopMode" => s.inference.laptop_mode.clone(),
         "security.keyProtection" => s.security.key_protection.clone(),
         "security.unlockMethod" => s.security.unlock_method.clone(),
         "ipc.pipeName" => s.ipc.pipe_name.clone(),
@@ -1393,6 +1406,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.gpuAdapter" => s.inference.gpu_adapter = v,
         "inference.modelDir" => s.inference.model_dir = v,
         "inference.edition" => s.inference.edition = v,
+        "inference.laptopMode" => s.inference.laptop_mode = v,
         "security.keyProtection" => s.security.key_protection = v,
         "security.unlockMethod" => s.security.unlock_method = v,
         "ipc.pipeName" => s.ipc.pipe_name = v,
@@ -2084,6 +2098,20 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laptop_mode_is_a_choice_card_in_inference() {
+        let d = find_descriptor("inference.laptopMode").unwrap();
+        assert_eq!("inference", d.group);
+        assert_eq!(SettingKind::Choice, d.kind);
+        let values: Vec<&str> = d.choices.iter().map(|c| c.value).collect();
+        assert_eq!(br_contracts::LAPTOP_MODES.to_vec(), values);
+        let mut s = Settings::default();
+        assert_eq!("npuElseCpu", get_string(&s, "inference.laptopMode"));
+        set_string(&mut s, "inference.laptopMode", "igpuOnAcOnly".to_string());
+        assert_eq!("igpuOnAcOnly", s.inference.laptop_mode);
+        assert!(validate_descriptor(d, &s, None).is_none());
+    }
 
     #[test]
     fn all_sixteen_schema_groups_have_descriptors() {

@@ -1121,6 +1121,8 @@ pub struct InferenceSettings {
     pub fake: bool,
     /// `full` or `lite` (plan 0.4.2 item 9).
     pub edition: String,
+    /// 0.4.4 `npuElseCpu`, `igpuOnAcOnly` or `npuElseWindowsOcr`.
+    pub laptop_mode: String,
 }
 
 impl Default for InferenceSettings {
@@ -1133,6 +1135,7 @@ impl Default for InferenceSettings {
             idle_exit_s: 120,
             fake: false,
             edition: "full".to_string(),
+            laptop_mode: "npuElseCpu".to_string(),
         }
     }
 }
