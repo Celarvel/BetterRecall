@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 //! Draws the feature tour on the Progress page: the slide's title and text, its GIF (decoded
-//! with WIC, scaled to the picture box) and a counter, with Back and Next.
+//! with WIC, scaled to the picture box) and a counter. Slides move on by themselves.
 //!
 //! GIFs must be recorded as full frames (no partial-rectangle optimisation), 10 fps.
 
@@ -30,21 +30,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-use crate::wizard::ids::{
-    IDC_TOUR_BACK, IDC_TOUR_COUNTER, IDC_TOUR_IMAGE, IDC_TOUR_NEXT, IDC_TOUR_TEXT, IDC_TOUR_TITLE,
-};
+use crate::wizard::ids::{IDC_TOUR_COUNTER, IDC_TOUR_IMAGE, IDC_TOUR_TEXT, IDC_TOUR_TITLE};
 use crate::wizard::tour::{TOUR_DIR, TOUR_JSON, TourDeck, TourState, parse_tour};
 
 /// Most frames kept per slide (12 s at 10 fps).
 const MAX_FRAMES: u32 = 120;
-const CONTROLS: [u16; 6] = [
-    IDC_TOUR_IMAGE,
-    IDC_TOUR_TITLE,
-    IDC_TOUR_TEXT,
-    IDC_TOUR_BACK,
-    IDC_TOUR_NEXT,
-    IDC_TOUR_COUNTER,
-];
+const CONTROLS: [u16; 4] = [IDC_TOUR_IMAGE, IDC_TOUR_TITLE, IDC_TOUR_TEXT, IDC_TOUR_COUNTER];
 
 pub struct TourPlayer {
     deck: TourDeck,
@@ -97,11 +88,6 @@ impl TourPlayer {
         }
     }
 
-    pub fn go(&mut self, page: HWND, delta: isize) {
-        self.state.go(delta);
-        self.load_slide(page);
-    }
-
     /// Called every `FRAME_MS` by the page timer.
     pub fn on_timer(&mut self, page: HWND) {
         let t = self.state.tick(crate::wizard::tour::FRAME_MS);
@@ -144,7 +130,9 @@ impl TourPlayer {
     pub fn draw(&self, dis: &DRAWITEMSTRUCT) {
         let rc = dis.rcItem;
         unsafe {
-            FillRect(dis.hDC, &rc, GetSysColorBrush(COLOR_WINDOW));
+            let bg = crate::wizard::dark::background_brush()
+                .unwrap_or_else(|| GetSysColorBrush(COLOR_WINDOW));
+            FillRect(dis.hDC, &rc, bg);
         }
         let Some(bmp) = self
             .frames

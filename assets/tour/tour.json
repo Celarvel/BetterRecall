@@ -5,86 +5,79 @@
     {
       "id": "search",
       "title": "Search what you saw",
-      "text": "Find anything that was on your screen by the words in it or by what it looked like.",
+      "text": "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.",
       "image": "01-search.gif",
       "alt": "The search box opens with its hotkey, a few words are typed and results with thumbnails appear."
-    },
-    {
-      "id": "ocr",
-      "title": "Text on screen",
-      "text": "Text in images, videos and apps becomes searchable, recognised on this PC.",
-      "image": "02-ocr.gif",
-      "alt": "A capture with its recognised text highlighted, and a search that matches it."
-    },
-    {
-      "id": "audio",
-      "title": "Search what you heard",
-      "text": "Speech from your mic and your PC's sound is transcribed on this PC, so you can search what was said. Off until you turn it on.",
-      "image": "03-audio.gif",
-      "alt": "Transcript lines of a meeting and a search hit on a spoken word."
-    },
-    {
-      "id": "ask",
-      "title": "Ask your history",
-      "text": "Ask questions about your history; answers link to the moments they came from. Needs a cloud AI key you add in Settings.",
-      "image": "04-ask.gif",
-      "alt": "The Ask page answering a question with cited captures."
     },
     {
       "id": "timeline",
       "title": "Timeline",
       "text": "Go back to any moment of your day, hour by hour.",
-      "image": "05-timeline.gif",
+      "image": "02-timeline.gif",
       "alt": "Scrolling through a day, picking an hour and opening a capture."
     },
     {
       "id": "replay",
       "title": "Instant replay",
-      "text": "Missed something? Save the last minutes of your screen and sound with one key.",
-      "image": "06-replay.gif",
-      "alt": "The replay hotkey is pressed and a saved clip appears in Replays."
+      "text": "Missed something? Save the last minutes of your screen and sound with one key, then play it inside BetterRecall.",
+      "image": "03-replay.gif",
+      "alt": "A replay is saved and played in the built-in player."
     },
     {
-      "id": "playback",
-      "title": "Playback",
-      "text": "Play replays inside BetterRecall and jump straight to the moment a search found.",
-      "image": "07-playback.gif",
-      "alt": "The built-in player plays a clip and jumps to a search hit."
+      "id": "audio",
+      "title": "Search what you heard",
+      "text": "Speech from your mic and your PC's sound is transcribed on this PC, so you can search what was said. Off until you turn it on.",
+      "image": "04-audio.gif",
+      "alt": "Transcript lines and a search hit on a spoken word."
+    },
+    {
+      "id": "ask",
+      "title": "Ask your history",
+      "text": "Ask questions about your history; answers link to the moments they came from. Needs a cloud AI key you add in Settings.",
+      "image": "05-ask.gif",
+      "alt": "The Ask page answering a question with cited captures."
     },
     {
       "id": "privacy",
       "title": "Privacy controls",
-      "text": "Pause anytime. Private windows, excluded apps, passwords and card numbers are never kept.",
-      "image": "08-privacy.gif",
-      "alt": "Pause from the tray, the excluded apps list and a card number hidden in a capture."
+      "text": "Pause anytime. Private windows, excluded apps, passwords and card numbers are never kept. Delete an hour, a day or everything.",
+      "image": "06-privacy.gif",
+      "alt": "Pausing from the tray, the excluded apps list and deleting the last hour."
     },
     {
       "id": "security",
       "title": "Security",
       "text": "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.",
-      "image": "09-security.gif",
-      "alt": "Locking and unlocking with Windows Hello."
+      "image": "07-security.gif",
+      "alt": "Locking BetterRecall and unlocking it again."
+    },
+    {
+      "id": "os-integrity",
+      "title": "OS Integrity check",
+      "text": "Optionally checks at startup for signs of a backdoor in Windows, such as replaced accessibility tools. Off until you turn it on.",
+      "image": "08-os-integrity.gif",
+      "alt": "The OS Integrity page running a check and listing its results."
     },
     {
       "id": "local-ai",
       "title": "On your PC, your choice",
       "text": "AI runs on this PC's NPU or GPU. Cloud AI is off unless you turn it on.",
-      "image": "10-local-ai.gif",
-      "alt": "The device badge showing the NPU, and the cloud AI switch turned off."
+      "image": "09-local-ai.gif",
+      "alt": "The Models page with the device that runs each model."
     },
     {
       "id": "mcp",
       "title": "Works with your AI tools",
       "text": "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.",
-      "image": "11-mcp.gif",
-      "alt": "The MCP page adding Claude Desktop."
+      "image": "10-mcp.gif",
+      "alt": "The MCP page adding an AI tool."
     },
     {
-      "id": "delete",
-      "title": "Delete anytime",
-      "text": "Delete an hour, a day or everything, whenever you want.",
-      "image": "12-delete.gif",
-      "alt": "The Danger zone deleting the last hour."
+      "id": "ipc",
+      "title": "Scripts and the command line",
+      "text": "Your own scripts can search and control BetterRecall through its command line and local pipe. Off until you turn it on.",
+      "image": "11-ipc.gif",
+      "alt": "Allowing scripts in Settings and a search run from a terminal."
     }
   ]
 }

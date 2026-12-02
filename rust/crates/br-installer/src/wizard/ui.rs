@@ -63,7 +63,7 @@ use crate::wizard::ids::{
     IDC_SYSCHECK_LIST, IDC_SYSCHECK_LITE, IDC_SYSCHECK_LITE_DESC, IDC_SYSCHECK_NOTE,
     IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_KEEP_MODELS,
     IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
-    IDC_TOUR_BACK, IDC_TOUR_IMAGE, IDC_TOUR_NEXT, IDD_FINISH, IDI_APP_ICON,
+    IDC_TOUR_IMAGE, IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
     FinishMessage, PageId, WizardButtons, WizardInit, WizardModel, edition_from_radio,
@@ -336,6 +336,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         ..Default::default()
     };
 
+    // Plan 0.4.4 item 5: dark when Windows apps are dark.
+    crate::wizard::dark::init(windows_build);
     unsafe {
         let _ = PropertySheetW(&mut psh);
     }
@@ -367,6 +369,12 @@ unsafe extern "system" fn licence_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -414,6 +422,12 @@ unsafe extern "system" fn syscheck_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -499,6 +513,12 @@ unsafe extern "system" fn models_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -557,6 +577,12 @@ unsafe extern "system" fn ready_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -613,6 +639,12 @@ unsafe extern "system" fn uninstall_confirm_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -697,6 +729,12 @@ unsafe extern "system" fn progress_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(_) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -770,17 +808,6 @@ unsafe extern "system" fn progress_proc(
                 && let Some(tour) = state.tour.as_ref()
             {
                 tour.draw(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) });
-            }
-            1
-        }
-        WM_COMMAND
-            if hiword(wparam.0) == BN_CLICKED as u16
-                && matches!(loword(wparam.0), IDC_TOUR_BACK | IDC_TOUR_NEXT) =>
-        {
-            if let Some(state) = unsafe { page_state(hwnd) }
-                && let Some(tour) = state.tour.as_mut()
-            {
-                tour.go(hwnd, if loword(wparam.0) == IDC_TOUR_NEXT { 1 } else { -1 });
             }
             1
         }
@@ -918,9 +945,15 @@ unsafe extern "system" fn progress_proc(
 unsafe extern "system" fn finish_proc(
     hwnd: HWND,
     msg: u32,
-    _wparam: WPARAM,
+    wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+    }
     match msg {
         WM_INITDIALOG => {
             let _ = unsafe { init_page_state(hwnd, lparam) };
