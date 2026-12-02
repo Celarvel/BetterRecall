@@ -554,8 +554,10 @@ impl CommandProcessor {
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
-    const UI_ONLY_VERBS: [&'static str; 27] = [
+    pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
+    const UI_ONLY_VERBS: [&'static str; 28] = [
         "unlock",
+        "hello-owner",
         "presence",
         "lock",
         "consent",
@@ -1457,6 +1459,18 @@ impl CommandProcessor {
                     Reply::ok("null".to_string())
                 }
                 _ => Reply::err(Self::USAGE_PRESENCE),
+            },
+            // 0.4.4: the UI window that owns the next Windows Hello prompt (the agent checks it
+            // belongs to this client's process).
+            "hello-owner" => match args.as_slice() {
+                [h] => match h.parse::<isize>() {
+                    Ok(hwnd) if hwnd != 0 => {
+                        self.d.agent.set_hello_owner(hwnd, s.pid);
+                        Reply::ok("null".to_string())
+                    }
+                    _ => Reply::err(Self::USAGE_HELLO_OWNER),
+                },
+                _ => Reply::err(Self::USAGE_HELLO_OWNER),
             },
             "consent" => {
                 if self.d.settings.load_error().is_some() {

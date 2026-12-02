@@ -111,6 +111,21 @@ fn fluent_prompt_without_ui_exe_keeps_the_abandoned_rule_v27() {
     assert_eq!(McpApprovalAnswer::Deny, answer);
 }
 
+// 0.4.4: Windows Hello opens above the UI window that reported itself, only while that window
+// still belongs to the UI's process; otherwise the agent's own window owns it.
+#[test]
+fn hello_owner_is_the_ui_window_only_while_it_is_the_uis() {
+    use br_agent::host::agent_host::pick_hello_owner;
+    let own = 7;
+    assert_eq!(42, pick_hello_owner(Some((42, 900)), |_| Some(900), own));
+    // The handle now belongs to another process (closed and reused), or is gone or hidden.
+    assert_eq!(own, pick_hello_owner(Some((42, 900)), |_| Some(901), own));
+    assert_eq!(own, pick_hello_owner(Some((42, 900)), |_| None, own));
+    // Nothing reported, or no client process.
+    assert_eq!(own, pick_hello_owner(None, |_| Some(900), own));
+    assert_eq!(own, pick_hello_owner(Some((42, 0)), |_| Some(0), own));
+}
+
 #[test]
 fn walk_reaches_this_process_parent_and_rejects_dead_pids() {
     let id = McpIdentity::new(std::path::PathBuf::from(r"C:\nowhere\betterrecall-mcp.exe"));

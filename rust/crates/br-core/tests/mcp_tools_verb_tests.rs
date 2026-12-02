@@ -634,6 +634,21 @@ fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
     let (ok, _, _) = f.call(&mut mcp, "presence foreground");
     assert!(!ok);
     assert_eq!(3, f.agent.presence.lock().unwrap().len());
+
+    // 0.4.4: `hello-owner` passes the UI's window and the UI client's process to the agent; the
+    // MCP pipe cannot set it, and a bad handle is refused.
+    let (ok, _, _) = f.call(&mut ui, "hello-owner 65810");
+    assert!(ok);
+    let last = f.agent.presence.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(format!("hello-owner 65810 {}", ui.pid), last);
+    for bad in ["hello-owner", "hello-owner 0", "hello-owner x", "hello-owner 1 2"] {
+        let (ok, _, err) = f.call(&mut ui, bad);
+        assert!(!ok, "{bad}");
+        assert_eq!(CommandProcessor::USAGE_HELLO_OWNER, err.unwrap());
+    }
+    let (ok, _, _) = f.call(&mut mcp, "hello-owner 65810");
+    assert!(!ok);
+    assert_eq!(4, f.agent.presence.lock().unwrap().len());
 }
 
 /// Sweep 13 N2 (E1): a Lock after the approval stops an image call; no image leaves.

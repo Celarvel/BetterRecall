@@ -462,6 +462,21 @@ pub fn own_window_shown() -> bool {
 
 /// Sweep 12 Dc2: whether the foreground window belongs to this process (a common file dialog
 /// BetterRecall opened is in-process; it must not count as leaving BetterRecall).
+/// 0.4.4: the foreground window when it is one of ours, as a raw handle.
+pub fn own_foreground_window() -> Option<isize> {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        (pid != 0 && pid == GetCurrentProcessId()).then_some(fg.0 as isize)
+    }
+}
+
 pub fn foreground_is_own_process() -> bool {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};

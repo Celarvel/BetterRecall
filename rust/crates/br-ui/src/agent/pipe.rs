@@ -596,6 +596,21 @@ impl PipeAgent {
         AgentClient::new(self.pipe_name.clone(), self.trust.clone())
     }
 
+    /// Before a Windows Hello prompt: let the agent come to the front, and tell it which of our
+    /// windows is in front so the prompt opens above it (0.4.4: it opened behind the topmost
+    /// search window and behind the main window). An older agent answers "Unknown command".
+    fn before_hello(&self) {
+        let pid = self.main_client.server_pid();
+        if pid > 0 {
+            unsafe {
+                let _ = AllowSetForegroundWindow(pid as u32);
+            }
+        }
+        if let Some(hwnd) = crate::platform::own_foreground_window() {
+            let _ = self.send_main_raw(&format!("hello-owner {hwnd}"));
+        }
+    }
+
     fn send_main_raw(&self, line: &str) -> crate::agent::client::RawAgentResult {
         let r = self.main_client.send(line, &self.ct());
         self.on_classified(r.kind, self.main_client.server_pid());
@@ -1007,12 +1022,7 @@ impl AgentApi for PipeAgent {
 
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError> {
         if secret.is_none_or(str::is_empty) {
-            let pid = self.main_client.server_pid();
-            if pid > 0 {
-                unsafe {
-                    let _ = AllowSetForegroundWindow(pid as u32);
-                }
-            }
+            self.before_hello();
         }
         let line = match secret {
             Some(p) if !p.is_empty() => format!("unlock {p}"),
@@ -1244,12 +1254,7 @@ impl AgentApi for PipeAgent {
     ) -> Result<ui::PurgeAllResult, AgentError> {
         let ct = self.ct();
         if secret.is_none_or(str::is_empty) {
-            let pid = self.main_client.server_pid();
-            if pid > 0 {
-                unsafe {
-                    let _ = AllowSetForegroundWindow(pid as u32);
-                }
-            }
+            self.before_hello();
         }
         let u_line = match secret {
             Some(p) if !p.is_empty() => format!("unlock {p}"),
@@ -1514,12 +1519,7 @@ impl AgentApi for PipeAgent {
     fn password_reset(&self, code: Option<&str>, next: &str) -> Result<bool, AgentError> {
         if code.is_none() {
             // Windows Hello asks in front of BetterRecall.
-            let pid = self.main_client.server_pid();
-            if pid > 0 {
-                unsafe {
-                    let _ = AllowSetForegroundWindow(pid as u32);
-                }
-            }
+            self.before_hello();
         }
         let ct = self.ct();
         let reply = WireAgentApi::new(&*self.main_client).password_reset(code, next, &ct)?;

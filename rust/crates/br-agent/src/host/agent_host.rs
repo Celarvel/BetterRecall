@@ -215,6 +215,8 @@ pub struct AgentHost {
     bench_lock: Mutex<()>,
     cts: CancelSource,
     window: Mutex<Option<Arc<MessageWindow>>>,
+    /// 0.4.4: br-ui's window in front and the UI's process id (`hello-owner`).
+    hello_owner: Mutex<Option<(isize, i32)>>,
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
@@ -351,6 +353,7 @@ impl AgentHost {
             bench_lock: Mutex::new(()),
             cts: CancelSource::new(),
             window: Mutex::new(None),
+            hello_owner: Mutex::new(None),
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
@@ -394,6 +397,22 @@ impl AgentHost {
             settings_guard: Mutex::new(None),
             purged_guard: Mutex::new(None),
         })
+    }
+
+    /// 0.4.4: the window that owns a Windows Hello prompt. br-ui's window in front when it
+    /// reported one that still belongs to its process and is shown, so the prompt opens above it
+    /// (the search window is topmost, and the agent's own window is never in front); else the
+    /// agent's message window.
+    fn hello_hwnd(&self) -> isize {
+        let own = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|w| w.handle())
+            .unwrap_or(0);
+        let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
+        pick_hello_owner(ui, |h| window_pid(h).filter(|_| window_shown(h)), own)
     }
 
     fn settings(&self) -> Settings {
@@ -2990,6 +3009,13 @@ impl AgentControl for AgentHost {
         self.unlock_detailed(ct).is_verified()
     }
 
+    fn set_hello_owner(&self, hwnd: isize, client_pid: i32) {
+        // Only a window of the connected UI process may own the prompt.
+        if client_pid > 0 && window_pid(hwnd) == Some(client_pid as u32) {
+            *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd, client_pid));
+        }
+    }
+
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
         if !s.security.require_unlock {
@@ -3001,13 +3027,7 @@ impl AgentControl for AgentHost {
             self.raise_status(true);
             return HelloVerifyResult::Verified;
         }
-        let hwnd = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|w| w.handle())
-            .unwrap_or(0);
+        let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
@@ -3025,13 +3045,7 @@ impl AgentControl for AgentHost {
     }
 
     fn verify_user(&self, ct: &CancelToken) -> HelloVerifyResult {
-        let hwnd = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|w| w.handle())
-            .unwrap_or(0);
+        let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
@@ -3700,5 +3714,38 @@ fn ui_relock(s: &br_contracts::Settings) -> UiRelock {
     UiRelock {
         foreground_min: s.security.foreground_relock_min,
         background_min: s.security.background_relock_min,
+    }
+}
+
+/// 0.4.4: process id of a window's thread, `None` for no window.
+fn window_pid(hwnd: isize) -> Option<u32> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if hwnd == 0 {
+        return None;
+    }
+    let mut pid = 0u32;
+    let tid = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut std::ffi::c_void), Some(&mut pid)) };
+    (tid != 0 && pid != 0).then_some(pid)
+}
+
+/// 0.4.4: the window is shown and not minimized.
+fn window_shown(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let h = HWND(hwnd as *mut std::ffi::c_void);
+    unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+}
+
+/// 0.4.4: the Hello prompt's owner: the UI's reported window while `ui_pid_of` still finds it in
+/// the UI's process, otherwise `own`. Pure.
+pub fn pick_hello_owner(
+    ui: Option<(isize, i32)>,
+    ui_pid_of: impl Fn(isize) -> Option<u32>,
+    own: isize,
+) -> isize {
+    match ui {
+        Some((hwnd, pid)) if pid > 0 && ui_pid_of(hwnd) == Some(pid as u32) => hwnd,
+        _ => own,
     }
 }
