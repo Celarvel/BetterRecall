@@ -296,6 +296,9 @@ pub struct SupervisorOptions {
     pub backoff_base_ms: i64,
     /// Show the "files were changed or are damaged" box once when a worker exits 86 (off in tests).
     pub integrity_dialog: bool,
+    /// Sweep 13 N15: how long [`WorkerSupervisor::hold_stopped`] waits for a start under way
+    /// before it stops that worker (default 30 s; shorter in tests).
+    pub hold_wait: Duration,
 }
 
 impl Default for SupervisorOptions {
@@ -310,6 +313,7 @@ impl Default for SupervisorOptions {
             start_timer: true,
             backoff_base_ms: 1000,
             integrity_dialog: true,
+            hold_wait: Duration::from_secs(30),
         }
     }
 }
@@ -557,20 +561,31 @@ impl WorkerSupervisor {
                     .name("BetterRecall.WorkerStart".to_string())
                     .spawn(move || {
                         let mut res = sup.start_shared();
+                        // Sweep 12 Cc4: a hold taken while this start ran (it waits for it) means
+                        // the models folder is going: do not publish the worker. Sweep 13 N15:
+                        // closing the pipe does not end the process; stop it and wait, so the
+                        // prune that follows does not race its unloading. Done outside the start
+                        // gate: the pipe's close handler takes that lock. A hold taken after this
+                        // check finds the worker published and stops it itself.
+                        if let Ok(ref conn) = res
+                            && sup.inner.holds.load(Ordering::Acquire) > 0
+                        {
+                            conn.dispose();
+                            let pid = sup
+                                .inner
+                                .start_gate
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .pid;
+                            sup.stop_process(pid);
+                            res = Err(WorkerError::Transport(MODELS_REMOVED_PAUSE.to_string()));
+                        }
                         {
                             let mut g = sup
                                 .inner
                                 .start_gate
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
-                            // Sweep 12 Cc4: a hold taken while this start ran (it waits at most
-                            // 30 s) means the models folder is going: do not publish the worker.
-                            if let Ok(ref conn) = res
-                                && sup.inner.holds.load(Ordering::Acquire) > 0
-                            {
-                                conn.dispose();
-                                res = Err(WorkerError::Transport(MODELS_REMOVED_PAUSE.to_string()));
-                            }
                             if let Ok(ref conn) = res
                                 && !sup.inner.disposed.load(Ordering::Acquire)
                             {
@@ -1026,21 +1041,51 @@ impl WorkerSupervisor {
     pub fn hold_stopped(&self) -> WorkerHold<'_> {
         self.inner.holds.fetch_add(1, Ordering::AcqRel);
         let hold = WorkerHold { inner: &self.inner };
-        for _ in 0..300 {
-            let busy = self
-                .inner
+        let busy = || {
+            self.inner
                 .start_gate
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .in_flight
-                .is_some();
-            if !busy {
+                .is_some()
+        };
+        let waited = Instant::now();
+        while busy() && waited.elapsed() < self.inner.opts.hold_wait {
+            thread::sleep(Duration::from_millis(100));
+        }
+        // Sweep 13 N15: a start still under way (its hello can load models for minutes) is
+        // stopped rather than left opening files the caller is about to delete.
+        if busy() {
+            let pid = self
+                .inner
+                .start_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pid;
+            AgentLog::info("worker start still running under a hold; stopping it");
+            self.stop_process(pid);
+            let after = Instant::now();
+            while busy() && after.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.shutdown();
+        hold
+    }
+
+    /// Sweep 13 N15: kills worker `pid` (a no-op for 0 or an exited one) and waits up to 2 s
+    /// for it to end.
+    fn stop_process(&self, pid: u32) {
+        if pid == 0 || self.inner.launcher.has_exited(pid) {
+            return;
+        }
+        self.inner.launcher.kill(pid);
+        for _ in 0..20 {
+            if self.inner.launcher.has_exited(pid) {
                 break;
             }
             thread::sleep(Duration::from_millis(100));
         }
-        self.shutdown();
-        hold
     }
 
     pub fn shutdown(&self) {
