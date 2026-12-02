@@ -162,6 +162,18 @@ fn file_sha256(path: &Path) -> Option<String> {
     )
 }
 
+/// Sweep 13 N14: `path` is a copy of the installed relay under any name: same size and same
+/// SHA-256 as `relay` (the size check keeps the hash off most clients).
+pub fn is_relay_copy(path: &Path, relay: &Path) -> bool {
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    match (size(path), size(relay)) {
+        (Some(a), Some(b)) if a == b && a > 0 => {
+            file_sha256(path).is_some() && file_sha256(path) == file_sha256(relay)
+        }
+        _ => false,
+    }
+}
+
 /// Resolves and caches MCP client identities by `(client pid, creation time)`.
 pub struct McpIdentity {
     relay: PathBuf,
@@ -204,7 +216,18 @@ impl McpIdentity {
         {
             return hit.clone();
         }
-        let info = describe(Path::new(&f.image), process_command_line(pid).as_deref());
+        let mut info = describe(Path::new(&f.image), process_command_line(pid).as_deref());
+        // Sweep 13 N14: a renamed copy of our relay is still a relay copy (Fc2 looked at the
+        // file name only); it gets no standing grants.
+        if info.check != McpClientCheck::RelayCopy && is_relay_copy(Path::new(&f.image), &self.relay)
+        {
+            info.key = None;
+            info.check = McpClientCheck::RelayCopy;
+            info.display = format!(
+                "A copy of the BetterRecall MCP relay ({})",
+                Path::new(&f.image).display()
+            );
+        }
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() > 64 {
             cache.clear();
@@ -782,5 +805,30 @@ mod script_host_tests {
         for f in ["claude.exe", "Code.exe", "cursor.exe", "BetterRecall.UI.exe"] {
             assert!(!is_script_host(f), "{f}");
         }
+    }
+}
+
+#[cfg(test)]
+mod relay_copy_tests {
+    use super::is_relay_copy;
+
+    /// Sweep 13 N14: a renamed copy of the relay is recognised by content, not by name.
+    #[test]
+    fn renamed_relay_copy_is_a_relay_copy() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("relay-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let relay = base.join("betterrecall-mcp.exe");
+        let copy = base.join("helper.exe");
+        let other = base.join("client.exe");
+        std::fs::write(&relay, b"relay bytes").unwrap();
+        std::fs::write(&copy, b"relay bytes").unwrap();
+        std::fs::write(&other, b"other bytes").unwrap();
+        assert!(is_relay_copy(&copy, &relay));
+        assert!(!is_relay_copy(&other, &relay), "same size, other content");
+        assert!(!is_relay_copy(&base.join("missing.exe"), &relay));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
