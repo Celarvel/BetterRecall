@@ -149,16 +149,20 @@ impl ChatProvider for OpenAiChat {
                                     arguments: String::new(),
                                 }
                             });
-                            if acc.id.is_none()
-                                && let Some(id) = tc.get("id").and_then(Value::as_str)
+                            // Sweep 8 S4-16 (recheck): an empty first id is replaced by a later
+                            // one, and name fragments are joined (some servers split the name).
+                            if let Some(id) = tc.get("id").and_then(Value::as_str)
+                                && !id.is_empty()
+                                && acc.id.as_deref().is_none_or(str::is_empty)
                             {
                                 acc.id = Some(id.to_string());
                             }
                             if let Some(f) = tc.get("function").and_then(Value::as_object) {
-                                if acc.name.is_none()
-                                    && let Some(n) = f.get("name").and_then(Value::as_str)
+                                if let Some(n) = f.get("name").and_then(Value::as_str)
+                                    && !n.is_empty()
+                                    && acc.name.as_deref() != Some(n)
                                 {
-                                    acc.name = Some(n.to_string());
+                                    acc.name.get_or_insert_with(String::new).push_str(n);
                                 }
                                 if let Some(frag) = f.get("arguments").and_then(Value::as_str) {
                                     acc.arguments.push_str(frag);

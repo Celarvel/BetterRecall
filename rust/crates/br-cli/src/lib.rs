@@ -216,7 +216,10 @@ where
         && trimmed[..9].eq_ignore_ascii_case("subscribe")
     {
         while let Ok(Some(next)) = client.read_line() {
-            let _ = writeln!(env.stdout, "{next}");
+            // Sweep 8 S6-5 (recheck): stop when the output is closed (`| head`, a closed pipe).
+            if writeln!(env.stdout, "{next}").is_err() || env.stdout.flush().is_err() {
+                break;
+            }
         }
     }
     0

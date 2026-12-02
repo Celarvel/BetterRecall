@@ -184,7 +184,8 @@ fn current_user_sid() -> Result<String, u32> {
         if needed == 0 {
             return Err(GetLastError().0);
         }
-        let mut buf = vec![0u8; needed as usize];
+        // Sweep 8 S5-9 (recheck): u64 storage, so the TOKEN_USER read below is aligned.
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
         GetTokenInformation(
             token,
             TokenUser,

@@ -313,7 +313,7 @@ def signtool_sign_args(env: dict[str, str], no_timestamp: bool) -> list[str]:
 def is_authenticode_signed(signtool: Path, path: Path, env: dict[str, str]) -> bool:
     r = subprocess.run(
         [str(signtool), "verify", "/pa", str(path)],
-        env=env,
+        env=_without_passphrase(env),
         capture_output=True,
     )
     return r.returncode == 0
@@ -341,7 +341,8 @@ def sign_layout_binaries(
             continue
         if is_authenticode_signed(signtool, p, env):
             continue
-        run([str(signtool), *sign_args, str(p)], env)
+        # Sweep 12 Ec1 (recheck): signtool and a signing DLIB never see the key passphrase.
+        run([str(signtool), *sign_args, str(p)], _without_passphrase(env))
         signed_files.append(p.relative_to(layout_dir))
     return signed_files
 
@@ -637,7 +638,7 @@ def main() -> None:
     run(pack_cmd, env)
 
     if a.sign and signtool is not None:
-        run([str(signtool), *sign_args, str(setup_out)], env)
+        run([str(signtool), *sign_args, str(setup_out)], _without_passphrase(env))
         print(f"build_installer: Authenticode-signed installer: {setup_out.name}", flush=True)
 
     notices_out = out_dir / f"BetterRecall-Setup-{payload_version}.notices.txt"

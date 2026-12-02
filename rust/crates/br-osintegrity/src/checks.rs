@@ -1724,17 +1724,35 @@ fn command_args_have_user_writable_path(provider: &dyn SystemProvider, args: &st
     false
 }
 
+/// Fingerprint of the Info finding that stands for a read error next to other findings.
+pub const READ_ERROR_FINGERPRINT: &str = "read-error";
+
 /// Sweep 10 L19: a read error is not hidden behind Info findings. Warning or Critical findings
 /// still show (the user can act on them); Info only (for example a tool missing on a debloated
 /// Windows) with a read error elsewhere is "not checked", so it is not taken for a pass and the
 /// ignore list is not pruned for it.
-fn finish(findings: Vec<Finding>, read_error: Option<String>) -> Outcome {
+///
+/// Sweep 10 L19 (recheck): with Warning or Critical findings the read error is not hidden
+/// either: it is added as an Info finding ([`READ_ERROR_FINGERPRINT`]), which also keeps the
+/// ignore list from being pruned for that check.
+fn finish(mut findings: Vec<Finding>, read_error: Option<String>) -> Outcome {
     match read_error {
         Some(err) if findings.iter().all(|f| f.severity == Severity::Info) => {
             Outcome::NotChecked(err)
         }
-        _ if !findings.is_empty() => Outcome::Findings(findings),
-        Some(err) => Outcome::NotChecked(err),
+        Some(err) => {
+            let check = findings[0].check;
+            findings.push(Finding {
+                check,
+                severity: Severity::Info,
+                title: "Part of this check could not be read".to_string(),
+                detail: err,
+                value_fingerprint: READ_ERROR_FINGERPRINT.to_string(),
+                manual_steps: None,
+            });
+            Outcome::Findings(findings)
+        }
+        None if !findings.is_empty() => Outcome::Findings(findings),
         None => Outcome::Clean,
     }
 }

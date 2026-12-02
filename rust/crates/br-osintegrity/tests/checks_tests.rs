@@ -745,3 +745,33 @@ fn accessibility_names_from_real_windows_pass_and_copied_programs_do_not() {
         assert!(!accessibility_name_ok(exe, orig), "{exe} {orig}");
     }
 }
+
+// Sweep 10 L19 (recheck): a read error next to a Critical finding is shown as an Info finding,
+// and the check's ignore entries are not pruned for it.
+#[test]
+fn read_error_next_to_a_critical_finding_is_shown_and_keeps_ignores() {
+    let provider = FakeProvider::clean()
+        .with_file(
+            r"C:\Windows\System32\sethc.exe",
+            SigState::MicrosoftSigned,
+            Some("Cmd.Exe"),
+        )
+        .with_file_error(
+            r"C:\Windows\System32\utilman.exe",
+            ProviderError::AccessDenied("denied".to_string()),
+        );
+    let res = run_check(CheckId::AccessibilityBinary, &provider);
+    let findings = findings_of(res.outcome.clone());
+    assert!(findings.iter().any(|f| f.severity == Severity::Critical));
+    assert!(findings.iter().any(|f| f.severity == Severity::Info
+        && f.value_fingerprint == br_osintegrity::checks::READ_ERROR_FINGERPRINT));
+
+    let mut list = br_osintegrity::IgnoreList::default();
+    assert!(list.add(CheckId::AccessibilityBinary.as_str(), &"ab".repeat(32)));
+    list.prune_to(&br_osintegrity::model::Report {
+        results: vec![res],
+        started: String::new(),
+        elapsed_ms: 0,
+    });
+    assert_eq!(1, list.entries().count());
+}

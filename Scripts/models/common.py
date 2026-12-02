@@ -96,6 +96,9 @@ SOURCES = {
 GENAI_RUNTIME = {
     "url": "https://storage.openvinotoolkit.org/repositories/openvino_genai/packages/2026.4.1/windows/openvino_genai_windows_2026.4.1.0_x86_64.zip",
     "sha256_url": "https://storage.openvinotoolkit.org/repositories/openvino_genai/packages/2026.4.1/windows/openvino_genai_windows_2026.4.1.0_x86_64.zip.sha256",
+    # Sweep 12 Ec3 (recheck): pinned (published value, read 2026-12-02); the .sha256 next to the
+    # archive comes from the same server, so it alone proves nothing.
+    "sha256": "437dc85e0fa60d2231b28f323c9b06ee27bc5eb4d3285fb266f9dd5fb012d0b8",
     "licence": "Apache-2.0", "approx_mb": 254,
 }
 

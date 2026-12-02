@@ -26,8 +26,10 @@ impl ExportJournal {
     /// Only these are ever deleted: `.partial` files, and files directly in `<home>\replays`.
     fn deletable(home: &Path, path: &Path) -> bool {
         let s = path.to_string_lossy();
+        // Sweep 8 S3-3 (recheck): compare bytes; a string slice panics inside a multi-byte
+        // character at the end of a path (and stopped the agent's start).
         if s.len() >= SUFFIX.len()
-            && s[s.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+            && s.as_bytes()[s.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX.as_bytes())
         {
             return true;
         }

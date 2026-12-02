@@ -186,11 +186,12 @@ impl DevicePolicy {
         {
             gpu = Some(choice.clone());
         }
+        // Sweep 8 S5-12 (recheck): OpenVINO without its CPU plugin lists no CPU; the list is
+        // then what it has (possibly empty, which the caller reports) instead of a panic.
         let cpu = available
             .iter()
             .find(|d| d.kind == DeviceKind::Cpu)
-            .cloned()
-            .expect("no CPU device");
+            .cloned();
         let mut list = Vec::new();
         match setting {
             "cpu" => {}
@@ -212,7 +213,7 @@ impl DevicePolicy {
                 }
             }
         }
-        list.push(cpu);
+        list.extend(cpu);
         list
     }
 
