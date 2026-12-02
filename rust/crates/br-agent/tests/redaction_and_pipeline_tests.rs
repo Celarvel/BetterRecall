@@ -2986,3 +2986,81 @@ fn span_box_maps_utf16_cuts_and_falling_cuts() {
     assert_eq!(ltr.w, r.w);
 }
 
+fn n20_pipe(reader: Arc<SwitchReader>, masks: Arc<RedactionMasks>) -> Arc<KeyframePipeline> {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    KeyframePipeline::new(
+        Arc::new(move || Some(store.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(masks),
+        None,
+    )
+}
+
+// Sweep 13 N20: a failed read of a monitor removed since its grab leaves no unchecked index.
+#[test]
+fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
+    let pipe = n20_pipe(reader.clone(), Arc::new(RedactionMasks::new()));
+    pipe.track_monitors(&[0, 1]);
+    let stale = white_grab(1, 64, 32, None, 0, None);
+    pipe.track_monitors(&[0]);
+    pipe.post(stale);
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "fake".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+        })
+    });
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(
+        until(|| !pipe.masks_unchecked(), Duration::from_secs(5)),
+        "the removed monitor must not hold the replay-text warning on"
+    );
+    pipe.stop();
+}
+
+// Sweep 13 N20: a good read of a removed monitor writes no boxes into the replay masks.
+#[test]
+fn read_of_a_removed_monitor_writes_no_replay_masks_n20() {
+    let masks = Arc::new(RedactionMasks::new());
+    let pipe = n20_pipe(SwitchReader::new(), masks.clone());
+    pipe.track_monitors(&[0, 1]);
+    let stale = white_grab(1, 64, 32, Some(vec![Rect::new(0, 0, 32, 16)]), 0, None);
+    pipe.track_monitors(&[0]);
+    masks.clear();
+    pipe.post(stale);
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(masks.all().is_empty(), "old boxes must not land in the masks");
+    pipe.stop();
+}
+
+// Sweep 13 N21: a grab dropped while the store is closed asks for that screen again.
+#[test]
+fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
+    let s = Settings::default();
+    let asked = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let pipe = KeyframePipeline::new(
+        Arc::new(|| None),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(SwitchReader::new()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let rec = asked.clone();
+    pipe.set_ocr_dropped(Some(Arc::new(move |m| rec.lock().unwrap().push(m))));
+    pipe.track_monitors(&[0]);
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(until(|| asked.lock().unwrap().as_slice() == [0], Duration::from_secs(5)));
+    assert!(pipe.monitor_unchecked(0));
+    pipe.stop();
+}
+

@@ -1018,6 +1018,9 @@ impl CaptureService {
         if let Some(ref p) = self.pipeline {
             p.flush();
         }
+        // Sweep 13 N21: the flushed grabs were the only ones a still screen would send; read
+        // every screen again.
+        self.retry_all();
     }
 
     pub fn panic(&self) {

@@ -224,6 +224,15 @@ struct MaskState {
     worker_starting: bool,
     all_unchecked_since: i64,
     no_text_masks: bool,
+    /// Sweep 13 N20: `track_monitors` ran, so `by_monitor` holds exactly the live monitors and a
+    /// grab of any other index is left over from before a display change.
+    tracked: bool,
+}
+
+impl MaskState {
+    fn untracked(&self, monitor: i32) -> bool {
+        self.tracked && !self.by_monitor.contains_key(&monitor)
+    }
 }
 
 struct ChannelState {
@@ -324,6 +333,9 @@ impl PipelineInner {
     }
 
     fn mark_unchecked_locked(&self, ms: &mut MaskState, monitor: i32, grab_stamp: i64) {
+        if ms.untracked(monitor) {
+            return;
+        }
         let next = match ms.by_monitor.get(&monitor).copied() {
             Some(v) if v != MASK_CHECKED => v.max(grab_stamp),
             _ => grab_stamp,
@@ -339,6 +351,9 @@ impl PipelineInner {
 
     fn mark_checked(&self, monitor: i32, grab_stamp: i64) -> bool {
         let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        if ms.untracked(monitor) {
+            return false;
+        }
         let since = ms
             .by_monitor
             .get(&monitor)
@@ -359,6 +374,14 @@ impl PipelineInner {
         }
         ms.no_text_masks = on;
         self.recompute_masks_locked(&mut ms);
+    }
+
+    fn monitor_tracked(&self, monitor: i32) -> bool {
+        !self
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .untracked(monitor)
     }
 
     fn monitor_unchecked(&self, monitor: i32) -> bool {
@@ -487,6 +510,7 @@ impl KeyframePipeline {
                 worker_starting: false,
                 all_unchecked_since: 0,
                 no_text_masks: false,
+                tracked: false,
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -618,6 +642,7 @@ impl KeyframePipeline {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         ms.by_monitor.clear();
+        ms.tracked = true;
         let since = ms.all_unchecked_since.max(stamp);
         for &m in monitors {
             ms.by_monitor.insert(m, since);
@@ -1053,6 +1078,17 @@ fn process_grab(
     }
     let s = (inner.settings)();
     let Some(store) = (inner.store)() else {
+        // Sweep 13 N21: the store is closed (purge all, key change). A still screen sends no
+        // other grab, so its text read is asked for again with the next request.
+        inner.mark_unchecked(g.monitor, g.grab_ticks);
+        if let Some(cb) = inner
+            .ocr_dropped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            cb(g.monitor);
+        }
         return;
     };
     let req = g.request.clone();
@@ -1235,7 +1271,8 @@ fn process_grab(
             RedactionMasks::fill(g.pixels_mut().as_mut_ptr(), w, h, st, &r.boxes);
         }
     }
-    if has_bounds && mask_fresh && let Some(ref masks) = inner.masks {
+    // Sweep 13 N20: boxes of a monitor removed since the grab would land on another one.
+    if has_bounds && mask_fresh && inner.monitor_tracked(g.monitor) && let Some(ref masks) = inner.masks {
         masks.set(
             g.monitor,
             RedactionMasks::to_desktop(&r.boxes, g.width, g.height, req.bounds),
