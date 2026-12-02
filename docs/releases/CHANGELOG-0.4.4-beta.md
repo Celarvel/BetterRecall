@@ -61,6 +61,8 @@ Status is "fixed" unless an entry says otherwise. "Repro" notes come from the sw
 
 ## Worker/models
 
+- **OpenVINO CPU compiles were never cached**: the worker passed only properties the device lists, and the CPU plugin does not list `CACHE_DIR` (the core caches with it anyway: 222 ms -> 69 ms). Commit `c82a638`.
+
 - **Item 3** (main PC). Symptom: both set buttons in Settings > Models read "Download ... (0.0 MB)" after the models were downloaded. Cause: 0.4.3 counts only the files this PC keeps; the agent had removed SigLIP 2 and excluded it, so every set came out 0. Fix: set buttons read "<Set> installed" when nothing is left (`set_button_label`); a model left out by `selection.json` is state `not-needed` ("Not needed on this PC") with its catalog size. Commit `cc7929c`. Agent test `left_out_model_is_not_needed_and_installed_sets_have_nothing_left` and a UI test pass.
 - **Item 3b** (sweep 13 tester). Symptom: "Download Full (0.0 MB)" with only a component's `manifest.json` (a few KB) missing. Fix: positive sizes under 0.1 MB show in KB ("Download Full (3 KB)"); 0 still reads "<Set> installed". Commit `646928f`. Tested.
 - **Sweep 13 N1** (high). Symptom: on an Intel NPU PC, Setup downloaded SigLIP 2 after its stage 2 benchmark, and the agent's first post-benchmark prune read that older `device.json` as "SigLIP 2 not chosen" and deleted it. Fix: a benchmark older than the SigLIP 2 install no longer counts against it; a newer one still prunes. Commit `f2ce158`. Repro: confirmed. Not checked on an NPU PC.
@@ -88,6 +90,11 @@ Status is "fixed" unless an entry says otherwise. "Repro" notes come from the sw
 - **GIF run bug 1** (found while recording the tour): Ask aborted on send with "cannot read ChatView while it is already being updated". `ChatView` ran its turn-done callback during its own update, and the Ask page's callback reads `ChatView`. The callback now runs deferred. Commit `2d7583e`.
 - **GIF run bug 3**: in a short window the in-app replay player's "Open in default player" and "Close" drew over the status bar. The video now also shrinks to fit the window height (`inapp_player_size`). Commit `2d7583e`.
 - **Dark Setup frame**: only the page rectangle went dark; the Aero wizard frame (title bar, header, margins, button bar, buttons) stayed light. The root window is themed now. Commit `f72fbc6`. The Part C recheck still found the glass header band white (caption hidden), light push buttons and mauve/teal ClearType edges on the title; fixed in `4a0870a` (blank glass stays, buttons drawn dark, fringes grey, progress bar track).
+- **Dark Setup header row** (user, Part D): the caption had jagged, too-bright edges (glass pixels are premultiplied and were flipped without un-premultiplying) and sat low in one tall black band. The header row is now page grey with the caption centred and blended; the strip with the close button stays black. Commit `675d1b5`.
+- **Dark Setup buttons and title** (Part D): frame buttons showed no hover or Tab focus; the page title kept red/teal ClearType fringes. Hover and focus come from the button state now, and only blue-dominant title pixels keep their hue. Commit `c82a638`.
+- **Danger zone Escape** (Part D, U33 follow-up): Escape did not close Danger zone dialogs. It does now, and the page takes focus while a dialog is open. Commit `c82a638`.
+- **Timeline status line** (Part D): "Nothing indexed in this period yet. 1 capt..." was cut off; the line wraps to two lines. Commit `c82a638`.
+- **MCP page** (Part D): long descriptions ran under their toggle; toggles no longer shrink. Commit `c82a638`.
 - **Tour picture size**: the GIFs showed at about 55% of their size and their text could not be read. The picture is now 212 x 119 DLU (about 78%). Commit `4a0870a`.
 - **Tour GIFs**: 11 GIFs recorded in the sandbox from the mock UI (5.05 MiB). Commit `08a5fef`.
 - **U33** (0.4.3-beta limit: the dialog box closed without a fade). Fix: a ContentDialog button fades the whole dialog (smoke and box) over `motion::FAST`, then runs its handler; the shell skips its own smoke fade once. Dialogs whose primary can keep them open act at once and fade on Close. Reduced motion and Escape stay instant. Commit `8eb13ed`. Not checked on screen.
@@ -99,6 +106,8 @@ Status is "fixed" unless an entry says otherwise. "Repro" notes come from the sw
 - **Recheck S8-3**. A new replay export stops the previous one. Commit `53f1a8e`.
 
 ## Logging and diagnostics
+
+- **diag system said "Windows 10" on Windows 11** (Part D): `ProductName` still says 10; build 22000 and later is named Windows 11. Commit `c82a638`.
 
 - **Item 7: pruning** (feature). `logfiles::prune_log_dir` runs with the agent's and worker's rotation: every `*.log` in the logs folder (agent, worker, setup) last written more than 3 days ago is removed, then the oldest beyond 50 MiB in total; the file being written stays. Rotation tests keep their files inside the 3 days so the 14-file rule is still covered. Commit `d14a842`.
 - **Item 7: diagnostic lines** (feature, `host\diag_log.rs`). 10 s after start one `diag system` line and one `diag config <section>` line per settings section; `diag config changed: key old -> new` on each change; every minute the agent's private memory (1 GB), CPU (25% of a core), system memory load (90%) and data-drive free space (`storage.minFreeGb`) are checked, and going over, staying over (every 15 min) and coming back under are logged. Lists as counts; paths, endpoints and pipe names only as set or empty. Commit `2939880`.
