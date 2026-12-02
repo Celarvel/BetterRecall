@@ -14,5 +14,6 @@ Status is "fixed" unless an entry says otherwise. Like hotfix1, this hotfix skip
 
 ## Checked
 
-- Tests and clippy (`-D warnings`): pending.
+- `br-agent` tests (3 new, 2 updated to the new queue and warning rules) and clippy (`-D warnings`): pass.
+- Main PC, unsigned test build of the agent and worker over the hotfix1 install (2026-12-03, 3 minutes of synthetic speech through the speakers, three screens): 36 screen reads (average 1.4 s, at most 2.6 s) and 87 transcriptions (average 1.4 s) went through, and no `replay text unchecked` line was logged. With hotfix1 the warning came on within two minutes of the same test.
 - Main PC, signed hotfix installer: pending.
