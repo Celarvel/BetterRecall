@@ -3,6 +3,8 @@
 
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -20,7 +22,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessMitigationPolicy, OpenProcessToken,
-    PROCESS_MITIGATION_POLICY, PROCESS_MODE_BACKGROUND_BEGIN,
+    PROCESS_MITIGATION_POLICY, PROCESS_MODE_BACKGROUND_BEGIN, PROCESS_MODE_BACKGROUND_END,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     ProcessChildProcessPolicy, ProcessImageLoadPolicy, ProcessPowerThrottling,
     ProcessStrictHandleCheckPolicy, SetPriorityClass, SetProcessInformation,
@@ -82,11 +84,13 @@ impl ProcessHardening {
             });
         }
         if eco_qos {
-            step(&mut r, "ecoqos", enable_eco_qos);
-            step(&mut r, "background-mode", || unsafe {
-                SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN)
-                    .map_err(win32_code_from_error)
-            });
+            step(&mut r, "ecoqos", || set_eco_qos(true));
+            step(&mut r, "background-mode", || set_background_mode(true));
+            ECO_APPLIED.store(r.applied.iter().any(|a| a == "ecoqos"), Ordering::Release);
+            BACKGROUND_APPLIED.store(
+                r.applied.iter().any(|a| a == "background-mode"),
+                Ordering::Release,
+            );
         }
         Log::info(&format!(
             "hardening applied=[{}] failed=[{}]",
@@ -133,11 +137,97 @@ fn has_policy(policy: PROCESS_MITIGATION_POLICY, flags: u32) -> bool {
     ok && (v & flags) == flags
 }
 
-fn enable_eco_qos() -> Result<(), u32> {
+/// EcoQoS and background mode, when [`ProcessHardening::apply`] set them on this process.
+static ECO_APPLIED: AtomicBool = AtomicBool::new(false);
+static BACKGROUND_APPLIED: AtomicBool = AtomicBool::new(false);
+/// Number of [`FullSpeed`] guards alive.
+static FULL_SPEED_DEPTH: Mutex<usize> = Mutex::new(0);
+
+/// While alive, the worker runs at full speed: EcoQoS (`ControlMask` EXECUTION_SPEED with
+/// `StateMask` 0) and background mode (`PROCESS_MODE_BACKGROUND_END`) are lifted. Held around a
+/// first OpenVINO compile: the GPU and NPU compilers run on the CPU, and a real user's first
+/// iGPU compile took over five minutes on throttled E-cores. Reference counted, so overlapping
+/// compiles (OCR on the request thread, the embedder in the background) lift once and restore
+/// once. Each setting is touched only when the hardening applied it.
+pub struct FullSpeed {
+    _private: (),
+}
+
+impl FullSpeed {
+    pub fn begin(why: &str) -> Self {
+        let mut depth = FULL_SPEED_DEPTH.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(throttle) = Self::transition(*depth, true) {
+            set_throttled(throttle, why);
+        }
+        *depth += 1;
+        Self { _private: () }
+    }
+
+    /// Guards alive now (for tests).
+    pub fn depth() -> usize {
+        *FULL_SPEED_DEPTH.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What one guard entering (`enter`) or leaving at `depth` live guards does: `Some(false)`
+    /// lifts the throttling (first guard in), `Some(true)` restores it (last guard out). Pure.
+    pub const fn transition(depth: usize, enter: bool) -> Option<bool> {
+        match (depth, enter) {
+            (0, true) => Some(false),
+            (1, false) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for FullSpeed {
+    fn drop(&mut self) {
+        let mut depth = FULL_SPEED_DEPTH.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(throttle) = Self::transition(*depth, false) {
+            set_throttled(throttle, "compile done");
+        }
+        *depth = depth.saturating_sub(1);
+    }
+}
+
+fn set_throttled(on: bool, why: &str) {
+    let eco = ECO_APPLIED.load(Ordering::Acquire);
+    let background = BACKGROUND_APPLIED.load(Ordering::Acquire);
+    if !eco && !background {
+        return;
+    }
+    let mut failed = Vec::new();
+    if eco && let Err(code) = set_eco_qos(on) {
+        failed.push(format!("ecoqos:{code}"));
+    }
+    if background && let Err(code) = set_background_mode(on) {
+        failed.push(format!("background-mode:{code}"));
+    }
+    let what = if on { "throttled again" } else { "full speed" };
+    if failed.is_empty() {
+        Log::info(&format!("worker {what} ({why})"));
+    } else {
+        Log::warn(&format!("worker {what} ({why}) failed: [{}]", failed.join(",")));
+    }
+}
+
+fn set_background_mode(on: bool) -> Result<(), u32> {
+    let mode = if on {
+        PROCESS_MODE_BACKGROUND_BEGIN
+    } else {
+        PROCESS_MODE_BACKGROUND_END
+    };
+    unsafe { SetPriorityClass(GetCurrentProcess(), mode).map_err(win32_code_from_error) }
+}
+
+fn set_eco_qos(on: bool) -> Result<(), u32> {
     let state = PROCESS_POWER_THROTTLING_STATE {
         Version: 1,
         ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if on {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
     };
     unsafe {
         SetProcessInformation(

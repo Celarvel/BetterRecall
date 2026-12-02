@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
+pub mod compile_cache;
 pub mod device_selection;
 pub mod dxgi;
 pub mod gpu_selection;

@@ -10,6 +10,8 @@ use std::path::Path;
 
 use br_contracts::{BenchDevice, BenchResult};
 use br_worker::engine::RealEngine;
+use br_worker::hosting::FullSpeed;
+use br_worker::inference::compile_cache::{CompileCache, CompileCacheUse};
 use br_worker::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
 };
@@ -1055,3 +1057,64 @@ fn onnx_runtime_refuses_openvino_ir_with_a_clear_message() {
     assert!(err.wire_message().contains("OpenVINO IR"));
 }
 
+
+// ---- First-compile markers and the full-speed guard ----
+
+fn shapes(items: &[(&str, &[i64])]) -> std::collections::HashMap<String, Vec<i64>> {
+    items.iter().map(|(k, v)| (k.to_string(), v.to_vec())).collect()
+}
+
+#[test]
+fn compile_marker_names_graph_device_and_shapes() {
+    let dir = Path::new("C:/cache/compiled/embeddinggemma-2-0123456789abcdef");
+    let model = Path::new("C:/models/embeddinggemma-2/text.xml");
+    let s64 = shapes(&[("inputs_embeds", &[1, 64, 512]), ("attention_mask", &[1, 64])]);
+    let s64_again = shapes(&[("attention_mask", &[1, 64]), ("inputs_embeds", &[1, 64, 512])]);
+    let s256 = shapes(&[("inputs_embeds", &[1, 256, 512]), ("attention_mask", &[1, 256])]);
+    let a = CompileCache::marker(dir, model, "GPU.0", Some(&s64));
+    assert_eq!(dir, a.parent().unwrap());
+    let name = a.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("text-GPU.0-"), "{name}");
+    assert!(name.ends_with(".compiled"), "{name}");
+    assert_eq!(a, CompileCache::marker(dir, model, "GPU.0", Some(&s64_again)));
+    assert_ne!(a, CompileCache::marker(dir, model, "GPU.0", Some(&s256)));
+    assert_ne!(a, CompileCache::marker(dir, model, "CPU", Some(&s64)));
+    let vision = CompileCache::marker(dir, Path::new("C:/m/embeddinggemma-2/vision_140.xml"), "GPU.0", None);
+    assert_eq!("vision_140-GPU.0.compiled", vision.file_name().unwrap().to_string_lossy());
+    assert_eq!(
+        "embeddinggemma-2/text.xml [attention_mask=1x64, inputs_embeds=1x64x512]",
+        CompileCache::graph_label(model, Some(&s64))
+    );
+    assert_eq!("ocr/det.onnx", CompileCache::graph_label(Path::new("C:/m/ocr/det.onnx"), None));
+}
+
+#[test]
+fn compile_cache_use_from_marker_and_time() {
+    use std::time::Duration;
+    let quick = Duration::from_millis(900);
+    let slow = CompileCache::SLOW_REUSE;
+    assert_eq!(CompileCacheUse::First, CompileCache::classify(true, false, slow));
+    assert_eq!(CompileCacheUse::Reused, CompileCache::classify(true, true, quick));
+    assert_eq!(CompileCacheUse::MarkerPresentButSlow, CompileCache::classify(true, true, slow));
+    assert_eq!(CompileCacheUse::None, CompileCache::classify(false, false, slow));
+    assert_eq!("marker-present-but-slow", CompileCacheUse::MarkerPresentButSlow.label());
+    assert!(CompileCache::full_speed(true, false));
+    assert!(!CompileCache::full_speed(true, true));
+    assert!(!CompileCache::full_speed(false, false));
+}
+
+#[test]
+fn full_speed_lifts_on_the_first_guard_and_restores_on_the_last() {
+    assert_eq!(Some(false), FullSpeed::transition(0, true));
+    assert_eq!(None, FullSpeed::transition(1, true));
+    assert_eq!(None, FullSpeed::transition(2, false));
+    assert_eq!(Some(true), FullSpeed::transition(1, false));
+    // Hardening never ran in this process: the guards only count.
+    let before = FullSpeed::depth();
+    {
+        let _a = FullSpeed::begin("test a");
+        let _b = FullSpeed::begin("test b");
+        assert!(FullSpeed::depth() >= before + 2);
+    }
+    assert_eq!(before, FullSpeed::depth());
+}

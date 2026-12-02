@@ -5,6 +5,6 @@ pub mod hardening;
 pub mod log;
 pub mod settings;
 
-pub use hardening::{HardeningReport, ProcessHardening};
+pub use hardening::{FullSpeed, HardeningReport, ProcessHardening};
 pub use log::{Log, LogSink};
 pub use settings::WorkerSettings;

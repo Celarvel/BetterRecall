@@ -6,11 +6,13 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use half::f16;
 use libloading::Library;
 
-use crate::hosting::Log;
+use crate::hosting::{FullSpeed, Log};
+use crate::inference::compile_cache::{CompileCache, CompileCacheUse};
 use crate::inference::{
     DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession, TensorSpec,
     TensorType, find_native_dll, load_native_library,
@@ -542,23 +544,58 @@ impl IInferenceBackend for OpenVinoBackend {
         let dev_c = CString::new(device.id.as_str()).map_err(|_| {
             WorkerError::DeviceFailed(format!("{} invalid device id", device.label()))
         })?;
+        let marker =
+            cache_dir.map(|d| CompileCache::marker(d, model_path, &device.id, static_shapes));
+        let marker_existed = marker.as_ref().is_some_and(|m| m.exists());
+        let graph = CompileCache::graph_label(model_path, static_shapes);
         let mut compiled_ptr: *mut c_void = std::ptr::null_mut();
-        let st = unsafe {
-            (api.ov_core_compile_model_props)(
-                self.core.ptr,
-                model_ptr,
-                dev_c.as_ptr(),
-                native_props.len(),
-                native_props.as_ptr(),
-                &mut compiled_ptr,
-            )
+        let started = Instant::now();
+        let st = {
+            let _full_speed = CompileCache::full_speed(marker.is_some(), marker_existed)
+                .then(|| FullSpeed::begin(&format!("first compile of {graph} on {}", device.id)));
+            unsafe {
+                (api.ov_core_compile_model_props)(
+                    self.core.ptr,
+                    model_ptr,
+                    dev_c.as_ptr(),
+                    native_props.len(),
+                    native_props.as_ptr(),
+                    &mut compiled_ptr,
+                )
+            }
         };
+        let took = started.elapsed();
         if st != OV_OK {
             return Err(WorkerError::DeviceFailed(format!(
                 "{} compile failed: {}",
                 device.label(),
                 api.last_error(st)
             )));
+        }
+        let used = CompileCache::classify(marker.is_some(), marker_existed, took);
+        Log::info(&format!(
+            "compile {graph} on {}: {} ms (cache: {})",
+            device.id,
+            took.as_millis(),
+            used.label()
+        ));
+        match (used, cache_dir, marker.as_ref()) {
+            (CompileCacheUse::MarkerPresentButSlow, Some(dir), _) => {
+                let (files, bytes) = CompileCache::dir_stats(dir);
+                Log::warn(&format!(
+                    "compile {graph} on {} took {} s although it was compiled before: cache dir {} holds {files} files, {} MB",
+                    device.id,
+                    took.as_secs(),
+                    dir.display(),
+                    bytes >> 20
+                ));
+            }
+            (CompileCacheUse::First, _, Some(m)) => {
+                if let Err(e) = std::fs::write(m, format!("{} ms\r\n", took.as_millis())) {
+                    Log::warn(&format!("compile marker not written: {}", e.kind()));
+                }
+            }
+            _ => {}
         }
 
         let mut req_ptr: *mut c_void = std::ptr::null_mut();
