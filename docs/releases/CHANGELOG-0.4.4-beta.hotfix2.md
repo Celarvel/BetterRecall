@@ -1,0 +1,18 @@
+# BetterRecall 0.4.4-beta.hotfix2: changelog (fixes and problems)
+
+Covers `v044-hf2` on top of 0.4.4-beta.hotfix1 (`440f06c`). Source: the user's run of hotfix1 on the main PC (screenshot of the Home page, agent and worker logs of 2026-12-03).
+
+Status is "fixed" unless an entry says otherwise. Like hotfix1, this hotfix skips the sandbox recheck and the VirusTotal check. The checks it did get are listed under "Checked".
+
+## Worker/audio and capture
+
+- **"Replay cannot check screen text right now" still on (main PC, hotfix1)**. Symptom: the banner stayed on although hotfix1 loaded Whisper in the background and the worker logged no OCR error. The agent logged `replay text unchecked` with screens 0 and 2 unchecked and newer "unchecked since" stamps each time. Three causes, all in how the agent waited for screen reads:
+  - **Screen reads waited behind Whisper.** The worker answers one request at a time, and system audio sends a transcription every few seconds, so each screen read waited for a Whisper run first. Fix (user rule: screen reads first, then Whisper): the agent holds a new transcription while a screen read is waiting or running, for at most 30 s, so speech on a busy screen is still transcribed.
+  - **A full keyframe queue refused the newest grab.** When reads ran slow the 6-grab queue filled, and every refused grab raised its screen's "unchecked since" stamp past the grabs still queued. Their reads then never counted, so the screen stayed unchecked as long as reads were slow. Fix: a full queue drops its oldest grab and keeps the newest.
+  - **The warning timed "some screen unchecked".** With three screens read in turn one of them was nearly always waiting, so the 5 s delay ran out while every screen was read every few seconds. Fix: the warning times each screen from when it became unchecked and goes by the longest wait.
+- **Warning delay while reads work**. While a screen read succeeded in the last minute, a screen whose read waits behind other work is slow, not broken: the warning now waits 30 s for it (was 5 s). With no successful read the delay stays 5 s, and 90 s while the worker starts.
+
+## Checked
+
+- Tests and clippy (`-D warnings`): pending.
+- Main PC, signed hotfix installer: pending.
