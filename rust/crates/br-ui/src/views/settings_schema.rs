@@ -2040,6 +2040,9 @@ pub fn format_decimal_size(bytes: i64) -> String {
     let clamped = bytes.max(0) as f64;
     if clamped >= 1_000_000_000.0 {
         format!("{:.1} GB", clamped / 1_000_000_000.0)
+    } else if bytes > 0 && clamped < 100_000.0 {
+        // 0.4.4: a few files left (a component's manifest.json) read "0.0 MB"; show KB.
+        format!("{} KB", (bytes + 999) / 1000)
     } else {
         format!("{:.1} MB", clamped / 1_000_000.0)
     }
@@ -2133,6 +2136,11 @@ mod tests {
     fn models_decimal_size_and_headroom_match_winui() {
         assert_eq!(format_decimal_size(515_000_000), "515.0 MB");
         assert_eq!(format_decimal_size(1_500_000_000), "1.5 GB");
+        // 0.4.4: only a manifest.json left is a few KB, never "0.0 MB".
+        assert_eq!(format_decimal_size(2_345), "3 KB");
+        assert_eq!(format_decimal_size(1), "1 KB");
+        assert_eq!(format_decimal_size(99_999), "100 KB");
+        assert_eq!(format_decimal_size(100_000), "0.1 MB");
         assert!(has_enough_space(100_000_000, 105_000_000));
         assert!(!has_enough_space(100_000_000, 104_000_000));
         assert_eq!(missing_space_bytes(100_000_000, 104_000_000), 1_000_000);

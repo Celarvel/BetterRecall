@@ -983,6 +983,8 @@ mod set_button_tests {
     fn set_buttons_never_offer_a_zero_size_download() {
         assert_eq!(set_button_label("Full", 0, true), "Full installed");
         assert_eq!(set_button_label("Minimal", 0, false), "Download Minimal");
+        // Sweep 13 tester: a Full component with every file but its manifest.json.
+        assert_eq!(set_button_label("Full", 2_048, true), "Download Full (3 KB)");
         let l = set_button_label("Full", 1_500_000_000, true);
         assert!(
             l.starts_with("Download Full (") && !l.contains("0.0 MB"),
