@@ -1379,8 +1379,11 @@ fn unchecked_still_screen_sample_is_forced_item2() {
 #[test]
 fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
     use br_agent::capture::CaptureService;
-    assert!(CaptureService::text_warning_due(5_000, false), "working worker: 5 s as before");
-    assert!(!CaptureService::text_warning_due(4_999, false));
-    assert!(!CaptureService::text_warning_due(30_000, true), "model still loading");
-    assert!(CaptureService::text_warning_due(90_000, true), "a start that hangs still warns");
+    assert!(CaptureService::text_warning_due(5_000, false, false), "reads failing: 5 s as before");
+    assert!(!CaptureService::text_warning_due(4_999, false, false));
+    assert!(!CaptureService::text_warning_due(30_000, true, false), "model still loading");
+    assert!(CaptureService::text_warning_due(90_000, true, false), "a start that hangs still warns");
+    // 0.4.4 hotfix2: reads succeed but one waits behind Whisper: slow, not broken.
+    assert!(!CaptureService::text_warning_due(29_999, false, true));
+    assert!(CaptureService::text_warning_due(30_000, false, true), "a screen never read still warns");
 }

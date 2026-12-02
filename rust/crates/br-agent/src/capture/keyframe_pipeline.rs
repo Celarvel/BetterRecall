@@ -230,11 +230,41 @@ struct MaskState {
     /// Sweep 13 N20: `track_monitors` ran, so `by_monitor` holds exactly the live monitors and a
     /// grab of any other index is left over from before a display change.
     tracked: bool,
+    /// 0.4.4 hotfix2: when each unchecked monitor became unchecked (tick ms). The replay-text
+    /// warning times the longest one, not "some monitor unchecked": with three screens read in
+    /// turn one of them was nearly always waiting, so the warning came on while every screen was
+    /// read every few seconds. Key [`Self::UNTRACKED_KEY`]: no monitor tracked yet.
+    unchecked_at: HashMap<i32, i64>,
 }
 
 impl MaskState {
+    const UNTRACKED_KEY: i32 = i32::MIN;
+
     fn untracked(&self, monitor: i32) -> bool {
         self.tracked && !self.by_monitor.contains_key(&monitor)
+    }
+
+    /// Brings `unchecked_at` in line with `by_monitor`: new unchecked monitors start their clock
+    /// at `now`, checked or removed ones drop out. Returns the earliest start, if any.
+    fn sync_unchecked_at(&mut self, now: i64) -> Option<i64> {
+        if self.no_text_masks {
+            self.unchecked_at.clear();
+            return None;
+        }
+        if self.by_monitor.is_empty() {
+            self.unchecked_at.retain(|&k, _| k == Self::UNTRACKED_KEY);
+            self.unchecked_at.entry(Self::UNTRACKED_KEY).or_insert(now);
+        } else {
+            let by = &self.by_monitor;
+            self.unchecked_at
+                .retain(|k, _| by.get(k).is_some_and(|&v| v != MASK_CHECKED));
+            for (&m, &v) in &self.by_monitor {
+                if v != MASK_CHECKED {
+                    self.unchecked_at.entry(m).or_insert(now);
+                }
+            }
+        }
+        self.unchecked_at.values().copied().min()
     }
 }
 
@@ -271,6 +301,8 @@ struct PipelineInner {
     mask_state: Mutex<MaskState>,
     any_unchecked: AtomicBool,
     any_unchecked_at_ms: AtomicI64,
+    /// 0.4.4 hotfix2: tick ms of the last successful text read (-1: none yet).
+    last_read_ok_ms: AtomicI64,
     ocr_health: Arc<OcrHealth>,
     ocr_timeout: Duration,
     ocr_wait_ms: AtomicU64,
@@ -328,11 +360,21 @@ impl PipelineInner {
     fn recompute_masks_locked(&self, ms: &mut MaskState) {
         let any = !ms.no_text_masks
             && (ms.by_monitor.is_empty() || ms.by_monitor.values().any(|&v| v != MASK_CHECKED));
-        if any && !self.any_unchecked.load(Ordering::Acquire) {
-            self.any_unchecked_at_ms
-                .store(tick_count64(), Ordering::Release);
+        if let Some(earliest) = ms.sync_unchecked_at(tick_count64()) {
+            self.any_unchecked_at_ms.store(earliest, Ordering::Release);
         }
         self.any_unchecked.store(any, Ordering::Release);
+    }
+
+    /// Starts the replay-text warning's delay again for every unchecked monitor.
+    fn restart_unchecked_clock_locked(&self, ms: &mut MaskState) {
+        let now = tick_count64();
+        for v in ms.unchecked_at.values_mut() {
+            *v = now;
+        }
+        if self.any_unchecked.load(Ordering::Acquire) {
+            self.any_unchecked_at_ms.store(now, Ordering::Release);
+        }
     }
 
     fn mark_unchecked_locked(&self, ms: &mut MaskState, monitor: i32, grab_stamp: i64) {
@@ -465,6 +507,8 @@ pub struct KeyframePipeline {
 
 impl KeyframePipeline {
     pub const OCR_TIMEOUT: Duration = Duration::from_secs(30);
+    /// 0.4.4 hotfix2: how recent a successful text read must be for reads to count as working.
+    pub const READS_WORKING_MS: i64 = 60_000;
     pub const MAX_OCR_TIMEOUT_FACTOR: u32 = 4;
     pub const CHANNEL_CAPACITY: usize = 6;
 
@@ -515,9 +559,11 @@ impl KeyframePipeline {
                 all_unchecked_since: 0,
                 no_text_masks: false,
                 tracked: false,
+                unchecked_at: HashMap::new(),
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
+            last_read_ok_ms: AtomicI64::new(-1),
             ocr_health: Arc::new(OcrHealth::default()),
             ocr_timeout: timeout,
             ocr_wait_ms: AtomicU64::new(timeout.as_millis() as u64),
@@ -608,7 +654,37 @@ impl KeyframePipeline {
                 .mask_state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if !ch.closed && ch.queue.len() < Self::CHANNEL_CAPACITY {
+            if ch.closed {
+                self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
+                drop(grab);
+                Some(monitor)
+            } else {
+                // 0.4.4 hotfix2: a full queue drops its oldest grab, not the new one. Refusing the
+                // newest kept only old grabs queued while every refusal raised the monitor's
+                // "unchecked since" stamp past them, so their reads never counted and the
+                // monitor stayed unchecked for as long as reads ran slow (behind Whisper).
+                let evicted = if ch.queue.len() >= Self::CHANNEL_CAPACITY {
+                    ch.queue.pop_front()
+                } else {
+                    None
+                };
+                let mut lost = None;
+                if let Some(old) = evicted {
+                    if let Some(entry) = ms.queued.get_mut(&old.monitor) {
+                        if entry.0 <= 1 {
+                            ms.queued.remove(&old.monitor);
+                        } else {
+                            entry.0 -= 1;
+                        }
+                    }
+                    // A newer grab of the same monitor still queued (or this one) reads it.
+                    if old.monitor != monitor && !ms.queued.contains_key(&old.monitor) {
+                        self.inner
+                            .mark_unchecked_locked(&mut ms, old.monitor, old.grab_ticks);
+                    }
+                    lost = Some(old.monitor);
+                    drop(old);
+                }
                 ch.queue.push_back(grab);
                 let entry = ms.queued.entry(monitor).or_insert((0, 0));
                 entry.0 += 1;
@@ -617,14 +693,10 @@ impl KeyframePipeline {
                     self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
                 }
                 self.inner.channel_cv.notify_one();
-                true
-            } else {
-                self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
-                drop(grab);
-                false
+                lost
             }
         };
-        if !queued {
+        if let Some(lost_monitor) = queued {
             self.inner.dropped.fetch_add(1, Ordering::AcqRel);
             if let Some(cb) = self
                 .inner
@@ -633,7 +705,7 @@ impl KeyframePipeline {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
             {
-                cb(monitor);
+                cb(lost_monitor);
             }
         }
     }
@@ -672,6 +744,12 @@ impl KeyframePipeline {
         self.inner.any_unchecked.load(Ordering::Acquire)
     }
 
+    /// 0.4.4 hotfix2: a text read succeeded within [`Self::READS_WORKING_MS`].
+    pub fn reads_working(&self) -> bool {
+        let at = self.inner.last_read_ok_ms.load(Ordering::Acquire);
+        at >= 0 && tick_count64() - at < Self::READS_WORKING_MS
+    }
+
     /// The OCR worker is starting (after its idle stop, or at first use) or, once up, still
     /// loading its OCR model.
     pub fn worker_starting(&self) -> bool {
@@ -693,6 +771,15 @@ impl KeyframePipeline {
 
     /// Test helper: backdate the unchecked start timestamp to verify `WarnAfterMs`.
     pub fn set_any_unchecked_at_ms_for_test(&self, ms: i64) {
+        let mut st = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for v in st.unchecked_at.values_mut() {
+            *v = ms;
+        }
+        drop(st);
         self.inner.any_unchecked_at_ms.store(ms, Ordering::Release);
     }
 
@@ -759,12 +846,8 @@ impl KeyframePipeline {
         self.inner
             .ocr_wait_ms
             .store(self.inner.ocr_timeout.as_millis() as u64, Ordering::Release);
-        let ms = self.inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
-        if self.inner.any_unchecked.load(Ordering::Acquire) {
-            self.inner
-                .any_unchecked_at_ms
-                .store(tick_count64(), Ordering::Release);
-        }
+        let mut ms = self.inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.restart_unchecked_clock_locked(&mut ms);
         drop(ms);
     }
 
@@ -1209,6 +1292,7 @@ fn process_grab(
             inner.set_no_text_masks(false);
             mask_fresh = inner.mark_checked(g.monitor, g.grab_ticks);
             inner.ocr_read.fetch_add(1, Ordering::AcqRel);
+            inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
             if !req.keyframe {
                 inner.sample_ocr_reads.fetch_add(1, Ordering::AcqRel);
             }
@@ -1463,9 +1547,7 @@ fn read_ocr(
             ms.worker_starting = false;
             // Real user report (one screen, 0.4.3-beta): the start itself must not count toward
             // the replay-text warning, so its clock starts again once the worker is ready.
-            if inner.any_unchecked.load(Ordering::Acquire) {
-                inner.any_unchecked_at_ms.store(tick_count64(), Ordering::Release);
-            }
+            inner.restart_unchecked_clock_locked(&mut ms);
         }
         if let Err(e) = ready_res {
             return map_worker_err(e);

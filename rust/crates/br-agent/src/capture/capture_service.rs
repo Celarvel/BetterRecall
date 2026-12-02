@@ -104,6 +104,9 @@ impl CaptureService {
     /// While the OCR worker starts and loads its model (it stops after 120 s idle), the warning
     /// waits this long instead: a cold PaddleOCR start on the NPU easily takes more than 5 s.
     pub const WARN_AFTER_STARTING_MS: i64 = 90_000;
+    /// 0.4.4 hotfix2: while text reads succeed (one within the last minute) a monitor whose read
+    /// waits behind other work is slow, not broken, so the warning waits this long for it.
+    pub const WARN_AFTER_READING_MS: i64 = 30_000;
 
     pub fn new(
         settings: SettingsProvider,
@@ -273,10 +276,12 @@ impl CaptureService {
     /// one screen saw "Replay cannot check screen text" with OCR working: every restart of the
     /// idle-stopped OCR worker marked the screen unchecked, and loading the model took longer
     /// than the 5 s warning delay. Pure.
-    pub const fn text_warning_due(unchecked_ms: i64, worker_starting: bool) -> bool {
+    pub const fn text_warning_due(unchecked_ms: i64, worker_starting: bool, reads_working: bool) -> bool {
         unchecked_ms
             >= if worker_starting {
                 Self::WARN_AFTER_STARTING_MS
+            } else if reads_working {
+                Self::WARN_AFTER_READING_MS
             } else {
                 Self::WARN_AFTER_MS
             }
@@ -672,7 +677,11 @@ impl CaptureService {
                 .as_ref()
                 .is_some_and(|p| {
                     p.masks_unchecked()
-                        && Self::text_warning_due(p.unchecked_for_ms(), p.worker_starting())
+                        && Self::text_warning_due(
+                            p.unchecked_for_ms(),
+                            p.worker_starting(),
+                            p.reads_working(),
+                        )
                         && Self::text_warning_applies(
                             &p.unchecked_monitors(),
                             &self.stalled_outputs(),
