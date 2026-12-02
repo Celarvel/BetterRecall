@@ -6,11 +6,13 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use half::f16;
 use libloading::Library;
 
-use crate::hosting::Log;
+use crate::hosting::{CpuTopology, FullSpeed, Log};
+use crate::inference::compile_cache::{CompileCache, CompileCacheUse};
 use crate::inference::{
     DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession, TensorSpec,
     TensorType, find_native_dll, load_native_library,
@@ -374,8 +376,19 @@ impl OpenVinoBackend {
         set
     }
 
-    /// Background-friendly compile properties per device (research.md 2.3).
+    /// Background-friendly compile properties per device (research.md 2.3), for this PC's CPU.
     pub fn properties_for(kind: DeviceKind, cache_dir: Option<&Path>) -> Vec<(&'static str, String)> {
+        Self::properties_for_cpu(kind, cache_dir, CpuTopology::current())
+    }
+
+    /// [`Self::properties_for`] for a given CPU topology. The CPU device gets
+    /// [`CpuTopology::background_threads`] threads; `SCHEDULING_CORE_TYPE` `ECORE_ONLY` only on a
+    /// hybrid CPU (AMD and older Intel CPUs have no efficiency cores); never pinned. Pure.
+    pub fn properties_for_cpu(
+        kind: DeviceKind,
+        cache_dir: Option<&Path>,
+        cpu: &CpuTopology,
+    ) -> Vec<(&'static str, String)> {
         let mut p = vec![
             ("PERFORMANCE_HINT", "LATENCY".to_string()),
             ("PERFORMANCE_HINT_NUM_REQUESTS", "1".to_string()),
@@ -394,11 +407,10 @@ impl OpenVinoBackend {
                 p.push(("INFERENCE_PRECISION_HINT", "f32".to_string()));
             }
             DeviceKind::Cpu => {
-                let cpus = std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(4);
-                p.push(("INFERENCE_NUM_THREADS", (cpus / 4).clamp(2, 4).to_string()));
-                p.push(("SCHEDULING_CORE_TYPE", "ECORE_ONLY".to_string()));
+                p.push(("INFERENCE_NUM_THREADS", cpu.background_threads().to_string()));
+                if cpu.hybrid() {
+                    p.push(("SCHEDULING_CORE_TYPE", "ECORE_ONLY".to_string()));
+                }
                 p.push(("INFERENCE_PRECISION_HINT", "f32".to_string()));
                 p.push(("ENABLE_CPU_PINNING", "NO".to_string()));
             }
@@ -526,7 +538,9 @@ impl IInferenceBackend for OpenVinoBackend {
         let supported = self.supported_props(&device.id);
         let props: Vec<(CString, CString)> = Self::properties_for(device.kind, cache_dir)
             .into_iter()
-            .filter(|(k, _)| supported.is_empty() || supported.contains(*k))
+            // CACHE_DIR is a core property: the CPU plugin does not list it but the core still
+            // caches with it (checked with OpenVINO 2026.4: CPU compile 222 ms -> 69 ms).
+            .filter(|(k, _)| supported.is_empty() || *k == "CACHE_DIR" || supported.contains(*k))
             .filter_map(|(k, v)| Some((CString::new(k).ok()?, CString::new(v).ok()?)))
             .collect();
         let native_props: Vec<OvProperty> = props
@@ -540,23 +554,58 @@ impl IInferenceBackend for OpenVinoBackend {
         let dev_c = CString::new(device.id.as_str()).map_err(|_| {
             WorkerError::DeviceFailed(format!("{} invalid device id", device.label()))
         })?;
+        let marker =
+            cache_dir.map(|d| CompileCache::marker(d, model_path, &device.id, static_shapes));
+        let marker_existed = marker.as_ref().is_some_and(|m| m.exists());
+        let graph = CompileCache::graph_label(model_path, static_shapes);
         let mut compiled_ptr: *mut c_void = std::ptr::null_mut();
-        let st = unsafe {
-            (api.ov_core_compile_model_props)(
-                self.core.ptr,
-                model_ptr,
-                dev_c.as_ptr(),
-                native_props.len(),
-                native_props.as_ptr(),
-                &mut compiled_ptr,
-            )
+        let started = Instant::now();
+        let st = {
+            let _full_speed = CompileCache::full_speed(marker.is_some(), marker_existed)
+                .then(|| FullSpeed::begin(&format!("first compile of {graph} on {}", device.id)));
+            unsafe {
+                (api.ov_core_compile_model_props)(
+                    self.core.ptr,
+                    model_ptr,
+                    dev_c.as_ptr(),
+                    native_props.len(),
+                    native_props.as_ptr(),
+                    &mut compiled_ptr,
+                )
+            }
         };
+        let took = started.elapsed();
         if st != OV_OK {
             return Err(WorkerError::DeviceFailed(format!(
                 "{} compile failed: {}",
                 device.label(),
                 api.last_error(st)
             )));
+        }
+        let used = CompileCache::classify(marker.is_some(), marker_existed, took);
+        Log::info(&format!(
+            "compile {graph} on {}: {} ms (cache: {})",
+            device.id,
+            took.as_millis(),
+            used.label()
+        ));
+        match (used, cache_dir, marker.as_ref()) {
+            (CompileCacheUse::MarkerPresentButSlow, Some(dir), _) => {
+                let (files, bytes) = CompileCache::dir_stats(dir);
+                Log::warn(&format!(
+                    "compile {graph} on {} took {} s although it was compiled before: cache dir {} holds {files} files, {} MB",
+                    device.id,
+                    took.as_secs(),
+                    dir.display(),
+                    bytes >> 20
+                ));
+            }
+            (CompileCacheUse::First, _, Some(m)) => {
+                if let Err(e) = std::fs::write(m, format!("{} ms\r\n", took.as_millis())) {
+                    Log::warn(&format!("compile marker not written: {}", e.kind()));
+                }
+            }
+            _ => {}
         }
 
         let mut req_ptr: *mut c_void = std::ptr::null_mut();
@@ -748,24 +797,24 @@ fn set_input(
     match spec.ty {
         TensorType::Float32 => {
             let src = need_slice(t.floats.as_deref(), n, &t.name)?;
-            let dst = unsafe { std::slice::from_raw_parts_mut(data_ptr.cast::<f32>(), n) };
+            let dst = unsafe { ov_slice_mut(data_ptr.cast::<f32>(), n) };
             dst.copy_from_slice(src);
         }
         TensorType::Float16 => {
             let src = need_slice(t.floats.as_deref(), n, &t.name)?;
-            let dst = unsafe { std::slice::from_raw_parts_mut(data_ptr.cast::<u16>(), n) };
+            let dst = unsafe { ov_slice_mut(data_ptr.cast::<u16>(), n) };
             for (d, &s) in dst.iter_mut().zip(src.iter()) {
                 *d = f16::from_f32(s).to_bits();
             }
         }
         TensorType::Int64 => {
             let src = need_slice(t.longs.as_deref(), n, &t.name)?;
-            let dst = unsafe { std::slice::from_raw_parts_mut(data_ptr.cast::<i64>(), n) };
+            let dst = unsafe { ov_slice_mut(data_ptr.cast::<i64>(), n) };
             dst.copy_from_slice(src);
         }
         TensorType::Int32 => {
             let src = need_slice(t.longs.as_deref(), n, &t.name)?;
-            let dst = unsafe { std::slice::from_raw_parts_mut(data_ptr.cast::<i32>(), n) };
+            let dst = unsafe { ov_slice_mut(data_ptr.cast::<i32>(), n) };
             for (d, &s) in dst.iter_mut().zip(src.iter()) {
                 *d = i32::try_from(s).map_err(|_| {
                     WorkerError::DeviceFailed(format!("input {} value out of Int32 range", t.name))
@@ -803,7 +852,7 @@ fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor
         dims: std::ptr::null_mut(),
     };
     api.check(unsafe { (api.ov_tensor_get_shape)(tensor, &mut shape) }, "output shape")?;
-    let dims = unsafe { std::slice::from_raw_parts(shape.dims, shape.rank as usize) }.to_vec();
+    let dims = unsafe { ov_slice(shape.dims, shape.rank as usize) }.to_vec();
     unsafe { (api.ov_shape_free)(&mut shape) };
 
     let mut et: c_int = 0;
@@ -819,17 +868,17 @@ fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor
     let mut floats = vec![0.0f32; size];
     match et {
         ET_F32 => {
-            let src = unsafe { std::slice::from_raw_parts(data_ptr.cast::<f32>(), size) };
+            let src = unsafe { ov_slice(data_ptr.cast::<f32>(), size) };
             floats.copy_from_slice(src);
         }
         ET_F16 => {
-            let src = unsafe { std::slice::from_raw_parts(data_ptr.cast::<u16>(), size) };
+            let src = unsafe { ov_slice(data_ptr.cast::<u16>(), size) };
             for (d, &s) in floats.iter_mut().zip(src.iter()) {
                 *d = f16::from_bits(s).to_f32();
             }
         }
         ET_BF16 => {
-            let src = unsafe { std::slice::from_raw_parts(data_ptr.cast::<u16>(), size) };
+            let src = unsafe { ov_slice(data_ptr.cast::<u16>(), size) };
             for (d, &s) in floats.iter_mut().zip(src.iter()) {
                 *d = f32::from_bits((s as u32) << 16);
             }
@@ -869,7 +918,7 @@ fn ports(api: &OvApi, model: *mut c_void, input: bool) -> Result<Vec<TensorSpec>
             dims: std::ptr::null_mut(),
         };
         let dims = if unsafe { (api.ov_const_port_get_shape)(port, &mut shape) } == OV_OK {
-            let d = unsafe { std::slice::from_raw_parts(shape.dims, shape.rank as usize) }.to_vec();
+            let d = unsafe { ov_slice(shape.dims, shape.rank as usize) }.to_vec();
             unsafe { (api.ov_shape_free)(&mut shape) };
             d
         } else {
@@ -910,4 +959,29 @@ fn get_prop(api: &OvApi, core: *mut c_void, device: &str, key: &str) -> Option<S
 
 fn wide_null(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+/// Sweep 8 S5-8 (recheck): `from_raw_parts` with a null pointer is undefined behaviour even for
+/// length 0, and OpenVINO hands back null dims for rank 0 (and may for empty data).
+///
+/// # Safety
+/// When `p` is non-null it must point to `n` readable `T`s that outlive the slice.
+unsafe fn ov_slice<'a, T>(p: *const T, n: usize) -> &'a [T] {
+    if p.is_null() || n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(p, n) }
+    }
+}
+
+/// Mutable form of [`ov_slice`]: an empty slice for a null pointer or length 0.
+///
+/// # Safety
+/// When `p` is non-null it must point to `n` writable `T`s, unaliased for the slice's life.
+unsafe fn ov_slice_mut<'a, T>(p: *mut T, n: usize) -> &'a mut [T] {
+    if p.is_null() || n == 0 {
+        &mut []
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(p, n) }
+    }
 }

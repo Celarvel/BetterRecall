@@ -14,6 +14,12 @@ impl WorkerErrors {
         format!("Model not installed: {name}.")
     }
 
+    /// The model is still loading after hello (0.4.4); the agent retries later without counting it
+    /// as a failure.
+    pub fn model_loading(name: &str) -> String {
+        format!("Model loading: {name}.")
+    }
+
     pub fn device_failed(detail: &str) -> String {
         format!("Device failed: {}.", Self::clean(detail))
     }
@@ -45,6 +51,9 @@ pub enum WorkerError {
 
     #[error("{}", WorkerErrors::device_failed(.0))]
     DeviceFailed(String),
+
+    #[error("{}", WorkerErrors::model_loading(.0))]
+    Loading(String),
 
     /// Input, not the device, exceeded the cap (OCR box cap): `Device failed: ...` on the wire.
     #[error("{}", WorkerErrors::device_failed(.0))]

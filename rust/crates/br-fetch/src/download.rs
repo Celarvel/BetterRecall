@@ -432,6 +432,7 @@ impl Downloader {
                 range_header.as_deref(),
                 &[],
                 body_budget,
+                cancel,
             ) {
                 Ok(r) => r,
                 Err(SendErr::Connect) => {
@@ -674,7 +675,13 @@ impl Downloader {
             if cancel() {
                 return Err(FetchError::Cancelled);
             }
-            let resp = match self.send_following_redirects(url, None, headers, READ_STALL_TIMEOUT) {
+            let resp = match self.send_following_redirects(
+                url,
+                None,
+                headers,
+                READ_STALL_TIMEOUT,
+                cancel,
+            ) {
                 Ok(r) => r,
                 Err(SendErr::Connect) => {
                     if attempt == 0 {
@@ -767,12 +774,17 @@ impl Downloader {
         range_header: Option<&str>,
         extra_headers: &[(&str, &str)],
         body_budget: Duration,
+        cancel: &dyn Fn() -> bool,
     ) -> Result<ureq::http::Response<ureq::Body>, SendErr> {
         let mut current = initial_url.to_string();
         let has_custom_ua = extra_headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
         for hop in 0..=MAX_REDIRECTS {
+            // Sweep 8 S7-6 (recheck): Cancel is seen between redirect hops too.
+            if cancel() {
+                return Err(SendErr::Fatal(FetchError::Cancelled));
+            }
             if !is_allowed_url(&current) {
                 return Err(SendErr::Fatal(FetchError::Http {
                     status: 0,
@@ -1387,8 +1399,19 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     diff == 0
 }
 
+/// Errors from renaming over a file that another process has open or mapped (sharing
+/// violation, lock violation, access denied on an open file, user-mapped section).
+fn is_replace_blocked(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224))
+}
+
 fn rename_part(part: &Path, dest: &Path) -> Result<(), FetchError> {
     fs::rename(part, dest).map_err(|e| {
+        if dest.exists() && is_replace_blocked(&e) {
+            return FetchError::FileOpen {
+                path: dest.to_path_buf(),
+            };
+        }
         FetchError::io(
             format!("renaming {} to {}", part.display(), dest.display()),
             e,
@@ -1423,6 +1446,36 @@ fn sleep_cancellable(delay: Duration, cancel: &dyn Fn() -> bool) -> Result<(), F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Sweep 9 E5: renaming over a file another process holds open keeps the part and says so.
+    #[test]
+    fn rename_over_an_open_file_is_file_open_and_keeps_the_part() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-fetch-e5-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("model.onnx");
+        let part = dir.join("model.onnx.part");
+        fs::write(&dest, b"old").unwrap();
+        fs::write(&part, b"new").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&dest)
+            .unwrap();
+        let res = rename_part(&part, &dest);
+        assert!(
+            matches!(&res, Err(FetchError::FileOpen { path }) if path == &dest),
+            "{res:?}"
+        );
+        assert!(part.is_file(), "the verified part stays for the retry");
+        drop(held);
+        rename_part(&part, &dest).unwrap();
+        assert_eq!(b"new".as_slice(), fs::read(&dest).unwrap().as_slice());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn content_range_parses_and_rejects_junk() {

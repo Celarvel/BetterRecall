@@ -283,10 +283,16 @@ impl MfVideoEncoder {
                 .spawn(move || event_loop(bg))
                 .map_err(|e| format!("{codec} mf init (start, '{name}'): {e}"))?;
 
+            // Sweep 8 S1-9 (recheck): owned from here on, so a failed start below is disposed
+            // (event thread stopped and joined, ICodecAPI released) instead of leaked.
+            let enc = Self {
+                shared,
+                thread: Mutex::new(Some(handle)),
+                disposed: AtomicBool::new(false),
+            };
             unsafe {
                 mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-                    .map_err(|e| format!("{codec} mf init (start, '{name}'): {e}"))?;
-                mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                    .and_then(|()| mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0))
                     .map_err(|e| format!("{codec} mf init (start, '{name}'): {e}"))?;
             }
 
@@ -294,11 +300,7 @@ impl MfVideoEncoder {
                 "encoder {codec} (mf '{name}') ready ({w}x{h}@{fps}, {kbps} kbps)"
             ));
 
-            Ok(Self {
-                shared,
-                thread: Mutex::new(Some(handle)),
-                disposed: AtomicBool::new(false),
-            })
+            Ok(enc)
         })();
 
         if init_res.is_err() {
@@ -679,6 +681,9 @@ fn event_loop(shared: Arc<MfShared>) {
 }
 
 fn drain_output(shared: &MfShared) {
+    // Sweep 8 S1-10 (recheck): a stream change is renegotiated a few times at most; an MFT that
+    // keeps reporting it no longer spins a core forever (and blocks dispose).
+    let mut stream_changes = 0u32;
     loop {
         let mut odb = [MFT_OUTPUT_DATA_BUFFER {
             dwStreamID: 0,
@@ -695,6 +700,11 @@ fn drain_output(shared: &MfShared) {
                 return;
             }
             if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
+                stream_changes += 1;
+                if stream_changes > 4 {
+                    AgentLog::warn("encoder keeps reporting a stream change; output dropped");
+                    return;
+                }
                 if let Ok(t) = unsafe { shared.mft.GetOutputAvailableType(0, 0) } {
                     let _ = unsafe { shared.mft.SetOutputType(0, &t, 0) };
                 }

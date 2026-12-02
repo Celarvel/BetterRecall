@@ -63,7 +63,7 @@ use crate::wizard::ids::{
     IDC_SYSCHECK_LIST, IDC_SYSCHECK_LITE, IDC_SYSCHECK_LITE_DESC, IDC_SYSCHECK_NOTE,
     IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_KEEP_MODELS,
     IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
-    IDC_TOUR_BACK, IDC_TOUR_IMAGE, IDC_TOUR_NEXT, IDD_FINISH, IDI_APP_ICON,
+    IDC_TOUR_IMAGE, IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
     FinishMessage, PageId, WizardButtons, WizardInit, WizardModel, edition_from_radio,
@@ -90,6 +90,8 @@ struct WizardState {
     licence_text: String,
     catalog: Option<Catalog>,
     dev_catalog: Option<Catalog>,
+    /// Sweep 13 N11: the model selection Setup will write, for the Models page sizes.
+    planned: Option<br_fetch::Selection>,
     model: WizardModel,
     gate: Arc<CancelGate>,
     bytes_done: Arc<AtomicU64>,
@@ -118,6 +120,9 @@ struct WizardProgress {
     bytes_done: Arc<AtomicU64>,
     bytes_total: Arc<AtomicU64>,
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
+    /// Sweep 8 S7-1 (recheck): the bar position last posted; a chunk that does not move the
+    /// bar posts nothing (it was one window message per download chunk).
+    last_pos: AtomicU64,
 }
 
 impl Progress for WizardProgress {
@@ -139,6 +144,9 @@ impl Progress for WizardProgress {
         self.bytes_done.store(done, Ordering::Relaxed);
         self.bytes_total.store(total, Ordering::Relaxed);
         let pos = scale_progress(done, total);
+        if self.last_pos.swap(pos as u64, Ordering::Relaxed) == pos as u64 {
+            return;
+        }
         let hwnd = HWND(self.hwnd as *mut c_void);
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_APP_BYTES, WPARAM(pos as usize), LPARAM(0));
@@ -192,14 +200,21 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         Action::Uninstall => None,
     };
     // Stage 1 hardware check (0.4.1): fresh installs and upgrades only.
-    let (hw_lines, hardware_warns) = if args.action == Action::Install {
-        let hw = hwcheck::probe();
-        let verdict = hwcheck::evaluate(&hw);
-        log_line(&ctx.home, &verdict.log_line(&hw));
-        (strings::hw_issue_lines(&verdict.issues), verdict.is_weak())
-    } else {
-        (String::new(), false)
+    let probed = (args.action != Action::Uninstall).then(hwcheck::probe);
+    let (hw_lines, hardware_warns) = match (&probed, args.action) {
+        (Some(hw), Action::Install) => {
+            let verdict = hwcheck::evaluate(hw);
+            log_line(&ctx.home, &verdict.log_line(hw));
+            (strings::hw_issue_lines(&verdict.issues), verdict.is_weak())
+        }
+        _ => (String::new(), false),
     };
+    let planned = probed.as_ref().map(|hw| {
+        crate::install::planned_selection(
+            &crate::install::resolve_models_dir(&ctx.home),
+            &hwcheck::hardware_profile(hw, hwcheck::intel_cpu()),
+        )
+    });
 
     // Plan 0.4.2 item 9: edition choice. A build below every floor is shown on the System check
     // page (Next disabled); `/edition=full` on a Lite-only build is refused before the wizard.
@@ -255,6 +270,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         licence_text,
         catalog,
         dev_catalog,
+        planned,
         model,
         gate: Arc::new(CancelGate::new()),
         bytes_done: Arc::new(AtomicU64::new(0)),
@@ -320,6 +336,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         ..Default::default()
     };
 
+    // Plan 0.4.4 item 5: dark when Windows apps are dark.
+    crate::wizard::dark::init(windows_build);
     unsafe {
         let _ = PropertySheetW(&mut psh);
     }
@@ -351,6 +369,12 @@ unsafe extern "system" fn licence_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd);
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -398,6 +422,12 @@ unsafe extern "system" fn syscheck_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd);
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -483,6 +513,12 @@ unsafe extern "system" fn models_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd);
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -541,6 +577,12 @@ unsafe extern "system" fn ready_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd);
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -597,6 +639,12 @@ unsafe extern "system" fn uninstall_confirm_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd);
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -681,6 +729,12 @@ unsafe extern "system" fn progress_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd);
+    }
     match msg {
         WM_INITDIALOG => {
             let Some(_) = (unsafe { init_page_state(hwnd, lparam) }) else {
@@ -757,17 +811,6 @@ unsafe extern "system" fn progress_proc(
             }
             1
         }
-        WM_COMMAND
-            if hiword(wparam.0) == BN_CLICKED as u16
-                && matches!(loword(wparam.0), IDC_TOUR_BACK | IDC_TOUR_NEXT) =>
-        {
-            if let Some(state) = unsafe { page_state(hwnd) }
-                && let Some(tour) = state.tour.as_mut()
-            {
-                tour.go(hwnd, if loword(wparam.0) == IDC_TOUR_NEXT { 1 } else { -1 });
-            }
-            1
-        }
         WM_APP_STEP => {
             if let Some(step) = Step::from_u32(wparam.0 as u32)
                 && let Some(state) = (unsafe { page_state(hwnd) })
@@ -809,6 +852,12 @@ unsafe extern "system" fn progress_proc(
                     set_item_text(hwnd, IDC_PROGRESS_DETAIL, "");
                 }
                 apply_buttons(hwnd, state.model.buttons_for(PageId::Progress));
+                // Sweep 8 S7-18 (recheck): a step that arrives after Cancel was pressed keeps
+                // "Cancelling..." and the disabled Cancel button.
+                if state.gate.cancelled() && step != Step::Done {
+                    set_item_text(hwnd, IDC_PROGRESS_STATUS, strings::PROGRESS_CANCELLING);
+                    set_sheet_cancel(hwnd, false, true);
+                }
             }
             1
         }
@@ -896,9 +945,15 @@ unsafe extern "system" fn progress_proc(
 unsafe extern "system" fn finish_proc(
     hwnd: HWND,
     msg: u32,
-    _wparam: WPARAM,
+    wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_INITDIALOG {
+        crate::wizard::dark::page_init(hwnd);
+    }
     match msg {
         WM_INITDIALOG => {
             let _ = unsafe { init_page_state(hwnd, lparam) };
@@ -957,6 +1012,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
             bytes_done,
             bytes_total,
             speed,
+            last_pos: AtomicU64::new(u64::MAX),
         };
         let result = match action {
             Action::Install => install_with_progress(
@@ -1295,12 +1351,13 @@ fn models_radio_mode(id: u16, state: &WizardState) -> Option<ModelMode> {
 /// (the Full radio) and Later, with Minimal hidden.
 fn label_models_page(hwnd: HWND, state: &WizardState) {
     let cat = state.catalog.as_ref();
+    let planned = state.planned.as_ref();
     let lite = state.model.edition == Edition::Lite;
     if lite {
-        set_item_text(hwnd, IDC_MODELS_FULL, &strings::lite_models_radio_label(cat));
+        set_item_text(hwnd, IDC_MODELS_FULL, &strings::lite_models_radio_label(cat, planned));
         set_item_text(hwnd, IDC_MODELS_FULL_DESC, strings::LITE_MODELS_DESC);
     } else {
-        let full_label = strings::model_mode_radio_label(ModelMode::Full, cat);
+        let full_label = strings::model_mode_radio_label(ModelMode::Full, cat, planned);
         set_item_text(hwnd, IDC_MODELS_FULL, &full_label);
         set_item_text(
             hwnd,
@@ -1308,7 +1365,7 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
             strings::model_mode_description(ModelMode::Full),
         );
     }
-    let minimal_label = strings::model_mode_radio_label(ModelMode::Minimal, cat);
+    let minimal_label = strings::model_mode_radio_label(ModelMode::Minimal, cat, planned);
     set_item_text(hwnd, IDC_MODELS_MINIMAL, &minimal_label);
     set_item_text(
         hwnd,
@@ -1319,7 +1376,7 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
         show_item(hwnd, id, !lite);
     }
     restack_later_radio(hwnd, lite);
-    let later_label = strings::model_mode_radio_label(ModelMode::Later, cat);
+    let later_label = strings::model_mode_radio_label(ModelMode::Later, cat, planned);
     set_item_text(hwnd, IDC_MODELS_LATER, &later_label);
     set_item_text(
         hwnd,

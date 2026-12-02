@@ -120,3 +120,16 @@ fn step_clock_ignores_steps_under_the_tolerance() {
     assert_eq!(boot_now, clock.bound(large, uptime_ms, Some(boot)));
     assert_eq!(1, logs.load(Ordering::Acquire));
 }
+
+// Sweep 5 C3: with the server's pipe still open, its image is read whatever the clock did.
+#[test]
+fn image_path_while_connected_needs_the_pipe_open() {
+    let me = std::process::id() as i32;
+    let own = br_core::ProcessInfo::image_path_while(me, || true);
+    assert!(
+        br_core::ProcessInfo::same_path(own.as_deref(), br_core::ProcessInfo::current_image().as_deref()),
+        "{own:?}"
+    );
+    assert_eq!(None, br_core::ProcessInfo::image_path_while(me, || false));
+    assert_eq!(None, br_core::ProcessInfo::image_path_while(-1, || true));
+}

@@ -16,7 +16,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::v_flex;
 
 use crate::fluent::controls::{
-    FluentInfoBar, InfoBarSeverity, fluent_card, render_content_dialog, render_fluent_text_box,
+    FluentInfoBar, InfoBarSeverity, fluent_card, render_content_dialog_async, render_fluent_text_box,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
@@ -256,7 +256,7 @@ impl BypassFlow {
                 d.child(caption(e).text_color(t.system_critical))
             })
             .into_any_element();
-        Some(render_content_dialog(
+        Some(render_content_dialog_async(
             id,
             "Turn on Bypass Permissions?",
             body_el,

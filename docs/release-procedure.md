@@ -29,14 +29,24 @@ Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices 
 
 Every release is checked before it is published:
 
+Once per PC, save the API key (VirusTotal account > API key) in Windows Credential Manager. The script asks for it without echo, checks it with one hash lookup, and saves it as `BetterRecall/VirusTotal`:
+
 ```powershell
-$env:VT_API_KEY = "<your key>"   # from your VirusTotal account; never commit it
-python Scripts/virustotal_check.py --installer artifacts\release\BetterRecall-Setup-<version>.exe --layout artifacts\release\layout
+python Scripts/virustotal_check.py --store-key
+python Scripts/virustotal_check.py --key-status
+```
+
+`--forget-key` removes it. `VT_API_KEY` in the environment still works and wins over the saved key. Never commit the key or paste it into a chat.
+
+Then, for each release:
+
+```powershell
+python Scripts/virustotal_check.py --installer artifacts\release\BetterRecall-Setup-<version>.exe --layout artifacts\release\layout --json artifacts\release\virustotal.json
 ```
 
 - The script first looks files up by SHA-256 only. Files VirusTotal has never seen are listed as `unknown`.
 - `--upload` sends unknown files for analysis. An upload makes the file public on VirusTotal, so upload only the final build you are about to publish.
-- Exit 0: no engine flags anything. Exit 1: detections. Exit 2: files still unknown or pending. Exit 3: the check did not run to the end (bad arguments, `VT_API_KEY` not set, a missing file, a `--layout` that is not a folder or holds no `.exe`/`.dll`, a network or parse error, or the API quota used up); fix the cause and run it again. Only exit 0 allows a release.
+- Exit 0: no engine flags anything. Exit 1: detections. Exit 2: files still unknown or pending. Exit 3: the check did not run to the end (bad arguments, no API key, a missing file, a `--layout` that is not a folder or holds no `.exe`/`.dll`, a network or parse error, or the API quota used up); fix the cause and run it again. Only exit 0 allows a release.
 
 Release rule: publish only when no major engine (Microsoft, Kaspersky, BitDefender, ESET, Avast/AVG, Sophos, Symantec, Trend Micro, McAfee, CrowdStrike, SentinelOne, Malwarebytes, Google) flags a file. A detection by another engine is allowed only when it is written down in the release notes and reported to that vendor as a false positive (most vendors have a web form; attach the VirusTotal link). Keep the `--json` output with the release files.
 

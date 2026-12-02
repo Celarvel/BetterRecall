@@ -126,7 +126,11 @@ impl PipeClient {
             || session != ProcessInfo::current_session()
             || ProcessInfo::session_of(pid as i32) != ProcessInfo::current_session()
             || !ProcessInfo::same_path(
-                ProcessInfo::image_path_if_started_before(pid as i32, connected_utc).as_deref(),
+                ProcessInfo::image_path_if_started_before(pid as i32, connected_utc)
+                    .or_else(|| {
+                        ProcessInfo::image_path_while(pid as i32, || !stream.peer_gone())
+                    })
+                    .as_deref(),
                 Some(expected_server_image),
             )
         {

@@ -17,6 +17,11 @@ use crate::models::tokenizer::GemmaTokenizer;
 use crate::protocol::WorkerError;
 use crate::vectors::VectorMath;
 
+/// 0.4.3: the end of a `DeviceFailed` text for a graph this PC left out (`selection.json`).
+/// Sweep 13 N5: when every device fails only for this reason, the model is "not installed" here,
+/// not broken, and the worker says so (the agent then waits instead of failing captures).
+pub const ABSENT_GRAPH: &str = "is not installed on this PC";
+
 /// Manifest-driven image/text embedder. Vision graphs run on `device`; text graphs (and the image's second pass)
 /// on `text_device`, which equals `device` unless the benchmark chose a split (vision on NPU, text on CPU).
 /// A manifest without vision graphs (BetterRecall Lite) gives a text-only embedder: `embed_image` refuses.
@@ -178,7 +183,7 @@ impl Embedder {
             // agent offers the download.
             crate::models::needs::need(&self.manifest, &[&file]);
             return Err(WorkerError::DeviceFailed(format!(
-                "{} graph {file} is not installed on this PC",
+                "{} graph {file} {ABSENT_GRAPH}",
                 self.manifest.name
             )));
         }

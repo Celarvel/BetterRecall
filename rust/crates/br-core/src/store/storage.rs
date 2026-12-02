@@ -500,12 +500,35 @@ impl EncryptedStore {
             let _ = old.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)");
             drop(old);
         }
-        for x in [wal_path(path), shm_path(path), wal_path(&tmp), shm_path(&tmp)] {
+        for x in [wal_path(&tmp), shm_path(&tmp)] {
             if x.exists() {
                 fs::remove_file(&x)?;
             }
         }
-        win32::move_replace(&tmp, path)?;
+        // Sweep 8 S3-9 (recheck): the old file's WAL and SHM are set aside, not deleted, until
+        // the rebuilt file is in place; a failed move puts them back (the old file keeps its
+        // recent rows) and removes the temporary file.
+        let mut aside = Vec::new();
+        for x in [wal_path(path), shm_path(path)] {
+            if x.exists() {
+                let mut to = x.clone().into_os_string();
+                to.push(".rebuild-old");
+                let to = std::path::PathBuf::from(to);
+                let _ = fs::remove_file(&to);
+                fs::rename(&x, &to)?;
+                aside.push((x, to));
+            }
+        }
+        if let Err(e) = win32::move_replace(&tmp, path) {
+            for (x, to) in &aside {
+                let _ = fs::rename(to, x);
+            }
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        for (_, to) in &aside {
+            let _ = fs::remove_file(to);
+        }
         Log::info(&format!("keyframe file rebuilt ({rows} keyframes)"));
         Ok(false)
     }

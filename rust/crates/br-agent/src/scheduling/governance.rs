@@ -125,6 +125,12 @@ impl Governance {
         }
     }
 
+    /// 0.4.4 laptop mode: with `defer_images` (on battery) image embedding waits until the user
+    /// has been idle for [`Self::IDLE_DRAIN_MS`]. Pure.
+    pub fn defer_image_embedding(defer_images: bool, user_idle_ms: i64) -> bool {
+        defer_images && user_idle_ms < Self::IDLE_DRAIN_MS
+    }
+
     /// Keyframes pause in fullscreen D3D and presentation mode when `capture.pauseOnFullscreen`.
     pub fn pause_keyframes(n: UserNotificationState, c: &CaptureSettings) -> bool {
         c.pause_on_fullscreen
@@ -285,7 +291,8 @@ impl SystemProbe {
         if rc != PDH_MORE_DATA || size == 0 {
             return None;
         }
-        let mut buf = vec![0u8; size as usize];
+        // Sweep 8 S2-13 (recheck): u64 storage keeps the item array (pointers) aligned.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
         let rc = unsafe {
             PdhGetFormattedCounterArrayW(
                 self.pdh_counter,
@@ -330,7 +337,15 @@ impl SystemProbe {
                 Some(e) => name[e..].to_string(),
                 None => name,
             };
+            // Sweep 8 S2-13 (recheck): only valid or new data (PDH_CSTATUS_VALID_DATA = 0,
+            // PDH_CSTATUS_NEW_DATA = 1); other items carry no usable value.
+            if item.FmtValue.CStatus > 1 {
+                continue;
+            }
             let val = unsafe { item.FmtValue.Anonymous.doubleValue };
+            if !val.is_finite() {
+                continue;
+            }
             *per_engine.entry(key).or_insert(0.0) += val;
         }
         let max = per_engine.values().copied().fold(0.0_f64, f64::max);

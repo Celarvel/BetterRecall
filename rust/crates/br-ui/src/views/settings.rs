@@ -28,7 +28,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch,
-    InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_dropdown_popup,
+    InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_content_dialog_async, render_dropdown_popup,
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
 use crate::fluent::icons::{MORE, glyph_icon};
@@ -1790,7 +1790,7 @@ impl SettingsShellView {
                     })
                     .into_any_element();
 
-                Some(render_content_dialog(
+                Some(render_content_dialog_async(
                     "settings-pw-set-dlg",
                     if is_change {
                         "Change password"
@@ -1879,7 +1879,7 @@ impl SettingsShellView {
                     })
                     .into_any_element();
 
-                Some(render_content_dialog(
+                Some(render_content_dialog_async(
                     "settings-passphrase-dlg",
                     "Enter data-key passphrase",
                     body_el,
@@ -1955,7 +1955,7 @@ impl SettingsShellView {
                         col.child(caption(e).text_color(t.system_critical))
                     })
                     .into_any_element();
-                Some(render_content_dialog(
+                Some(render_content_dialog_async(
                     "settings-rescue-dlg",
                     "Protect with a passphrase",
                     body_el,
@@ -2073,7 +2073,7 @@ impl SettingsShellView {
                         col.child(caption(e).text_color(t.system_critical))
                     })
                     .into_any_element();
-                Some(render_content_dialog(
+                Some(render_content_dialog_async(
                     "settings-recovery-remove-dlg",
                     "Remove recovery code",
                     body_el,
@@ -2132,7 +2132,7 @@ impl SettingsShellView {
                     })
                     .into_any_element();
 
-                Some(render_content_dialog(
+                Some(render_content_dialog_async(
                     "settings-pw-rem-dlg",
                     "Remove password",
                     body_el,

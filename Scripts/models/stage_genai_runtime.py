@@ -3,7 +3,7 @@
 """Stages the OpenVINO GenAI C runtime (openvino_genai_c.dll and its OpenVINO Tokenizers dependencies) for Whisper.
 
 Downloads Intel's official archive (about 254 MB, Apache-2.0) into %BETTERRECALL_DEV%\\cache (or --cache), checks
-its published SHA-256, and copies only the GenAI / tokenizer DLLs into <repo>\\artifacts\\native\\openvino-genai\\.
+its pinned SHA-256, and copies only the GenAI / tokenizer DLLs into <repo>\\artifacts\\native\\openvino-genai\\.
 Scripts/native_deps.py copies that folder into worker\ when it builds a layout. The OpenVINO core DLLs come from the
 OpenVINO.runtime.win NuGet package (same 2026.4.1 build), so they are not copied.
 """
@@ -34,7 +34,7 @@ def main():
     if not zpath.exists():
         print("download", GENAI_RUNTIME["url"])
         urllib.request.urlretrieve(GENAI_RUNTIME["url"], zpath)
-    want = urllib.request.urlopen(GENAI_RUNTIME["sha256_url"]).read().decode().split()[0].lower()
+    want = GENAI_RUNTIME["sha256"]
     h = hashlib.sha256()
     with open(zpath, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -42,6 +42,9 @@ def main():
     if h.hexdigest() != want:
         zpath.unlink()
         raise SystemExit(f"sha256 mismatch: {h.hexdigest()} != {want}")
+    # Sweep 12 Ec3 (recheck): start from an empty folder, so DLLs of an older stage never ship.
+    if args.dest.exists():
+        shutil.rmtree(args.dest)
     args.dest.mkdir(parents=True, exist_ok=True)
     n = 0
     with zipfile.ZipFile(zpath) as z:

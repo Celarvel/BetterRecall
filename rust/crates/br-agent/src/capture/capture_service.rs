@@ -65,13 +65,19 @@ pub struct CaptureService {
     audio_retry: Mutex<RetryBackoff>,
     /// Serializes `sync_replay_audio` (sweep 12 Bc1).
     audio_sync: Mutex<()>,
+    /// Bc1 recheck: a sync was asked for while another ran; the running one repeats.
+    audio_resync: AtomicBool,
     outputs: Mutex<OutputsState>,
     tick_state: Mutex<TickState>,
     pending_trigger_at: AtomicI64,
     replay_paused_cached: AtomicBool,
     skipped_by_guard: AtomicI64,
+    /// 0.4.4: the replay-text warning's diagnostics were logged for this warning period.
+    text_unchecked_logged: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
+    /// 0.4.4 laptop mode: 2 on battery (the keyframe interval doubles), else 1.
+    keyframe_interval_factor: AtomicU32,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timer_thread: Mutex<Option<JoinHandle<()>>>,
     // Unused in A5; kept for tick state parity.
@@ -92,6 +98,9 @@ impl CaptureService {
 
     /// Status warning waits this long so the first read after start does not flash it (S11).
     pub const WARN_AFTER_MS: i64 = 5000;
+    /// While the OCR worker starts and loads its model (it stops after 120 s idle), the warning
+    /// waits this long instead: a cold PaddleOCR start on the NPU easily takes more than 5 s.
+    pub const WARN_AFTER_STARTING_MS: i64 = 90_000;
 
     pub fn new(
         settings: SettingsProvider,
@@ -143,6 +152,7 @@ impl CaptureService {
             audio: Mutex::new(None),
             audio_retry: Mutex::new(RetryBackoff::new(2000, 120_000)),
             audio_sync: Mutex::new(()),
+            audio_resync: AtomicBool::new(false),
             outputs: Mutex::new(OutputsState {
                 outputs: Vec::new(),
                 layout_gen: 0,
@@ -161,8 +171,10 @@ impl CaptureService {
             pending_trigger_at: AtomicI64::new(0),
             replay_paused_cached: AtomicBool::new(false),
             skipped_by_guard: AtomicI64::new(0),
+            text_unchecked_logged: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
+            keyframe_interval_factor: AtomicU32::new(1),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timer_thread: Mutex::new(None),
             _last_input_tick_atomic: AtomicU32::new(0),
@@ -218,6 +230,54 @@ impl CaptureService {
         !stalled.is_empty() && stalled.iter().all(|s| *s)
     }
 
+    /// Sweep 13 N10: some outputs deliver no frames while others do. Pure.
+    pub fn some_stalled(stalled: &[bool]) -> bool {
+        stalled.iter().any(|s| *s) && !Self::all_stalled(stalled)
+    }
+
+    /// Indices of the outputs that deliver no frames.
+    pub fn stalled_outputs(&self) -> Vec<i32> {
+        self.outputs()
+            .iter()
+            .filter(|o| o.stalled())
+            .map(|o| o.info().index)
+            .collect()
+    }
+
+    /// Sweep 13 N10: capture runs, but one or more (not all) outputs deliver no frames.
+    pub fn some_outputs_stalled(&self) -> bool {
+        let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
+        Self::some_stalled(&flags)
+    }
+
+    /// Sweep 13 N10: the replay-text warning is about text; a monitor that gets no images has
+    /// its own warning. On when an unchecked monitor is not a stalled output (or none is
+    /// tracked, which keeps the masks closed). Pure.
+    pub fn text_warning_applies(unchecked: &[i32], stalled: &[i32]) -> bool {
+        unchecked.is_empty() || unchecked.iter().any(|m| !stalled.contains(m))
+    }
+
+    /// 0.4.4 item 2: whether a request skips the "nothing changed" gate. A replay sample for a
+    /// screen whose text masks are unchecked is forced: a still second monitor delivers almost no
+    /// frames (79 an hour on the main PC), so without it the screen is never read again and the
+    /// "Replay cannot check screen text" warning stays on. Pure.
+    pub const fn sample_forced(force: bool, sample: bool, unchecked: bool) -> bool {
+        force || (sample && unchecked)
+    }
+
+    /// Whether masks unchecked for `unchecked_ms` are old enough to warn about. A real user with
+    /// one screen saw "Replay cannot check screen text" with OCR working: every restart of the
+    /// idle-stopped OCR worker marked the screen unchecked, and loading the model took longer
+    /// than the 5 s warning delay. Pure.
+    pub const fn text_warning_due(unchecked_ms: i64, worker_starting: bool) -> bool {
+        unchecked_ms
+            >= if worker_starting {
+                Self::WARN_AFTER_STARTING_MS
+            } else {
+                Self::WARN_AFTER_MS
+            }
+    }
+
     /// Capture runs but no output delivers frames, so nothing new is stored.
     pub fn capture_stalled(&self) -> bool {
         let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
@@ -242,6 +302,17 @@ impl CaptureService {
 
     pub fn set_lock_memory(&self, on: bool) {
         self.lock_memory.store(on, Ordering::Release);
+    }
+
+    /// 0.4.4 laptop mode: the keyframe interval is multiplied by `factor` (2 on battery).
+    pub fn set_keyframe_interval_factor(&self, factor: u32) {
+        self.keyframe_interval_factor
+            .store(factor.max(1), Ordering::Release);
+    }
+
+    /// `capture.intervalMs` (500 ms to 60 s) times the laptop-mode factor. Pure.
+    pub fn keyframe_interval_ms(interval_ms: i32, factor: u32) -> i64 {
+        i64::from(interval_ms.clamp(500, 60_000)) * i64::from(factor.max(1))
     }
 
     pub fn skipped_by_guard(&self) -> i64 {
@@ -390,11 +461,30 @@ impl CaptureService {
         }
     }
 
+    /// Sweep 12 Bc1: opening or stopping the WASAPI device can take seconds. It runs outside the
+    /// `audio` lock so panic, lock and forget_recent never wait on it; `audio_sync` keeps two
+    /// syncs from racing. Recheck: a sync that finds another one running does not wait for it
+    /// (panic's settings apply on the message thread waited up to 7 s); it asks the running one
+    /// to sync again with the settings as they are then.
     fn sync_replay_audio(&self, s: &Settings, replay_paused: bool) {
-        // Sweep 12 Bc1: opening or stopping the WASAPI device can take seconds. Do it outside the
-        // `audio` lock so panic, lock and forget_recent never wait on it; `audio_sync` keeps two
-        // syncs from racing each other.
-        let _sync = self.audio_sync.lock().unwrap_or_else(|e| e.into_inner());
+        let _sync = match self.audio_sync.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.audio_resync.store(true, Ordering::Release);
+                return;
+            }
+        };
+        self.audio_resync.store(false, Ordering::Release);
+        self.sync_replay_audio_locked(s, replay_paused);
+        while self.audio_resync.swap(false, Ordering::AcqRel) {
+            let s = (self.settings)();
+            let rp = (self.replay_paused_fn)();
+            self.sync_replay_audio_locked(&s, rp);
+        }
+    }
+
+    fn sync_replay_audio_locked(&self, s: &Settings, replay_paused: bool) {
         let r = &s.replay;
         let clamped_seconds = r.seconds.clamp(15, 600);
         let want_audio = r.enabled && r.audio;
@@ -571,13 +661,46 @@ impl CaptureService {
     /// C2 (D2): replay is recording while text masks have been unchecked for `WARN_AFTER_MS`+.
     pub fn replay_text_unchecked(&self) -> bool {
         let s = (self.settings)();
-        s.replay.enabled
+        let on = s.replay.enabled
             && !self.replay_paused_cached.load(Ordering::Acquire)
             && self
                 .pipeline
                 .as_ref()
-                .is_some_and(|p| p.masks_unchecked() && p.unchecked_for_ms() >= Self::WARN_AFTER_MS)
-            && Self::text_masks_needed(&s)
+                .is_some_and(|p| {
+                    p.masks_unchecked()
+                        && Self::text_warning_due(p.unchecked_for_ms(), p.worker_starting())
+                        && Self::text_warning_applies(
+                            &p.unchecked_monitors(),
+                            &self.stalled_outputs(),
+                        )
+                })
+            && Self::text_masks_needed(&s);
+        // 0.4.4: once per warning period, log why (which monitor never had a text read, and
+        // what its output did), so a warning on a real PC can be traced from the log.
+        if !on {
+            self.text_unchecked_logged.store(false, Ordering::Release);
+        } else if !self.text_unchecked_logged.swap(true, Ordering::AcqRel) {
+            let masks = self
+                .pipeline
+                .as_ref()
+                .map(|p| p.mask_state_text())
+                .unwrap_or_default();
+            let outputs =
+                <Self as crate::seams::CaptureSubsystem>::diagnostics(self).unwrap_or_default();
+            AgentLog::warn(&format!(
+                "replay text unchecked: {masks}; {}",
+                outputs.trim_end().replace('\n', "; ")
+            ));
+        }
+        on
+    }
+
+    /// 0.4.4: a sample for an output whose text masks are unchecked is forced, so "nothing
+    /// changed on that screen" cannot keep it unchecked (and the replay warning on) for good.
+    fn force_for_unchecked(&self, index: i32) -> bool {
+        self.pipeline
+            .as_ref()
+            .is_some_and(|p| p.monitor_unchecked(index))
     }
 
     /// Pure mask merge (`CaptureService.MergeMasks`).
@@ -661,7 +784,10 @@ impl CaptureService {
             return;
         }
 
-        let interval = s.capture.interval_ms.clamp(500, 60_000) as i64;
+        let interval = Self::keyframe_interval_ms(
+            s.capture.interval_ms,
+            self.keyframe_interval_factor.load(Ordering::Acquire),
+        );
         let (due, trigger) = {
             let mut guard = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
             let ts = &mut *guard;
@@ -776,7 +902,7 @@ impl CaptureService {
                 exe_path: exe.to_string(),
                 title: title.to_string(),
                 context: format!("{app}\u{0001}{title}"),
-                force,
+                force: Self::sample_forced(force, sample, self.force_for_unchecked(info.index)),
                 max_width: s.capture.max_width.clamp(640, 3840),
                 dirty_min_percent: s
                     .capture
@@ -854,7 +980,7 @@ impl CaptureService {
                 exe_path: String::new(),
                 title: String::new(),
                 context: String::new(),
-                force: false,
+                force: self.force_for_unchecked(info.index),
                 max_width: s.capture.max_width.clamp(640, 3840),
                 dirty_min_percent: s
                     .capture
@@ -933,6 +1059,9 @@ impl CaptureService {
         if let Some(ref p) = self.pipeline {
             p.flush();
         }
+        // Sweep 13 N21: the flushed grabs were the only ones a still screen would send; read
+        // every screen again.
+        self.retry_all();
     }
 
     pub fn panic(&self) {

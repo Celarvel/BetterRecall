@@ -21,9 +21,10 @@ impl VectorMath {
         if sum <= 0.0 || !sum.is_finite() {
             return;
         }
-        let inv = (1.0 / sum.sqrt()) as f32;
+        // Sweep 8 S5-10 (recheck): scaled in f64; a tiny norm made the f32 factor infinite.
+        let inv = 1.0 / sum.sqrt();
         for x in v.iter_mut() {
-            *x *= inv;
+            *x = ((*x as f64) * inv) as f32;
         }
     }
 

@@ -282,6 +282,22 @@ fn ui_gate_background_waits_for_running_ui_work() {
     assert!(gate.is_ui_open(true));
 }
 
+// Sweep 13 N7 (B2): a long export the user started is not aborted by the idle timer while it
+// runs; the idle time starts again when it ends.
+#[test]
+fn ui_gate_idle_timer_waits_for_running_ui_work() {
+    let (gate, mono) = mono_gate();
+    gate.open(15, RELOCK);
+    gate.presence(UiPresence::Foreground, RELOCK);
+    gate.hold_ui();
+    advance_min(&mono, RELOCK.foreground_min as i64 + 5);
+    assert!(gate.is_ui_open(true), "export still running past the idle time");
+    assert!(!gate.release_ui(RELOCK));
+    assert!(gate.is_ui_open(true), "idle time starts again when the export ends");
+    advance_min(&mono, RELOCK.foreground_min as i64 + 1);
+    assert!(!gate.is_ui_open(true), "then the idle relock applies");
+}
+
 #[test]
 fn ui_gate_background_timer_and_coming_back_in_time() {
     let relock = UiRelock {

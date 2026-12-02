@@ -132,7 +132,14 @@ impl IgnoreList {
         let checked: BTreeSet<&str> = report
             .results
             .iter()
-            .filter(|r| !matches!(r.outcome, Outcome::NotChecked(_)))
+            .filter(|r| match &r.outcome {
+                Outcome::NotChecked(_) => false,
+                // Sweep 10 L19 (recheck): a check that could not read everything is not pruned.
+                Outcome::Findings(f) => !f
+                    .iter()
+                    .any(|f| f.value_fingerprint == crate::checks::READ_ERROR_FINGERPRINT),
+                _ => true,
+            })
             .map(|r| r.check.as_str())
             .collect();
         self.entries.retain(|e| {

@@ -109,6 +109,8 @@ pub struct HomeCallbacks {
     pub on_show_unlock: WindowFn,
     /// Runs a Pause / Resume / Lock / feature switch call and refreshes when it answers.
     pub on_agent_call: AgentCallFn,
+    /// 0.4.4: the app icon opens the donation prompt.
+    pub on_show_donate: WindowFn,
 }
 
 /// Render `HomePage` matching `HomePage.xaml` measurements, typography, colors,
@@ -200,18 +202,24 @@ pub fn render_home_page(
                         .w_full()
                         .gap(px(16.0))
                         .items_center()
-                        .child(
+                        .child({
+                            let show_donate = callbacks.on_show_donate.clone();
                             div()
+                                .id("home-app-icon")
                                 .w(px(52.0))
                                 .h(px(52.0))
                                 .flex_shrink_0()
                                 .rounded(px(10.0))
                                 .bg(t.accent_fill_default)
+                                .hover(|s| s.bg(t.accent_fill_secondary))
+                                .active(|s| s.bg(t.accent_fill_tertiary))
+                                .cursor_pointer()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(glyph_icon(HISTORY, 26.0).text_color(t.text_on_accent_primary)),
-                        )
+                                .on_click(move |_, window, cx| show_donate(window, cx))
+                                .child(glyph_icon(HISTORY, 26.0).text_color(t.text_on_accent_primary))
+                        })
                         .child(
                             v_flex()
                                 .flex_1()
@@ -489,7 +497,8 @@ pub fn render_home_page(
                             )
                             .child(
                                 FluentToggleSwitch::new(("home-feat-sw", idx), checked)
-                                    .disabled(gated.is_some())
+                                    // Sweep 2 D31 (recheck): off while the agent is not reachable.
+                                    .disabled(gated.is_some() || is_offline || is_connecting)
                                     .accessible_name(*label)
                                     .on_toggle(
                                     move |next, window, cx| {

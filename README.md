@@ -22,7 +22,7 @@ BetterRecall is a local alternative to Windows Recall. It keeps an encrypted his
 
 Screenshots show the real app running on demo data (`--mock`).
 
-**Status:** beta (0.4.3-beta), Windows 11 x64 only. Linux is planned; macOS is not.
+**Status:** beta (0.4.4-beta), Windows 11 x64 only. Linux is planned; macOS is not.
 
 ## Privacy
 
@@ -113,7 +113,7 @@ Build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (ad
 
 - Bugs and ideas: [GitHub Issues](https://github.com/Celarvel/BetterRecall/issues). Please paste logs only after reading them; they never contain captured text, but may contain app names.
 - Security problems: report them privately through [GitHub security advisories](https://github.com/Celarvel/BetterRecall/security/advisories/new), not in public issues.
-- A donation link (Buy Me A Coffee) follows soon. <!-- TODO(links): Buy Me A Coffee page -->
+- Donations: [celarvel.com/BetterRecall/donations](https://celarvel.com/BetterRecall/donations). BetterRecall stays free; donations and sponsors fund Celarvel's work on it.
 
 ## Links
 

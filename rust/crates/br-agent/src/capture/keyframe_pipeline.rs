@@ -222,8 +222,20 @@ struct MaskState {
     by_monitor: HashMap<i32, i64>,
     queued: HashMap<i32, (usize, i64)>,
     worker_starting: bool,
+    /// 0.4.4: the worker is up but answered that its OCR model is still loading (no Windows OCR
+    /// to stand in). Counts as starting for the replay-text warning.
+    ocr_loading: bool,
     all_unchecked_since: i64,
     no_text_masks: bool,
+    /// Sweep 13 N20: `track_monitors` ran, so `by_monitor` holds exactly the live monitors and a
+    /// grab of any other index is left over from before a display change.
+    tracked: bool,
+}
+
+impl MaskState {
+    fn untracked(&self, monitor: i32) -> bool {
+        self.tracked && !self.by_monitor.contains_key(&monitor)
+    }
 }
 
 struct ChannelState {
@@ -324,6 +336,9 @@ impl PipelineInner {
     }
 
     fn mark_unchecked_locked(&self, ms: &mut MaskState, monitor: i32, grab_stamp: i64) {
+        if ms.untracked(monitor) {
+            return;
+        }
         let next = match ms.by_monitor.get(&monitor).copied() {
             Some(v) if v != MASK_CHECKED => v.max(grab_stamp),
             _ => grab_stamp,
@@ -339,6 +354,9 @@ impl PipelineInner {
 
     fn mark_checked(&self, monitor: i32, grab_stamp: i64) -> bool {
         let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        if ms.untracked(monitor) {
+            return false;
+        }
         let since = ms
             .by_monitor
             .get(&monitor)
@@ -359,6 +377,14 @@ impl PipelineInner {
         }
         ms.no_text_masks = on;
         self.recompute_masks_locked(&mut ms);
+    }
+
+    fn monitor_tracked(&self, monitor: i32) -> bool {
+        !self
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .untracked(monitor)
     }
 
     fn monitor_unchecked(&self, monitor: i32) -> bool {
@@ -485,8 +511,10 @@ impl KeyframePipeline {
                 by_monitor: HashMap::new(),
                 queued: HashMap::new(),
                 worker_starting: false,
+                ocr_loading: false,
                 all_unchecked_since: 0,
                 no_text_masks: false,
+                tracked: false,
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -618,6 +646,7 @@ impl KeyframePipeline {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         ms.by_monitor.clear();
+        ms.tracked = true;
         let since = ms.all_unchecked_since.max(stamp);
         for &m in monitors {
             ms.by_monitor.insert(m, since);
@@ -643,6 +672,17 @@ impl KeyframePipeline {
         self.inner.any_unchecked.load(Ordering::Acquire)
     }
 
+    /// The OCR worker is starting (after its idle stop, or at first use) or, once up, still
+    /// loading its OCR model.
+    pub fn worker_starting(&self) -> bool {
+        let ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        ms.worker_starting || ms.ocr_loading
+    }
+
     pub fn unchecked_for_ms(&self) -> i64 {
         if self.inner.any_unchecked.load(Ordering::Acquire) {
             tick_count64() - self.inner.any_unchecked_at_ms.load(Ordering::Acquire)
@@ -658,6 +698,57 @@ impl KeyframePipeline {
 
     pub fn monitor_unchecked(&self, monitor: i32) -> bool {
         self.inner.monitor_unchecked(monitor)
+    }
+
+    /// Sweep 13 N10: tracked monitors whose text masks are unchecked (empty with no text masks).
+    pub fn unchecked_monitors(&self) -> Vec<i32> {
+        let ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if ms.no_text_masks {
+            return Vec::new();
+        }
+        let mut ids: Vec<i32> = ms
+            .by_monitor
+            .iter()
+            .filter(|(_, v)| **v != MASK_CHECKED)
+            .map(|(m, _)| *m)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// 0.4.4 diagnostics: the text-mask state of each tracked monitor, for the log line written
+    /// when the replay-text warning turns on.
+    pub fn mask_state_text(&self) -> String {
+        let ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<_> = ms.by_monitor.keys().copied().collect();
+        ids.sort_unstable();
+        let monitors: Vec<String> = ids
+            .iter()
+            .map(|m| {
+                let v = ms.by_monitor[m];
+                if v == MASK_CHECKED {
+                    format!("{m} checked")
+                } else {
+                    format!("{m} unchecked since stamp {v}")
+                }
+            })
+            .collect();
+        format!(
+            "masks: [{}], no_text_masks {}, worker_starting {}, ocr_loading {}, reader {}",
+            monitors.join(", "),
+            ms.no_text_masks,
+            ms.worker_starting,
+            ms.ocr_loading,
+            self.inner.reader.is_some()
+        )
     }
 
     /// The user asked to try text recognition again (0.4.3 OCR Retry): forget the failure streak,
@@ -1003,6 +1094,17 @@ fn process_grab(
     }
     let s = (inner.settings)();
     let Some(store) = (inner.store)() else {
+        // Sweep 13 N21: the store is closed (purge all, key change). A still screen sends no
+        // other grab, so its text read is asked for again with the next request.
+        inner.mark_unchecked(g.monitor, g.grab_ticks);
+        if let Some(cb) = inner
+            .ocr_dropped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            cb(g.monitor);
+        }
         return;
     };
     let req = g.request.clone();
@@ -1133,7 +1235,9 @@ fn process_grab(
                 inner.mark_unchecked(g.monitor, g.grab_ticks);
             }
             // Sweep 11 U10: the worker held for a model prune is not text recognition failing.
-            let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE);
+            // 0.4.4: nor is an OCR model the worker still loads after hello.
+            let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE)
+                || why.starts_with(crate::worker::worker_connection::MODEL_LOADING);
             if !held && inner.ocr_health.failed() {
                 AgentLog::warn(&format!(
                     "text recognition failing ({}+ reads in a row, last: {why}): {}",
@@ -1185,7 +1289,8 @@ fn process_grab(
             RedactionMasks::fill(g.pixels_mut().as_mut_ptr(), w, h, st, &r.boxes);
         }
     }
-    if has_bounds && mask_fresh && let Some(ref masks) = inner.masks {
+    // Sweep 13 N20: boxes of a monitor removed since the grab would land on another one.
+    if has_bounds && mask_fresh && inner.monitor_tracked(g.monitor) && let Some(ref masks) = inner.masks {
         masks.set(
             g.monitor,
             RedactionMasks::to_desktop(&r.boxes, g.width, g.height, req.bounds),
@@ -1356,6 +1461,11 @@ fn read_ocr(
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             ms.worker_starting = false;
+            // Real user report (one screen, 0.4.3-beta): the start itself must not count toward
+            // the replay-text warning, so its clock starts again once the worker is ready.
+            if inner.any_unchecked.load(Ordering::Acquire) {
+                inner.any_unchecked_at_ms.store(tick_count64(), Ordering::Release);
+            }
         }
         if let Err(e) = ready_res {
             return map_worker_err(e);
@@ -1378,6 +1488,14 @@ fn read_ocr(
         let sw = Instant::now();
         let read_res = reader.read(&copy, g.width, g.height, g.stride, entities, &tok);
         cs.cancel();
+        if !matches!(read_res, Err(WorkerError::Cancelled)) {
+            let loading = matches!(read_res, Err(ref e) if e.model_loading());
+            inner
+                .mask_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ocr_loading = loading;
+        }
         match read_res {
             Ok(r) => {
                 let next = KeyframePipeline::next_ocr_wait(

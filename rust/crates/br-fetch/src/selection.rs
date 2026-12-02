@@ -95,14 +95,33 @@ impl Selection {
             .unwrap_or_default()
     }
 
-    /// Writes the selection through a temporary file, so a reader never sees half of it.
+    /// Writes the selection through a temporary file, so a reader never sees half of it. The
+    /// temporary name is per process (sweep 13 N12: Setup and the agent wrote one name at once).
+    /// Changes go through [`Self::update`], which holds the selection lock.
     pub fn save(&self, models_dir: &Path) -> io::Result<()> {
         fs::create_dir_all(models_dir)?;
         let path = Self::path(models_dir);
-        let tmp = models_dir.join(format!("{SELECTION_FILE}.tmp"));
+        let tmp = models_dir.join(format!("{SELECTION_FILE}.{}.tmp", std::process::id()));
         let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         fs::write(&tmp, text)?;
-        fs::rename(&tmp, &path)
+        fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+    }
+
+    /// Sweep 13 N12: loads, changes and saves the selection under a lock shared by every process
+    /// (Setup, the agent), so one writer's change is never lost to another's older copy. Saves
+    /// only when `change` changed something; returns the selection as it is now on disk.
+    pub fn update(models_dir: &Path, change: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        fs::create_dir_all(models_dir)?;
+        let _lock = SelectionLock::acquire(models_dir)?;
+        let mut sel = Self::load(models_dir);
+        let before = sel.clone();
+        change(&mut sel);
+        if sel != before {
+            sel.save(models_dir)?;
+        }
+        Ok(sel)
     }
 
     /// Selection Setup writes for a fresh probe: the backends the PC can use, and SigLIP 2 only
@@ -183,8 +202,9 @@ impl Selection {
         }
     }
 
-    /// Takes `files` of `comp_id` back in (`None`: the whole component and all its files),
-    /// including graphs of a backend outside `backends`.
+    /// Takes `files` of `comp_id` back in. `None`: the whole component, with the graphs of
+    /// this PC's `backends` only (sweep 13 N3: it took every backend's graphs, up to 1.5 GB a PC
+    /// never loads). Named files come even when they belong to another backend (a failover).
     pub fn include(&mut self, catalog: &Catalog, comp_id: &str, files: Option<&[String]>) {
         self.exclude_components.remove(comp_id);
         let Some(comp) = catalog.component(comp_id) else {
@@ -201,7 +221,8 @@ impl Selection {
             }
         }
         for f in &comp.files {
-            if wanted.contains(&f.path)
+            if files.is_some()
+                && wanted.contains(&f.path)
                 && let (Some(b), Some(set)) = (f.backend, &self.backends)
                 && !set.contains(&b)
             {
@@ -216,6 +237,38 @@ impl Selection {
 
 /// SigLIP 2: the image embedder used only when EmbeddingGemma 2 fails on an Intel NPU.
 pub const SIGLIP: &str = "siglip2-base";
+
+/// Name of the lock file next to `selection.json` (kept on disk; only its open handle locks).
+pub const SELECTION_LOCK_FILE: &str = "selection.lock";
+
+/// Exclusive open of `selection.lock`: Windows refuses a second open while one is held, across
+/// processes. Waits up to 10 s, then reports the file as busy.
+struct SelectionLock {
+    _file: fs::File,
+}
+
+impl SelectionLock {
+    fn acquire(models_dir: &Path) -> io::Result<Self> {
+        let path = models_dir.join(SELECTION_LOCK_FILE);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true).write(true).create(true).truncate(false);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                opts.share_mode(0);
+            }
+            match opts.open(&path) {
+                Ok(f) => return Ok(Self { _file: f }),
+                Err(e) if std::time::Instant::now() >= deadline => {
+                    return Err(io::Error::new(e.kind(), format!("{SELECTION_LOCK_FILE} is busy: {e}")));
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        }
+    }
+}
 
 /// Deletes files of installed components that `selection` leaves out, and the folders of
 /// excluded components. The caller holds the [`crate::ModelsDirLock`] and keeps the worker

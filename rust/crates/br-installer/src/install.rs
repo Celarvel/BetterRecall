@@ -247,13 +247,50 @@ fn close_running_hooked_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     close_running_report(ctx)
 }
 
+/// Sweep 9 E5: closes the running app so a model file it holds can be replaced. Only when this
+/// run may start it again (`may_close`); records in `early` whether its window was open.
+fn free_model_files(
+    ctx: &Ctx,
+    progress: &dyn Progress,
+    may_close: bool,
+    early: &std::cell::Cell<Option<bool>>,
+) -> bool {
+    if !may_close || !ctx.start_after {
+        return false;
+    }
+    progress.step(Step::Closing);
+    let closed = acquire_setup_mutex(&ctx.home).and_then(|_mutex| close_running_hooked_report(ctx));
+    match closed {
+        Ok(c) => {
+            // Nothing of ours was running: the file is held by something else.
+            if !c.agent && !c.ui_visible {
+                return false;
+            }
+            early.set(Some(c.ui_visible));
+            true
+        }
+        Err(e) => {
+            log_line(&ctx.home, &format!("could not close BetterRecall to replace a model file: {e}"));
+            false
+        }
+    }
+}
+
 /// Resolves the models directory for `home`, honoring `settings.json` when present.
 pub fn resolve_models_dir(home: &Path) -> PathBuf {
     read_custom_models_dir(home)
         .unwrap_or_else(|| DataPaths::models_dir(home, &Settings::default()))
 }
 
-fn remaining_model_bytes(models_dir: &Path, cat: &Catalog, set: ModelSet) -> u64 {
+/// Sweep 13 N11: bytes still to fetch for `set`, counted through `planned` (the selection Setup
+/// is about to write, see [`planned_selection`]): a missing component counts only the files
+/// this PC downloads, not every backend's graphs.
+fn remaining_model_bytes(
+    models_dir: &Path,
+    cat: &Catalog,
+    set: ModelSet,
+    planned: &br_fetch::Selection,
+) -> u64 {
     let states = br_fetch::installed_state(models_dir, cat);
     cat.components_for(set)
         .into_iter()
@@ -265,7 +302,7 @@ fn remaining_model_bytes(models_dir: &Path, cat: &Catalog, set: ModelSet) -> u64
                 .unwrap_or(ComponentState::Missing);
             match state {
                 ComponentState::Complete => 0,
-                ComponentState::Missing => c.bytes,
+                ComponentState::Missing => planned.filter(&[c]).first().map_or(0, |f| f.bytes),
                 ComponentState::Partial => remaining_bytes_for_component(models_dir, c),
             }
         })
@@ -509,9 +546,10 @@ where
         }
     };
     let models_dir = resolve_models_dir(&ctx.home);
-    let extra_model_bytes = model_plan
-        .as_ref()
-        .map_or(0, |(cat, set)| remaining_model_bytes(&models_dir, cat, *set));
+    let extra_model_bytes = model_plan.as_ref().map_or(0, |(cat, set)| {
+        let planned = planned_selection(&models_dir, &probe_hardware_profile());
+        remaining_model_bytes(&models_dir, cat, *set, &planned)
+    });
 
     let staged = extract_to_staging_with_progress_and_spaces(
         ctx,
@@ -640,7 +678,14 @@ where
     // C1: model download runs after the new agent was started, with SETUP_MUTEX released.
     let models = if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
-        let (result, downloaded_files) = download_models_set(&ctx.home, cat, set, progress);
+        let early = std::cell::Cell::new(None::<bool>);
+        let free_files = || free_model_files(ctx, progress, agent_started, &early);
+        let (result, mut downloaded_files) =
+            download_models_set(&ctx.home, cat, set, progress, &free_files);
+        // Sweep 9 E5: the app was closed for a file replacement; start it again below.
+        if early.get().is_some() {
+            downloaded_files = downloaded_files.max(1);
+        }
         // C1: if any component was downloaded and the agent was started by this run, restart it
         // (holding SETUP_MUTEX only around close + start) so the worker loads the new models.
         // Checkpoint 5b C4: also after a Stop or failure that left newly completed components.
@@ -658,7 +703,7 @@ where
             start_agent(ctx)?;
             // Sweep 9 E4: the user opened BetterRecall while the models downloaded; bring the
             // window back instead of leaving only the (tray) agent running.
-            if closed.ui_visible {
+            if closed.ui_visible || early.get() == Some(true) {
                 start_ui(ctx);
             }
         } else if measure && check_speed(ctx, set, progress) {
@@ -794,7 +839,9 @@ fn uninstall_with_progress_inner(
         op: "uninstall",
     };
 
-    if progress.cancelled() {
+    // Sweep 8 S7-3 (recheck): past this point Cancel is refused (commit), so the page does not
+    // say "Cancelling..." while the removal runs to its end.
+    if progress.cancelled() || !progress.commit() {
         log_line(&ctx.home, "uninstall cancelled before removing files");
         return Err(InstallError::Cancelled);
     }
@@ -1082,7 +1129,12 @@ fn modify_with_progress_inner(
             // B1 / F1: download first WITHOUT holding SETUP_MUTEX and WITHOUT closing the app,
             // so at most one close/start pair happens per Modify.
             progress.step(Step::DownloadingModels);
-            let (result, downloaded_files) = download_models_set(&ctx.home, &cat, set, progress);
+            let early = std::cell::Cell::new(None::<bool>);
+            let free_files = || free_model_files(ctx, progress, true, &early);
+            let (result, downloaded_files) =
+                download_models_set(&ctx.home, &cat, set, progress, &free_files);
+            // Sweep 9 E5: closed for a file replacement, so it is started again below.
+            let closed_for_replace = early.get().is_some();
 
             // Checkpoint 5b C2: after the point of no return only "Stop download" can end the
             // download early. It stops the models, not the Modify: the Full-only components are
@@ -1102,7 +1154,10 @@ fn modify_with_progress_inner(
                 // do not close the app at all.
                 // Sweep 8 S7-11: a reload alone only makes sense when the agent will be started
                 // again; with /norun it would stop a running agent and leave it stopped.
-                if need_remove || (need_reload && ctx.start_after && agent_running(ctx)) {
+                if need_remove
+                    || closed_for_replace
+                    || (need_reload && ctx.start_after && agent_running(ctx))
+                {
                     if need_remove {
                         // F4: disable Cancel once removal starts.
                         progress.step(Step::RemovingModels);
@@ -1112,7 +1167,7 @@ fn modify_with_progress_inner(
                     let agent_was_running = close_running_hooked(ctx)?;
                     let mut restart_on_exit = RestartAgentGuard {
                         ctx,
-                        armed: agent_was_running && ctx.start_after,
+                        armed: (agent_was_running || closed_for_replace) && ctx.start_after,
                         op: "modify",
                     };
 
@@ -1139,7 +1194,7 @@ fn modify_with_progress_inner(
                     }
 
                     restart_on_exit.armed = false;
-                    if agent_was_running && ctx.start_after {
+                    if (agent_was_running || closed_for_replace) && ctx.start_after {
                         start_agent(ctx)?;
                     }
                 }
@@ -1301,6 +1356,7 @@ fn download_models_set(
     catalog: &Catalog,
     set: ModelSet,
     progress: &dyn Progress,
+    free_files: &dyn Fn() -> bool,
 ) -> (ModelsResult, u64) {
     record_hook(TestHookEvent::DownloadModels);
     let models_dir = resolve_models_dir(home);
@@ -1339,13 +1395,29 @@ fn download_models_set(
             models_dir.display()
         ),
     );
-    match install_components(
-        &models_dir,
-        &components,
-        &fetch_opts,
-        &bridge,
-        &|| progress.stop_models_requested(),
-    ) {
+    let run = || {
+        install_components(
+            &models_dir,
+            &components,
+            &fetch_opts,
+            &bridge,
+            &|| progress.stop_models_requested(),
+        )
+    };
+    let mut outcome = run();
+    // Sweep 9 E5: a file being replaced is open in the running app's worker. Close the app (the
+    // caller starts it again afterwards) and finish the same download; its verified parts stay.
+    if let Err(FetchError::FileOpen { ref path }) = outcome {
+        log_line(
+            home,
+            &format!("model file in use, closing BetterRecall to replace it: {}", path.display()),
+        );
+        if free_files() {
+            progress.step(Step::DownloadingModels);
+            outcome = run();
+        }
+    }
+    match outcome {
         Ok(report) => {
             log_line(
                 home,
@@ -1578,18 +1650,15 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
 /// agent removes it after a benchmark that does not choose it); a fresh one waits for stage 2.
 fn write_model_selection(home: &Path) {
     let models_dir = resolve_models_dir(home);
-    let hw = crate::hwcheck::probe();
-    let profile = crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu());
+    let profile = probe_hardware_profile();
     let had_file = br_fetch::Selection::path(&models_dir).is_file();
-    let mut sel = br_fetch::Selection::load(&models_dir);
-    sel.backends = br_fetch::Selection::for_hardware(&profile).backends;
     let siglip = br_fetch::selection::SIGLIP;
     let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
-    if !profile.intel_npu || (!had_file && !siglip_present) {
-        sel.exclude(siglip, None);
-    }
-    match sel.save(&models_dir) {
-        Ok(()) => log_line(
+    // Sweep 13 N12: under the selection lock (the agent Setup just started may write it too).
+    match br_fetch::Selection::update(&models_dir, |sel| {
+        apply_hardware_selection(sel, &profile, had_file, siglip_present);
+    }) {
+        Ok(sel) => log_line(
             home,
             &format!(
                 "model selection: backends {:?}, intel_npu={}, siglip={}",
@@ -1608,6 +1677,57 @@ fn write_model_selection(home: &Path) {
     }
 }
 
+/// This PC's hardware, reduced to what decides the model selection.
+pub(crate) fn probe_hardware_profile() -> br_fetch::HardwareProfile {
+    let hw = crate::hwcheck::probe();
+    crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu())
+}
+
+/// The hardware part of `selection.json` ([`write_model_selection`]): this PC's backends, and
+/// SigLIP 2 left out unless an Intel NPU may need it and it is already on disk or chosen.
+pub(crate) fn apply_hardware_selection(
+    sel: &mut br_fetch::Selection,
+    profile: &br_fetch::HardwareProfile,
+    had_file: bool,
+    siglip_present: bool,
+) {
+    sel.backends = br_fetch::Selection::for_hardware(profile).backends;
+    if !profile.intel_npu || (!had_file && !siglip_present) {
+        sel.exclude(br_fetch::selection::SIGLIP, None);
+    }
+}
+
+/// Sweep 13 N11: the selection [`write_model_selection`] will write, without writing it, so
+/// size labels and the free-space check count what this PC really downloads.
+pub(crate) fn planned_selection(
+    models_dir: &Path,
+    profile: &br_fetch::HardwareProfile,
+) -> br_fetch::Selection {
+    let had_file = br_fetch::Selection::path(models_dir).is_file();
+    let siglip_present = models_dir
+        .join(br_fetch::selection::SIGLIP)
+        .join("manifest.json")
+        .is_file();
+    let mut sel = br_fetch::Selection::load(models_dir);
+    apply_hardware_selection(&mut sel, profile, had_file, siglip_present);
+    sel
+}
+
+/// Sweep 13 N11: download size of `set` under `planned` (catalog total without one).
+pub fn set_download_bytes(
+    cat: &Catalog,
+    set: ModelSet,
+    planned: Option<&br_fetch::Selection>,
+) -> u64 {
+    match planned {
+        None => cat.bytes_for(set),
+        Some(sel) => sel
+            .filter(&cat.components_for(set))
+            .iter()
+            .fold(0u64, |a, c| a.saturating_add(c.bytes)),
+    }
+}
+
 /// 0.4.3 two-phase NPU fallback: stage 2 showed EmbeddingGemma 2 failing on the Intel NPU, so
 /// SigLIP 2 (the image model that runs there) is taken into the selection and downloaded.
 fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Progress) {
@@ -1616,9 +1736,9 @@ fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Prog
     let Some(comp) = catalog.component(siglip) else {
         return;
     };
-    let mut sel = br_fetch::Selection::load(&models_dir);
-    sel.include(catalog, siglip, None);
-    if let Err(e) = sel.save(&models_dir) {
+    if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+        sel.include(catalog, siglip, None);
+    }) {
         log_line(
             home,
             &format!("SigLIP 2 not downloaded: selection.json: {e}"),

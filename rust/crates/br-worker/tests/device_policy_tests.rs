@@ -10,6 +10,8 @@ use std::path::Path;
 
 use br_contracts::{BenchDevice, BenchResult};
 use br_worker::engine::RealEngine;
+use br_worker::hosting::FullSpeed;
+use br_worker::inference::compile_cache::{CompileCache, CompileCacheUse};
 use br_worker::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
 };
@@ -772,6 +774,38 @@ fn compiled_dir_prunes_stale_blobs_of_the_same_model() {
     assert!(other.exists());
 }
 
+#[test]
+fn compiled_dir_prunes_only_its_own_model_ids() {
+    let root = ScopedDir::new("compiled-names");
+    let detector = DeviceCache::compiled_dir(root.path(), "nsfw-detector", "aaaaaaaaaaaaaaaa");
+    let lite = DeviceCache::compiled_dir(root.path(), "embeddinggemma-2-lite", "bbbbbbbbbbbbbbbb");
+    let odd = root.path().join("nsfw-notes");
+    fs::create_dir_all(&odd).unwrap();
+    let stale = DeviceCache::compiled_dir(root.path(), "nsfw", "1111111111111111");
+    let now = DeviceCache::compiled_dir(root.path(), "nsfw", "2222222222222222");
+    let gemma = DeviceCache::compiled_dir(root.path(), "embeddinggemma-2", "cccccccccccccccc");
+    assert!(now.exists());
+    assert!(!stale.exists());
+    assert!(detector.exists(), "tag nsfw must not prune nsfw-detector-<id>");
+    assert!(odd.exists());
+    assert!(gemma.exists());
+    assert!(lite.exists(), "embeddinggemma-2 must not prune embeddinggemma-2-lite-<id>");
+}
+
+#[test]
+fn stale_sibling_needs_the_model_name_and_sixteen_hex_digits() {
+    let keep = "nsfw-2222222222222222";
+    assert!(DeviceCache::is_stale_sibling("nsfw-1111111111111111", "nsfw", keep));
+    assert!(DeviceCache::is_stale_sibling("NSFW-ABCDEF0123456789", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling(keep, "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw-detector-1111111111111111", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw-111111111111111", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw-11111111111111111", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw-11111111111111zz", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("ocr-1111111111111111", "nsfw", keep));
+    assert!(!DeviceCache::is_stale_sibling("nsfw_1111111111111111", "nsfw", keep));
+}
+
 
 #[test]
 fn bench_device_reports_model_split_and_compile_fields() {
@@ -1023,3 +1057,162 @@ fn onnx_runtime_refuses_openvino_ir_with_a_clear_message() {
     assert!(err.wire_message().contains("OpenVINO IR"));
 }
 
+
+// ---- First-compile markers and the full-speed guard ----
+
+fn shapes(items: &[(&str, &[i64])]) -> std::collections::HashMap<String, Vec<i64>> {
+    items.iter().map(|(k, v)| (k.to_string(), v.to_vec())).collect()
+}
+
+#[test]
+fn compile_marker_names_graph_device_and_shapes() {
+    let dir = Path::new("C:/cache/compiled/embeddinggemma-2-0123456789abcdef");
+    let model = Path::new("C:/models/embeddinggemma-2/text.xml");
+    let s64 = shapes(&[("inputs_embeds", &[1, 64, 512]), ("attention_mask", &[1, 64])]);
+    let s64_again = shapes(&[("attention_mask", &[1, 64]), ("inputs_embeds", &[1, 64, 512])]);
+    let s256 = shapes(&[("inputs_embeds", &[1, 256, 512]), ("attention_mask", &[1, 256])]);
+    let a = CompileCache::marker(dir, model, "GPU.0", Some(&s64));
+    assert_eq!(dir, a.parent().unwrap());
+    let name = a.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("text-GPU.0-"), "{name}");
+    assert!(name.ends_with(".compiled"), "{name}");
+    assert_eq!(a, CompileCache::marker(dir, model, "GPU.0", Some(&s64_again)));
+    assert_ne!(a, CompileCache::marker(dir, model, "GPU.0", Some(&s256)));
+    assert_ne!(a, CompileCache::marker(dir, model, "CPU", Some(&s64)));
+    let vision = CompileCache::marker(dir, Path::new("C:/m/embeddinggemma-2/vision_140.xml"), "GPU.0", None);
+    assert_eq!("vision_140-GPU.0.compiled", vision.file_name().unwrap().to_string_lossy());
+    assert_eq!(
+        "embeddinggemma-2/text.xml [attention_mask=1x64, inputs_embeds=1x64x512]",
+        CompileCache::graph_label(model, Some(&s64))
+    );
+    assert_eq!("ocr/det.onnx", CompileCache::graph_label(Path::new("C:/m/ocr/det.onnx"), None));
+}
+
+#[test]
+fn compile_cache_use_from_marker_and_time() {
+    use std::time::Duration;
+    let quick = Duration::from_millis(900);
+    let slow = CompileCache::SLOW_REUSE;
+    assert_eq!(CompileCacheUse::First, CompileCache::classify(true, false, slow));
+    assert_eq!(CompileCacheUse::Reused, CompileCache::classify(true, true, quick));
+    assert_eq!(CompileCacheUse::MarkerPresentButSlow, CompileCache::classify(true, true, slow));
+    assert_eq!(CompileCacheUse::None, CompileCache::classify(false, false, slow));
+    assert_eq!("marker-present-but-slow", CompileCacheUse::MarkerPresentButSlow.label());
+    assert!(CompileCache::full_speed(true, false));
+    assert!(!CompileCache::full_speed(true, true));
+    assert!(!CompileCache::full_speed(false, false));
+}
+
+#[test]
+fn full_speed_lifts_on_the_first_guard_and_restores_on_the_last() {
+    assert_eq!(Some(false), FullSpeed::transition(0, true));
+    assert_eq!(None, FullSpeed::transition(1, true));
+    assert_eq!(None, FullSpeed::transition(2, false));
+    assert_eq!(Some(true), FullSpeed::transition(1, false));
+    // Hardening never ran in this process: the guards only count.
+    let before = FullSpeed::depth();
+    {
+        let _a = FullSpeed::begin("test a");
+        let _b = FullSpeed::begin("test b");
+        assert!(FullSpeed::depth() >= before + 2);
+    }
+    assert_eq!(before, FullSpeed::depth());
+}
+
+// ---- 0.4.4: CPU topology (no hybrid-CPU assumption) ----
+
+fn topo(classes: &[u8]) -> br_worker::hosting::CpuTopology {
+    br_worker::hosting::CpuTopology::from_classes(classes, 8)
+}
+
+fn prop<'a>(p: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
+    p.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn cpu_topology_counts_efficiency_classes() {
+    // Core Ultra 7 265K: 8 P-cores (class 1), 12 E-cores (class 0).
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    let t = topo(&hybrid);
+    assert!(t.hybrid());
+    assert_eq!((20, 12, 2), (t.logical, t.efficiency, t.classes));
+    assert_eq!("cpu: hybrid, 20 logical, 12 efficiency", t.log_line());
+    // Meteor Lake style: three classes; the lowest one counts as efficiency.
+    let mtl = topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
+    assert!(mtl.hybrid());
+    assert_eq!(2, mtl.efficiency);
+    // Ryzen and older Intel: one class.
+    let ryzen = topo(&[0u8; 16]);
+    assert!(!ryzen.hybrid());
+    assert_eq!((16, 0), (ryzen.logical, ryzen.efficiency));
+    assert_eq!("cpu: uniform, 16 logical, 0 efficiency", ryzen.log_line());
+    // Probe failed: uniform with the fallback count.
+    let unknown = topo(&[]);
+    assert!(!unknown.hybrid());
+    assert_eq!(8, unknown.logical);
+}
+
+#[test]
+fn background_threads_follow_the_topology() {
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    assert_eq!(4, topo(&hybrid).background_threads());
+    // Hybrid with only two efficiency cores: no more threads than those.
+    assert_eq!(2, topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]).background_threads());
+    // Uniform: a quarter of the logical processors, at least two, no cap of four.
+    assert_eq!(2, topo(&[0u8; 4]).background_threads());
+    assert_eq!(2, topo(&[0u8; 8]).background_threads());
+    assert_eq!(4, topo(&[0u8; 16]).background_threads());
+    assert_eq!(8, topo(&[0u8; 32]).background_threads());
+    assert_eq!(2, topo(&[0u8; 1]).background_threads());
+}
+
+#[test]
+fn openvino_cpu_props_use_ecore_only_on_hybrid_cpus_only() {
+    use br_worker::inference::openvino::OpenVinoBackend;
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    let h = OpenVinoBackend::properties_for_cpu(DeviceKind::Cpu, None, &topo(&hybrid));
+    assert_eq!(Some("ECORE_ONLY"), prop(&h, "SCHEDULING_CORE_TYPE"));
+    assert_eq!(Some("4"), prop(&h, "INFERENCE_NUM_THREADS"));
+    assert_eq!(Some("NO"), prop(&h, "ENABLE_CPU_PINNING"));
+    let u = OpenVinoBackend::properties_for_cpu(DeviceKind::Cpu, None, &topo(&[0u8; 12]));
+    assert_eq!(None, prop(&u, "SCHEDULING_CORE_TYPE"));
+    assert_eq!(Some("3"), prop(&u, "INFERENCE_NUM_THREADS"));
+    assert_eq!(Some("NO"), prop(&u, "ENABLE_CPU_PINNING"));
+    // Accelerators never get CPU thread settings.
+    for kind in [DeviceKind::Npu, DeviceKind::Gpu] {
+        let a = OpenVinoBackend::properties_for_cpu(kind, None, &topo(&hybrid));
+        assert_eq!(None, prop(&a, "SCHEDULING_CORE_TYPE"));
+        assert_eq!(None, prop(&a, "INFERENCE_NUM_THREADS"));
+    }
+}
+
+#[test]
+fn whisper_props_cap_cpu_threads_by_topology() {
+    use br_worker::audio::WhisperGenAi;
+    let dir = Path::new(r"C:\cache\whisper-1");
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    let h = WhisperGenAi::properties("CPU", Some(dir), &topo(&hybrid));
+    assert!(h.len() <= 4);
+    assert_eq!(Some(r"C:\cache\whisper-1"), prop(&h, "CACHE_DIR"));
+    assert_eq!(Some("ECORE_ONLY"), prop(&h, "SCHEDULING_CORE_TYPE"));
+    assert_eq!(Some("4"), prop(&h, "INFERENCE_NUM_THREADS"));
+    let u = WhisperGenAi::properties("CPU", Some(dir), &topo(&[0u8; 8]));
+    assert_eq!(None, prop(&u, "SCHEDULING_CORE_TYPE"));
+    assert_eq!(Some("2"), prop(&u, "INFERENCE_NUM_THREADS"));
+    assert_eq!(Some("NO"), prop(&u, "ENABLE_CPU_PINNING"));
+    let n = WhisperGenAi::properties("NPU", None, &topo(&hybrid));
+    assert_eq!(vec![("NPU_TURBO", "NO".to_string())], n);
+}
+
+#[test]
+fn cpu_topology_probe_reads_this_pc() {
+    let t = br_worker::hosting::CpuTopology::probe();
+    println!("{}", t.log_line());
+    assert!(t.logical >= 1);
+    assert!(t.efficiency < t.logical);
+    assert!(t.background_threads() >= 2);
+}

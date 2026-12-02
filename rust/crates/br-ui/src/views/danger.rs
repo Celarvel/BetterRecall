@@ -13,7 +13,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -21,7 +21,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
-    render_content_dialog, render_fluent_text_box,
+    render_content_dialog_focused, render_fluent_text_box,
 };
 use crate::fluent::icons::{CALENDAR, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -152,6 +152,10 @@ pub struct DangerZoneView {
 
     dialog: Option<DangerDialog>,
     focus_handle: FocusHandle,
+    /// The open dialog's container: Tab stays inside it (sweep 13 Part E).
+    dialog_focus: FocusHandle,
+    /// The open dialog's primary and close buttons (Tab cycles between them).
+    dialog_buttons: (FocusHandle, FocusHandle),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -221,6 +225,11 @@ impl DangerZoneView {
             all_pass_input,
             dialog: None,
             focus_handle,
+            dialog_focus: cx.focus_handle(),
+            dialog_buttons: (
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ),
             _subscriptions: vec![sub1, sub2],
         }
     }
@@ -861,7 +870,7 @@ impl Render for DangerZoneView {
                     format_int_commas(count as i64),
                     format_int_commas(images as i64)
                 );
-                render_content_dialog(
+                render_content_dialog_focused(
                     "danger-export-warn",
                     "The export is not encrypted",
                     body(msg).text_color(t.text_primary).into_any_element(),
@@ -914,6 +923,7 @@ impl Render for DangerZoneView {
                         this.dialog = None;
                         cx.notify();
                     }),
+                    &self.dialog_buttons,
                 )
             }
             DangerDialog::PurgeConfirm { what, rows, scope, round } => {
@@ -921,7 +931,7 @@ impl Render for DangerZoneView {
                     "{what}\n\n{} captures will be deleted. This cannot be undone.",
                     format_int_commas(rows as i64)
                 );
-                render_content_dialog(
+                render_content_dialog_focused(
                     "danger-purge-confirm",
                     "Delete captures?",
                     body(msg).text_color(t.text_primary).into_any_element(),
@@ -956,6 +966,7 @@ impl Render for DangerZoneView {
                         this.dialog = None;
                         cx.notify();
                     }),
+                    &self.dialog_buttons,
                 )
             }
         });
@@ -969,11 +980,44 @@ impl Render for DangerZoneView {
         };
         let col_w = (viewport_w - nav_w).clamp(320.0, 997.0);
 
-        div()
+        // Sweep 13 Part D: Escape did not close these dialogs (it did on Replays). With a dialog
+        // open, focus moves into it so Escape reaches the page; it starts on Cancel, so Enter
+        // right after opening never deletes (Part F: the first Tab landed on Delete).
+        if self.dialog.is_some() && !self.dialog_focus.contains_focused(window, cx) {
+            window.focus(&self.dialog_buttons.1, cx);
+        }
+        // Sweep 13 Part E/F/G2: Tab walked the page behind the dialog. Tab arrives as Root's action
+        // (before any key handler), so `trap_tab` catches it: with a dialog open, Tab and
+        // Shift+Tab switch between its two buttons; otherwise Root moves focus as usual.
+        let tab = cx.entity().downgrade();
+        let root = div()
             .id("danger-root")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                if this.dialog.is_some() && ev.keystroke.key == "escape" {
+                    this.dialog = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }));
+        crate::fluent::controls::trap_tab(root, cx, move |_, window, cx| {
+            let open = tab
+                .update(cx, |this, cx| {
+                    if this.dialog.is_none() {
+                        return false;
+                    }
+                    let (primary, close) = this.dialog_buttons.clone();
+                    let next = if primary.is_focused(window) { close } else { primary };
+                    window.focus(&next, cx);
+                    true
+                })
+                .unwrap_or(false);
+            if !open {
+                cx.propagate();
+            }
+        })
             .child(
                 v_flex()
                     .id("danger-scroll")
@@ -1463,7 +1507,16 @@ impl Render for DangerZoneView {
                             ),
                     ),
             )
-            .when_some(dialog_overlay, |d, el| d.child(el))
+            .when_some(dialog_overlay, |d, el| {
+                d.child(
+                    div()
+                        .id("danger-dialog-focus")
+                        .absolute()
+                        .inset_0()
+                        .track_focus(&self.dialog_focus)
+                        .child(el),
+                )
+            })
     }
 }
 

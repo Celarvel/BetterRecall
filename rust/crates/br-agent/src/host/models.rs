@@ -53,6 +53,9 @@ fn state_str(state: ComponentState) -> &'static str {
     }
 }
 
+/// `ModelComponent.state` of a missing model that `selection.json` leaves out on this PC.
+pub const NOT_NEEDED: &str = "not-needed";
+
 /// Builds the `ModelsList` snapshot for `models_dir` against `catalog`.
 ///
 /// Sweep 9 E3: `bytes` of a partly downloaded component and the set totals count only what is
@@ -68,7 +71,8 @@ pub fn list_models(
         .into_iter()
         .collect();
     // 0.4.3: what `selection.json` leaves out on this PC is not counted.
-    let selective = br_fetch::Selection::load(models_dir) != br_fetch::Selection::default();
+    let selection = br_fetch::Selection::load(models_dir);
+    let selective = selection != br_fetch::Selection::default();
     let left = |c: &Component| -> u64 {
         match states.get(&c.id).copied() {
             Some(ComponentState::Complete) => 0,
@@ -96,7 +100,13 @@ pub fn list_models(
                 } else {
                     c.bytes
                 },
-                state: state_str(state).to_string(),
+                // 0.4.4: a model this PC leaves out (SigLIP 2 without an NPU failure) is "not
+                // needed", not "not installed"; Download still fetches it on request.
+                state: if state == ComponentState::Missing && !selection.wants_component(&c.id) {
+                    NOT_NEEDED.to_string()
+                } else {
+                    state_str(state).to_string()
+                },
             }
         })
         .collect();
@@ -121,6 +131,19 @@ pub fn list_models(
         downloading,
         needed: needed_models(models_dir, catalog, needed),
     }
+}
+
+/// Sweep 13 N4: the worker's wish list without the models outside BetterRecall Lite when Lite
+/// runs (asked for before a switch to Lite; the next start would delete them again).
+pub fn needed_for_edition(mut list: ModelFileList, catalog: &Catalog, lite: bool) -> ModelFileList {
+    if lite {
+        list.components.retain(|id, _| {
+            catalog
+                .component(id)
+                .is_some_and(|c| c.sets.iter().any(|s| s == br_fetch::ModelSet::Lite.as_str()))
+        });
+    }
+    list
 }
 
 /// 0.4.3: the entries of `cache\models-needed.json` still missing on disk, with their size.
@@ -348,6 +371,9 @@ fn sanitize_error(err: &FetchError) -> String {
         FetchError::InUse => {
             "Another model download is running (BetterRecall Setup or this page). Try again when it ends."
                 .to_string()
+        }
+        FetchError::FileOpen { .. } => {
+            "A model file is in use. Restart BetterRecall and try again.".to_string()
         }
     }
 }

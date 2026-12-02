@@ -37,7 +37,8 @@ use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, friendly_error_text, is_user_paused, pause_button_label,
     status_detail_parts, status_state_parts,
 };
-use crate::views::about::AboutView;
+use crate::views::about::{AboutEvent, AboutView};
+use crate::views::donate::DonateFocus;
 use crate::views::audit::AuditView;
 use crate::views::bench::BenchView;
 use crate::views::chat::ChatPageView;
@@ -152,6 +153,14 @@ pub struct MainShell {
     onboarding_view: Entity<OnboardingView>,
     /// "What's new" was checked once this session (plan 0.4.2 item 4).
     whats_new_checked: bool,
+    /// 0.4.4: the donation prompt is open, and its "Don't show this again" box.
+    donate_open: bool,
+    donate_hide: bool,
+    donate_focus: DonateFocus,
+    /// The prompt was checked once this session (it opens by itself at most once).
+    donate_checked: bool,
+    /// `--mock-no-shell`: links are logged, not opened.
+    no_shell: bool,
     /// Keeps the window's focus path inside Root, so Tab / Shift+Tab reach the first tab stop.
     focus_handle: FocusHandle,
     /// Focus handle for the NavigationView hamburger toggle button (initial keyboard focus on launch).
@@ -352,6 +361,8 @@ impl MainShell {
                 this.show_intro_wizard = false;
                 this.navigate(*page, param.clone(), window, cx);
                 window.focus(&this.focus_handle, cx);
+                // 0.4.4: the donation prompt follows onboarding and "What's new".
+                this.maybe_show_donate(true, window, cx);
                 cx.notify();
             },
         ));
@@ -372,6 +383,13 @@ impl MainShell {
                     }
                     this.start_onboarding(OnboardingMode::Full, 0, window, cx);
                 }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &about_view,
+            window,
+            |this, _, ev: &AboutEvent, window, cx| match ev {
+                AboutEvent::ShowDonate => this.open_donate(false, window, cx),
             },
         ));
         subscriptions.push(cx.observe_window_activation(window, |_this, _window, cx| {
@@ -462,6 +480,11 @@ impl MainShell {
             mcp_view,
             onboarding_view,
             whats_new_checked: false,
+            donate_open: false,
+            donate_hide: false,
+            donate_focus: DonateFocus::new(cx),
+            donate_checked: false,
+            no_shell,
             focus_handle,
             nav_toggle_focus,
             _subscriptions: subscriptions,
@@ -737,7 +760,109 @@ impl MainShell {
             crate::views::onboarding::start_mode(&s.ui.onboarded, env!("CARGO_PKG_VERSION"))
         {
             self.start_onboarding(mode, 0, window, cx);
+        } else {
+            self.maybe_show_donate(false, window, cx);
         }
+    }
+
+    /// 0.4.4: opens the donation prompt by itself once after onboarding and once after each
+    /// update, unless "Don't show this again" is ticked. `after_onboarding`: onboarding (or
+    /// "What's new") just ended, so its marker may not be in the settings yet.
+    fn maybe_show_donate(&mut self, after_onboarding: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.donate_checked || self.donate_open {
+            return;
+        }
+        let s = self.agent.settings();
+        let current = env!("CARGO_PKG_VERSION");
+        let onboarded = if after_onboarding { current } else { s.ui.onboarded.as_str() };
+        if !crate::views::donate::should_auto_show(s.ui.donate_hidden, &s.ui.donate_shown, onboarded, current) {
+            return;
+        }
+        self.donate_checked = true;
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            let _ = agent.set_string_setting("ui.donateShown", current.to_string());
+        })
+        .detach();
+        self.open_donate(true, window, cx);
+    }
+
+    /// Opens the donation prompt with focus on Close. `auto`: it opened by itself.
+    pub fn open_donate(&mut self, auto: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_intro_wizard {
+            return;
+        }
+        if !auto {
+            self.donate_checked = true;
+        }
+        self.donate_hide = self.agent.settings().ui.donate_hidden;
+        self.donate_open = true;
+        window.focus(&self.donate_focus.buttons.1, cx);
+        cx.notify();
+    }
+
+    /// Closes the prompt, saving "Don't show this again" when it changed; `donate` opens the
+    /// donations page first.
+    fn close_donate(&mut self, donate: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.donate_open {
+            return;
+        }
+        self.donate_open = false;
+        if donate && let Err(e) = crate::links::open_url(crate::links::DONATE, self.no_shell) {
+            self.action_bar = Some((InfoBarSeverity::Error, format!("Could not open the donations page: {e}")));
+        }
+        let hide = self.donate_hide;
+        if hide != self.agent.settings().ui.donate_hidden {
+            let agent = self.agent.clone();
+            cx.background_spawn(async move {
+                let _ = agent.set_bool_setting("ui.donateHidden", hide);
+            })
+            .detach();
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn render_donate(&self, t: &FluentTheme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let toggle = cx.entity().downgrade();
+        let donate = cx.entity().downgrade();
+        let close = cx.entity().downgrade();
+        let dialog = crate::views::donate::render_donate_dialog(
+            self.donate_hide,
+            &self.donate_focus,
+            t,
+            move |v, _, cx| {
+                let _ = toggle.update(cx, |this, cx| {
+                    this.donate_hide = v;
+                    cx.notify();
+                });
+            },
+            move |_, window, cx| {
+                let _ = donate.update(cx, |this, cx| this.close_donate(true, window, cx));
+            },
+            move |_, window, cx| {
+                let _ = close.update(cx, |this, cx| this.close_donate(false, window, cx));
+            },
+        );
+        let tab = cx.entity().downgrade();
+        let layer = div()
+            .id("donate-layer")
+            .absolute()
+            .inset_0()
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.close_donate(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(dialog);
+        crate::fluent::controls::trap_tab(layer, cx, move |back, window, cx| {
+            let _ = tab.update(cx, |this, cx| {
+                let next = this.donate_focus.next(window, back);
+                window.focus(&next, cx);
+            });
+        })
+        .into_any_element()
     }
 
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1022,10 +1147,11 @@ impl MainShell {
 }
 
 impl MainShell {
-    /// U33: WinUI ContentDialog fades out when it closes. Page dialogs are plain elements that are
-    /// simply not rendered once closed, so the shell notes the frame a modal disappears in and
-    /// paints the dialog smoke over the window, fading out over `motion::FAST`. Reduced motion
-    /// skips it. It never takes the mouse.
+    /// U33: WinUI ContentDialog fades out when it closes. A dialog closed by its buttons fades out
+    /// itself (`render_content_dialog`); one closed any other way (Escape, a lock) is simply not
+    /// rendered any more, so the shell notes the frame it disappears in and paints the dialog
+    /// smoke over the window, fading out over `motion::FAST`. Reduced motion skips it. It never
+    /// takes the mouse.
     fn modal_exit_layer(&self, t: &FluentTheme, reduced: bool) -> impl IntoElement {
         let state = self.modal_exit.clone();
         let smoke = t.smoke_fill_default;
@@ -1033,9 +1159,11 @@ impl MainShell {
             move |_, _, _| {
                 let now_modal = crate::fluent::controls::modal_shown();
                 let (was_modal, start) = state.get();
+                // U33: a dialog closed by its buttons faded out itself (smoke included).
+                let faded = !now_modal && was_modal && crate::fluent::controls::take_faded_out();
                 let start = if now_modal {
                     None
-                } else if was_modal && !reduced {
+                } else if was_modal && !reduced && !faded {
                     Some(std::time::Instant::now())
                 } else {
                     start
@@ -1205,6 +1333,7 @@ impl Render for MainShell {
                     let entity_nav = cx.entity().downgrade();
                     let entity_unlock = cx.entity().downgrade();
                     let entity_call = cx.entity().downgrade();
+                    let entity_donate = cx.entity().downgrade();
                     let show_launcher = self.on_show_launcher.clone();
                     let callbacks = HomeCallbacks {
                         on_navigate: Rc::new(move |page, group, window, cx| {
@@ -1221,6 +1350,11 @@ impl Render for MainShell {
                         on_agent_call: Rc::new(move |call, window, cx| {
                             let _ = entity_call.update(cx, |this, cx| {
                                 this.run_home_call(call, window, cx);
+                            });
+                        }),
+                        on_show_donate: Rc::new(move |window, cx| {
+                            let _ = entity_donate.update(cx, |this, cx| {
+                                this.open_donate(false, window, cx);
                             });
                         }),
                     };
@@ -1508,6 +1642,7 @@ impl Render for MainShell {
                     ),
                 )
             });
+        let donate = self.donate_open && !self.show_intro_wizard;
         let content_host = v_flex()
             .id("content-host")
             .size_full()
@@ -1518,8 +1653,23 @@ impl Render for MainShell {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when(dim_data_page, |d| d.opacity(0.5))
-                    .child(page_body),
+                    .relative()
+                    .child(
+                        div()
+                            .size_full()
+                            .when(dim_data_page, |d| d.opacity(0.5))
+                            .child(page_body),
+                    )
+                    // 0.4.4: the donation prompt sits over the page like a page's own dialog; the
+                    // nav pane, status bar and banners get their smoke from `modal_smoke_layer`
+                    // (a window-wide smoke dimmed them twice). Focus outside the prompt goes back
+                    // to Close, so Escape and Tab stay with it (Part G2).
+                    .when(donate, |d| {
+                        if !self.donate_focus.contains(window) {
+                            window.focus(&self.donate_focus.buttons.1, cx);
+                        }
+                        d.child(self.render_donate(&t, cx))
+                    }),
             )
             .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
             // V9: the status bar belongs to the content area, not the window: the nav pane keeps
@@ -1891,6 +2041,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             "capture-stalled" => (
                 "Screen capture gets no images".to_string(),
                 "Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.".to_string(),
+                false,
+                false,
+            ),
+            "capture-output-stalled" => (
+                "A screen gets no images".to_string(),
+                "Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.".to_string(),
                 false,
                 false,
             ),

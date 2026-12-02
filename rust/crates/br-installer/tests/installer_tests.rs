@@ -1594,6 +1594,10 @@ fn i3_install_space_check_includes_model_bytes() {
     );
     let (mut cat, _) = tiny_catalog_data();
     cat.components[0].bytes = 100_000;
+    // Sweep 13 N11: the check counts the files this PC downloads, so the files carry the size.
+    for f in &mut cat.components[0].files {
+        f.size = 100_000;
+    }
 
     // 50_000 bytes is plenty for the 5-byte payload, but not enough once model bytes are added.
     let err = install_with_space(

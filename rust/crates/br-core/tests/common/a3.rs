@@ -470,6 +470,13 @@ impl AgentControl for FakeAgent {
         self.presence.lock().unwrap().push(presence.to_string());
     }
 
+    fn set_hello_owner(&self, hwnd: isize, client_pid: i32) {
+        self.presence
+            .lock()
+            .unwrap()
+            .push(format!("hello-owner {hwnd} {client_pid}"));
+    }
+
     fn unlock(&self, _ct: &CancelToken) -> bool {
         self.calls.lock().unwrap().push("unlock".to_string());
         let ok = self.unlock_result.load(Ordering::Acquire);

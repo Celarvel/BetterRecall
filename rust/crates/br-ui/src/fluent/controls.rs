@@ -380,7 +380,11 @@ impl RenderOnce for FluentButton {
                     if reduced { s } else { s.opacity(0.95) }
                 })
                 .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
                 })
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -483,7 +487,11 @@ impl RenderOnce for FluentHyperlinkButton {
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .active(move |s| s.bg(active_bg).text_color(active_fg))
                 .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
                 })
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -744,7 +752,11 @@ impl RenderOnce for FluentToggleSwitch {
                         });
                     })
                     .when_some(on_toggle_click, |d, cb| {
-                        d.on_click(move |_, window, cx| cb(!checked, window, cx))
+                        d.on_click(move |ev, window, cx| {
+                            if !ev.is_keyboard() {
+                                cb(!checked, window, cx);
+                            }
+                        })
                     })
                     .when_some(on_toggle_key, |d, cb| {
                         d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -1485,7 +1497,11 @@ impl RenderOnce for FluentDropdownButton {
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
                 .active(move |s| s.bg(bg_active))
                 .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
                 })
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -1783,13 +1799,80 @@ fn menu_flyout_div(
 
 // ---------------- FluentContentDialog (WinUI 3 ContentDialog) ----------------
 
+type ClosingDialogs = std::collections::HashMap<&'static str, std::time::Instant>;
+type DialogHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 thread_local! {
     static MODAL_SHOWN: Cell<bool> = const { Cell::new(false) };
+    /// U33: dialogs fading out after a button press, by id prefix, with the time it was pressed.
+    static CLOSING: std::cell::RefCell<ClosingDialogs> = std::cell::RefCell::new(ClosingDialogs::new());
+    /// U33: opacity of the closing dialog in this frame (1.0 when none is closing); the smoke over
+    /// the nav pane and status bar follows it.
+    static MODAL_OPACITY: Cell<f32> = const { Cell::new(1.0) };
+    /// U33: a dialog has just faded out itself, so the shell's smoke exit fade is not run again.
+    static FADED_OUT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// U33: the closing dialog already faded out; the shell skips its own smoke fade once.
+pub fn take_faded_out() -> bool {
+    FADED_OUT.with(|f| f.replace(false))
+}
+
+/// U33: forget a stale "faded out" mark while a dialog is still shown.
+pub fn clear_faded_out() {
+    FADED_OUT.with(|f| f.set(false));
+}
+
+/// Opacity of the window smoke this frame (U33 exit fade).
+pub fn modal_opacity() -> f32 {
+    MODAL_OPACITY.with(Cell::get)
+}
+
+/// U33: WinUI's ContentDialog fades out before its result is acted on. A button press starts the
+/// dialog's fade (`motion::FAST`) and runs the handler when it ends; the page then closes the
+/// dialog. A handler that keeps the dialog open (an error to show) gets it back at full opacity.
+/// Reduced motion runs the handler at once.
+fn fade_then(
+    id_prefix: &'static str,
+    handler: DialogHandler,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |ev, window, cx| {
+        if CLOSING.with(|c| c.borrow().contains_key(id_prefix)) {
+            return;
+        }
+        if motion::is_reduced(cx) {
+            handler(ev, window, cx);
+            return;
+        }
+        CLOSING.with(|c| c.borrow_mut().insert(id_prefix, std::time::Instant::now()));
+        window.refresh();
+        let ev = ev.clone();
+        let handler = handler.clone();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(motion::FAST).await;
+                let _ = cx.update(|window, cx| {
+                    CLOSING.with(|c| c.borrow_mut().remove(id_prefix));
+                    FADED_OUT.with(|f| f.set(true));
+                    handler(&ev, window, cx);
+                    window.refresh();
+                });
+            })
+            .detach();
+    }
+}
+
+/// Exit opacity of the dialog `id_prefix` (`None` when it is not closing).
+fn closing_opacity(id_prefix: &'static str) -> Option<f32> {
+    let start = CLOSING.with(|c| c.borrow().get(id_prefix).copied())?;
+    // Past the fade the handler is about to run: keep it invisible until then.
+    Some(motion::exit_fade(start.elapsed(), false).unwrap_or(0.0))
 }
 
 /// U6: start of a main-window frame; modal dialogs rendered after this mark the frame modal.
 pub fn begin_modal_frame() {
     MODAL_SHOWN.with(|m| m.set(false));
+    MODAL_OPACITY.with(|m| m.set(1.0));
 }
 
 /// A modal dialog (smoke backdrop) is part of the frame being drawn.
@@ -1816,7 +1899,9 @@ pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
         },
         move |bounds, hitbox, window, _cx| {
             if hitbox.is_some() {
-                window.paint_quad(gpui::PaintQuad::new(bounds).background(smoke));
+                let mut c = smoke;
+                c.alpha *= modal_opacity();
+                window.paint_quad(gpui::PaintQuad::new(bounds).background(c));
             }
         },
     )
@@ -1839,20 +1924,155 @@ pub fn render_content_dialog(
     on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    render_content_dialog_with(
+        id_prefix,
+        title_text,
+        body_el,
+        primary_label,
+        close_label,
+        danger,
+        primary_disabled,
+        t,
+        on_primary,
+        on_close,
+        true,
+        None,
+    )
+}
+
+/// [`render_content_dialog`] with the caller's focus handles for the primary and close buttons,
+/// so a page can keep Tab inside the dialog and start focus on Close (sweep 13 Part F: Danger
+/// zone dialogs opened with Delete first in the Tab order).
+#[allow(clippy::too_many_arguments)]
+pub fn render_content_dialog_focused(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    danger: bool,
+    primary_disabled: bool,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    focus: &(FocusHandle, FocusHandle),
+) -> AnyElement {
+    render_content_dialog_with(
+        id_prefix,
+        title_text,
+        body_el,
+        primary_label,
+        close_label,
+        danger,
+        primary_disabled,
+        t,
+        on_primary,
+        on_close,
+        true,
+        Some(focus),
+    )
+}
+
+/// [`render_content_dialog`] for a dialog whose primary button may keep it open (an agent call
+/// that can fail and show its error in the dialog): the primary acts at once, Close still fades.
+#[allow(clippy::too_many_arguments)]
+pub fn render_content_dialog_async(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    danger: bool,
+    primary_disabled: bool,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    render_content_dialog_with(
+        id_prefix,
+        title_text,
+        body_el,
+        primary_label,
+        close_label,
+        danger,
+        primary_disabled,
+        t,
+        on_primary,
+        on_close,
+        false,
+        None,
+    )
+}
+
+/// Keeps Tab inside a dialog. Tab and Shift+Tab reach a page as gpui-component Root's
+/// `root::Tab` / `root::TabPrev` actions, and a keybinding runs before any key-down listener, so a
+/// dialog's own `"tab"` key handler never sees them (sweep 13 Part G2: Tab walked the page behind
+/// the donation prompt). `el` handles both actions with `on_tab(back)` and stops them there.
+pub fn trap_tab<E: gpui::InteractiveElement>(
+    el: E,
+    cx: &App,
+    on_tab: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> E {
+    let on_tab = Rc::new(on_tab);
+    let mut el = el;
+    for (name, back) in [("root::Tab", false), ("root::TabPrev", true)] {
+        if let Ok(action) = cx.build_action(name, None) {
+            let f = on_tab.clone();
+            el = el.on_boxed_action(&*action, move |_, window, cx| f(back, window, cx));
+        }
+    }
+    el
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_content_dialog_with(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    danger: bool,
+    primary_disabled: bool,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    fade_primary: bool,
+    focus: Option<&(FocusHandle, FocusHandle)>,
+) -> AnyElement {
+    let on_primary: DialogHandler = Rc::new(on_primary);
     let mut primary_btn = FluentButton::new((id_prefix, 1usize))
         .label(primary_label)
-        .disabled(primary_disabled)
-        .on_click(on_primary);
+        .disabled(primary_disabled);
+    if let Some((p, _)) = focus {
+        primary_btn = primary_btn.focus_handle(p.clone());
+    }
+    primary_btn = if fade_primary {
+        primary_btn.on_click(fade_then(id_prefix, on_primary))
+    } else {
+        primary_btn.on_click(move |ev, window, cx| {
+            if !CLOSING.with(|c| c.borrow().contains_key(id_prefix)) {
+                on_primary(ev, window, cx);
+            }
+        })
+    };
     primary_btn = if danger {
         primary_btn.danger()
     } else {
         primary_btn.accent()
     };
 
-    let close_btn = FluentButton::new((id_prefix, 2usize))
+    let mut close_btn = FluentButton::new((id_prefix, 2usize))
         .label(close_label)
-        .on_click(on_close);
+        .on_click(fade_then(id_prefix, Rc::new(on_close)));
+    if let Some((_, c)) = focus {
+        close_btn = close_btn.focus_handle(c.clone());
+    }
     note_modal();
+    clear_faded_out();
+    let exit = closing_opacity(id_prefix);
+    if let Some(f) = exit {
+        MODAL_OPACITY.with(|m| m.set(m.get().min(f)));
+    }
 
     let backdrop = div()
         .id((id_prefix, 0usize))
@@ -1863,6 +2083,10 @@ pub fn render_content_dialog(
         .items_center()
         .justify_center()
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        // Part G2: the wheel over a dialog scrolled the page behind it.
+        .on_scroll_wheel(|_, _, cx| {
             cx.stop_propagation();
         })
         // B1: the 16 px rise is visible: the fade ends after 83 ms, the rise runs the full 250 ms.
@@ -1900,6 +2124,17 @@ pub fn render_content_dialog(
             motion::NORMAL,
             0.0,
         ));
+    // U33: closing, the whole dialog (smoke and box) fades out; a canvas keeps frames coming.
+    if let Some(f) = exit {
+        return backdrop
+            .opacity(f)
+            .child(
+                canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
+                    .absolute()
+                    .size_0(),
+            )
+            .into_any_element();
+    }
     // 0.4.3: the smoke fades in while the dialog rises into place.
     motion::fade_in(backdrop, (id_prefix, 9usize), motion::FAST).into_any_element()
 }
@@ -2386,7 +2621,11 @@ impl RenderOnce for FluentCalendarDatePicker {
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
                 .active(move |s| s.bg(bg_active))
                 .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
                 })
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -2910,6 +3149,7 @@ pub struct FluentCheckBox {
     disabled: bool,
     label: Option<SharedString>,
     on_toggle: Option<ToggleHandler>,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl FluentCheckBox {
@@ -2920,6 +3160,7 @@ impl FluentCheckBox {
             disabled: false,
             label: None,
             on_toggle: None,
+            focus_handle: None,
         }
     }
 
@@ -2933,6 +3174,12 @@ impl FluentCheckBox {
         self
     }
 
+    /// The caller's focus handle (a dialog that keeps Tab inside it).
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
     pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(f));
         self
@@ -2942,7 +3189,10 @@ impl FluentCheckBox {
 impl RenderOnce for FluentCheckBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-chk-focus");
+        let focus_handle = match self.focus_handle {
+            Some(h) => h,
+            None => keyed_focus_handle(window, cx, &self.id, "fluent-chk-focus"),
+        };
 
         let checked = self.checked;
         let disabled = self.disabled;
@@ -2996,7 +3246,11 @@ impl RenderOnce for FluentCheckBox {
                     .track_focus(&focus_handle)
                     .focus_visible(move |s| s.shadow(shadows.clone()))
                     .when_some(on_click, |d, cb| {
-                        d.on_click(move |_, window, cx| cb(!checked, window, cx))
+                        d.on_click(move |ev, window, cx| {
+                            if !ev.is_keyboard() {
+                                cb(!checked, window, cx);
+                            }
+                        })
                     })
                     .when_some(on_key, |d, cb| {
                         d.on_key_down(move |ev: &KeyDownEvent, window, cx| {

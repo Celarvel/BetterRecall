@@ -16,8 +16,10 @@ pub const TOUR_JSON: &str = "tour/tour.json";
 const MAX_SLIDES: usize = 20;
 const MAX_TITLE: usize = 60;
 const MAX_TEXT: usize = 240;
-/// Default time each slide stays up.
+/// Time a slide without animation (no GIF, or Limited Motion) stays up.
 pub const DEFAULT_SLIDE_MS: u32 = 7000;
+/// Plan 0.4.4 item 5: an animated slide moves on after its GIF has played this many times.
+pub const PLAYS_PER_SLIDE: u32 = 2;
 /// Frame time of the recorded GIFs (10 fps).
 pub const FRAME_MS: u32 = 100;
 
@@ -97,6 +99,8 @@ pub struct Tick {
 }
 
 /// Slide and frame position. `still` (Limited Motion or Windows animations off) keeps frame 0.
+/// An animated slide plays its GIF `PLAYS_PER_SLIDE` times, then the next slide starts; a slide
+/// with one frame stays up for `slide_ms`. There are no Back and Next buttons (plan 0.4.4 item 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TourState {
     pub slides: usize,
@@ -105,6 +109,7 @@ pub struct TourState {
     pub frame: usize,
     pub frames: usize,
     pub elapsed_ms: u32,
+    pub plays: u32,
     pub still: bool,
 }
 
@@ -117,33 +122,47 @@ impl TourState {
             frame: 0,
             frames: 1,
             elapsed_ms: 0,
+            plays: 0,
             still,
         }
+    }
+
+    fn animated(&self) -> bool {
+        !self.still && self.frames > 1
     }
 
     /// Called every `FRAME_MS`.
     pub fn tick(&mut self, ms: u32) -> Tick {
         let mut t = Tick::default();
-        self.elapsed_ms = self.elapsed_ms.saturating_add(ms);
-        if self.elapsed_ms >= self.slide_ms {
-            self.go(1);
-            t.slide = true;
+        if self.animated() {
+            self.frame += 1;
+            if self.frame >= self.frames {
+                self.frame = 0;
+                self.plays += 1;
+                if self.plays >= PLAYS_PER_SLIDE {
+                    self.next();
+                    t.slide = true;
+                    return t;
+                }
+            }
+            t.frame = true;
             return t;
         }
-        if !self.still && self.frames > 1 {
-            self.frame = (self.frame + 1) % self.frames;
-            t.frame = true;
+        self.elapsed_ms = self.elapsed_ms.saturating_add(ms);
+        if self.elapsed_ms >= self.slide_ms {
+            self.next();
+            t.slide = true;
         }
         t
     }
 
-    /// Back (-1) or Next (+1); wraps around.
-    pub fn go(&mut self, delta: isize) {
-        let n = self.slides as isize;
-        self.index = ((self.index as isize + delta).rem_euclid(n)) as usize;
+    /// The next slide, wrapping after the last.
+    pub fn next(&mut self) {
+        self.index = (self.index + 1) % self.slides;
         self.frame = 0;
         self.frames = 1;
         self.elapsed_ms = 0;
+        self.plays = 0;
     }
 
     /// "3 of 12".
@@ -190,41 +209,54 @@ mod tests {
         let ids: Vec<&str> = d.slides.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
             vec![
-                "search", "ocr", "audio", "ask", "timeline", "replay", "playback", "privacy",
-                "security", "local-ai", "mcp", "delete"
+                "search", "timeline", "replay", "audio", "ask", "privacy", "security",
+                "os-integrity", "local-ai", "mcp", "ipc"
             ],
             ids
         );
     }
 
+    const FRAME: Tick = Tick {
+        frame: true,
+        slide: false,
+    };
+    const SLIDE: Tick = Tick {
+        frame: false,
+        slide: true,
+    };
+
     #[test]
-    fn ticks_advance_frames_then_slides_and_wrap() {
+    fn an_animated_slide_plays_twice_then_moves_on() {
         let mut s = TourState::new(3, 1000, false);
         s.frames = 4;
-        assert_eq!(
-            Tick {
-                frame: true,
-                slide: false
-            },
-            s.tick(100)
-        );
-        assert_eq!(1, s.frame);
-        for _ in 0..8 {
+        // First play: frames 1, 2, 3, then back to 0.
+        for want in [1, 2, 3, 0] {
+            assert_eq!(FRAME, s.tick(100));
+            assert_eq!(want, s.frame);
+        }
+        assert_eq!(1, s.plays);
+        // Second play ends on the next slide, whatever slide_ms says.
+        for _ in 0..3 {
+            assert_eq!(FRAME, s.tick(100));
+        }
+        assert_eq!(SLIDE, s.tick(100));
+        assert_eq!((1, 0, 0), (s.index, s.frame, s.plays));
+    }
+
+    #[test]
+    fn a_slide_without_animation_stays_for_slide_ms_and_the_deck_wraps() {
+        let mut s = TourState::new(2, 1000, false);
+        for _ in 0..9 {
+            assert_eq!(Tick::default(), s.tick(100));
+        }
+        assert_eq!(SLIDE, s.tick(100));
+        assert_eq!(1, s.index);
+        for _ in 0..9 {
             s.tick(100);
         }
-        assert_eq!(
-            Tick {
-                frame: false,
-                slide: true
-            },
-            s.tick(100)
-        );
-        assert_eq!((1, 0), (s.index, s.frame));
-        s.go(-2);
-        assert_eq!(2, s.index, "wraps backwards");
-        s.go(1);
-        assert_eq!(0, s.index, "wraps forwards");
-        assert_eq!("1 of 3", s.counter());
+        assert_eq!(SLIDE, s.tick(100));
+        assert_eq!(0, s.index, "wraps after the last slide");
+        assert_eq!("1 of 2", s.counter());
     }
 
     #[test]
@@ -233,5 +265,9 @@ mod tests {
         s.frames = 10;
         assert_eq!(Tick::default(), s.tick(100));
         assert_eq!(0, s.frame);
+        for _ in 0..9 {
+            s.tick(100);
+        }
+        assert_eq!(1, s.index, "a still slide moves on after slide_ms");
     }
 }

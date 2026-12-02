@@ -76,6 +76,40 @@ pub struct FileStamp {
     size: u64,
     write_time: u64,
     change_time: i64,
+    /// Sweep 9 F1r2 (recheck): the change journal's USN of the file. Every data write moves it
+    /// and user mode cannot set it, unlike the times; 0 where the volume keeps no journal.
+    usn: i64,
+}
+
+/// USN of the file behind `h` (`FSCTL_READ_FILE_USN_DATA`), or 0 when there is no journal.
+fn file_usn(h: windows::Win32::Foundation::HANDLE) -> i64 {
+    use windows::Win32::System::IO::DeviceIoControl;
+    const FSCTL_READ_FILE_USN_DATA: u32 = 0x0009_00EB;
+    let mut buf = [0u64; 128];
+    let mut got = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            h,
+            FSCTL_READ_FILE_USN_DATA,
+            None,
+            0,
+            Some(buf.as_mut_ptr().cast()),
+            std::mem::size_of_val(&buf) as u32,
+            Some(&mut got as *mut u32),
+            None,
+        )
+    };
+    if ok.is_err() || got < 48 {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), got as usize) };
+    let at = |o: usize| i64::from_le_bytes(bytes[o..o + 8].try_into().unwrap_or([0; 8]));
+    // USN_RECORD_V2: Usn at 24 (64-bit file ids); V3: at 40 (128-bit ids).
+    match u16::from_le_bytes([bytes[4], bytes[5]]) {
+        2 => at(24),
+        3 | 4 => at(40),
+        _ => 0,
+    }
 }
 
 /// Stamp of the file at `path`, or `None` when it cannot be opened or queried.
@@ -107,6 +141,7 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
         write_time: (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
             | u64::from(info.ftLastWriteTime.dwLowDateTime),
         change_time: basic.ChangeTime,
+        usn: file_usn(h),
     })
 }
 

@@ -4,10 +4,12 @@
 
 Looks up the SHA-256 of the installer and of every PE file (.exe, .dll) in the release layout. Nothing is uploaded
 unless --upload is given: an upload makes the file public on VirusTotal, so only upload the final release build.
-Needs an API key in the VT_API_KEY environment variable. Run by hand at release time (docs/release-procedure.md);
-never from tests or CI.
+Needs an API key: the VT_API_KEY environment variable, or else the Windows Credential Manager entry
+"BetterRecall/VirusTotal" saved once with --store-key (asks for the key without echo; the key is never printed).
+Run by hand at release time (docs/release-procedure.md); never from tests or CI.
 
 usage: python Scripts/virustotal_check.py --installer PATH [--layout DIR] [--upload] [--json OUT]
+       python Scripts/virustotal_check.py --store-key | --forget-key | --key-status
 exit codes: 0 clean (no engine flags anything), 1 detections found, 2 unknown files left (not on VirusTotal and not
 uploaded) or analysis still pending, 3 error (bad arguments, VT_API_KEY not set, missing file, --layout not a folder
 or without PE files, network or parse error, quota used up)
@@ -42,6 +44,78 @@ def sha256(path: Path) -> str:
 
 class QuotaError(Exception):
     pass
+
+
+CRED_TARGET = "BetterRecall/VirusTotal"
+
+
+def _cred_api():
+    import ctypes
+    from ctypes import wintypes
+
+    class CREDENTIAL(ctypes.Structure):
+        _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR),
+                    ("Comment", wintypes.LPWSTR), ("LastWritten", wintypes.FILETIME),
+                    ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                    ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD), ("Attributes", ctypes.c_void_p),
+                    ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR)]
+
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    adv.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIAL))]
+    adv.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIAL), wintypes.DWORD]
+    adv.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+    adv.CredFree.argtypes = [ctypes.c_void_p]
+    return ctypes, CREDENTIAL, adv
+
+
+CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE = 1, 2
+
+
+def stored_key() -> str:
+    """The key saved with --store-key, or "" (also off Windows)."""
+    if os.name != "nt":
+        return ""
+    ctypes, CREDENTIAL, adv = _cred_api()
+    ptr = ctypes.POINTER(CREDENTIAL)()
+    if not adv.CredReadW(CRED_TARGET, CRED_TYPE_GENERIC, 0, ctypes.byref(ptr)):
+        return ""
+    try:
+        c = ptr.contents
+        return bytes(c.CredentialBlob[:c.CredentialBlobSize]).decode("utf-16-le").strip()
+    finally:
+        adv.CredFree(ptr)
+
+
+def store_key(key: str) -> None:
+    ctypes, CREDENTIAL, adv = _cred_api()
+    blob = key.encode("utf-16-le")
+    buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+    c = CREDENTIAL(Type=CRED_TYPE_GENERIC, TargetName=CRED_TARGET, CredentialBlobSize=len(blob),
+                   CredentialBlob=ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)),
+                   Persist=CRED_PERSIST_LOCAL_MACHINE, UserName="api-key")
+    if not adv.CredWriteW(ctypes.byref(c), 0):
+        raise OSError(ctypes.get_last_error(), "CredWriteW failed")
+
+
+def forget_key() -> bool:
+    ctypes, _, adv = _cred_api()
+    return bool(adv.CredDeleteW(CRED_TARGET, CRED_TYPE_GENERIC, 0))
+
+
+def looks_like_key(key: str) -> bool:
+    return len(key) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in key)
+
+
+def check_key(key: str) -> str:
+    """'ok', 'rejected' or an error text; looks up a well-known hash (EICAR), uploads nothing."""
+    eicar = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+    try:
+        request("GET", f"{API}/files/{eicar}", key)
+        return "ok"
+    except urllib.error.HTTPError as e:
+        return "rejected" if e.code in (401, 403) else f"HTTP {e.code}"
+    except (urllib.error.URLError, OSError, QuotaError) as e:
+        return str(e)
 
 
 def request(method: str, url: str, key: str, body: bytes | None = None, ctype: str | None = None) -> dict | None:
@@ -112,6 +186,7 @@ def _self_test() -> None:
         }
     })
     assert v["flagged"] == {} and v["stats"] == {} and v["major"] == []
+    assert looks_like_key("a" * 64) and not looks_like_key("a" * 63) and not looks_like_key("g" * 64)
 
     # S7-16 (2): duplicate SHA-256 files reuse cached lookup; --json OSError exits 3.
     scratch = Path(r"K:\scratch")
@@ -173,15 +248,43 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wait", type=int, default=600, help="seconds to wait for uploaded files to be analysed")
     ap.add_argument("--json", help="write the full result here")
     ap.add_argument("--self-test", action="store_true", help="run self-tests")
+    ap.add_argument("--store-key", action="store_true",
+                    help="ask for the API key (no echo), check it with one lookup and save it in Credential Manager")
+    ap.add_argument("--forget-key", action="store_true", help="remove the saved API key")
+    ap.add_argument("--key-status", action="store_true", help="say whether a key is set and whether VirusTotal accepts it")
     a = ap.parse_args(argv)
     if a.self_test:
         _self_test()
         return 0
+    if a.store_key:
+        import getpass
+        key = getpass.getpass("VirusTotal API key (not shown): ").strip()
+        if not looks_like_key(key):
+            print("that does not look like a VirusTotal API key (64 hex characters); nothing saved", file=sys.stderr)
+            return 3
+        state = check_key(key)
+        if state != "ok":
+            print(f"VirusTotal did not accept the key ({state}); nothing saved", file=sys.stderr)
+            return 3
+        store_key(key)
+        print(f"saved in Credential Manager as {CRED_TARGET}")
+        return 0
+    if a.forget_key:
+        print("removed" if forget_key() else "no saved key")
+        return 0
+    env_key = os.environ.get("VT_API_KEY", "").strip()
+    key = env_key or stored_key()
+    if a.key_status:
+        if not key:
+            print("no key: run --store-key")
+            return 3
+        state = check_key(key)
+        print(f"key from {'VT_API_KEY' if env_key else 'Credential Manager'}: {state}")
+        return 0 if state == "ok" else 3
     if not a.installer:
         ap.error("the following arguments are required: --installer")
-    key = os.environ.get("VT_API_KEY", "")
     if not key:
-        print("VT_API_KEY is not set", file=sys.stderr)
+        print("no API key: set VT_API_KEY or run --store-key once", file=sys.stderr)
         return 3
 
     files = [Path(a.installer)]

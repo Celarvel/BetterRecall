@@ -182,6 +182,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 missing: vec!["whisper-large-v3-turbo".into()],
                 nsfw_device: Some("NPU".into()),
                 ocr_device: Some("onnx iGPU".into()),
+                image_embedding: None,
             }),
         ),
         ("TranscriptSegment", ser(&segment())),

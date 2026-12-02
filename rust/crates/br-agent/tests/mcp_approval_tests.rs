@@ -4,7 +4,8 @@
 //! MCP client identity walk on real processes, and the approval prompt text.
 
 use br_agent::host::mcp_approval::{
-    McpIdentity, PROMPT_FOOTER, ProcFact, answer_label, prompt_content, prompt_text,
+    FluentPromptUi, McpIdentity, McpPrompter, PROMPT_FOOTER, PROMPT_TIMEOUT_MS, ProcFact,
+    answer_from_id, answer_id, answer_label, fluent_request_json, prompt_content, prompt_text,
     script_host_key, script_of, split_command_line, verified_parent_of, walk_to_client,
 };
 use br_contracts::mcp_tools::{McpApproval, mcp_tool};
@@ -31,6 +32,98 @@ fn prompt_buttons_and_content_match_the_in_app_dialogs() {
         "A wants to b.\n\nProgram: c",
         prompt_content("A wants to b", "Program: c")
     );
+}
+
+// Sweep 12 V27: the Fluent prompt gets the same text and only the answers the request offers;
+// it answers with one of their ids, and anything else is not an answer.
+#[test]
+fn fluent_prompt_request_and_answers_v27() {
+    let def = mcp_tool("search_history").unwrap();
+    let req = McpApprovalRequest {
+        tool: def.name,
+        action: def.action,
+        approval: McpApproval::Ask,
+        client: McpClientInfo {
+            key: Some("signer:Anthropic, PBC|claude.exe".into()),
+            display: r"Claude (C:\Apps\Claude.exe, signed by Anthropic, PBC)".into(),
+            claim: None,
+            check: McpClientCheck::Signed,
+        },
+        detail: None,
+    };
+    let v: serde_json::Value =
+        serde_json::from_str(&fluent_request_json(&req, "system", "mauve")).unwrap();
+    let (main, body) = prompt_text(&req);
+    assert_eq!(v["main"], main.as_str());
+    assert_eq!(v["body"], body.as_str());
+    assert_eq!(v["footer"], PROMPT_FOOTER);
+    assert_eq!(v["timeoutMs"], PROMPT_TIMEOUT_MS as u64);
+    assert_eq!(v["theme"], "system");
+    assert_eq!(v["accent"], "mauve");
+    let ids: Vec<&str> = v["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["once", "always", "deny"]);
+    assert_eq!(v["answers"][1]["label"], "Always allow this program");
+
+    let offered = req.answers();
+    assert_eq!(Some(McpApprovalAnswer::Always), answer_from_id("always\r\n", &offered));
+    assert_eq!(Some(McpApprovalAnswer::Deny), answer_from_id("deny", &offered));
+    // Not offered for this request, or not an answer at all.
+    assert_eq!(None, answer_from_id("15min", &offered));
+    assert_eq!(None, answer_from_id("yes", &offered));
+    assert_eq!(None, answer_from_id("", &offered));
+    for a in [
+        McpApprovalAnswer::Once,
+        McpApprovalAnswer::Always,
+        McpApprovalAnswer::For15Minutes,
+        McpApprovalAnswer::Deny,
+    ] {
+        assert_eq!(Some(a), answer_from_id(answer_id(a), &[a]));
+    }
+}
+
+// V27: with no UI exe in the install folder, a call that is already void is denied without
+// starting anything or showing the task dialog.
+#[test]
+fn fluent_prompt_without_ui_exe_keeps_the_abandoned_rule_v27() {
+    let def = mcp_tool("search_history").unwrap();
+    let req = McpApprovalRequest {
+        tool: def.name,
+        action: def.action,
+        approval: McpApproval::Ask,
+        client: McpClientInfo::unknown(),
+        detail: None,
+    };
+    let dir = std::path::Path::new(r"C:\nowhere-betterrecall-v27");
+    let answer = McpPrompter::default().ask(
+        &req,
+        &|| true,
+        Some(FluentPromptUi {
+            install_dir: dir,
+            theme: "",
+            accent: "",
+        }),
+    );
+    assert_eq!(McpApprovalAnswer::Deny, answer);
+}
+
+// 0.4.4: Windows Hello opens above the UI window that reported itself, only while that window
+// still belongs to the UI's process; otherwise the agent's own window owns it.
+#[test]
+fn hello_owner_is_the_ui_window_only_while_it_is_the_uis() {
+    use br_agent::host::agent_host::pick_hello_owner;
+    let own = 7;
+    assert_eq!(42, pick_hello_owner(Some((42, 900)), |_| Some(900), own));
+    // The handle now belongs to another process (closed and reused), or is gone or hidden.
+    assert_eq!(own, pick_hello_owner(Some((42, 900)), |_| Some(901), own));
+    assert_eq!(own, pick_hello_owner(Some((42, 900)), |_| None, own));
+    // Nothing reported, or no client process.
+    assert_eq!(own, pick_hello_owner(None, |_| Some(900), own));
+    assert_eq!(own, pick_hello_owner(Some((42, 0)), |_| Some(0), own));
 }
 
 #[test]

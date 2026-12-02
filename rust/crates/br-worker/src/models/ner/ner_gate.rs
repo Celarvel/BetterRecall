@@ -76,6 +76,7 @@ impl NerGate {
             Err(e) => {
                 let kind = match &e {
                     WorkerError::DeviceFailed(_) => "DeviceFailedException",
+                    WorkerError::Loading(_) => "ModelLoadingException",
                     WorkerError::OcrOverflow(_) => "OcrOverflowException",
                     WorkerError::BadRequest(_) => "BadRequestException",
                     WorkerError::Internal(_) => "InvalidDataException",

@@ -1569,3 +1569,156 @@ fn absent_graph_is_reported_and_the_model_still_loads() {
     .unwrap();
     assert!(ModelCatalog::load(&models, ModelCatalog::EMBEDDING_GEMMA).is_none());
 }
+
+/// Sweep 13 N5 (A4): when every device fails only because this PC left the graph out, the
+/// worker says "Model not installed" (the agent waits), not "Device failed" (the agent retries
+/// five times, then fails the capture and deletes its keyframe).
+#[test]
+fn only_absent_graphs_is_model_not_installed_not_device_failed() {
+    let dir = ScopedDir::new("absent-only");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    for f in ["vision_70.onnx", "fusion_70.onnx", "text_16.onnx", "text_32.onnx"] {
+        fs::remove_file(models.join(ModelCatalog::EMBEDDING_GEMMA).join(f)).unwrap();
+    }
+
+    let s = test_settings(dir.path(), |x| x.inference.device = "cpu".into());
+    let ort = Arc::new(OnnxBackend::new(true).unwrap());
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        Arc::clone(&ort) as Arc<dyn IInferenceBackend>,
+        ort,
+    );
+    match engine.embed_text("query", TextKind::Query) {
+        Err(WorkerError::ModelNotInstalled(_)) => {}
+        other => panic!("expected ModelNotInstalled, got {other:?}"),
+    }
+}
+
+// ---- 0.4.4: power-limited laptop mode ----
+
+fn laptop(on_battery: bool) -> br_contracts::PowerState {
+    br_contracts::PowerState {
+        power_limited: true,
+        on_battery,
+    }
+}
+
+fn laptop_engine(tag: &str, edit: impl FnOnce(&mut br_contracts::Settings), power: br_contracts::PowerState) -> (ScopedDir, RealEngine) {
+    let dir = ScopedDir::new(tag);
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    install_nsfw(&models);
+    let s = test_settings(dir.path(), edit);
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        Arc::new(FlakyGpuBackend::new()),
+        Arc::new(OnnxBackend::new(true).unwrap()),
+    )
+    .with_power(power);
+    (dir, engine)
+}
+
+#[test]
+fn laptop_mode_keeps_the_embedder_off_the_igpu() {
+    for (mode, battery, want) in [
+        ("npuElseCpu", false, "CPU"),
+        ("npuElseCpu", true, "CPU"),
+        ("igpuOnAcOnly", false, "GPU"),
+        ("igpuOnAcOnly", true, "CPU"),
+        ("npuElseWindowsOcr", false, "CPU"),
+    ] {
+        let (_dir, engine) = laptop_engine(
+            &format!("laptop-{mode}-{battery}"),
+            |x| {
+                x.inference.laptop_mode = mode.into();
+                x.privacy.nsfw_filter = false;
+            },
+            laptop(battery),
+        );
+        assert_eq!(want, engine.hello(768).unwrap().device, "{mode} battery={battery}");
+    }
+    // Not a power-limited laptop: `auto` takes the iGPU when there is no NPU, as before.
+    let (_d1, desk) = laptop_engine(
+        "laptop-desk",
+        |x| x.privacy.nsfw_filter = false,
+        br_contracts::PowerState::default(),
+    );
+    assert_eq!("GPU", desk.hello(768).unwrap().device);
+    // An explicit device wins on battery.
+    let (_d2, explicit) = laptop_engine(
+        "laptop-explicit",
+        |x| {
+            x.inference.device = "gpu".into();
+            x.privacy.nsfw_filter = false;
+        },
+        laptop(true),
+    );
+    assert_eq!("GPU", explicit.hello(768).unwrap().device);
+}
+
+#[test]
+fn npu_else_windows_ocr_without_an_npu_embeds_text_only() {
+    let (_dir, engine) = laptop_engine(
+        "laptop-winocr",
+        |x| x.inference.laptop_mode = "npuElseWindowsOcr".into(),
+        laptop(false),
+    );
+    let hello = engine.hello(768).unwrap();
+    assert_eq!(Some(false), hello.image_embedding);
+    assert!(hello.nsfw_device.is_none(), "the NSFW gate needs an NPU in this mode");
+    assert_eq!("CPU", hello.device);
+    let bytes = bgra(64, 64, 10, 20, 30);
+    let err = engine
+        .embed_image(
+            &ImageInput {
+                format: "bgra8",
+                width: 64,
+                height: 64,
+                stride: 256,
+                bytes: &bytes,
+            },
+            Some(0.8),
+            1,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        "Model not installed: image embedder (laptop mode: NPU only).",
+        err.wire_message()
+    );
+    assert!(!engine.embed_text("text search", TextKind::Query).unwrap().is_empty());
+
+    // Same mode on a PC that is not a power-limited laptop: nothing changes.
+    let (_d2, desk) = laptop_engine(
+        "laptop-winocr-desk",
+        |x| x.inference.laptop_mode = "npuElseWindowsOcr".into(),
+        br_contracts::PowerState::default(),
+    );
+    let h = desk.hello(768).unwrap();
+    assert_eq!(None, h.image_embedding);
+    assert!(h.nsfw_device.is_some());
+}
+
+#[test]
+fn hello_json_says_image_embedding_only_when_off() {
+    let mut h = br_contracts::WorkerHello {
+        protocol: 1,
+        device: "CPU".into(),
+        ep: "CPU".into(),
+        model: "m".into(),
+        revision: "r".into(),
+        dim: 768,
+        asr: false,
+        vad: false,
+        missing: Vec::new(),
+        nsfw_device: None,
+        ocr_device: None,
+        image_embedding: None,
+    };
+    assert!(!serde_json::to_string(&h).unwrap().contains("imageEmbedding"));
+    h.image_embedding = Some(false);
+    assert!(serde_json::to_string(&h).unwrap().contains("\"imageEmbedding\":false"));
+}

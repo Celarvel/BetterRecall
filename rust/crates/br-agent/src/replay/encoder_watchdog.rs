@@ -48,7 +48,10 @@ impl EncoderWatchdog {
             self.last_progress_ms = now_ms;
             return None;
         }
+        // Sweep 8 S1-17 (recheck): no attempt for a stall period means the engine was paused;
+        // the check that runs first after the pause (before its attempt) is not a stall.
         if self.last_attempt_ms >= self.last_progress_ms
+            && now_ms - self.last_attempt_ms <= self.stall_ms
             && now_ms - self.last_progress_ms >= self.stall_ms
         {
             return Some(format!(

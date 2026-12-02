@@ -404,7 +404,11 @@ impl ReplaysView {
         let ct = source.token();
         self.export_seq += 1;
         let seq = self.export_seq;
-        self.export_cancel = Some((seq, source));
+        // Sweep 8 S8-3 (recheck): a new export stops the one before it; its cancel source was
+        // replaced unseen, so Lock or leaving the page no longer stopped it.
+        if let Some((_, old)) = self.export_cancel.replace((seq, source)) {
+            old.cancel();
+        }
         self.banner = Some(ReplayBanner {
             severity: InfoBarSeverity::Informational,
             title: String::new(),
@@ -706,8 +710,8 @@ impl ReplaysView {
                 }
 
                 let vp = window.viewport_size();
-                let player_w = (f32::from(vp.width) - 160.0).clamp(480.0, 960.0);
-                let player_h = (player_w * 9.0 / 16.0).clamp(270.0, 520.0);
+                let (player_w, player_h) =
+                    inapp_player_size(f32::from(vp.width), f32::from(vp.height));
                 let path_for_open = exported_path.clone();
 
                 crate::fluent::controls::note_modal();
@@ -799,6 +803,21 @@ impl ReplaysView {
                 )
             }
         }
+    }
+}
+
+/// Video size of the in-app player dialog. Width-based (480-960, 16:9) as before, but the
+/// dialog (video + 76 px controls + about 230 px title, padding and footer) also has to fit the
+/// window's height above the status bar, or its buttons drew over Pause/Lock/Search (sweep 13
+/// GIF run). Below 150 px of video it stops shrinking. Pure.
+pub fn inapp_player_size(vp_w: f32, vp_h: f32) -> (f32, f32) {
+    let w = (vp_w - 160.0).clamp(480.0, 960.0);
+    let h = (w * 9.0 / 16.0).clamp(270.0, 520.0);
+    let max_h = (vp_h - 390.0).max(150.0);
+    if h <= max_h {
+        (w, h)
+    } else {
+        (max_h * 16.0 / 9.0, max_h)
     }
 }
 
@@ -1130,6 +1149,20 @@ impl Render for ReplaysView {
 mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn inapp_player_fits_the_window_height() {
+        // Tall window: width decides, 16:9 as before.
+        assert_eq!((960.0, 520.0), inapp_player_size(1600.0, 1200.0));
+        assert_eq!((480.0, 270.0), inapp_player_size(600.0, 900.0));
+        // Short window: the video shrinks so the dialog (video + about 300 px) stays above the
+        // status bar.
+        let (w, h) = inapp_player_size(1280.0, 720.0);
+        assert!(h <= 720.0 - 390.0 + 0.01, "{h}");
+        assert!((w / h - 16.0 / 9.0).abs() < 0.01);
+        // Never below 150 px of video.
+        assert_eq!(150.0, inapp_player_size(1280.0, 400.0).1);
+    }
 
     #[test]
     fn mock_replays_save_export_delete_lifecycle() {

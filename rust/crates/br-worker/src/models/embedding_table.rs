@@ -7,7 +7,7 @@ use std::path::Path;
 
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, GetFileSizeEx, OPEN_EXISTING,
 };
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY,
@@ -82,6 +82,15 @@ impl EmbeddingTable {
             )
         }
         .map_err(|e| format!("open embedding table: {e}"))?;
+        // Sweep 8 S5-11 (recheck): the size is checked again on the opened handle (it is shared
+        // for reading only, so it cannot change now); the path check above can be raced.
+        let mut opened_len = 0i64;
+        if unsafe { GetFileSizeEx(file, &mut opened_len) }.is_err() || opened_len != expect {
+            unsafe {
+                let _ = CloseHandle(file);
+            }
+            return Err("embedding table size does not match the manifest".to_string());
+        }
 
         let mapping = match unsafe { CreateFileMappingW(file, None, PAGE_READONLY, 0, 0, None) } {
             Ok(h) => h,

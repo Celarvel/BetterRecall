@@ -111,7 +111,9 @@ impl ReadGate {
     }
 
     fn ui_live(&self, st: &GateState) -> bool {
-        st.ui_open && !st.user_locked && (self.mono_ms)() < st.ui_until_mono
+        // Sweep 13 N7: work the user started (an export, a chat answer) keeps the UI open past
+        // the idle deadline while it runs; `release_ui` starts the idle time again.
+        st.ui_open && !st.user_locked && (st.ui_holds > 0 || (self.mono_ms)() < st.ui_until_mono)
     }
 
     /// The UI side of the gate (Ui pipe, status `locked`).
@@ -173,13 +175,21 @@ impl ReadGate {
     pub fn release_ui(&self, relock: UiRelock) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.ui_holds = st.ui_holds.saturating_sub(1);
-        if st.ui_holds > 0 || !std::mem::take(&mut st.ui_background_pending) || st.ui_in_front {
-            return false;
-        }
-        if !self.ui_live(&st) {
+        if st.ui_holds > 0 {
             return false;
         }
         let now = (self.mono_ms)();
+        let background = std::mem::take(&mut st.ui_background_pending) && !st.ui_in_front;
+        if !background {
+            // Sweep 13 N7: the idle deadline passed while the work ran; the idle time starts now.
+            if st.ui_open && !st.user_locked && now >= st.ui_until_mono {
+                st.ui_until_mono = now + minutes_ms(relock.foreground_min.max(1));
+            }
+            return false;
+        }
+        if !st.ui_open || st.user_locked {
+            return false;
+        }
         st.ui_until_mono = now + minutes_ms(relock.background_min.max(0));
         if relock.background_min <= 0 {
             st.ui_open = false;

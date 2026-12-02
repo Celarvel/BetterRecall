@@ -45,6 +45,9 @@ pub enum WorkerError {
     Cancelled,
 }
 
+/// Reply prefix of a request for a model the worker still loads after hello (0.4.4).
+pub const MODEL_LOADING: &str = "Model loading";
+
 impl WorkerError {
     pub fn is_reply(&self) -> bool {
         matches!(self, Self::Reply(_))
@@ -52,6 +55,12 @@ impl WorkerError {
 
     pub fn model_missing(&self) -> bool {
         matches!(self, Self::Reply(msg) if msg.starts_with("Model not installed"))
+    }
+
+    /// 0.4.4: the worker answered hello and still loads this model in the background. Not a
+    /// failure: ask again later.
+    pub fn model_loading(&self) -> bool {
+        matches!(self, Self::Reply(msg) if msg.starts_with(MODEL_LOADING))
     }
 
     pub fn message(&self) -> &str {
@@ -806,18 +815,14 @@ impl WorkerConnection {
 
         // A2: once started, the frame is written whole without ct; if ct fires here, abandon the reply.
         if let Err(e) = done.wait(ct) {
-            if matches!(e, WorkerError::Cancelled) {
-                self.inner
-                    .abandoned
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(id, started);
+            // Sweep 8 S2-7 (recheck): both maps under their locks (same order as below), and an
+            // id is abandoned only while it is still pending; a reply that already came in
+            // left an `abandoned` entry forever, which later read as a hung worker.
+            let mut ab = self.inner.abandoned.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pend = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if pend.remove(&id).is_some() && matches!(e, WorkerError::Cancelled) {
+                ab.insert(id, started);
             }
-            self.inner
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
             return Err(e);
         }
 

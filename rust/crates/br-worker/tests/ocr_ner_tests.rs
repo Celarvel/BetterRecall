@@ -15,13 +15,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use br_contracts::{OcrEntity, OcrLine, Settings, WorkerRequest};
-use br_worker::engine::{IWorkerEngine, ImageInput, RealEngine};
+use br_worker::engine::{IWorkerEngine, ImageInput, RealEngine, TextKind};
 use br_worker::hosting::WorkerSettings;
 use br_worker::inference::{
-    HostTensor, IInferenceBackend, TensorType,
+    DeviceInfo, HostTensor, IInferenceBackend, IInferenceSession, TensorType,
 };
 use br_worker::models::catalog::ModelCatalog;
 use br_worker::models::image_pipeline::RgbImage;
@@ -1361,3 +1361,508 @@ fn hello_survives_an_ocr_preload_that_throws_anything() {
     assert!(hello.ocr_device.is_none());
 }
 
+// ---- 0.4.4: hello answers at once, models load in the background ----
+
+/// Holds every load of graphs in a folder until `open()`; counts the loads that reached it.
+struct Gate {
+    open: std::sync::Mutex<bool>,
+    cv: std::sync::Condvar,
+    reached: AtomicUsize,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            open: std::sync::Mutex::new(false),
+            cv: std::sync::Condvar::new(),
+            reached: AtomicUsize::new(0),
+        })
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+
+    fn wait_reached(&self, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        while self.reached.load(Ordering::Acquire) == 0 {
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+}
+
+struct GatedBackend {
+    inner: Arc<dyn IInferenceBackend>,
+    folder: &'static str,
+    gate: Arc<Gate>,
+}
+
+impl IInferenceBackend for GatedBackend {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn version(&self) -> &str {
+        self.inner.version()
+    }
+    fn npu_driver_version(&self) -> &str {
+        self.inner.npu_driver_version()
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        self.inner.devices()
+    }
+    fn is_openvino_backend(&self) -> bool {
+        self.inner.is_openvino_backend()
+    }
+    fn is_onnx_backend(&self) -> bool {
+        self.inner.is_onnx_backend()
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        device: &DeviceInfo,
+        cache_dir: Option<&Path>,
+        static_shapes: Option<&HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+        let folder = model_path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if folder == self.folder {
+            self.gate.reached.fetch_add(1, Ordering::AcqRel);
+            let mut open = self.gate.open.lock().unwrap();
+            while !*open {
+                open = self.gate.cv.wait(open).unwrap();
+            }
+        }
+        self.inner.load(model_path, device, cache_dir, static_shapes)
+    }
+}
+
+fn ocr_input(bytes: &[u8], w: i32, h: i32) -> ImageInput<'_> {
+    ImageInput {
+        format: "bgra8",
+        width: w,
+        height: h,
+        stride: w * 4,
+        bytes,
+    }
+}
+
+#[test]
+fn ocr_route_uses_windows_ocr_only_while_paddle_loads() {
+    use br_worker::engine::real::OcrRoute;
+    let route = RealEngine::ocr_route;
+    assert_eq!(OcrRoute::Windows, route("windows", false, true, None));
+    assert_eq!(OcrRoute::Windows, route("windows", true, false, Some(false)));
+    assert_eq!(OcrRoute::Paddle, route("onnx", true, false, None));
+    assert_eq!(OcrRoute::Paddle, route("onnx", true, true, Some(true)));
+    // Not preloaded (or its preload failed): PaddleOCR loads on the request, as before 0.4.4.
+    assert_eq!(OcrRoute::Paddle, route("onnx", false, false, Some(true)));
+    assert_eq!(OcrRoute::WindowsStandIn, route("onnx", false, true, None));
+    assert_eq!(OcrRoute::WindowsStandIn, route("onnx", false, true, Some(true)));
+    // No Windows OCR language pack: wait for PaddleOCR.
+    assert_eq!(OcrRoute::WaitForPaddle, route("onnx", false, true, Some(false)));
+}
+
+#[test]
+fn hello_answers_before_the_embedder_loads_and_ocr_is_served_meanwhile() {
+    let dir = ScopedDir::new("preload-emb");
+    let models = dir.path().join("models");
+    install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    common::install_embedding_gemma(&models, None);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let gate = Gate::new();
+    let onnx: Arc<dyn IInferenceBackend> =
+        Arc::new(br_worker::inference::onnx::OnnxBackend::new(true).unwrap());
+    let main: Arc<dyn IInferenceBackend> = Arc::new(GatedBackend {
+        inner: onnx,
+        folder: ModelCatalog::EMBEDDING_GEMMA,
+        gate: Arc::clone(&gate),
+    });
+    let ocr_backend = ocr_ner_mock_backend(
+        true,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), main, ocr_backend)
+        .with_background_preload();
+    let h = RequestHandler::new(&engine, || s.clone());
+
+    let started = Instant::now();
+    let hello = send_req(
+        &h,
+        &WorkerRequest {
+            id: 1,
+            op: "hello".into(),
+            ..Default::default()
+        },
+        &[],
+    )
+    .hello
+    .expect("hello");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // Nothing is claimed for the device while it loads; the only installed embedder is certain.
+    assert_eq!("none", hello.device);
+    assert_eq!("synthetic/embeddinggemma-2", hello.model);
+    assert_eq!("syn1", hello.revision);
+    assert!(hello.nsfw_device.is_none());
+
+    // PaddleOCR loads first; the embedder is held at the gate after it.
+    assert!(gate.wait_reached(Duration::from_secs(30)), "embedder load never started");
+    assert!(engine.loading());
+    assert!(engine.preload().embedder);
+    assert!(!engine.preload().ocr);
+    let ocr = send_req(&h, &ocr_request(64, 64, false), &bgra_pixel_bytes(64, 64));
+    assert!(ocr.ok, "{:?}", ocr.error);
+    let ocr = ocr.ocr.unwrap();
+    assert_eq!("onnx", ocr.engine);
+    assert_eq!("call john", ocr.lines[0].text);
+
+    let embed = send_req(
+        &h,
+        &WorkerRequest {
+            id: 3,
+            op: "embed_text".into(),
+            text: Some("x".into()),
+            kind: Some("query".into()),
+            ..Default::default()
+        },
+        &[],
+    );
+    assert!(!embed.ok);
+    assert_eq!(Some("Model loading: embedder."), embed.error.as_deref());
+    assert!(embed.model.is_none());
+
+    gate.open();
+    assert!(engine.wait_preloaded(Duration::from_secs(60)));
+    assert!(!engine.loading());
+    assert!(!engine.embed_text("x", TextKind::Query).unwrap().is_empty());
+    let again = engine.hello(768).unwrap();
+    assert_eq!("CPU", again.device);
+    assert_eq!("syn1", again.revision);
+}
+
+#[test]
+fn windows_ocr_stands_in_while_paddle_ocr_loads() {
+    let dir = ScopedDir::new("preload-ocr");
+    let models = dir.path().join("models");
+    install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let gate = Gate::new();
+    let mock = ocr_ner_mock_backend(
+        true,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let gated: Arc<dyn IInferenceBackend> = Arc::new(GatedBackend {
+        inner: mock,
+        folder: ModelCatalog::OCR,
+        gate: Arc::clone(&gate),
+    });
+    let engine =
+        RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&gated), gated)
+            .with_background_preload();
+    let hello = engine.hello(768).unwrap();
+    assert!(hello.ocr_device.is_none(), "PaddleOCR is still loading");
+    assert!(gate.wait_reached(Duration::from_secs(30)), "PaddleOCR load never started");
+    assert!(engine.preload().ocr);
+
+    let windows_here = WindowsOcr::try_create(&[]).is_some();
+    if !windows_here {
+        // No language pack on this PC: the request waits for PaddleOCR.
+        let g = Arc::clone(&gate);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            g.open();
+        });
+    }
+    let bytes = bgra_pixel_bytes(64, 64);
+    let first = engine.ocr(&ocr_input(&bytes, 64, 64), false).expect("ocr while loading");
+    if windows_here {
+        assert_eq!("windows", first.engine, "Windows OCR stands in");
+        assert!(engine.preload().ocr, "the stand-in did not wait for PaddleOCR");
+    } else {
+        assert_eq!("onnx", first.engine);
+    }
+
+    gate.open();
+    assert!(engine.wait_preloaded(Duration::from_secs(30)));
+    let after = engine.ocr(&ocr_input(&bytes, 64, 64), false).expect("ocr after load");
+    assert_eq!("onnx", after.engine);
+    assert_eq!("call john", after.lines[0].text);
+    assert!(engine.hello(768).unwrap().ocr_device.is_some());
+}
+
+// ---- 0.4.4: power-limited laptop mode and OCR ----
+
+#[test]
+fn ocr_route_for_power_prefers_windows_ocr_when_it_can_read() {
+    use br_worker::engine::real::OcrRoute;
+    let route = RealEngine::ocr_route_for_power;
+    assert_eq!(OcrRoute::WindowsForPower, route("onnx", true, true, false, None));
+    assert_eq!(OcrRoute::WindowsForPower, route("onnx", true, false, true, Some(true)));
+    // No Windows OCR language pack: PaddleOCR keeps reading.
+    assert_eq!(OcrRoute::Paddle, route("onnx", true, true, false, Some(false)));
+    assert_eq!(OcrRoute::WaitForPaddle, route("onnx", true, false, true, Some(false)));
+    // `ocr.engine` windows and no power preference behave as before.
+    assert_eq!(OcrRoute::Windows, route("windows", true, false, false, None));
+    assert_eq!(OcrRoute::Paddle, route("onnx", false, true, false, Some(true)));
+}
+
+#[test]
+fn laptop_on_battery_reads_with_windows_ocr_and_paddle_returns_on_ac() {
+    use br_contracts::LaptopMode;
+    use br_worker::hosting::PowerWatch;
+    if WindowsOcr::try_create(&[]).is_none() {
+        eprintln!("no Windows OCR language pack on this PC: skipped");
+        return;
+    }
+    let dir = ScopedDir::new("laptop-ocr");
+    let models = dir.path().join("models");
+    install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let gate = Gate::new();
+    let mock = ocr_ner_mock_backend(
+        true,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let gated: Arc<dyn IInferenceBackend> = Arc::new(GatedBackend {
+        inner: mock,
+        folder: ModelCatalog::OCR,
+        gate: Arc::clone(&gate),
+    });
+    let battery = Arc::new(AtomicBool::new(true));
+    let b = Arc::clone(&battery);
+    let watch = PowerWatch::with_source(
+        LaptopMode::NpuElseCpu,
+        true,
+        Box::new(move || b.load(Ordering::Acquire)),
+    )
+    .recheck_every(Duration::ZERO);
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&gated), gated)
+        .with_background_preload()
+        .with_power_watch(watch);
+    let hello = engine.hello(768).unwrap();
+    assert!(
+        hello.ocr_device.as_deref().is_some_and(|d| d.starts_with("windows ")),
+        "{:?}",
+        hello.ocr_device
+    );
+    assert!(!engine.preload().ocr, "no PaddleOCR load on battery");
+    let bytes = bgra_pixel_bytes(64, 64);
+    let on_battery = engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap();
+    assert_eq!("windows", on_battery.engine);
+    assert_eq!(0, gate.reached.load(Ordering::Acquire));
+
+    // Back on AC: PaddleOCR loads in the background, Windows OCR stands in meanwhile.
+    battery.store(false, Ordering::Release);
+    let switching = engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap();
+    assert_eq!("windows", switching.engine);
+    assert!(gate.wait_reached(Duration::from_secs(30)), "PaddleOCR load never started");
+    gate.open();
+    assert!(engine.wait_preloaded(Duration::from_secs(30)));
+    let on_ac = engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap();
+    assert_eq!("onnx", on_ac.engine);
+
+    // On battery again: Windows OCR reads, PaddleOCR stays loaded for AC.
+    battery.store(true, Ordering::Release);
+    assert_eq!("windows", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
+}
+
+#[test]
+fn an_explicit_ocr_device_keeps_paddle_ocr_on_battery() {
+    let dir = ScopedDir::new("laptop-ocr-explicit");
+    let models = dir.path().join("models");
+    install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.device = "cpu".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let mock = ocr_ner_mock_backend(
+        true,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&mock), mock)
+        .with_power(br_contracts::PowerState {
+            power_limited: true,
+            on_battery: true,
+        });
+    let hello = engine.hello(768).unwrap();
+    assert!(hello.ocr_device.as_deref().is_some_and(|d| d.starts_with("onnx ")));
+    let bytes = bgra_pixel_bytes(64, 64);
+    assert_eq!("onnx", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
+}
+
+/// The OCR mock as an OpenVINO backend with an integrated GPU.
+struct IgpuBackend {
+    inner: Arc<dyn IInferenceBackend>,
+    devices: Vec<DeviceInfo>,
+}
+
+impl IInferenceBackend for IgpuBackend {
+    fn name(&self) -> &str {
+        "OpenVINO"
+    }
+    fn version(&self) -> &str {
+        "1"
+    }
+    fn npu_driver_version(&self) -> &str {
+        ""
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+    fn is_openvino_backend(&self) -> bool {
+        true
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        device: &DeviceInfo,
+        cache_dir: Option<&Path>,
+        static_shapes: Option<&HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+        self.inner.load(model_path, device, cache_dir, static_shapes)
+    }
+}
+
+#[test]
+fn laptop_mode_keeps_paddle_ocr_off_the_igpu_unless_allowed() {
+    use br_contracts::PowerState;
+    for (mode, power, want) in [
+        ("npuElseCpu", PowerState { power_limited: true, on_battery: false }, "onnx CPU"),
+        ("igpuOnAcOnly", PowerState { power_limited: true, on_battery: false }, "onnx iGPU"),
+        ("npuElseCpu", PowerState::default(), "onnx iGPU"),
+    ] {
+        let dir = ScopedDir::new(&format!("laptop-ocr-igpu-{mode}-{}", power.power_limited));
+        let models = dir.path().join("models");
+        install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+        let s = test_settings(dir.path(), |x| {
+            x.inference.device = "cpu".into();
+            x.inference.laptop_mode = mode.into();
+            x.ocr.enabled = true;
+            x.ocr.engine = "onnx".into();
+            x.privacy.nsfw_filter = false;
+        });
+        let mock = ocr_ner_mock_backend(
+            true,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        let main: Arc<dyn IInferenceBackend> = Arc::new(IgpuBackend {
+            inner: Arc::clone(&mock),
+            devices: vec![common::dev_igpu(), common::dev_cpu()],
+        });
+        let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock)
+            .with_power(power);
+        let hello = engine.hello(768).unwrap();
+        assert_eq!(Some(want), hello.ocr_device.as_deref(), "{mode} {power:?}");
+    }
+}
+
+/// An OpenVINO backend with an NPU on which every load fails.
+struct BrokenNpuBackend {
+    inner: Arc<dyn IInferenceBackend>,
+    devices: Vec<DeviceInfo>,
+}
+
+impl IInferenceBackend for BrokenNpuBackend {
+    fn name(&self) -> &str {
+        "OpenVINO"
+    }
+    fn version(&self) -> &str {
+        "1"
+    }
+    fn npu_driver_version(&self) -> &str {
+        "1"
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+    fn is_openvino_backend(&self) -> bool {
+        true
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        device: &DeviceInfo,
+        cache_dir: Option<&Path>,
+        static_shapes: Option<&HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+        if device.kind == br_worker::inference::DeviceKind::Npu {
+            return Err(WorkerError::DeviceFailed("NPU compile failed".into()));
+        }
+        self.inner.load(model_path, device, cache_dir, static_shapes)
+    }
+}
+
+#[test]
+fn npu_only_paddle_ocr_that_fails_on_the_npu_leaves_windows_ocr_reading() {
+    if WindowsOcr::try_create(&[]).is_none() {
+        eprintln!("no Windows OCR language pack on this PC: skipped");
+        return;
+    }
+    let dir = ScopedDir::new("laptop-ocr-npu-broken");
+    let models = dir.path().join("models");
+    install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.laptop_mode = "npuElseWindowsOcr".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let mock = ocr_ner_mock_backend(
+        true,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let main: Arc<dyn IInferenceBackend> = Arc::new(BrokenNpuBackend {
+        inner: Arc::clone(&mock),
+        devices: vec![common::dev_npu(), common::dev_cpu()],
+    });
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock).with_power(
+        br_contracts::PowerState {
+            power_limited: true,
+            on_battery: false,
+        },
+    );
+    // On AC with an NPU, PaddleOCR is tried there (and only there) at hello; it fails.
+    let hello = engine.hello(768).unwrap();
+    assert!(hello.ocr_device.is_none(), "{:?}", hello.ocr_device);
+    assert_eq!(None, hello.image_embedding, "an NPU is present");
+    let bytes = bgra_pixel_bytes(64, 64);
+    assert_eq!("windows", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
+}

@@ -408,6 +408,58 @@ fn f2_ui_bytes_count_only_incomplete_components() {
     host.shutdown();
 }
 
+/// 0.4.4: with every kept model installed and SigLIP 2 left out by `selection.json`, the set
+/// totals are 0 (the UI shows "Full installed", not "Download Full (0.0 MB)") and the left-out
+/// model is "not-needed" with its full catalog size, not "missing" at 0 bytes.
+#[test]
+fn left_out_model_is_not_needed_and_installed_sets_have_nothing_left() {
+    let dir = TempDir::new("not-needed");
+    let host = make_test_host(&dir);
+
+    let m_a = br#"{"id":"ocr"}"#.to_vec();
+    let m_s = br#"{"id":"siglip2-base"}"#.to_vec();
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            Component {
+                id: "ocr".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 100,
+                files: vec![catalog_file("manifest.json", &m_a)],
+            },
+            Component {
+                id: "siglip2-base".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 400,
+                files: vec![catalog_file("manifest.json", &m_s)],
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    let models_dir = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    fs::create_dir_all(models_dir.join("ocr")).unwrap();
+    fs::write(models_dir.join("ocr").join("manifest.json"), &m_a).unwrap();
+    let mut sel = br_fetch::Selection::default();
+    sel.exclude("siglip2-base", None);
+    sel.save(&models_dir).unwrap();
+
+    let list = host.models_list().expect("models_list ok");
+    assert_eq!(list.full_bytes, 0);
+    assert_eq!(list.minimal_bytes, 0);
+    let siglip = list
+        .components
+        .iter()
+        .find(|c| c.id == "siglip2-base")
+        .unwrap();
+    assert_eq!(siglip.state, br_agent::host::models::NOT_NEEDED);
+    assert_eq!(siglip.bytes, 400);
+    let ocr = list.components.iter().find(|c| c.id == "ocr").unwrap();
+    assert_eq!(ocr.state, "complete");
+
+    host.shutdown();
+}
+
 #[test]
 fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
     let dir = TempDir::new("c7-models");
@@ -813,6 +865,109 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     host.shutdown();
 }
 
+/// Sweep 13 N1: Setup's stage 2 benchmark wrote `device.json` before SigLIP 2 was downloaded
+/// (it could not choose it); the agent must not read that as "SigLIP 2 not chosen" and delete
+/// the model Setup just fetched. A benchmark newer than the SigLIP 2 install still prunes it.
+#[test]
+fn siglip_installed_after_the_benchmark_is_kept() {
+    let dir = TempDir::new("siglip-after-bench");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![Component {
+            id: "siglip2-base".to_string(),
+            sets: vec!["full".to_string()],
+            bytes: 1,
+            files: vec![
+                catalog_file("manifest.json", b"manifest.json"),
+                catalog_file("text.onnx", b"text.onnx"),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+    fs::create_dir_all(home.join("cache")).unwrap();
+    let device = DataPaths::device_cache(&home);
+    fs::write(
+        &device,
+        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
+    )
+    .unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(600);
+    fs::File::options()
+        .write(true)
+        .open(&device)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    fs::create_dir_all(models.join("siglip2-base")).unwrap();
+    for f in ["manifest.json", "text.onnx"] {
+        fs::write(models.join("siglip2-base").join(f), f.as_bytes()).unwrap();
+    }
+
+    host.prune_stale_models();
+    assert!(
+        models.join("siglip2-base").join("manifest.json").is_file(),
+        "a benchmark older than the SigLIP 2 install did not choose against it"
+    );
+    assert!(br_fetch::Selection::load(&models).wants_component("siglip2-base"));
+
+    // A newer benchmark that again chose EmbeddingGemma 2 does prune it.
+    fs::write(
+        &device,
+        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
+    )
+    .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&device)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+        .unwrap();
+    host.prune_stale_models();
+    assert!(!models.join("siglip2-base").exists());
+    host.shutdown();
+}
+
+/// Sweep 13 N4: in Lite, a model outside the Lite set that the worker asked for before a switch
+/// is neither offered as "needed" nor downloaded by `models download needed` (the next start
+/// would delete it again).
+#[test]
+fn lite_does_not_offer_or_download_full_only_needed_models() {
+    let dir = TempDir::new("needed-lite");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            Component {
+                id: "siglip2-base".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 400,
+                files: vec![catalog_file("manifest.json", b"s")],
+            },
+            Component {
+                id: "ocr".to_string(),
+                sets: vec!["lite".to_string(), "minimal".to_string(), "full".to_string()],
+                bytes: 100,
+                files: vec![catalog_file("manifest.json", b"o")],
+            },
+        ],
+    );
+    host.set_catalog_for_test(Some(catalog));
+    host.apply_setup_edition("lite");
+    let mut needed = br_contracts::ModelFileList::default();
+    needed.add("siglip2-base", &[]);
+    needed.add("ocr", &[]);
+    needed.save(&DataPaths::models_needed(&home)).unwrap();
+
+    let list = host.models_list().expect("models_list ok");
+    let ids: Vec<&str> = list.needed.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, vec!["ocr"], "Lite offers only Lite models");
+    host.shutdown();
+}
+
 // 0.4.3: what the worker wanted but this PC left out is listed with its size and comes only with
 // `models download needed`, which takes it back into the selection.
 #[test]
@@ -867,6 +1022,13 @@ fn needed_files_are_listed_and_downloaded_on_request() {
         &["rec-th.onnx", "dict-th.txt"],
     )
     .unwrap();
+    // The worker loaded only the main OCR files before (what the startup prune goes by).
+    br_contracts::ModelFileList::record_set(
+        &DataPaths::models_used(&home),
+        "ocr",
+        &["rec-main.onnx"],
+    )
+    .unwrap();
     // Offline: the download ends without the files and the list stays.
     host.set_catalog_for_test(Some(make_test_catalog("http://127.0.0.1:1/", catalog.components.clone())));
     let _ = host.models_download("needed", &mut |_| {}, &CancelToken::none());
@@ -887,5 +1049,18 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     assert!(!DataPaths::models_needed(&home).exists());
     assert!(host.models_list().unwrap().needed.is_empty());
     assert!(br_fetch::Selection::load(&models).exclude_files.is_empty());
+    // Sweep 13 N16: the old "used" record is gone, so a restart before the worker loads the new
+    // files does not prune them again.
+    assert!(
+        !br_contracts::ModelFileList::load(&DataPaths::models_used(&home))
+            .components
+            .contains_key("ocr")
+    );
+
+    // Sweep 13 N19: nothing left to fetch still ends the stream with "done".
+    let mut phases = Vec::new();
+    host.models_download("needed", &mut |p| phases.push(p.phase), &CancelToken::none())
+        .expect("nothing needed");
+    assert_eq!(phases, vec!["done".to_string()]);
     host.shutdown();
 }

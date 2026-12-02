@@ -192,7 +192,11 @@ fn render_toggle_button(
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg).text_color(hover_fg))
         .when_some(on_toggle, |d, cb| {
-            d.on_click(move |ev, window, cx| cb(ev, window, cx))
+            d.on_click(move |ev, window, cx| {
+                if !ev.is_keyboard() {
+                    cb(ev, window, cx);
+                }
+            })
         })
         .when_some(on_toggle_key, |d, cb| {
             d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -274,7 +278,11 @@ fn render_nav_item(
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg).text_color(active_fg))
         .when_some(on_select, |d, cb| {
-            d.on_click(move |_, window, cx| cb(id, window, cx))
+            d.on_click(move |ev, window, cx| {
+                if !ev.is_keyboard() {
+                    cb(id, window, cx);
+                }
+            })
         })
         .when_some(on_select_key, |d, cb| {
             d.on_key_down(move |ev: &KeyDownEvent, window, cx| {

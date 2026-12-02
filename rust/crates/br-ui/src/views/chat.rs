@@ -25,7 +25,7 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{ADD, DELETE, DISMISS, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
-use crate::fluent::controls::InfoBarSeverity;
+use crate::fluent::controls::{FluentInfoBar, InfoBarSeverity};
 use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, AgentErrors, CaptureItem, ChatSource, ChatSummary,
     DescribePreview, format_date_time_g, friendly_server_error, provider_display_name,
@@ -79,6 +79,8 @@ pub struct ChatPageView {
     describe_seq: u64,
     rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
+    /// Sweep 8 S8-7: a chat delete or Delete all that the agent refused.
+    delete_error: Option<String>,
 }
 
 impl ChatPageView {
@@ -143,6 +145,7 @@ impl ChatPageView {
             describe_seq: 0,
             rename_input,
             focus_handle,
+            delete_error: None,
         };
         view.reload_list(cx);
         view
@@ -186,10 +189,20 @@ impl ChatPageView {
     }
 
     /// B5: run a chat delete / clear off the GPUI thread, then reload the saved list.
-    fn run_then_reload_list(&mut self, work: impl FnOnce() + Send + 'static, cx: &mut Context<Self>) {
+    /// Runs a delete in the background, shows its error (sweep 8 S8-7), then reloads the list.
+    fn run_then_reload_list(
+        &mut self,
+        work: impl FnOnce() -> Result<(), crate::mock::AgentError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_error = None;
         cx.spawn(async move |weak, cx| {
-            cx.background_spawn(async move { work() }).await;
-            let _ = weak.update(cx, |this, cx| this.reload_list(cx));
+            let res = cx.background_spawn(async move { work() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.delete_error = res.err().map(|e| e.message);
+                this.reload_list(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -526,9 +539,7 @@ impl ChatPageView {
                         cx.notify();
                         let agent = this.agent.clone();
                         let id = id.clone();
-                        this.run_then_reload_list(move || {
-                            let _ = agent.chat_delete(&id);
-                        }, cx);
+                        this.run_then_reload_list(move || agent.chat_delete(&id), cx);
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -552,9 +563,7 @@ impl ChatPageView {
                     this.dialog = None;
                     cx.notify();
                     let agent = this.agent.clone();
-                    this.run_then_reload_list(move || {
-                        let _ = agent.chat_clear();
-                    }, cx);
+                    this.run_then_reload_list(move || agent.chat_clear(), cx);
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.dialog = None;
@@ -952,7 +961,30 @@ impl Render for ChatPageView {
             .child(crate::views::bypass::page_frame(
                 &t,
                 bypass_on,
-                v_flex().size_full().min_h_0().children(bypass_banner).child(
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .children(bypass_banner)
+                    .when_some(self.delete_error.clone(), |col, err| {
+                        let weak = cx.entity().downgrade();
+                        col.child(
+                            div().px(px(16.0)).pt(px(12.0)).child(
+                                FluentInfoBar::new(
+                                    "chat-delete-err-bar",
+                                    InfoBarSeverity::Error,
+                                    "Could not delete",
+                                    err,
+                                )
+                                .on_close(move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.delete_error = None;
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
+                        )
+                    })
+                    .child(
                     h_flex()
                         .flex_1()
                         .w_full()

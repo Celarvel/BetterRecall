@@ -65,6 +65,39 @@ impl Drop for UiBusyGuard<'_> {
     }
 }
 
+/// Sweep 13 N17: one br-ui status stream. br-ui keeps one open while it runs, so the last one
+/// closing means br-ui quit, crashed or was killed: the UI side of the gate goes to background,
+/// as when its windows lose focus, so the next br-ui does not open unlocked.
+struct UiStreamGuard<'a> {
+    count: &'a AtomicUsize,
+    agent: &'a dyn AgentControl,
+}
+
+impl<'a> UiStreamGuard<'a> {
+    fn new(count: &'a AtomicUsize, agent: &'a dyn AgentControl) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self { count, agent }
+    }
+}
+
+impl Drop for UiStreamGuard<'_> {
+    fn drop(&mut self) {
+        if self.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            Log::info("last BetterRecall window connection closed: UI treated as background");
+            self.agent.ui_presence("background");
+        }
+    }
+}
+
+/// Sets the flag when dropped: the long request it guards has ended (sweep 8 S3-11).
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// Per-connection state: who is connected, purge tokens, describe tokens.
 pub struct ClientSession {
     pub kind: PipeKind,
@@ -270,6 +303,23 @@ impl Reply {
         }
     }
 
+    /// Sweep 9 O5 (recheck): like [`Self::ok`] for replies that carry image bytes; the JSON
+    /// buffer is wiped once the line is built (the line is wiped after it is written).
+    pub fn ok_wiped(mut json: String) -> Self {
+        let r = Self::ok_ref(&json);
+        json.zeroize();
+        r
+    }
+
+    fn ok_ref(json: &str) -> Self {
+        Self {
+            line: Envelope::ok_raw(json),
+            subscribe: Subscription::None,
+            close: false,
+            stream: None,
+        }
+    }
+
     pub fn err(msg: &str) -> Self {
         Self {
             line: Envelope::error(msg),
@@ -360,6 +410,8 @@ pub struct CommandProcessor {
     lock_cts: Arc<Mutex<CancelSource>>,
     unlocked_with_passphrase: AtomicBool,
     active_exports: AtomicUsize,
+    /// Open br-ui status streams (sweep 13 N17).
+    ui_status_streams: AtomicUsize,
     describe_tickets: DescribeTickets,
     /// Bumped by every [`clear_describe_tickets`] (Lock, Panic, UI relock).
     describe_epoch: Arc<AtomicU64>,
@@ -402,6 +454,7 @@ impl CommandProcessor {
     pub const USAGE_AUDIT: &'static str = "Usage: audit [limit]";
     pub const USAGE_BENCH: &'static str = "Usage: bench | bench full | bench last";
     pub const USAGE_EXPORT: &'static str = "Usage: export <json>";
+    pub const USAGE_LOGS_EXPORT: &'static str = "Usage: logs-export <json>";
     pub const ERR_LOCKED: &'static str = "Store is locked.";
     pub const ERR_NOT_OPEN: &'static str = "Store is not open.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
@@ -502,8 +555,11 @@ impl CommandProcessor {
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
-    const UI_ONLY_VERBS: [&'static str; 27] = [
+    pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
+    const UI_ONLY_VERBS: [&'static str; 29] = [
         "unlock",
+        "hello-owner",
+        "logs-export",
         "presence",
         "lock",
         "consent",
@@ -685,6 +741,7 @@ impl CommandProcessor {
             lock_cts,
             unlocked_with_passphrase: AtomicBool::new(false),
             active_exports: AtomicUsize::new(0),
+            ui_status_streams: AtomicUsize::new(0),
             describe_tickets,
             describe_epoch,
             pipe_lock_epoch,
@@ -936,13 +993,18 @@ impl CommandProcessor {
 
             let reply = if Self::is_long_running(conn.kind, &line) {
                 // Sweep 12 Ac1: work the user started finishes before a background relock.
-                let _busy = UiBusyGuard::new(self.d.agent.as_ref());
+                // Sweep 13 N6: only work that reads the history holds the UI open; a model or
+                // update download or a benchmark does not keep the history unlocked.
+                let _busy = Self::holds_ui(&line).then(|| UiBusyGuard::new(self.d.agent.as_ref()));
                 let req_cts = Arc::new(CancelSource::linked(ct));
                 let req_ct = req_cts.token();
                 let mut bg_reader = reader.take().expect("reader present");
                 let (tx, rx) = mpsc::sync_channel(1);
                 let ct_bg = ct.clone();
                 let req_cts_bg = req_cts.clone();
+                let done = Arc::new(AtomicBool::new(false));
+                let done_bg = done.clone();
+                let stream_bg = stream.clone();
                 let _ = thread::Builder::new()
                     .name("BetterRecall.PipeLongRead".to_string())
                     .spawn(move || {
@@ -950,14 +1012,25 @@ impl CommandProcessor {
                         let eof_or_err = matches!(&res, Ok(None) | Err(_));
                         if eof_or_err {
                             req_cts_bg.cancel();
+                        } else {
+                            // Sweep 8 S3-11: a pipelined next line ends the read, not the watch:
+                            // a client that hangs up while the request runs still cancels it.
+                            while !done_bg.load(Ordering::Acquire) && !req_cts_bg.is_cancelled() {
+                                if stream_bg.peer_gone() {
+                                    req_cts_bg.cancel();
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(100));
+                            }
                         }
                         let _ = tx.send((bg_reader, res));
                     });
                 pending_rx = Some(rx);
+                let _done = SetOnDrop(done);
 
                 let r = self.handle(&mut session, &line, &req_ct);
                 if let Some(producer) = r.stream {
-                    if !Self::run_stream(&stream, producer, &req_ct) {
+                    if !Self::run_stream(&stream, producer, &req_ct, &req_cts) {
                         return;
                     }
                     continue;
@@ -971,7 +1044,11 @@ impl CommandProcessor {
                 self.stream_subscription(&stream, reply.subscribe, &reply.line, ct, conn.kind);
                 return;
             }
-            if stream.write_line(&reply.line, None, ct).is_err() {
+            let mut reply = reply;
+            let written = stream.write_line(&reply.line, None, ct);
+            // Sweep 9 O5 (recheck): a reply can carry image bytes or text; not left in freed memory.
+            reply.line.zeroize();
+            if written.is_err() {
                 return;
             }
             if reply.close {
@@ -980,8 +1057,15 @@ impl CommandProcessor {
         }
     }
 
-    /// Writes a multi-line reply as the producer emits it. Returns `false` when the client went away.
-    pub fn run_stream(stream: &PipeStream, producer: StreamProducer, ct: &CancelToken) -> bool {
+    /// Writes a multi-line reply as the producer emits it. Returns `false` when the client went
+    /// away; the producer is then cancelled through `cancel` before it is joined (sweep 8 S3-11
+    /// recheck: the join waited for a producer nobody had stopped).
+    pub fn run_stream(
+        stream: &PipeStream,
+        producer: StreamProducer,
+        ct: &CancelToken,
+        cancel: &CancelSource,
+    ) -> bool {
         let (tx, rx) = mpsc::channel::<String>();
         let handle = thread::Builder::new()
             .name("BetterRecall.StreamProducer".to_string())
@@ -1002,6 +1086,7 @@ impl CommandProcessor {
         for line in rx {
             if ct.is_cancelled() || stream.write_line(&line, None, ct).is_err() {
                 ok = false;
+                cancel.cancel();
                 break;
             }
         }
@@ -1012,6 +1097,15 @@ impl CommandProcessor {
     }
 
     /// Verbs that may run for minutes (UI pipe only). Closing the pipe cancels them.
+    /// Sweep 13 N6: the long UI requests that read the history (export, chat, search, describe)
+    /// and so hold the UI side of the gate open until they end. Downloads, update checks and
+    /// benchmarks run long too but read nothing from the history. Pure.
+    pub fn holds_ui(line: &str) -> bool {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let verb = parts.first().map(|v| v.to_ascii_lowercase()).unwrap_or_default();
+        !matches!(verb.as_str(), "models" | "update" | "bench")
+    }
+
     pub fn is_long_running(kind: PipeKind, line: &str) -> bool {
         if kind != PipeKind::Ui {
             return false;
@@ -1070,6 +1164,8 @@ impl CommandProcessor {
         ct: &CancelToken,
         kind: PipeKind,
     ) {
+        let _ui_stream = (kind == PipeKind::Ui && sub == Subscription::Status)
+            .then(|| UiStreamGuard::new(&self.ui_status_streams, self.d.agent.as_ref()));
         let (tx, rx) = mpsc::sync_channel::<String>(64);
         let cts = Arc::new(CancelSource::linked(ct));
         let sub_ct = cts.token();
@@ -1366,6 +1462,18 @@ impl CommandProcessor {
                 }
                 _ => Reply::err(Self::USAGE_PRESENCE),
             },
+            // 0.4.4: the UI window that owns the next Windows Hello prompt (the agent checks it
+            // belongs to this client's process).
+            "hello-owner" => match args.as_slice() {
+                [h] => match h.parse::<isize>() {
+                    Ok(hwnd) if hwnd != 0 => {
+                        self.d.agent.set_hello_owner(hwnd, s.pid);
+                        Reply::ok("null".to_string())
+                    }
+                    _ => Reply::err(Self::USAGE_HELLO_OWNER),
+                },
+                _ => Reply::err(Self::USAGE_HELLO_OWNER),
+            },
             "consent" => {
                 if self.d.settings.load_error().is_some() {
                     return Reply::err(SettingsStore::ERR_UNREADABLE);
@@ -1395,6 +1503,7 @@ impl CommandProcessor {
             "ai" => self.ai_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
+            "logs-export" => self.logs_export(rest),
             "chat" => self.chat_verb(s, rest, ct),
             "models" => self.models_verb(&args, ct),
             "update" => self.update_verb(&args, ct),
@@ -1976,6 +2085,44 @@ impl CommandProcessor {
         let reply = Reply::ok(CoreJson::to_string(&ui).unwrap());
         ui.bytes.zeroize();
         reply
+    }
+
+    /// 0.4.4 item 7: writes the logs bundle (`{"path": "...tar.gz", "ui": "<UI diagnostics>"}`).
+    /// Logs hold no captured content, so this works while locked too.
+    fn logs_export(&self, rest: &str) -> Reply {
+        #[derive(serde::Deserialize)]
+        struct Req {
+            path: String,
+            #[serde(default)]
+            ui: String,
+        }
+        if rest.is_empty() {
+            return Reply::err(Self::USAGE_LOGS_EXPORT);
+        }
+        let Ok(r) = serde_json::from_str::<Req>(rest) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        if !crate::log_export::valid_dest(&r.path) {
+            return Reply::err("Invalid path.");
+        }
+        let Some(home) = self.d.home.as_ref() else {
+            return Reply::err(Self::ERR_INTERNAL);
+        };
+        let logs = br_contracts::DataPaths::logs_dir(home);
+        let ui: String = r.ui.chars().take(64 * 1024).collect();
+        match crate::log_export::write_bundle(
+            &logs,
+            std::path::Path::new(r.path.trim()),
+            &self.d.agent.diag_report(),
+            &ui,
+            Self::APP_VERSION,
+        ) {
+            Ok(res) => Reply::ok(CoreJson::to_string(&res).unwrap()),
+            Err(e) => {
+                Log::warn(&format!("logs export failed: {e}"));
+                Reply::err(&format!("Could not write the file: {e}"))
+            }
+        }
     }
 
     fn export(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
@@ -3455,7 +3602,10 @@ impl CommandProcessor {
                 // sweeper thread serves every ticket (review 6: no thread per preview).
                 ensure_describe_sweeper(&self.describe_tickets, &self.describe_sweeper);
                 self.audit(s, "describe preview", 1, "");
-                Reply::ok(CoreJson::to_string(&preview).unwrap())
+                let mut preview = preview;
+                let reply = Reply::ok_wiped(CoreJson::to_string(&preview).unwrap());
+                preview.bytes.zeroize();
+                reply
             }
             "send" => {
                 let taken = self
@@ -4288,8 +4438,10 @@ fn status_for_parts(
         return st;
     }
     st.unlock_needs = None;
-    // 0.4.3: MCP and CLI see their own window, not the UI's relock state.
-    st.locked = key_locked || !agent.is_unlocked_for_pipes();
+    // 0.4.3: MCP and CLI see their own window, not the UI's relock state. Sweep 13 N23: the
+    // same test the pipe's tools pass (with `ipc.requireUnlocked` off they answer outside the
+    // unlock window, so status says unlocked too).
+    st.locked = key_locked || !unlocked_for(kind, s, agent);
     if st.locked {
         st.unlocked_until = None;
     }

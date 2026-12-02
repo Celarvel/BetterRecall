@@ -614,8 +614,10 @@ pub(crate) fn build_snippet(
         }
         ClientMode::Snippet(SnippetKind::ClaudeCode) => {
             let cmd = match server_env {
+                // Sweep 8 S6-8 (recheck): a trailing backslash would escape the closing quote.
                 Some((ek, ev)) => format!(
-                    "claude mcp add --scope user -e {ek}=\"{ev}\" {SERVER_NAME} -- \"{relay_str}\""
+                    "claude mcp add --scope user -e {ek}=\"{}\" {SERVER_NAME} -- \"{relay_str}\"",
+                    ev.trim_end_matches('\\')
                 ),
                 None => format!("claude mcp add --scope user {SERVER_NAME} -- \"{relay_str}\""),
             };

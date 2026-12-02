@@ -302,6 +302,10 @@ impl CloudDescriber {
                 let cands = root.get("candidates")?.as_array()?;
                 let parts = cands.first()?.get("content")?.get("parts")?.as_array()?;
                 for part in parts {
+                    // Sweep 8 S4-7 (recheck): Gemini thought summaries are not the description.
+                    if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
                     if let Some(t) = part.get("text").and_then(Value::as_str) {
                         out.push_str(t);
                     }

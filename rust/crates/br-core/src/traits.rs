@@ -55,6 +55,13 @@ pub trait AgentControl: Send + Sync {
     }
     /// br-ui reports `foreground`, `background` or `activity` for its windows (0.4.3).
     fn ui_presence(&self, _presence: &str) {}
+    /// 0.4.4: br-ui's window in front (`client_pid` is the UI's process), to own the next Windows
+    /// Hello prompt so it opens above that window, even when the window is topmost.
+    fn set_hello_owner(&self, _hwnd: isize, _client_pid: i32) {}
+    /// 0.4.4 item 7: system, configuration and capture diagnostics for the log export.
+    fn diag_report(&self) -> String {
+        String::new()
+    }
     /// A long UI request (export, chat answer, search) starts (`true`) or ends (`false`).
     /// Sweep 12 Ac1: the UI side does not relock in the background while one runs.
     fn ui_busy(&self, _busy: bool) {}

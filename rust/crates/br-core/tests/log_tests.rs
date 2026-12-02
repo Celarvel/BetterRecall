@@ -57,6 +57,59 @@ fn core_log_stamps_local_time_with_offset() {
     assert_eq!("2026-11-16T04:05:06.789+07:00", Log::stamp(t));
 }
 
+// 0.4.4: logs older than 3 days go, the current one stays even when old.
+#[test]
+fn log_dir_prunes_after_three_days_and_beyond_50_mib() {
+    use br_contracts::logfiles::{MAX_AGE, MAX_TOTAL_BYTES, prune_log_dir};
+    let dir = ScopedDir::new("age");
+    let now = SystemTime::now();
+    let day = Duration::from_secs(24 * 3600);
+    let mk = |name: &str, age: Duration, len: u64| {
+        let p = dir.path().join(name);
+        let f = File::create(&p).unwrap();
+        f.set_len(len).unwrap();
+        f.set_modified(now - age).unwrap();
+        p
+    };
+    mk("agent-20261126.log", day * 6, 10);
+    mk("worker-20261128.log", day * 3 + Duration::from_secs(60), 10);
+    mk("setup.log", day * 4, 10);
+    let cur = mk("agent-20261202.log", day * 9, 10);
+    mk("worker-20261201.log", day, 10);
+    mk("notes.txt", day * 30, 10);
+    assert_eq!(3, prune_log_dir(dir.path(), Some(&cur), now, MAX_AGE, MAX_TOTAL_BYTES));
+    let mut left: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(
+        vec!["agent-20261202.log", "notes.txt", "worker-20261201.log"],
+        left
+    );
+
+    // Size: newest first until 50 MiB; the current file always stays.
+    let dir = ScopedDir::new("size");
+    let mib = 1024 * 1024;
+    let cur = mk_in(dir.path(), "agent-a.log", now - Duration::from_secs(10), 30 * mib);
+    mk_in(dir.path(), "worker-b.log", now - Duration::from_secs(20), 15 * mib);
+    mk_in(dir.path(), "worker-c.log", now - Duration::from_secs(30), 10 * mib);
+    mk_in(dir.path(), "agent-d.log", now - Duration::from_secs(40), 1);
+    assert_eq!(2, prune_log_dir(dir.path(), Some(&cur), now, MAX_AGE, MAX_TOTAL_BYTES));
+    assert!(dir.path().join("agent-a.log").exists());
+    assert!(dir.path().join("worker-b.log").exists());
+    assert!(!dir.path().join("worker-c.log").exists());
+    assert!(!dir.path().join("agent-d.log").exists());
+}
+
+fn mk_in(dir: &Path, name: &str, modified: SystemTime, len: u64) -> PathBuf {
+    let p = dir.join(name);
+    let f = File::create(&p).unwrap();
+    f.set_len(len).unwrap();
+    f.set_modified(modified).unwrap();
+    p
+}
+
 #[test]
 fn core_log_rotates_at_10mib_and_prunes_beyond_14_files() {
     let dir = ScopedDir::new("rotate");
@@ -73,7 +126,7 @@ fn core_log_rotates_at_10mib_and_prunes_beyond_14_files() {
         let old_path = dir.path().join(&name);
         fs::write(&old_path, "old\n").unwrap();
         let f = OpenOptions::new().write(true).open(&old_path).unwrap();
-        f.set_modified(to_system_time(old_date)).unwrap();
+        f.set_modified(to_system_time(now_base - ChronoDuration::minutes(30 - d))).unwrap();
     }
 
     let today_file = dir

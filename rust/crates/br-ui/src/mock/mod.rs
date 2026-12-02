@@ -325,6 +325,12 @@ pub trait AgentApi: Send + Sync {
     fn set_int_setting(&self, key: &str, value: i64) -> Result<Settings, AgentError>;
 
     fn refresh_status(&self) {}
+
+    /// 0.4.4 item 7: the agent writes the logs bundle (`.tar.gz`, one Markdown file per
+    /// component) to `path`, with `ui_text` as `ui.md`. Returns (bytes, log files). Blocking.
+    fn export_logs(&self, _path: &str, _ui_text: &str) -> Result<(u64, usize), AgentError> {
+        Err(AgentError::not_running())
+    }
     fn refresh_settings(&self) -> Result<Settings, AgentError> {
         Ok(self.settings())
     }

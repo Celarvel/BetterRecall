@@ -149,6 +149,19 @@ impl NsfwDetector {
         if image.width == image.height {
             return ImagePipeline::to_tensor(image, size, size, &pre);
         }
+        // Sweep 8 S5-6 (recheck): a large image is scaled down to fit `size` first, so the
+        // black square is `size` wide instead of the full resolution (44 MB for a 4K frame).
+        let side0 = image.width.max(image.height);
+        let scaled;
+        let image = if side0 > size && size > 0 {
+            let s = size as f64 / side0 as f64;
+            let w = ((image.width as f64 * s).round() as i32).clamp(1, size);
+            let h = ((image.height as f64 * s).round() as i32).clamp(1, size);
+            scaled = ImagePipeline::resize(image, w, h, &pre.resample);
+            &scaled
+        } else {
+            image
+        };
         let side = image.width.max(image.height);
         let su = side as usize;
         let wu = image.width as usize;

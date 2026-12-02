@@ -634,4 +634,82 @@ fn ui_relock_leaves_the_mcp_window_open_and_presence_is_ui_only() {
     let (ok, _, _) = f.call(&mut mcp, "presence foreground");
     assert!(!ok);
     assert_eq!(3, f.agent.presence.lock().unwrap().len());
+
+    // 0.4.4: `hello-owner` passes the UI's window and the UI client's process to the agent; the
+    // MCP pipe cannot set it, and a bad handle is refused.
+    let (ok, _, _) = f.call(&mut ui, "hello-owner 65810");
+    assert!(ok);
+    let last = f.agent.presence.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(format!("hello-owner 65810 {}", ui.pid), last);
+    for bad in ["hello-owner", "hello-owner 0", "hello-owner x", "hello-owner 1 2"] {
+        let (ok, _, err) = f.call(&mut ui, bad);
+        assert!(!ok, "{bad}");
+        assert_eq!(CommandProcessor::USAGE_HELLO_OWNER, err.unwrap());
+    }
+    let (ok, _, _) = f.call(&mut mcp, "hello-owner 65810");
+    assert!(!ok);
+    assert_eq!(4, f.agent.presence.lock().unwrap().len());
+}
+
+/// Sweep 13 N2 (E1): a Lock after the approval stops an image call; no image leaves.
+#[test]
+fn lock_after_the_approval_stops_the_images() {
+    use br_core::{CancelToken, DescribeError, DescribeRedactor, OutgoingImage};
+    use common::ports::{FixedRedactor, PortFixtureOpts};
+    use std::sync::{Arc, OnceLock};
+
+    type Hook = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
+    struct LockAfterFirst {
+        inner: FixedRedactor,
+        hook: Hook,
+    }
+    impl DescribeRedactor for LockAfterFirst {
+        fn redact(
+            &self,
+            id: &str,
+            image: OutgoingImage,
+            ct: &CancelToken,
+        ) -> Result<OutgoingImage, DescribeError> {
+            let out = self.inner.redact(id, image, ct);
+            if let Some(lock) = self.hook.get() {
+                lock();
+            }
+            out
+        }
+
+        fn redacts_images(&self) -> bool {
+            true
+        }
+    }
+
+    let hook: Hook = Arc::new(OnceLock::new());
+    let f = PortFixture::with_opts(PortFixtureOpts {
+        redactor: Some(Arc::new(LockAfterFirst {
+            inner: FixedRedactor::ok(),
+            hook: hook.clone(),
+        })),
+        ..Default::default()
+    });
+    let mut mcp = PortFixture::mcp();
+    let base = Utc::now() - ChronoDuration::hours(1);
+    for i in 0..5 {
+        add_ready(
+            &f.store,
+            base + ChronoDuration::seconds(i * 10),
+            &format!("page {i}"),
+            &vec_seeded(i as i32 + 1),
+            "chrome.exe",
+            true,
+        );
+    }
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let agent = f.agent.clone();
+    let _ = hook.set(Box::new(move || {
+        *agent.pipes_unlocked.lock().unwrap() = Some(false);
+    }));
+    let from = iso(base - ChronoDuration::minutes(1));
+    let (ok, data, err) = f.call(&mut mcp, &format!(r#"tool get_images {{"from":"{from}"}}"#));
+    assert!(!ok, "no images after the lock: {data:?}");
+    assert_eq!(Some(CommandProcessor::ERR_TOOL_LOCKED.to_string()), err);
 }

@@ -290,6 +290,12 @@ const CHOICES_INF_DEV: &[SettingChoice] = &[
     SettingChoice { value: "gpu", label: "GPU" },
     SettingChoice { value: "cpu", label: "CPU" },
 ];
+/// 0.4.4 `inference.laptopMode` (`br_contracts::LAPTOP_MODES`).
+const CHOICES_LAPTOP_MODE: &[SettingChoice] = &[
+    SettingChoice { value: "npuElseCpu", label: "NPU, else CPU" },
+    SettingChoice { value: "igpuOnAcOnly", label: "iGPU on AC only" },
+    SettingChoice { value: "npuElseWindowsOcr", label: "NPU, Windows OCR" },
+];
 const CHOICES_FG_RELOCK: &[SettingChoice] = &[
     SettingChoice { value: "15", label: "15 minutes" },
     SettingChoice { value: "30", label: "30 minutes" },
@@ -790,6 +796,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("inference.device", "gpu")),
     },
     SettingDescriptor {
+        key: "inference.laptopMode", group: "inference", kind: SettingKind::Choice,
+        label: "Laptop without a graphics card",
+        description: Some("Battery laptops with no graphics card. On battery, Windows OCR reads text, image indexing waits for AC or idle time, and keyframes come half as often. \"NPU, Windows OCR\" without an NPU indexes screens by text only."),
+        min: None, max: None, choices: CHOICES_LAPTOP_MODE, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "inference.modelDir", group: "inference", kind: SettingKind::Path,
         label: "Model folder",
         description: Some("Empty uses the BetterRecall data folder."),
@@ -818,7 +830,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "governance.ecoQos", group: "governance", kind: SettingKind::Bool,
         label: "Efficiency mode",
-        description: Some("Run on efficiency cores at low priority."),
+        description: Some("Run at low priority in Windows efficiency mode."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -858,13 +870,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.foregroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock while open after",
-        description: Some("Time with no mouse or keyboard input while BetterRecall is in front."),
+        description: Some("Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs."),
         min: None, max: None, choices: CHOICES_FG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "security.backgroundRelockMin", group: "security", kind: SettingKind::IntChoice,
-        label: "Relock in the background after",
-        description: Some("Time after you switch away from BetterRecall. Instant locks as soon as you switch."),
+        label: "Relock after closing or minimizing",
+        description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it."),
         min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1361,6 +1373,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
         "inference.modelDir" => s.inference.model_dir.clone(),
         "inference.edition" => s.inference.edition.clone(),
+        "inference.laptopMode" => s.inference.laptop_mode.clone(),
         "security.keyProtection" => s.security.key_protection.clone(),
         "security.unlockMethod" => s.security.unlock_method.clone(),
         "ipc.pipeName" => s.ipc.pipe_name.clone(),
@@ -1393,6 +1406,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.gpuAdapter" => s.inference.gpu_adapter = v,
         "inference.modelDir" => s.inference.model_dir = v,
         "inference.edition" => s.inference.edition = v,
+        "inference.laptopMode" => s.inference.laptop_mode = v,
         "security.keyProtection" => s.security.key_protection = v,
         "security.unlockMethod" => s.security.unlock_method = v,
         "ipc.pipeName" => s.ipc.pipe_name = v,
@@ -2040,6 +2054,9 @@ pub fn format_decimal_size(bytes: i64) -> String {
     let clamped = bytes.max(0) as f64;
     if clamped >= 1_000_000_000.0 {
         format!("{:.1} GB", clamped / 1_000_000_000.0)
+    } else if bytes > 0 && clamped < 100_000.0 {
+        // 0.4.4: a few files left (a component's manifest.json) read "0.0 MB"; show KB.
+        format!("{} KB", (bytes + 999) / 1000)
     } else {
         format!("{:.1} MB", clamped / 1_000_000.0)
     }
@@ -2081,6 +2098,20 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laptop_mode_is_a_choice_card_in_inference() {
+        let d = find_descriptor("inference.laptopMode").unwrap();
+        assert_eq!("inference", d.group);
+        assert_eq!(SettingKind::Choice, d.kind);
+        let values: Vec<&str> = d.choices.iter().map(|c| c.value).collect();
+        assert_eq!(br_contracts::LAPTOP_MODES.to_vec(), values);
+        let mut s = Settings::default();
+        assert_eq!("npuElseCpu", get_string(&s, "inference.laptopMode"));
+        set_string(&mut s, "inference.laptopMode", "igpuOnAcOnly".to_string());
+        assert_eq!("igpuOnAcOnly", s.inference.laptop_mode);
+        assert!(validate_descriptor(d, &s, None).is_none());
+    }
 
     #[test]
     fn all_sixteen_schema_groups_have_descriptors() {
@@ -2133,6 +2164,11 @@ mod tests {
     fn models_decimal_size_and_headroom_match_winui() {
         assert_eq!(format_decimal_size(515_000_000), "515.0 MB");
         assert_eq!(format_decimal_size(1_500_000_000), "1.5 GB");
+        // 0.4.4: only a manifest.json left is a few KB, never "0.0 MB".
+        assert_eq!(format_decimal_size(2_345), "3 KB");
+        assert_eq!(format_decimal_size(1), "1 KB");
+        assert_eq!(format_decimal_size(99_999), "100 KB");
+        assert_eq!(format_decimal_size(100_000), "0.1 MB");
         assert!(has_enough_space(100_000_000, 105_000_000));
         assert!(!has_enough_space(100_000_000, 104_000_000));
         assert_eq!(missing_space_bytes(100_000_000, 104_000_000), 1_000_000);

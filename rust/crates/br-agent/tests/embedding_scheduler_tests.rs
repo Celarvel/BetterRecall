@@ -1294,3 +1294,169 @@ fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
     sched.stop();
     sup.dispose();
 }
+
+#[test]
+fn an_embedder_still_loading_after_hello_is_waited_for_without_counting_attempts() {
+    let store = FakeStore::new();
+    store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let launcher = FakeWorker::new();
+    let loading_left = Arc::new(AtomicI32::new(EmbeddingScheduler::MAX_TRANSIENT_ATTEMPTS + 3));
+    let ll = loading_left.clone();
+    launcher.set_handler(move |req, _| {
+        if req.op == "embed_image" && ll.fetch_sub(1, Ordering::AcqRel) > 0 {
+            Some((resp_err(req.id, "Model loading: embedder."), Vec::new()))
+        } else {
+            None
+        }
+    });
+    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+
+    for _ in 0..(EmbeddingScheduler::MAX_TRANSIENT_ATTEMPTS + 3) {
+        assert_eq!(
+            EmbeddingScheduler::MODEL_LOADING_RETRY,
+            sched.step(&CancelToken::none())
+        );
+        assert_eq!("model-loading", sched.last_decision());
+        assert!(store.inner.lock().unwrap().failed.is_empty());
+        assert_eq!(1, sched.queued());
+    }
+    sched.step(&CancelToken::none());
+    assert_eq!(1, store.inner.lock().unwrap().vectors.len());
+    assert!(store.inner.lock().unwrap().failed.is_empty());
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn model_loading_is_its_own_kind_of_worker_error() {
+    let loading = WorkerError::Reply("Model loading: embedder.".to_string());
+    assert!(loading.model_loading());
+    assert!(!loading.model_missing());
+    assert!(!EmbeddingScheduler::is_transient(&loading));
+    assert!(!WorkerError::Reply("Model not installed: ocr.".to_string()).model_loading());
+    assert!(!WorkerError::Transport("Model loading".to_string()).model_loading());
+}
+
+// ---------------- 0.4.4 laptop mode ----------------
+
+#[test]
+fn image_embedding_waits_on_battery_until_the_user_is_idle() {
+    assert!(Governance::defer_image_embedding(true, 0));
+    assert!(Governance::defer_image_embedding(true, Governance::IDLE_DRAIN_MS - 1));
+    assert!(!Governance::defer_image_embedding(true, Governance::IDLE_DRAIN_MS));
+    assert!(!Governance::defer_image_embedding(false, 0));
+
+    let store = FakeStore::new();
+    // pauseOnBattery off, so only the laptop mode holds images back.
+    let mut s = Settings::default();
+    s.governance.pause_on_battery = false;
+    let screen = store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let audio = store.add_audio(new_audio_capture("hello world"));
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let idle = Arc::new(Mutex::new(0i64));
+    let idle_cb = idle.clone();
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(move || {
+            let idle_ms = *idle_cb.lock().unwrap();
+            gov_in(5.0, Some(0.0), true, UserNotificationState::AcceptsNotifications, idle_ms)
+        }),
+        Arc::new(|| false),
+        None,
+    );
+    sched.set_defer_images(true);
+    sched.step(&CancelToken::none());
+    {
+        let g = store.inner.lock().unwrap();
+        assert!(g.vectors.contains_key(&audio), "text jobs still run");
+        assert!(!g.vectors.contains_key(&screen), "the screen waits");
+    }
+    sched.step(&CancelToken::none());
+    assert_eq!("battery-image", sched.last_decision());
+    assert_eq!(1, sched.queued());
+
+    // An idle user lets it through.
+    *idle.lock().unwrap() = Governance::IDLE_DRAIN_MS;
+    sched.step(&CancelToken::none());
+    assert!(store.inner.lock().unwrap().vectors.contains_key(&screen));
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn back_on_ac_the_held_screens_are_embedded() {
+    let store = FakeStore::new();
+    let mut s = Settings::default();
+    s.governance.pause_on_battery = false;
+    let screen = store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    sched.set_defer_images(true);
+    sched.step(&CancelToken::none());
+    assert!(!store.inner.lock().unwrap().vectors.contains_key(&screen));
+    sched.set_defer_images(false);
+    sched.step(&CancelToken::none());
+    assert!(store.inner.lock().unwrap().vectors.contains_key(&screen));
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
+    let store = FakeStore::new();
+    let settings = Settings::default();
+    let mut with_text = new_screen_capture(vec![0xEE, 2, 3]);
+    with_text.text = Some("invoice 42".to_string());
+    let with_text = store.add_screen(with_text);
+    let launcher = FakeWorker::new();
+    launcher.set_handler(|req, _| {
+        if req.op != "hello" {
+            return None;
+        }
+        let mut r = resp_ok(req.id);
+        let mut h = default_hello("r1", 4, "CPU");
+        h.image_embedding = Some(false);
+        r.hello = Some(h);
+        Some((r, Vec::new()))
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    sched.step(&CancelToken::none());
+    let g = store.inner.lock().unwrap();
+    assert!(g.dropped.is_empty(), "no NSFW gate without image models");
+    assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
+    assert_eq!(0, launcher.seen_count("embed_image", None));
+    drop(g);
+    sched.stop();
+    sup.dispose();
+}

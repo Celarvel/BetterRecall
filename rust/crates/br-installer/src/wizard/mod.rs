@@ -3,6 +3,7 @@
 
 //! Windows Aero Wizard (`PropertySheetW` with `PSH_WIZARD | PSH_AEROWIZARD`).
 
+pub mod dark;
 pub mod ids;
 pub mod model;
 pub mod tour;

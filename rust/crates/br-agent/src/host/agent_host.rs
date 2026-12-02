@@ -215,7 +215,16 @@ pub struct AgentHost {
     bench_lock: Mutex<()>,
     cts: CancelSource,
     window: Mutex<Option<Arc<MessageWindow>>>,
+    /// 0.4.4: br-ui's window in front and the UI's process id (`hello-owner`).
+    hello_owner: Mutex<Option<(isize, i32)>>,
+    /// 0.4.4 item 7: over-limit state and the last CPU reading for the resource lines.
+    resource_monitor: Mutex<(
+        crate::host::diag_log::ResourceMonitor,
+        Option<(u64, std::time::Instant)>,
+    )>,
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
+    /// 0.4.4 `inference.laptopMode`: power-limited laptop and the last AC/battery state.
+    laptop_power: crate::host::laptop_power::LaptopPower,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
     probe: Mutex<Option<Arc<Mutex<SystemProbe>>>>,
@@ -351,6 +360,9 @@ impl AgentHost {
             bench_lock: Mutex::new(()),
             cts: CancelSource::new(),
             window: Mutex::new(None),
+            hello_owner: Mutex::new(None),
+            resource_monitor: Mutex::new(Default::default()),
+            laptop_power: crate::host::laptop_power::LaptopPower::new(),
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
@@ -394,6 +406,22 @@ impl AgentHost {
             settings_guard: Mutex::new(None),
             purged_guard: Mutex::new(None),
         })
+    }
+
+    /// 0.4.4: the window that owns a Windows Hello prompt. br-ui's window in front when it
+    /// reported one that still belongs to its process and is shown, so the prompt opens above it
+    /// (the search window is topmost, and the agent's own window is never in front); else the
+    /// agent's message window.
+    fn hello_hwnd(&self) -> isize {
+        let own = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|w| w.handle())
+            .unwrap_or(0);
+        let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
+        pick_hello_owner(ui, |h| window_pid(h).filter(|_| window_shown(h)), own)
     }
 
     fn settings(&self) -> Settings {
@@ -940,6 +968,46 @@ impl AgentHost {
             Duration::from_secs(30),
             |h| h.storage_check(),
         ));
+        // 0.4.4 item 7: system and configuration once, then resource limits every minute.
+        list.push(self.spawn_timer(
+            "BetterRecall.DiagTimer",
+            Duration::from_secs(10),
+            Duration::from_secs(60),
+            |h| h.diag_tick(),
+        ));
+    }
+
+    /// 0.4.4 item 7: the first tick logs the system and the whole configuration and takes the
+    /// CPU baseline; every later tick checks the resource limits.
+    fn diag_tick(self: &Arc<Self>) {
+        use crate::host::diag_log;
+        let limits = diag_log::ResourceLimits::from_settings(&self.settings());
+        let (first, lines) = {
+            let mut g = self
+                .resource_monitor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let first = g.1.is_none();
+            let r = diag_log::sample(&self.opt.home, &mut g.1);
+            let lines = if first {
+                Vec::new()
+            } else {
+                g.0.check(r, limits, std::time::Instant::now())
+            };
+            (first, lines)
+        };
+        for l in lines {
+            AgentLog::warn(&l);
+        }
+        if first {
+            AgentLog::info(&diag_log::system_line(
+                &self.opt.home,
+                br_core::ipc::command_processor::CommandProcessor::APP_VERSION,
+            ));
+            for l in diag_log::config_lines(&self.settings()) {
+                AgentLog::info(&l);
+            }
+        }
     }
 
     fn os_integrity_tick(self: &Arc<Self>) {
@@ -1508,6 +1576,10 @@ impl AgentHost {
             std::mem::replace(&mut *snap, s.clone())
         };
         AgentLog::set_level(&s.log.level);
+        // 0.4.4 item 7: what changed, key by key.
+        for l in crate::host::diag_log::config_changes(&old, &s) {
+            AgentLog::info(&l);
+        }
 
         if let Some(win) = self
             .window
@@ -1964,8 +2036,24 @@ impl AgentHost {
         }
     }
 
+    /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
+    /// interval doubles, and in `igpuOnAcOnly` an AC/battery change restarts the worker.
+    fn laptop_power_tick(&self, s: &Settings) {
+        let (plan, t) = self.laptop_power.tick(s);
+        if t.restart_worker {
+            self.supervisor.request_restart("power");
+        }
+        if let Some(sc) = self.scheduler() {
+            sc.set_defer_images(plan.defer_image_embedding);
+        }
+        if let Some(c) = self.capture() {
+            c.set_keyframe_interval_factor(plan.keyframe_interval_factor);
+        }
+    }
+
     fn status_tick(self: &Arc<Self>) {
         let s = self.settings();
+        self.laptop_power_tick(&s);
         let n = SystemProbe::notification();
         if Governance::pause_keyframes(n, &s.capture) {
             if !self.pause.has("fullscreen") {
@@ -2232,7 +2320,9 @@ impl AgentHost {
         if self.release_key_revoked() {
             list.push("release-key-revoked".to_string());
         }
-        if self.capture().is_some_and(|c| c.replay_text_unchecked()) {
+        // Sweep 11 U10 (recheck): while models are removed the worker is held on purpose; the
+        // masks stay closed, but that is no "cannot check screen text" problem to report.
+        if !self.supervisor.is_held() && self.capture().is_some_and(|c| c.replay_text_unchecked()) {
             list.push("replay-text-unchecked".to_string());
         }
         if Self::capture_state(
@@ -2244,6 +2334,16 @@ impl AgentHost {
         .1
         {
             list.push("capture-stalled".to_string());
+        } else if Self::capture_state(
+            self.capture_started.load(Ordering::Acquire),
+            self.pause.current().0.is_some(),
+            self.settings().capture.enabled,
+            false,
+        )
+        .0 && self.capture().is_some_and(|c| c.some_outputs_stalled())
+        {
+            // Sweep 13 N10: one screen gets no images while the others do.
+            list.push("capture-output-stalled".to_string());
         }
         if self.settings().ocr.enabled {
             if self.keyframes().is_some_and(|k| k.ocr_failing()) {
@@ -2651,40 +2751,55 @@ impl AgentHost {
             return;
         }
         let home = &self.opt.home;
-        let mut sel = br_fetch::Selection::load(models_dir);
-        let before = sel.clone();
-        let chosen = std::fs::read_to_string(DataPaths::device_cache(home))
+        let device_cache = DataPaths::device_cache(home);
+        let chosen = std::fs::read_to_string(&device_cache)
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
-        if let Some(model) = chosen
-            && !model.is_empty()
-            && model != br_fetch::selection::SIGLIP
-            && models_dir.join(br_fetch::selection::SIGLIP).is_dir()
-        {
-            sel.exclude(br_fetch::selection::SIGLIP, None);
-        }
+        // Sweep 13 N1: a benchmark older than the SigLIP 2 install never had SigLIP 2 to choose
+        // (Setup's stage 2 writes device.json, then downloads SigLIP 2 on an NPU failure; a user
+        // download comes later too), so it says nothing against keeping it.
+        let siglip_manifest = models_dir
+            .join(br_fetch::selection::SIGLIP)
+            .join("manifest.json");
+        let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let bench_saw_siglip = match (mtime(&device_cache), mtime(&siglip_manifest)) {
+            (Some(bench), Some(installed)) => bench >= installed,
+            _ => true,
+        };
+        let chosen = chosen.filter(|_| bench_saw_siglip);
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
-        for id in ["nsfw-classifier", "ocr"] {
-            let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id)) else {
-                continue;
-            };
-            if files.is_empty() {
-                continue;
+        // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
+        let res = br_fetch::Selection::update(models_dir, |sel| {
+            if let Some(model) = chosen
+                && !model.is_empty()
+                && model != br_fetch::selection::SIGLIP
+                && models_dir.join(br_fetch::selection::SIGLIP).is_dir()
+            {
+                sel.exclude(br_fetch::selection::SIGLIP, None);
             }
-            let drop: Vec<String> = comp
-                .files
-                .iter()
-                .map(|f| f.path.clone())
-                .filter(|p| (p.ends_with(".onnx") || p.ends_with(".txt")) && !files.contains(p))
-                .collect();
-            if !drop.is_empty() {
-                sel.exclude(id, Some(&drop));
+            for id in ["nsfw-classifier", "ocr"] {
+                let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))
+                else {
+                    continue;
+                };
+                if files.is_empty() {
+                    continue;
+                }
+                let drop: Vec<String> = comp
+                    .files
+                    .iter()
+                    .map(|f| f.path.clone())
+                    .filter(|p| {
+                        (p.ends_with(".onnx") || p.ends_with(".txt")) && !files.contains(p)
+                    })
+                    .collect();
+                if !drop.is_empty() {
+                    sel.exclude(id, Some(&drop));
+                }
             }
-        }
-        if sel != before
-            && let Err(e) = sel.save(models_dir)
-        {
+        });
+        if let Err(e) = res {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
             return;
         }
@@ -2963,6 +3078,29 @@ impl AgentControl for AgentHost {
         self.unlock_detailed(ct).is_verified()
     }
 
+    fn diag_report(&self) -> String {
+        use crate::host::diag_log;
+        let mut out = diag_log::system_line(
+            &self.opt.home,
+            br_core::ipc::command_processor::CommandProcessor::APP_VERSION,
+        );
+        out.push('\n');
+        for l in diag_log::config_lines(&self.settings()) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        out.push('\n');
+        out.push_str(&crate::host::diagnostics::Diagnostics::report(self));
+        out
+    }
+
+    fn set_hello_owner(&self, hwnd: isize, client_pid: i32) {
+        // Only a window of the connected UI process may own the prompt.
+        if client_pid > 0 && window_pid(hwnd) == Some(client_pid as u32) {
+            *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd, client_pid));
+        }
+    }
+
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
         if !s.security.require_unlock {
@@ -2974,13 +3112,7 @@ impl AgentControl for AgentHost {
             self.raise_status(true);
             return HelloVerifyResult::Verified;
         }
-        let hwnd = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|w| w.handle())
-            .unwrap_or(0);
+        let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
@@ -2998,13 +3130,7 @@ impl AgentControl for AgentHost {
     }
 
     fn verify_user(&self, ct: &CancelToken) -> HelloVerifyResult {
-        let hwnd = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|w| w.handle())
-            .unwrap_or(0);
+        let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
@@ -3050,6 +3176,11 @@ impl AgentControl for AgentHost {
         }
         if let Some(k) = self.keyframes() {
             k.retry_ocr();
+        }
+        // 0.4.4: sample every output again now (as turning text detection on does), so a screen
+        // whose picture has not changed since the last failure is read again too.
+        if let Some(c) = self.capture() {
+            c.retry_all();
         }
         self.supervisor.clear_backoff();
         // A worker that failed to load a model keeps failing: restart it once idle (it starts
@@ -3117,7 +3248,13 @@ impl AgentControl for AgentHost {
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
         abandoned: &dyn Fn() -> bool,
     ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
-        let answer = self.mcp_prompter.ask(req, abandoned);
+        let s = self.settings();
+        let ui = crate::host::mcp_approval::FluentPromptUi {
+            install_dir: &self.opt.install_dir,
+            theme: &s.ui.theme,
+            accent: &s.ui.catppuccin_accent,
+        };
+        let answer = self.mcp_prompter.ask(req, abandoned, Some(ui));
         AgentLog::info(&format!(
             "mcp: {} by {}: {answer:?}",
             req.tool,
@@ -3348,7 +3485,12 @@ impl AgentControl for AgentHost {
         // Sweep 9 E1: also busy while Setup downloads into the same folder.
         let downloading = self.models_downloading.load(Ordering::Acquire)
             || br_fetch::models_download_running(&models_dir);
-        let needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home));
+        let needed = crate::host::models::needed_for_edition(
+            br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home)),
+            &catalog,
+            br_contracts::Edition::parse(&live_settings.inference.edition)
+                == br_contracts::Edition::Lite,
+        );
         Ok(crate::host::models::list_models(
             &models_dir,
             &catalog,
@@ -3391,7 +3533,13 @@ impl AgentControl for AgentHost {
         // 0.4.3: an explicit download takes what it names back into `selection.json`: a single
         // component wholly, `needed` the files the worker asked for. A set keeps what was pruned.
         let needed_path = DataPaths::models_needed(&self.opt.home);
-        let needed_list = br_contracts::ModelFileList::load(&needed_path);
+        // Sweep 13 N4: Lite never fetches a "needed" model outside its set.
+        let needed_list = crate::host::models::needed_for_edition(
+            br_contracts::ModelFileList::load(&needed_path),
+            &catalog,
+            br_contracts::Edition::parse(&live_settings.inference.edition)
+                == br_contracts::Edition::Lite,
+        );
         let needed_ids: Vec<String> = if target.eq_ignore_ascii_case("needed") {
             crate::host::models::needed_models(&models_dir, &catalog, &needed_list)
                 .into_iter()
@@ -3402,11 +3550,18 @@ impl AgentControl for AgentHost {
         };
         if target.eq_ignore_ascii_case("needed") && needed_ids.is_empty() {
             let _ = std::fs::remove_file(&needed_path);
+            // Sweep 13 N19: nothing left to fetch still ends the stream, or the page spins.
+            emit(ModelsProgress {
+                phase: "done".to_string(),
+                done_bytes: 0,
+                total_bytes: 0,
+                file: None,
+                error: None,
+            });
             return Ok(());
         }
-        {
-            let mut sel = br_fetch::Selection::load(&models_dir);
-            let before = sel.clone();
+        // Sweep 13 N12: changed under the selection lock.
+        br_fetch::Selection::update(&models_dir, |sel| {
             if target.eq_ignore_ascii_case("needed") {
                 for id in &needed_ids {
                     let files: Vec<String> = needed_list
@@ -3421,9 +3576,24 @@ impl AgentControl for AgentHost {
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
             }
-            if sel != before {
-                sel.save(&models_dir)
-                    .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
+        })
+        .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
+        // Sweep 13 N16: what the worker loaded before says nothing about files taken back in now;
+        // without this an agent restart before the worker loads them prunes them again.
+        {
+            let used_path = DataPaths::models_used(&self.opt.home);
+            let mut used = br_contracts::ModelFileList::load(&used_path);
+            let taken: Vec<&str> = if target.eq_ignore_ascii_case("needed") {
+                needed_ids.iter().map(String::as_str).collect()
+            } else {
+                vec![target]
+            };
+            let mut changed = false;
+            for id in taken {
+                changed |= used.components.remove(id).is_some();
+            }
+            if changed && let Err(e) = used.save(&used_path) {
+                AgentLog::warn(&format!("models-used.json: {e}"));
             }
         }
         let ctx = crate::host::models::DownloadContext {
@@ -3629,5 +3799,38 @@ fn ui_relock(s: &br_contracts::Settings) -> UiRelock {
     UiRelock {
         foreground_min: s.security.foreground_relock_min,
         background_min: s.security.background_relock_min,
+    }
+}
+
+/// 0.4.4: process id of a window's thread, `None` for no window.
+fn window_pid(hwnd: isize) -> Option<u32> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if hwnd == 0 {
+        return None;
+    }
+    let mut pid = 0u32;
+    let tid = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut std::ffi::c_void), Some(&mut pid)) };
+    (tid != 0 && pid != 0).then_some(pid)
+}
+
+/// 0.4.4: the window is shown and not minimized.
+fn window_shown(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let h = HWND(hwnd as *mut std::ffi::c_void);
+    unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+}
+
+/// 0.4.4: the Hello prompt's owner: the UI's reported window while `ui_pid_of` still finds it in
+/// the UI's process, otherwise `own`. Pure.
+pub fn pick_hello_owner(
+    ui: Option<(isize, i32)>,
+    ui_pid_of: impl Fn(isize) -> Option<u32>,
+    own: isize,
+) -> isize {
+    match ui {
+        Some((hwnd, pid)) if pid > 0 && ui_pid_of(hwnd) == Some(pid as u32) => hwnd,
+        _ => own,
     }
 }

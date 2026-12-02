@@ -280,7 +280,7 @@ fn c8_worker_log_rotates_at_10mib_and_prunes_beyond_14_files() {
         let old_path = dir.path().join(&name);
         fs::write(&old_path, "old\n").unwrap();
         let f = OpenOptions::new().write(true).open(&old_path).unwrap();
-        f.set_modified(to_system_time(old_date)).unwrap();
+        f.set_modified(to_system_time(now_base - ChronoDuration::minutes(30 - d))).unwrap();
     }
 
     let today_file = dir
@@ -358,7 +358,7 @@ fn c8_static_log_facade_writes_and_prunes_beyond_14_files() {
         }
         fs::write(&old, "old\n").unwrap();
         let f = OpenOptions::new().write(true).open(&old).unwrap();
-        f.set_modified(to_system_time(old_date)).unwrap();
+        f.set_modified(to_system_time(today_dt - ChronoDuration::minutes(30 - d))).unwrap();
     }
 
     Log::init(Some(dir.path().to_path_buf()), "info");

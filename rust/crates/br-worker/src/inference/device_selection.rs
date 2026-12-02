@@ -119,7 +119,6 @@ impl DeviceCache {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let prefix = format!("{model_name}-");
         if compiled_root.is_dir()
             && let Ok(entries) = std::fs::read_dir(compiled_root)
         {
@@ -129,11 +128,15 @@ impl DeviceCache {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with(&prefix)
-                    && !name.eq_ignore_ascii_case(&dir_name)
-                    && std::fs::remove_dir_all(&p).is_ok()
-                {
-                    Log::info(&format!("pruned stale compiled cache {name}"));
+                if !Self::is_stale_sibling(&name, model_name, &dir_name) {
+                    continue;
+                }
+                match std::fs::remove_dir_all(&p) {
+                    Ok(()) => Log::info(&format!("pruned stale compiled cache {name}")),
+                    Err(e) => Log::warn(&format!(
+                        "stale compiled cache {name} not pruned: {}",
+                        e.kind()
+                    )),
                 }
             }
         }
@@ -141,6 +144,23 @@ impl DeviceCache {
             Log::warn(&format!("compiled cache: {}", e.kind()));
         }
         dir
+    }
+
+    /// True for `<model_name>-<16 hex>` other than `keep`: a compiled cache of the same model under
+    /// another id. A plain prefix match would also take other models whose name starts with
+    /// `<model_name>-` (tag `nsfw` against `nsfw-detector-<id>`, `embeddinggemma-2` against
+    /// `embeddinggemma-2-lite-<id>`). Pure.
+    pub fn is_stale_sibling(name: &str, model_name: &str, keep: &str) -> bool {
+        if name.eq_ignore_ascii_case(keep) || name.len() != model_name.len() + 17 {
+            return false;
+        }
+        let Some((head, id)) = name.split_at_checked(model_name.len()) else {
+            return false;
+        };
+        head.eq_ignore_ascii_case(model_name)
+            && id.len() == 17
+            && id.starts_with('-')
+            && id[1..].bytes().all(|b| b.is_ascii_hexdigit())
     }
 }
 
@@ -186,11 +206,12 @@ impl DevicePolicy {
         {
             gpu = Some(choice.clone());
         }
+        // Sweep 8 S5-12 (recheck): OpenVINO without its CPU plugin lists no CPU; the list is
+        // then what it has (possibly empty, which the caller reports) instead of a panic.
         let cpu = available
             .iter()
             .find(|d| d.kind == DeviceKind::Cpu)
-            .cloned()
-            .expect("no CPU device");
+            .cloned();
         let mut list = Vec::new();
         match setting {
             "cpu" => {}
@@ -212,7 +233,7 @@ impl DevicePolicy {
                 }
             }
         }
-        list.push(cpu);
+        list.extend(cpu);
         list
     }
 

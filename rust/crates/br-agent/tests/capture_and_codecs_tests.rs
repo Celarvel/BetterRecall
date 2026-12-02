@@ -1336,3 +1336,51 @@ fn stall_streak_and_device_renewal() {
     assert!(CaptureService::all_stalled(&[true]));
     assert!(CaptureService::all_stalled(&[true, true]));
 }
+
+// Sweep 13 N10: an output whose duplication never comes up counts as stalled after 10 s, gets
+// its own warning when the other outputs run, and does not raise the replay-text warning alone.
+#[test]
+fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
+    assert!(!OutputCapture::down_stalled(0, 50_000));
+    assert!(!OutputCapture::down_stalled(1_000, 10_999));
+    assert!(OutputCapture::down_stalled(1_000, 11_000));
+
+    use br_agent::capture::CaptureService;
+    assert!(CaptureService::some_stalled(&[false, true]));
+    assert!(!CaptureService::some_stalled(&[true, true]));
+    assert!(!CaptureService::some_stalled(&[false, false]));
+    assert!(!CaptureService::some_stalled(&[]));
+
+    // Only the stalled output is unchecked: no text warning (it has its own).
+    assert!(!CaptureService::text_warning_applies(&[1], &[1]));
+    // A running output is unchecked too: the text warning stays.
+    assert!(CaptureService::text_warning_applies(&[0, 1], &[1]));
+    // Nothing tracked yet keeps the warning (masks stay closed).
+    assert!(CaptureService::text_warning_applies(&[], &[1]));
+}
+
+/// 0.4.4 item 2 (main PC, three screens): a still screen with unchecked text masks gets a forced
+/// sample, so "nothing changed" cannot keep the replay text warning on for good.
+#[test]
+fn unchecked_still_screen_sample_is_forced_item2() {
+    use br_agent::capture::CaptureService;
+    // Replay sample tick, screen unchecked: forced past the change gate.
+    assert!(CaptureService::sample_forced(false, true, true));
+    // Checked screen: the change gate decides as before.
+    assert!(!CaptureService::sample_forced(false, true, false));
+    // A keyframe-only tick is not forced for text masks.
+    assert!(!CaptureService::sample_forced(false, false, true));
+    // An explicit force stays forced.
+    assert!(CaptureService::sample_forced(true, false, false));
+}
+
+/// Real user report (one screen, 0.4.3-beta): the replay text warning showed while OCR worked,
+/// because the idle-stopped OCR worker's restart counted toward the 5 s warning delay.
+#[test]
+fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
+    use br_agent::capture::CaptureService;
+    assert!(CaptureService::text_warning_due(5_000, false), "working worker: 5 s as before");
+    assert!(!CaptureService::text_warning_due(4_999, false));
+    assert!(!CaptureService::text_warning_due(30_000, true), "model still loading");
+    assert!(CaptureService::text_warning_due(90_000, true), "a start that hangs still warns");
+}

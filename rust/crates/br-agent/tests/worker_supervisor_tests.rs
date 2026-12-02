@@ -706,3 +706,45 @@ fn hold_stopped_keeps_the_worker_down_until_released() {
     assert_eq!(2, launcher.starts());
     sup.dispose();
 }
+
+/// Sweep 13 N15: a hold taken while a worker start runs stops that worker: at once when the
+/// start ends under the hold (Cc4), or after `hold_wait` when the start is still loading.
+#[test]
+fn hold_during_a_slow_start_stops_that_worker() {
+    for (hello_ms, hold_wait) in [(600u64, Duration::from_secs(30)), (5_000, Duration::from_millis(300))] {
+        let launcher = FakeWorker::new();
+        launcher.set_handler(move |req, _| {
+            if req.op == "hello" {
+                thread::sleep(Duration::from_millis(hello_ms));
+            }
+            None
+        });
+        let sup = WorkerSupervisor::with_options(
+            launcher.clone(),
+            PathBuf::from(r"Z:\no-such-dir"),
+            || 120,
+            SupervisorOptions {
+                hold_wait,
+                ..Default::default()
+            },
+        );
+        let bg = {
+            let client = WorkerClient::new(sup.clone());
+            thread::spawn(move || {
+                let ct = cancel_after(Duration::from_secs(30));
+                let _ = client.prewarm(&ct.token());
+            })
+        };
+        assert!(launcher.wait_seen("hello", None, Duration::from_secs(10)));
+        let started = std::time::Instant::now();
+        {
+            let _hold = sup.hold_stopped();
+            assert!(launcher.kills() >= 1, "hello {hello_ms} ms: the starting worker is stopped");
+            assert!(!sup.is_running());
+        }
+        // The fake worker ends its pipe only once its hello returns (a real kill ends it now).
+        assert!(started.elapsed() < Duration::from_secs(8), "hello {hello_ms} ms");
+        bg.join().unwrap();
+        sup.dispose();
+    }
+}

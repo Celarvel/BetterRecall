@@ -622,3 +622,33 @@ fn worker_exit_87_io_error_retries_without_latch() {
     assert_eq!(launcher.starts.load(Ordering::Acquire), 2, "exit 87 must be retried");
     assert!(!sup.integrity_failed());
 }
+
+#[test]
+fn keepalives_of_a_worker_loading_after_hello_hold_off_the_idle_stop() {
+    let launcher = FakeWorker::new();
+    // Idle limit = (idle exit + 15) s: 1 s here.
+    let sup = WorkerSupervisor::with_options(
+        launcher.clone(),
+        PathBuf::from("x"),
+        || -14,
+        SupervisorOptions {
+            start_timer: false,
+            ..Default::default()
+        },
+    );
+    let client = Arc::new(WorkerClient::new(sup.clone()));
+    let ct = cancel_after(Duration::from_secs(30));
+    client.prewarm(&ct.token()).unwrap();
+
+    // 0.4.4: with no request at all, a worker still loading models sends keepalives.
+    for _ in 0..8 {
+        assert!(launcher.send_keepalive());
+        thread::sleep(Duration::from_millis(300));
+        sup.check_now();
+        assert!(sup.is_running(), "idle stop while the worker was loading");
+    }
+    thread::sleep(Duration::from_millis(1_300));
+    sup.check_now();
+    assert!(until(|| !sup.is_running(), Duration::from_secs(5)), "loaded idle worker kept");
+    sup.dispose();
+}

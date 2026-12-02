@@ -28,6 +28,11 @@ pub enum FetchError {
     #[error("Another download is writing this file.")]
     InUse,
 
+    /// Sweep 9 E5: the file a download replaces is open (a running worker maps its model). The
+    /// verified `.part` stays, so the same download finishes once the file is closed.
+    #[error("{} is open in another program", path.display())]
+    FileOpen { path: PathBuf },
+
     #[error("{context}: {source}")]
     Io {
         context: String,

@@ -1555,3 +1555,61 @@ fn embedded_catalog_tags_both_backends_of_twin_models() {
         );
     }
 }
+
+/// Sweep 13 N12: Setup and the agent change `selection.json` at the same moment; every change
+/// must survive (before, the later save of an older copy dropped the other writer's change, and
+/// both used one temporary file name).
+#[test]
+fn concurrent_selection_updates_keep_every_change() {
+    let dir = TestDir::new("selection-race");
+    let models = dir.path().to_path_buf();
+    let threads: Vec<_> = (0..8)
+        .map(|i| {
+            let models = models.clone();
+            thread::spawn(move || {
+                for j in 0..10 {
+                    Selection::update(&models, |s| s.exclude(&format!("comp-{i}-{j}"), None))
+                        .expect("update");
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let sel = Selection::load(&models);
+    for i in 0..8 {
+        for j in 0..10 {
+            assert!(!sel.wants_component(&format!("comp-{i}-{j}")), "lost comp-{i}-{j}");
+        }
+    }
+}
+
+/// Sweep 13 N3: taking a whole component back in (SigLIP 2 after an NPU failure, a model the
+/// user downloads) brings only the graphs of this PC's backends; only named files (a failover
+/// to the other backend) bring graphs of another backend.
+#[test]
+fn whole_component_include_keeps_the_backend_filter() {
+    let comp = Component {
+        id: "sig".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: vec![
+            catalog_file("manifest.json", b"m"),
+            tagged("vision.xml", b"x", Backend::Openvino),
+            tagged("vision.onnx", b"o", Backend::Onnx),
+        ],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp.clone()]);
+    let mut sel = Selection::for_hardware(&HardwareProfile {
+        intel_cpu: true,
+        ..Default::default()
+    });
+    sel.exclude("sig", None);
+    sel.include(&catalog, "sig", None);
+    assert!(sel.wants_component("sig"));
+    assert!(sel.wants_file("sig", &comp.files[1]), "the OpenVINO graph comes");
+    assert!(!sel.wants_file("sig", &comp.files[2]), "the ONNX graph stays out");
+    sel.include(&catalog, "sig", Some(&["vision.onnx".to_string()]));
+    assert!(sel.wants_file("sig", &comp.files[2]), "named after a failover: it comes");
+}

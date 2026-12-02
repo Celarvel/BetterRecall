@@ -2282,7 +2282,13 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
         }
     }
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
+    // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert!(pipe.worker_starting());
+    assert!(!cs.replay_text_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(
+        tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
+    );
     assert!(cs.replay_text_unchecked());
 
     *gate.0.lock().unwrap() = true;
@@ -2312,7 +2318,13 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
         }
     }
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
+    // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert!(pipe.worker_starting());
+    assert!(!cs.replay_text_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(
+        tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
+    );
     assert!(cs.replay_text_unchecked());
 
     *gate.0.lock().unwrap() = true;
@@ -2868,11 +2880,18 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(kept.force);
     assert_eq!("editor", kept.app);
 
-    // Bench request stays separate and does not inherit normal flags.
+    // Sweep 13 N9: a bench request does not replace a pending real one.
     let mut bench_req = white_grab(0, 64, 64, None, 4, None).request.clone();
     bench_req.bench = true;
     bench_req.force = false;
     bench_req.replay_sample = false;
+    out.set_pending_keyframe(Some(bench_req.clone()));
+    let still_real = out.pending_keyframe().expect("real pending");
+    assert!(!still_real.bench);
+    assert_eq!("editor", still_real.app);
+
+    // On an empty slot the bench request stays separate and does not inherit normal flags.
+    out.set_pending_keyframe(None);
     out.set_pending_keyframe(Some(bench_req));
     let pending_bench = out.pending_keyframe().expect("bench pending");
     assert!(pending_bench.bench);
@@ -2934,3 +2953,193 @@ fn bc2_panic_drops_pending_keyframe_requests() {
     assert!(out.pending_keyframe().is_none());
 }
 
+// Sweep 8 S2-3 / S5-1 (recheck): cuts per UTF-16 unit (an emoji before the span) map to the
+// right characters, and right-to-left (falling) cuts still give a box of the span's width.
+#[test]
+fn span_box_maps_utf16_cuts_and_falling_cuts() {
+    let text = "\u{1F600} ab";
+    // UTF-16: emoji = 2 units, space, a, b -> 5 units, 6 cuts, 10 px each.
+    let cuts: Vec<i32> = (0..=5).map(|i| i * 10).collect();
+    let line = OcrLine {
+        text: text.to_string(),
+        x: 0,
+        y: 0,
+        w: 50,
+        h: 20,
+        confidence: 0.99,
+        cuts,
+        entities: None,
+    };
+    // Characters: emoji(0) space(1) a(2) b(3): "ab" = [2, 4) -> units [3, 5) -> x 30..50.
+    let b = Redactor::span_box(&line, 2, 4);
+    let want = Redactor::span_box(
+        &OcrLine {
+            cuts: vec![0, 20, 30, 40, 50],
+            ..line.clone()
+        },
+        2,
+        4,
+    );
+    assert_eq!(want, b);
+    let rtl = OcrLine {
+        cuts: vec![50, 40, 30, 20, 10],
+        text: "abcd".to_string(),
+        ..line
+    };
+    let r = Redactor::span_box(&rtl, 1, 3);
+    let ltr = Redactor::span_box(
+        &OcrLine {
+            cuts: vec![10, 20, 30, 40, 50],
+            ..rtl.clone()
+        },
+        1,
+        3,
+    );
+    assert_eq!(ltr.w, r.w);
+}
+
+fn n20_pipe(reader: Arc<SwitchReader>, masks: Arc<RedactionMasks>) -> Arc<KeyframePipeline> {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    KeyframePipeline::new(
+        Arc::new(move || Some(store.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(masks),
+        None,
+    )
+}
+
+// Sweep 13 N20: a failed read of a monitor removed since its grab leaves no unchecked index.
+#[test]
+fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
+    let pipe = n20_pipe(reader.clone(), Arc::new(RedactionMasks::new()));
+    pipe.track_monitors(&[0, 1]);
+    let stale = white_grab(1, 64, 32, None, 0, None);
+    pipe.track_monitors(&[0]);
+    pipe.post(stale);
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "fake".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+        })
+    });
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(
+        until(|| !pipe.masks_unchecked(), Duration::from_secs(5)),
+        "the removed monitor must not hold the replay-text warning on"
+    );
+    pipe.stop();
+}
+
+// Sweep 13 N20: a good read of a removed monitor writes no boxes into the replay masks.
+#[test]
+fn read_of_a_removed_monitor_writes_no_replay_masks_n20() {
+    let masks = Arc::new(RedactionMasks::new());
+    let pipe = n20_pipe(SwitchReader::new(), masks.clone());
+    pipe.track_monitors(&[0, 1]);
+    let stale = white_grab(1, 64, 32, Some(vec![Rect::new(0, 0, 32, 16)]), 0, None);
+    pipe.track_monitors(&[0]);
+    masks.clear();
+    pipe.post(stale);
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(masks.all().is_empty(), "old boxes must not land in the masks");
+    pipe.stop();
+}
+
+// Sweep 13 N21: a grab dropped while the store is closed asks for that screen again.
+#[test]
+fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
+    let s = Settings::default();
+    let asked = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let pipe = KeyframePipeline::new(
+        Arc::new(|| None),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(SwitchReader::new()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let rec = asked.clone();
+    pipe.set_ocr_dropped(Some(Arc::new(move |m| rec.lock().unwrap().push(m))));
+    pipe.track_monitors(&[0]);
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(until(|| asked.lock().unwrap().as_slice() == [0], Duration::from_secs(5)));
+    assert!(pipe.monitor_unchecked(0));
+    pipe.stop();
+}
+
+// ---- 0.4.4: the worker answers hello before its OCR model has loaded ----
+
+#[test]
+fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model loading: ocr.".to_string()))
+    });
+    let s1 = s.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s1.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let cs = CaptureService::new(
+        Arc::new(move || s.clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        make_guard(),
+        Some(pipe.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        false,
+    );
+
+    pipe.track_monitors(&[0]);
+    pipe.post(non_forced_grab(
+        0,
+        64,
+        32,
+        10,
+        true,
+        false,
+        Some(Utc::now() - ChronoDuration::seconds(2)),
+    ));
+    assert!(until(|| pipe.worker_starting(), Duration::from_secs(5)));
+    assert!(pipe.masks_unchecked());
+    // Loading is not failing: no read counted, and the 5 s warning delay does not apply.
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert!(!cs.replay_text_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(
+        tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
+    );
+    assert!(cs.replay_text_unchecked());
+
+    // Loaded (or Windows OCR stands in): the next read checks the masks.
+    reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
+    pipe.post(non_forced_grab(
+        0,
+        64,
+        32,
+        40,
+        true,
+        false,
+        Some(Utc::now() - ChronoDuration::seconds(1)),
+    ));
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(!pipe.worker_starting());
+    assert!(!pipe.masks_unchecked());
+    assert!(!cs.replay_text_unchecked());
+    pipe.stop();
+}

@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AppContext as _, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -16,10 +16,19 @@ use crate::motion;
 use crate::platform;
 use crate::theme::NativeThemeInfo;
 
+/// About asks the shell to open the donation prompt.
+pub enum AboutEvent {
+    ShowDonate,
+}
+
+impl EventEmitter<AboutEvent> for AboutView {}
+
 pub struct AboutView {
     no_shell: bool,
     windows_build: String,
     status_message: Option<(bool, String)>,
+    /// 0.4.4 item 7: the save dialog or the export is running.
+    exporting_logs: bool,
     agent: std::sync::Arc<dyn crate::mock::AgentApi>,
 }
 
@@ -34,8 +43,72 @@ impl AboutView {
             no_shell,
             windows_build,
             status_message: None,
+            exporting_logs: false,
             agent,
         }
+    }
+
+    /// 0.4.4 item 7: asks where to save, then has the agent write the logs bundle there, with
+    /// this window's diagnostics as `ui.md`.
+    fn export_logs(&mut self, cx: &mut Context<Self>) {
+        if self.exporting_logs {
+            return;
+        }
+        let ui_text = self.diagnostics_text(cx);
+        let agent = self.agent.clone();
+        let name = format!(
+            "betterrecall-logs-{}.tar.gz",
+            chrono::Local::now().format("%Y%m%d-%H%M")
+        );
+        let dir = platform::save_dialog_dir();
+        let picked = cx.prompt_for_new_path(&dir, Some(&name));
+        self.exporting_logs = true;
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(p))) => Some(logs_bundle_path(p)),
+                Ok(Err(e)) => {
+                    let msg = format!("Could not open the save dialog: {e}");
+                    let _ = weak.update(cx, |this, cx| {
+                        this.exporting_logs = false;
+                        this.status_message = Some((true, msg));
+                        cx.notify();
+                    });
+                    return;
+                }
+                _ => None,
+            };
+            let Some(path) = path else {
+                let _ = weak.update(cx, |this, cx| {
+                    this.exporting_logs = false;
+                    cx.notify();
+                });
+                return;
+            };
+            let shown = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let path_s = path.to_string_lossy().into_owned();
+            let res = cx
+                .background_spawn(async move { agent.export_logs(&path_s, &ui_text) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.exporting_logs = false;
+                this.status_message = Some(match res {
+                    Ok((bytes, files)) => (
+                        false,
+                        format!(
+                            "Saved {shown} ({} KB, {files} log files).",
+                            bytes.div_ceil(1024)
+                        ),
+                    ),
+                    Err(e) => (true, format!("Could not export the logs: {}", e.message)),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -97,6 +170,11 @@ impl AboutView {
     }
 
     fn write_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let text = self.diagnostics_text(cx);
+        self.copy_text(text, cx);
+    }
+
+    fn diagnostics_text(&self, cx: &Context<Self>) -> String {
         let theme_mode = match cx.try_global::<NativeThemeInfo>() {
             Some(NativeThemeInfo { label: Some(l), .. }) => l,
             Some(i) if i.high_contrast => "High Contrast",
@@ -105,14 +183,16 @@ impl AboutView {
             None => "Unknown",
         };
         let motion_mode = motion::current_mode(cx).as_str();
-        let text = links::format_diagnostics(
+        links::format_diagnostics(
             env!("CARGO_PKG_VERSION"),
             &self.windows_build,
             theme_mode,
             motion_mode,
             &self.diagnostics_state(),
-        );
+        )
+    }
 
+    fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
         let result = platform::clipboard::copy_text_excluded(&text);
         if self.no_shell {
             eprintln!("clipboard-diagnostics {} bytes", text.len());
@@ -246,17 +326,37 @@ impl Render for AboutView {
                         bug_report_url,
                         cx,
                     ))
-                    // Dc10: no Support row while the link is a placeholder (TODO(user): real link in links.rs).
-                    .when(links::support_link_ready(), |d| {
-                        d.child(link_row(
-                            "about-support",
-                            "Support development",
-                            "Help fund BetterRecall development",
-                            "Support development",
-                            links::SUPPORT.to_string(),
-                            cx,
-                        ))
-                    })
+                    // 0.4.4: the Donate button opens the donation prompt.
+                    .child(
+                        fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(16.0))
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            body_strong("Support BetterRecall")
+                                                .text_color(t.text_primary),
+                                        )
+                                        .child(
+                                            caption("Donate to or sponsor Celarvel, the team behind BetterRecall")
+                                                .text_color(t.text_secondary),
+                                        ),
+                                )
+                                .child(
+                                    FluentButton::new("about-donate")
+                                        .label("\u{2764}\u{FE0F} Donate")
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(AboutEvent::ShowDonate);
+                                        })),
+                                ),
+                        ),
+                    )
                     .child(
                         fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                             h_flex()
@@ -272,18 +372,30 @@ impl Render for AboutView {
                                         .child(body_strong("Diagnostics").text_color(t.text_primary))
                                         .child(
                                             caption(
-                                                "Copies versions, theme and motion mode, capture state and warning codes, with no paths, titles, or secrets.",
+                                                "Copies versions, theme and motion mode, capture state and warning codes, with no paths, titles, or secrets. Export logs saves the last 3 days of logs and this information as a .tar.gz file.",
                                             )
                                             .text_color(t.text_secondary),
                                         ),
                                 )
                                 .child(
-                                    FluentButton::new("about-copy-diagnostics")
-                                        .accent()
-                                        .label("Copy diagnostics")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.copy_diagnostics(cx);
-                                        })),
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .child(
+                                            FluentButton::new("about-export-logs")
+                                                .label("Export logs")
+                                                .disabled(self.exporting_logs)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.export_logs(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            FluentButton::new("about-copy-diagnostics")
+                                                .accent()
+                                                .label("Copy diagnostics")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.copy_diagnostics(cx);
+                                                })),
+                                        ),
                                 ),
                         ),
                     )
@@ -307,5 +419,43 @@ impl Render for AboutView {
                         )
                     }),
             )
+    }
+}
+
+/// 0.4.4 item 7: the picked name with `.tar.gz` at the end (the dialog may drop or change it).
+pub(crate) fn logs_bundle_path(mut p: std::path::PathBuf) -> std::path::PathBuf {
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".tar.gz") {
+        return p;
+    }
+    let stem = lower
+        .strip_suffix(".gz")
+        .or_else(|| lower.strip_suffix(".tar"))
+        .map(|s| name[..s.len()].to_string())
+        .unwrap_or(name);
+    p.set_file_name(format!("{stem}.tar.gz"));
+    p
+}
+
+#[cfg(test)]
+mod logs_tests {
+    use super::logs_bundle_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn logs_bundle_path_always_ends_in_tar_gz() {
+        for (given, want) in [
+            (r"C:\d\logs.tar.gz", r"C:\d\logs.tar.gz"),
+            (r"C:\d\logs", r"C:\d\logs.tar.gz"),
+            (r"C:\d\logs.gz", r"C:\d\logs.tar.gz"),
+            (r"C:\d\logs.tar", r"C:\d\logs.tar.gz"),
+            (r"C:\d\Logs.TAR.GZ", r"C:\d\Logs.TAR.GZ"),
+        ] {
+            assert_eq!(PathBuf::from(want), logs_bundle_path(PathBuf::from(given)));
+        }
     }
 }

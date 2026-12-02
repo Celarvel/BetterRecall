@@ -18,7 +18,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, fluent_keycap,
-    render_content_dialog,
+    render_content_dialog_async,
 };
 use crate::fluent::icons::{DELETE, WARNING, glyph_icon};
 use crate::fluent::page::page_column;
@@ -297,7 +297,7 @@ impl ShortcutsView {
             .child(caption(rec.message.clone()).text_color(t.text_secondary))
             .into_any_element();
 
-        Some(render_content_dialog(
+        Some(render_content_dialog_async(
             "shortcuts-recorder-dlg",
             format!("Shortcut for {}", spec.label),
             body_el,

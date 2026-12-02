@@ -13,7 +13,7 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionInputValue};
 use ort::value::{Tensor, TensorElementType, ValueType};
 
-use crate::hosting::Log;
+use crate::hosting::{CpuTopology, Log};
 use crate::inference::{
     DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession, TensorSpec,
     TensorType, find_native_dll, load_native_library,
@@ -197,10 +197,9 @@ impl IInferenceBackend for OnnxBackend {
             )));
         }
 
-        let cpus = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
-        let threads = (cpus / 4).clamp(2, 4);
+        // Thread count from the CPU topology; never pinned (no intra-op affinities), EcoQoS
+        // keeps the session in the background on hybrid and uniform CPUs alike.
+        let threads = CpuTopology::current().background_threads();
 
         let mut builder = Session::builder(&self.env)
             .map_err(|e| ort_err(device, e))?

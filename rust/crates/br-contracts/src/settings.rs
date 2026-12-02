@@ -217,6 +217,12 @@ pub struct UiSettings {
     /// or skipped; empty until the first onboarding.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub onboarded: String,
+    /// The version that last showed the donation prompt by itself (after onboarding or an
+    /// update); empty until the first time.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub donate_shown: String,
+    /// "Don't show this again" on the donation prompt: it then opens only from About or Home.
+    pub donate_hidden: bool,
 }
 
 impl Default for UiSettings {
@@ -227,6 +233,8 @@ impl Default for UiSettings {
             search_always_on_top: true,
             start_minimized: true,
             onboarded: String::new(),
+            donate_shown: String::new(),
+            donate_hidden: false,
         }
     }
 }
@@ -543,6 +551,10 @@ pub struct InferenceSettings {
     /// Settings of features Lite drops keep their values and are gated at runtime.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub edition: String,
+    /// 0.4.4: what background models use on a laptop with a battery and no graphics card
+    /// (`laptop_power::LAPTOP_MODES`). An explicit device choice still wins.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub laptop_mode: String,
 }
 
 impl Default for InferenceSettings {
@@ -555,6 +567,7 @@ impl Default for InferenceSettings {
             idle_exit_s: 120,
             fake: false,
             edition: "full".to_string(),
+            laptop_mode: "npuElseCpu".to_string(),
         }
     }
 }
@@ -586,11 +599,12 @@ pub struct SecuritySettings {
     pub require_unlock: bool,
     /// MCP and CLI read window after an unlock, in minutes (the UI follows the relock timers).
     pub unlock_timeout_min: i32,
-    /// 0.4.3: the UI relocks after this many idle minutes while a BetterRecall window is in
-    /// front (15, 30 or 60).
+    /// 0.4.3: the UI relocks after this many idle minutes while a BetterRecall window is open,
+    /// in front or behind other programs (15, 30 or 60; "in front" until 0.4.4).
     pub foreground_relock_min: i32,
-    /// 0.4.3: the UI relocks this many minutes after no BetterRecall window is in front
-    /// (0 = at once; 5, 10, 15, 30 or 60).
+    /// 0.4.3: the UI relocks this many minutes after BetterRecall is closed to the tray or
+    /// minimized (0 = at once; 5, 10, 15, 30 or 60). 0.4.4: switching to another program while
+    /// a BetterRecall window stays on screen is not leaving it.
     pub background_relock_min: i32,
     pub memory_isolation: bool,
     pub lock_on_session_lock: bool,
@@ -995,7 +1009,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 79] = [
+    let rules: [(&'static str, bool); 81] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1083,6 +1097,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "inference.edition",
             crate::edition::EDITIONS.contains(&s.inference.edition.as_str()),
         ),
+        (
+            "inference.laptopMode",
+            crate::laptop_power::LAPTOP_MODES.contains(&s.inference.laptop_mode.as_str()),
+        ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
         ("security.unlockTimeoutMin", range_i32(s.security.unlock_timeout_min, 1, 1440)),
@@ -1127,6 +1145,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "ui.onboarded",
             s.ui.onboarded.len() <= 32
                 && s.ui.onboarded.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+        ),
+        (
+            "ui.donateShown",
+            s.ui.donate_shown.len() <= 32
+                && s.ui.donate_shown.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
         ),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),

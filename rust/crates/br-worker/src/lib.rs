@@ -82,6 +82,7 @@ pub fn run() -> i32 {
         settings.image_tokens,
         settings.nsfw_device,
     ));
+    Log::info(&crate::hosting::CpuTopology::current().log_line());
 
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
 
@@ -157,6 +158,9 @@ fn bench_once(args: &[String]) -> i32 {
     };
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
     let settings = WorkerSettings::load(&home);
+    // Sweep 9 F3 (recheck): Setup's speed check runs this worker too; it gets the same DLL
+    // search hardening as a normal worker before any model runtime loads.
+    ProcessHardening::apply(settings.memory_isolation, false);
     Log::info(&format!(
         "bench-once modelDir={} device={} tokens={}",
         settings.model_dir.display(),

@@ -1121,6 +1121,8 @@ pub struct InferenceSettings {
     pub fake: bool,
     /// `full` or `lite` (plan 0.4.2 item 9).
     pub edition: String,
+    /// 0.4.4 `npuElseCpu`, `igpuOnAcOnly` or `npuElseWindowsOcr`.
+    pub laptop_mode: String,
 }
 
 impl Default for InferenceSettings {
@@ -1133,6 +1135,7 @@ impl Default for InferenceSettings {
             idle_exit_s: 120,
             fake: false,
             edition: "full".to_string(),
+            laptop_mode: "npuElseCpu".to_string(),
         }
     }
 }
@@ -1321,6 +1324,10 @@ pub struct UiSettings {
     pub start_minimized: bool,
     /// Version whose onboarding or "What's new" was last finished or skipped.
     pub onboarded: String,
+    /// Version that last showed the donation prompt by itself.
+    pub donate_shown: String,
+    /// "Don't show this again" on the donation prompt.
+    pub donate_hidden: bool,
 }
 
 impl Default for UiSettings {
@@ -1331,6 +1338,8 @@ impl Default for UiSettings {
             search_always_on_top: true,
             start_minimized: true,
             onboarded: String::new(),
+            donate_shown: String::new(),
+            donate_hidden: false,
         }
     }
 }
@@ -1500,6 +1509,7 @@ impl Settings {
             k if k.starts_with("mcp.tools.") => self.mcp.tool_on(&k["mcp.tools.".len()..]),
             "ui.searchAlwaysOnTop" => self.ui.search_always_on_top,
             "ui.startMinimized" => self.ui.start_minimized,
+            "ui.donateHidden" => self.ui.donate_hidden,
             "ocr.enabled" => self.ocr.enabled,
             "ai.enabled" => self.ai.enabled,
             "ai.chatHistory" => self.ai.chat_history,
