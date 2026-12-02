@@ -1642,6 +1642,7 @@ impl Render for MainShell {
                     ),
                 )
             });
+        let donate = self.donate_open && !self.show_intro_wizard;
         let content_host = v_flex()
             .id("content-host")
             .size_full()
@@ -1652,8 +1653,23 @@ impl Render for MainShell {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when(dim_data_page, |d| d.opacity(0.5))
-                    .child(page_body),
+                    .relative()
+                    .child(
+                        div()
+                            .size_full()
+                            .when(dim_data_page, |d| d.opacity(0.5))
+                            .child(page_body),
+                    )
+                    // 0.4.4: the donation prompt sits over the page like a page's own dialog; the
+                    // nav pane, status bar and banners get their smoke from `modal_smoke_layer`
+                    // (a window-wide smoke dimmed them twice). Focus outside the prompt goes back
+                    // to Close, so Escape and Tab stay with it (Part G2).
+                    .when(donate, |d| {
+                        if !self.donate_focus.contains(window) {
+                            window.focus(&self.donate_focus.buttons.1, cx);
+                        }
+                        d.child(self.render_donate(&t, cx))
+                    }),
             )
             .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
             // V9: the status bar belongs to the content area, not the window: the nav pane keeps
@@ -1710,14 +1726,6 @@ impl Render for MainShell {
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)
             .child(self.modal_exit_layer(&t, crate::motion::is_reduced(cx)))
-            .when(self.donate_open && !self.show_intro_wizard, |d| {
-                // Part G2: focus outside the prompt (a click on the page before it opened) left
-                // Escape and Tab with the page; it goes back to Close.
-                if !self.donate_focus.contains(window) {
-                    window.focus(&self.donate_focus.buttons.1, cx);
-                }
-                d.child(self.render_donate(&t, cx))
-            })
             .when(self.recovery_open, |d| {
                 d.child(self.render_recovery_dialog(&t, window, cx))
             })
