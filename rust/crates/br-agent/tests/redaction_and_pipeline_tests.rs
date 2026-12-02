@@ -2282,7 +2282,13 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
         }
     }
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
+    // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert!(pipe.worker_starting());
+    assert!(!cs.replay_text_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(
+        tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
+    );
     assert!(cs.replay_text_unchecked());
 
     *gate.0.lock().unwrap() = true;
@@ -2312,7 +2318,13 @@ fn a1_cold_or_restarted_worker_in_read_clears_masks_unchecked_after_ocr_succeeds
         }
     }
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
+    // 0.4.4: while the worker starts, 5 s is not enough for the warning (real user report).
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert!(pipe.worker_starting());
+    assert!(!cs.replay_text_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(
+        tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
+    );
     assert!(cs.replay_text_unchecked());
 
     *gate.0.lock().unwrap() = true;

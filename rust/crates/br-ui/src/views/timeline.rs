@@ -1641,12 +1641,14 @@ impl Render for TimelineView {
                     }),
             )
             .child(
+                // Sweep 13 Part D: one line cut "Nothing indexed in this period yet. 1 capt..."
+                // short next to the date controls; two lines fit every message.
                 body(self.message_text())
                     .text_color(t.text_secondary)
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .whitespace_nowrap()
+                    .line_clamp(2)
                     .text_ellipsis(),
             );
 

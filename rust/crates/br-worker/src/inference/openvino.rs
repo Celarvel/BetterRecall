@@ -526,7 +526,9 @@ impl IInferenceBackend for OpenVinoBackend {
         let supported = self.supported_props(&device.id);
         let props: Vec<(CString, CString)> = Self::properties_for(device.kind, cache_dir)
             .into_iter()
-            .filter(|(k, _)| supported.is_empty() || supported.contains(*k))
+            // CACHE_DIR is a core property: the CPU plugin does not list it but the core still
+            // caches with it (checked with OpenVINO 2026.4: CPU compile 222 ms -> 69 ms).
+            .filter(|(k, _)| supported.is_empty() || *k == "CACHE_DIR" || supported.contains(*k))
             .filter_map(|(k, v)| Some((CString::new(k).ok()?, CString::new(v).ok()?)))
             .collect();
         let native_props: Vec<OvProperty> = props

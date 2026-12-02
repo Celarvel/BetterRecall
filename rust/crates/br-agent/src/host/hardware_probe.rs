@@ -309,6 +309,15 @@ fn get_dev_prop(
     )
 }
 
+/// `ProductName` still says "Windows 10" on Windows 11 (sweep 13 Part D: `diag system` read
+/// "Windows 10" on a Windows 11 build). Build 22000 and later is Windows 11. Pure.
+pub fn windows_name(product: &str, build: u32) -> String {
+    match product.strip_prefix("Windows 10") {
+        Some(rest) if build >= 22000 => format!("Windows 11{rest}"),
+        _ => product.to_string(),
+    }
+}
+
 fn probe_os() -> String {
     let name = reg_get_string(
         HKEY_LOCAL_MACHINE,
@@ -322,9 +331,22 @@ fn probe_os() -> String {
         "CurrentBuildNumber",
     )
     .unwrap_or_default();
+    let name = windows_name(&name, build.parse().unwrap_or(0));
     if build.is_empty() {
         name
     } else {
         format!("{name} (build {build})")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_name;
+
+    #[test]
+    fn windows_11_is_named_from_the_build() {
+        assert_eq!("Windows 11 Pro", windows_name("Windows 10 Pro", 26200));
+        assert_eq!("Windows 10 Pro", windows_name("Windows 10 Pro", 19045));
+        assert_eq!("Windows Server 2022", windows_name("Windows Server 2022", 20348));
     }
 }

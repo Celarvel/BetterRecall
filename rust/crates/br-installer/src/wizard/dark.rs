@@ -33,13 +33,13 @@ use windows::Win32::UI::Controls::{
     CloseThemeData, DrawThemeBackground, GetThemePartSize, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR,
     OpenThemeData, PBM_SETBARCOLOR, PBM_SETBKCOLOR, SetWindowTheme, TS_DRAW,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, DWLP_MSGRESULT, EnumChildWindows, GA_ROOT, GetAncestor, GetClientRect, WM_DRAWITEM, WINDOW_LONG_PTR_INDEX, GWL_STYLE, GetClassNameW,
+    BM_GETCHECK, BM_GETSTATE, DWLP_MSGRESULT, EnumChildWindows, GA_ROOT, GetAncestor, GetClientRect, WM_DRAWITEM, WINDOW_LONG_PTR_INDEX, GWL_STYLE, GetClassNameW,
     GetWindowLongW, GetWindowTextW, SPI_GETHIGHCONTRAST,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetWindowLongPtrW, SystemParametersInfoW,
-    UISF_HIDEACCEL, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+    UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
     WM_GETFONT, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_QUERYUISTATE,
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, w};
@@ -59,6 +59,11 @@ const TRACK: COLORREF = rgb(0x45, 0x45, 0x45);
 const BUTTON: COLORREF = rgb(0x37, 0x37, 0x37);
 const BUTTON_HOT: COLORREF = rgb(0x3e, 0x3e, 0x3e);
 const BUTTON_BORDER: COLORREF = rgb(0x4a, 0x4a, 0x4a);
+
+/// `BM_GETSTATE` bits.
+const BST_PUSHED: u32 = 0x4;
+const BST_FOCUS: u32 = 0x8;
+const BST_HOT: u32 = 0x200;
 
 /// First Windows build with the dark app mode this module relies on (1903).
 const MIN_BUILD: u32 = 18362;
@@ -333,7 +338,15 @@ fn draw_push_button(hwnd: HWND, cd: &NMCUSTOMDRAW) {
     let hdc = cd.hdc;
     let rc = cd.rc;
     let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
-    let hot = cd.uItemState.contains(CDIS_HOT) || cd.uItemState.contains(CDIS_SELECTED);
+    // Part D: the hot and focus flags of the custom-draw notification stayed clear for these
+    // buttons, so hover and Tab focus showed nothing; the button's own state has them.
+    let state = unsafe { SendMessageW(hwnd, BM_GETSTATE, None, None) }.0 as u32;
+    let hot = cd.uItemState.contains(CDIS_HOT)
+        || cd.uItemState.contains(CDIS_SELECTED)
+        || state & (BST_HOT | BST_PUSHED) != 0;
+    let focused = cd.uItemState.contains(CDIS_FOCUS)
+        || state & BST_FOCUS != 0
+        || unsafe { GetFocus() } == hwnd;
     unsafe {
         if let Some(b) = background_brush() {
             FillRect(hdc, &rc, b);
@@ -364,7 +377,9 @@ fn draw_push_button(hwnd: HWND, cd: &NMCUSTOMDRAW) {
         SetTextColor(hdc, if enabled { TEXT } else { TEXT_DISABLED });
         let mut text_rc = rc;
         DrawTextW(hdc, &mut text[..n], &mut text_rc, flags);
-        if cd.uItemState.contains(CDIS_FOCUS) && !hide_accel {
+        let hide_focus =
+            SendMessageW(hwnd, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS != 0;
+        if focused && !hide_focus {
             let inset = 3 * dpi / 96;
             let f = RECT {
                 left: rc.left + inset,
@@ -524,9 +539,11 @@ pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     let lo = f32::from(0x20u8);
     let l2 = lo + (255.0 - l) * (255.0 - lo) / 255.0;
     let c = max - min;
-    // Low-chroma pixels are greys or ClearType fringes; as greys the inverted text has no
-    // mauve/teal edges (sweep 13 Part C).
-    if c < 48.0 {
+    // Low-chroma pixels are greys; ClearType fringes of the blue title are red, teal or green.
+    // Only blue-dominant pixels (the title and its anti-aliasing) keep their hue; everything
+    // else turns grey, so the inverted text has no coloured edges (sweep 13 Parts C and D).
+    let blue = bf > rf + 30.0 && bf > gf + 12.0;
+    if c < 48.0 || !blue {
         let v = l2.round() as u8;
         return (v, v, v);
     }
@@ -802,6 +819,11 @@ mod tests {
     fn cleartype_fringes_turn_grey() {
         let (b, g, r) = darken_pixel(0xe0, 0xd0, 0xf0);
         assert!(b == g && g == r, "fringe {b:#x} {g:#x} {r:#x}");
+        // Red and teal ClearType fringes (Part D) turn grey too.
+        let (b, g, r) = darken_pixel(0x60, 0x60, 0xd0);
+        assert!(b == g && g == r, "red fringe {b:#x} {g:#x} {r:#x}");
+        let (b, g, r) = darken_pixel(0xd0, 0xd0, 0x50);
+        assert!(b == g && g == r, "teal fringe {b:#x} {g:#x} {r:#x}");
     }
 
     #[test]

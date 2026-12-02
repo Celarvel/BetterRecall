@@ -13,7 +13,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -969,11 +969,23 @@ impl Render for DangerZoneView {
         };
         let col_w = (viewport_w - nav_w).clamp(320.0, 997.0);
 
+        // Sweep 13 Part D: Escape did not close these dialogs (it did on Replays). With a dialog
+        // open the page takes focus so Escape reaches it.
+        if self.dialog.is_some() && !self.focus_handle.contains_focused(window, cx) {
+            window.focus(&self.focus_handle, cx);
+        }
         div()
             .id("danger-root")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key.as_str() == "escape" && this.dialog.is_some() {
+                    this.dialog = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 v_flex()
                     .id("danger-scroll")
