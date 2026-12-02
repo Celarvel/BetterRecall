@@ -73,6 +73,9 @@ static SHEET_DONE: AtomicBool = AtomicBool::new(false);
 /// Rows at the top of the frame that are DWM glass (the header band with the caption and back
 /// arrow); -1 until a paint from the top has measured them.
 static GLASS_ROWS: AtomicI32 = AtomicI32::new(-1);
+/// First row of the header row (icon, caption, back arrow) inside the glass band; measured with
+/// [`GLASS_ROWS`].
+static HEADER_TOP: AtomicI32 = AtomicI32::new(-1);
 
 /// Whether Setup is dark. Decided once, by [`init`].
 pub fn is_dark() -> bool {
@@ -537,12 +540,44 @@ pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
 }
 
 /// Darkens a top-down BGRA bitmap of `w` pixels per row whose first `glass` rows are DWM glass.
-/// Glass pixels that were not drawn on (black, alpha 0) stay as they are, so the dark frame
-/// colour shows through; text and icons drawn there (alpha above 0) flip like the rest. Before
-/// this the glass header turned white and hid its caption (sweep 13 Part C). Pure.
-pub fn darken_bitmap(px: &mut [u8], w: usize, glass: usize) {
+///
+/// - Rows above `header_top` (the title-bar strip with the caption buttons): blank glass
+///   (black, alpha 0) stays, so the dark frame shows; drawn pixels flip, premultiplied.
+/// - Rows from `header_top` to `glass` (the header row with icon, caption and back arrow) become
+///   opaque [`BG`] with the drawn pixels flipped and blended over it. The caption then sits
+///   centred in its own row under a black title strip instead of low in one tall black band, and
+///   its edges blend smoothly (user, sweep 13 Part D).
+/// - Rows below `glass`: every pixel flips. Pure.
+pub fn darken_bitmap(px: &mut [u8], w: usize, glass: usize, header_top: usize) {
     for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        if i / w.max(1) < glass && p[3] == 0 {
+        let y = i / w.max(1);
+        if y < glass {
+            // Glass pixels are premultiplied: un-premultiply, flip, then premultiply again or
+            // blend over the header colour.
+            let a = u32::from(p[3]);
+            let header = y >= header_top;
+            if a == 0 {
+                if header {
+                    *p = [rgb_b(BG), rgb_g(BG), rgb_r(BG), 0xff];
+                }
+                continue;
+            }
+            let un = |c: u8| (u32::from(c) * 255 / a).min(255) as u8;
+            let (b, g, r) = darken_pixel(un(p[0]), un(p[1]), un(p[2]));
+            let pre = |c: u8| (u32::from(c) * a / 255) as u8;
+            if header {
+                let under = |c: u8| (u32::from(c) * (255 - a) / 255) as u8;
+                *p = [
+                    pre(b) + under(rgb_b(BG)),
+                    pre(g) + under(rgb_g(BG)),
+                    pre(r) + under(rgb_r(BG)),
+                    0xff,
+                ];
+            } else {
+                p[0] = pre(b);
+                p[1] = pre(g);
+                p[2] = pre(r);
+            }
             continue;
         }
         let (b, g, r) = darken_pixel(p[0], p[1], p[2]);
@@ -550,6 +585,29 @@ pub fn darken_bitmap(px: &mut [u8], w: usize, glass: usize) {
         p[1] = g;
         p[2] = r;
     }
+}
+
+const fn rgb_r(c: COLORREF) -> u8 {
+    (c.0 & 0xff) as u8
+}
+const fn rgb_g(c: COLORREF) -> u8 {
+    ((c.0 >> 8) & 0xff) as u8
+}
+const fn rgb_b(c: COLORREF) -> u8 {
+    ((c.0 >> 16) & 0xff) as u8
+}
+
+/// First row of the header row inside the `glass` band: the drawn content (alpha above 0 in the
+/// left three quarters, where the icon, caption and back arrow are) is centred in
+/// `top..glass`. `glass` when nothing is drawn. Pure.
+pub fn header_row_top(px: &[u8], w: usize, glass: usize) -> usize {
+    let drawn = |y: usize| (0..w * 3 / 4).any(|x| px[(y * w + x) * 4 + 3] != 0);
+    let rows: Vec<usize> = (0..glass).filter(|&y| drawn(y)).collect();
+    let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else {
+        return glass;
+    };
+    // centre = (first + last + 1) / 2, and the row is centre - (glass - centre) .. glass.
+    (first + last + 1).saturating_sub(glass).min(first)
 }
 
 /// Number of glass rows at the top of a top-down BGRA bitmap: rows whose outermost pixels
@@ -635,10 +693,15 @@ fn darken_region(hwnd: HWND, rgn: HRGN) {
             let mut client = RECT::default();
             let _ = GetClientRect(hwnd, &mut client);
             if rc.top == 0 && rc.left == 0 && rc.right >= client.right {
-                GLASS_ROWS.store(glass_rows(px, w as usize, h as usize) as i32, Ordering::Release);
+                let glass = glass_rows(px, w as usize, h as usize);
+                HEADER_TOP.store(header_row_top(px, w as usize, glass) as i32, Ordering::Release);
+                GLASS_ROWS.store(glass as i32, Ordering::Release);
             }
-            let glass = (GLASS_ROWS.load(Ordering::Acquire) - rc.top).max(0) as usize;
-            darken_bitmap(px, w as usize, glass);
+            let glass_abs = GLASS_ROWS.load(Ordering::Acquire);
+            let header_abs = HEADER_TOP.load(Ordering::Acquire).max(0).min(glass_abs.max(0));
+            let glass = (glass_abs - rc.top).max(0) as usize;
+            let header_top = (header_abs - rc.top).max(0) as usize;
+            darken_bitmap(px, w as usize, glass, header_top);
             SelectClipRgn(hdc, Some(rgn));
             let _ = BitBlt(hdc, rc.left, rc.top, w, h, Some(mem), 0, 0, SRCCOPY);
             SelectObject(mem, old);
@@ -678,7 +741,7 @@ mod tests {
     fn bitmap_is_darkened_pixel_by_pixel() {
         let mut px = vec![0xffu8; 2 * 4];
         px[4..7].copy_from_slice(&[0, 0, 0]);
-        darken_bitmap(&mut px, 2, 0);
+        darken_bitmap(&mut px, 2, 0, 0);
         assert_eq!(&px[..3], &[0x20, 0x20, 0x20]);
         assert_eq!(&px[4..7], &[0xff, 0xff, 0xff]);
         assert_eq!(px[3], 0xff, "alpha untouched");
@@ -694,10 +757,45 @@ mod tests {
             p.copy_from_slice(&[0xff, 0xff, 0xff, 0]);
         }
         assert_eq!(2, glass_rows(&px, w, h));
-        darken_bitmap(&mut px, w, 2);
+        darken_bitmap(&mut px, w, 2, 2);
         assert_eq!(&px[..4], &[0, 0, 0, 0], "blank glass stays");
         assert_eq!(&px[(w + 4) * 4..(w + 4) * 4 + 3], &[0xff, 0xff, 0xff], "caption pixel flips");
         assert_eq!(&px[2 * w * 4..2 * w * 4 + 3], &[0x20, 0x20, 0x20], "content darkened");
+    }
+
+    #[test]
+    fn glass_edges_stay_premultiplied() {
+        // A half-transparent black caption edge (premultiplied) turns half-transparent white,
+        // not opaque-looking white.
+        let mut px = vec![0u8, 0, 0, 128];
+        darken_bitmap(&mut px, 1, 1, 1);
+        assert_eq!(&px[..], &[128, 128, 128, 128]);
+        assert!(px[0] <= px[3], "premultiplied: colour never above alpha");
+    }
+
+    #[test]
+    fn header_row_is_opaque_page_colour_with_the_caption_blended() {
+        // Same half-transparent edge in the header row: blended over BG, opaque.
+        let mut px = vec![0u8, 0, 0, 128, 0, 0, 0, 0];
+        darken_bitmap(&mut px, 2, 1, 0);
+        assert_eq!(px[3], 0xff);
+        let expect = 128 + 0x20 * 127 / 255;
+        assert_eq!(u32::from(px[0]), expect);
+        assert_eq!(&px[4..8], &[0x20, 0x20, 0x20, 0xff], "blank header glass is BG");
+    }
+
+    #[test]
+    fn header_row_centres_the_caption() {
+        // 10 px wide, 64 glass rows, caption drawn in rows 36..=52 (centre 44.5): row 25..64.
+        let (w, glass) = (10, 64);
+        let mut px = vec![0u8; w * glass * 4];
+        for y in 36..=52 {
+            px[(y * w + 1) * 4 + 3] = 0xff;
+        }
+        let top = header_row_top(&px, w, glass);
+        assert_eq!(25, top);
+        assert_eq!(glass - 53, 36 - top, "same space above and below the caption");
+        assert_eq!(glass, header_row_top(&vec![0u8; w * glass * 4], w, glass), "nothing drawn");
     }
 
     #[test]
