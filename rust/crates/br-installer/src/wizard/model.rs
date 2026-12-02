@@ -924,16 +924,33 @@ mod tests {
 
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert_eq!(
-            strings::model_mode_radio_label(ModelMode::Full, Some(&cat)),
+            strings::model_mode_radio_label(ModelMode::Full, Some(&cat), None),
             "Full (about 6.6 GB)"
         );
         assert_eq!(
-            strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat)),
+            strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat), None),
             "Minimal (about 3.5 GB)"
         );
         assert_eq!(
-            strings::model_mode_radio_label(ModelMode::Later, Some(&cat)),
+            strings::model_mode_radio_label(ModelMode::Later, Some(&cat), None),
             "Install models later"
+        );
+        // Sweep 13 N11: with the selection Setup writes on an Intel PC without an NPU (OpenVINO
+        // graphs only, no SigLIP 2) Full counts what this PC downloads, about 3.1 GB.
+        let intel = br_fetch::HardwareProfile {
+            intel_cpu: true,
+            ..Default::default()
+        };
+        let mut planned = br_fetch::Selection::default();
+        crate::install::apply_hardware_selection(&mut planned, &intel, false, false);
+        let full = crate::install::set_download_bytes(&cat, br_fetch::ModelSet::Full, Some(&planned));
+        assert!(
+            (2_500_000_000..3_600_000_000).contains(&full),
+            "Full on an Intel PC: {full}"
+        );
+        assert!(
+            strings::model_mode_radio_label(ModelMode::Full, Some(&cat), Some(&planned))
+                .starts_with("Full (about 3.")
         );
 
         let prog = strings::format_download_progress(
@@ -1124,7 +1141,7 @@ mod tests {
         assert_eq!(IDC_MODELS_MINIMAL, models_radio_for(ModelMode::Minimal, Edition::Full));
 
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
-        assert!(strings::lite_models_radio_label(Some(&cat)).starts_with("Lite models (about "));
+        assert!(strings::lite_models_radio_label(Some(&cat), None).starts_with("Lite models (about "));
         assert!(
             strings::ready_lite_models_summary(ModelMode::Minimal, Some(&cat))
                 .starts_with("Models to download: Lite (about ")

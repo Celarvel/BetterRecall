@@ -253,7 +253,15 @@ pub fn resolve_models_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| DataPaths::models_dir(home, &Settings::default()))
 }
 
-fn remaining_model_bytes(models_dir: &Path, cat: &Catalog, set: ModelSet) -> u64 {
+/// Sweep 13 N11: bytes still to fetch for `set`, counted through `planned` (the selection Setup
+/// is about to write, see [`planned_selection`]): a missing component counts only the files
+/// this PC downloads, not every backend's graphs.
+fn remaining_model_bytes(
+    models_dir: &Path,
+    cat: &Catalog,
+    set: ModelSet,
+    planned: &br_fetch::Selection,
+) -> u64 {
     let states = br_fetch::installed_state(models_dir, cat);
     cat.components_for(set)
         .into_iter()
@@ -265,7 +273,7 @@ fn remaining_model_bytes(models_dir: &Path, cat: &Catalog, set: ModelSet) -> u64
                 .unwrap_or(ComponentState::Missing);
             match state {
                 ComponentState::Complete => 0,
-                ComponentState::Missing => c.bytes,
+                ComponentState::Missing => planned.filter(&[c]).first().map_or(0, |f| f.bytes),
                 ComponentState::Partial => remaining_bytes_for_component(models_dir, c),
             }
         })
@@ -509,9 +517,10 @@ where
         }
     };
     let models_dir = resolve_models_dir(&ctx.home);
-    let extra_model_bytes = model_plan
-        .as_ref()
-        .map_or(0, |(cat, set)| remaining_model_bytes(&models_dir, cat, *set));
+    let extra_model_bytes = model_plan.as_ref().map_or(0, |(cat, set)| {
+        let planned = planned_selection(&models_dir, &probe_hardware_profile());
+        remaining_model_bytes(&models_dir, cat, *set, &planned)
+    });
 
     let staged = extract_to_staging_with_progress_and_spaces(
         ctx,
@@ -1578,17 +1587,13 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
 /// agent removes it after a benchmark that does not choose it); a fresh one waits for stage 2.
 fn write_model_selection(home: &Path) {
     let models_dir = resolve_models_dir(home);
-    let hw = crate::hwcheck::probe();
-    let profile = crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu());
+    let profile = probe_hardware_profile();
     let had_file = br_fetch::Selection::path(&models_dir).is_file();
     let siglip = br_fetch::selection::SIGLIP;
     let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
     // Sweep 13 N12: under the selection lock (the agent Setup just started may write it too).
     match br_fetch::Selection::update(&models_dir, |sel| {
-        sel.backends = br_fetch::Selection::for_hardware(&profile).backends;
-        if !profile.intel_npu || (!had_file && !siglip_present) {
-            sel.exclude(siglip, None);
-        }
+        apply_hardware_selection(sel, &profile, had_file, siglip_present);
     }) {
         Ok(sel) => log_line(
             home,
@@ -1606,6 +1611,57 @@ fn write_model_selection(home: &Path) {
             ),
         ),
         Err(e) => log_line(home, &format!("model selection not written: {e}")),
+    }
+}
+
+/// This PC's hardware, reduced to what decides the model selection.
+pub(crate) fn probe_hardware_profile() -> br_fetch::HardwareProfile {
+    let hw = crate::hwcheck::probe();
+    crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu())
+}
+
+/// The hardware part of `selection.json` ([`write_model_selection`]): this PC's backends, and
+/// SigLIP 2 left out unless an Intel NPU may need it and it is already on disk or chosen.
+pub(crate) fn apply_hardware_selection(
+    sel: &mut br_fetch::Selection,
+    profile: &br_fetch::HardwareProfile,
+    had_file: bool,
+    siglip_present: bool,
+) {
+    sel.backends = br_fetch::Selection::for_hardware(profile).backends;
+    if !profile.intel_npu || (!had_file && !siglip_present) {
+        sel.exclude(br_fetch::selection::SIGLIP, None);
+    }
+}
+
+/// Sweep 13 N11: the selection [`write_model_selection`] will write, without writing it, so
+/// size labels and the free-space check count what this PC really downloads.
+pub(crate) fn planned_selection(
+    models_dir: &Path,
+    profile: &br_fetch::HardwareProfile,
+) -> br_fetch::Selection {
+    let had_file = br_fetch::Selection::path(models_dir).is_file();
+    let siglip_present = models_dir
+        .join(br_fetch::selection::SIGLIP)
+        .join("manifest.json")
+        .is_file();
+    let mut sel = br_fetch::Selection::load(models_dir);
+    apply_hardware_selection(&mut sel, profile, had_file, siglip_present);
+    sel
+}
+
+/// Sweep 13 N11: download size of `set` under `planned` (catalog total without one).
+pub fn set_download_bytes(
+    cat: &Catalog,
+    set: ModelSet,
+    planned: Option<&br_fetch::Selection>,
+) -> u64 {
+    match planned {
+        None => cat.bytes_for(set),
+        Some(sel) => sel
+            .filter(&cat.components_for(set))
+            .iter()
+            .fold(0u64, |a, c| a.saturating_add(c.bytes)),
     }
 }
 

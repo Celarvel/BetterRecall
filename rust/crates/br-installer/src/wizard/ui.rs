@@ -90,6 +90,8 @@ struct WizardState {
     licence_text: String,
     catalog: Option<Catalog>,
     dev_catalog: Option<Catalog>,
+    /// Sweep 13 N11: the model selection Setup will write, for the Models page sizes.
+    planned: Option<br_fetch::Selection>,
     model: WizardModel,
     gate: Arc<CancelGate>,
     bytes_done: Arc<AtomicU64>,
@@ -192,14 +194,21 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         Action::Uninstall => None,
     };
     // Stage 1 hardware check (0.4.1): fresh installs and upgrades only.
-    let (hw_lines, hardware_warns) = if args.action == Action::Install {
-        let hw = hwcheck::probe();
-        let verdict = hwcheck::evaluate(&hw);
-        log_line(&ctx.home, &verdict.log_line(&hw));
-        (strings::hw_issue_lines(&verdict.issues), verdict.is_weak())
-    } else {
-        (String::new(), false)
+    let probed = (args.action != Action::Uninstall).then(hwcheck::probe);
+    let (hw_lines, hardware_warns) = match (&probed, args.action) {
+        (Some(hw), Action::Install) => {
+            let verdict = hwcheck::evaluate(hw);
+            log_line(&ctx.home, &verdict.log_line(hw));
+            (strings::hw_issue_lines(&verdict.issues), verdict.is_weak())
+        }
+        _ => (String::new(), false),
     };
+    let planned = probed.as_ref().map(|hw| {
+        crate::install::planned_selection(
+            &crate::install::resolve_models_dir(&ctx.home),
+            &hwcheck::hardware_profile(hw, hwcheck::intel_cpu()),
+        )
+    });
 
     // Plan 0.4.2 item 9: edition choice. A build below every floor is shown on the System check
     // page (Next disabled); `/edition=full` on a Lite-only build is refused before the wizard.
@@ -255,6 +264,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         licence_text,
         catalog,
         dev_catalog,
+        planned,
         model,
         gate: Arc::new(CancelGate::new()),
         bytes_done: Arc::new(AtomicU64::new(0)),
@@ -1295,12 +1305,13 @@ fn models_radio_mode(id: u16, state: &WizardState) -> Option<ModelMode> {
 /// (the Full radio) and Later, with Minimal hidden.
 fn label_models_page(hwnd: HWND, state: &WizardState) {
     let cat = state.catalog.as_ref();
+    let planned = state.planned.as_ref();
     let lite = state.model.edition == Edition::Lite;
     if lite {
-        set_item_text(hwnd, IDC_MODELS_FULL, &strings::lite_models_radio_label(cat));
+        set_item_text(hwnd, IDC_MODELS_FULL, &strings::lite_models_radio_label(cat, planned));
         set_item_text(hwnd, IDC_MODELS_FULL_DESC, strings::LITE_MODELS_DESC);
     } else {
-        let full_label = strings::model_mode_radio_label(ModelMode::Full, cat);
+        let full_label = strings::model_mode_radio_label(ModelMode::Full, cat, planned);
         set_item_text(hwnd, IDC_MODELS_FULL, &full_label);
         set_item_text(
             hwnd,
@@ -1308,7 +1319,7 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
             strings::model_mode_description(ModelMode::Full),
         );
     }
-    let minimal_label = strings::model_mode_radio_label(ModelMode::Minimal, cat);
+    let minimal_label = strings::model_mode_radio_label(ModelMode::Minimal, cat, planned);
     set_item_text(hwnd, IDC_MODELS_MINIMAL, &minimal_label);
     set_item_text(
         hwnd,
@@ -1319,7 +1330,7 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
         show_item(hwnd, id, !lite);
     }
     restack_later_radio(hwnd, lite);
-    let later_label = strings::model_mode_radio_label(ModelMode::Later, cat);
+    let later_label = strings::model_mode_radio_label(ModelMode::Later, cat, planned);
     set_item_text(hwnd, IDC_MODELS_LATER, &later_label);
     set_item_text(
         hwnd,

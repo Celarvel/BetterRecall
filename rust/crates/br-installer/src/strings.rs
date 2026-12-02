@@ -187,16 +187,23 @@ pub fn finish_uninstalled_data_kept(home: &Path) -> String {
 }
 
 /// Radio button label for `mode` on the Models wizard page, using sizes from `catalog`.
-pub fn model_mode_radio_label(mode: ModelMode, catalog: Option<&Catalog>) -> String {
+/// Sweep 13 N11: `planned` is the selection Setup will write; sizes count only what this PC
+/// downloads (catalog totals without it).
+pub fn model_mode_radio_label(
+    mode: ModelMode,
+    catalog: Option<&Catalog>,
+    planned: Option<&br_fetch::Selection>,
+) -> String {
+    let bytes = |c: &Catalog, set| crate::install::set_download_bytes(c, set, planned);
     match mode {
         ModelMode::Full => match catalog {
-            Some(c) => format!("Full ({})", format_approx_gb(c.bytes_for(ModelSet::Full))),
+            Some(c) => format!("Full ({})", format_approx_gb(bytes(c, ModelSet::Full))),
             None => "Full".to_string(),
         },
         ModelMode::Minimal => match catalog {
             Some(c) => format!(
                 "Minimal ({})",
-                format_approx_gb(c.bytes_for(ModelSet::Minimal))
+                format_approx_gb(bytes(c, ModelSet::Minimal))
             ),
             None => "Minimal".to_string(),
         },
@@ -206,11 +213,14 @@ pub fn model_mode_radio_label(mode: ModelMode, catalog: Option<&Catalog>) -> Str
 
 /// Download radio label on the Models page when the edition is Lite (the Lite set replaces
 /// Full and Minimal).
-pub fn lite_models_radio_label(catalog: Option<&Catalog>) -> String {
+pub fn lite_models_radio_label(
+    catalog: Option<&Catalog>,
+    planned: Option<&br_fetch::Selection>,
+) -> String {
     match catalog {
         Some(c) => format!(
             "Lite models ({})",
-            format_approx_size(c.bytes_for(ModelSet::Lite))
+            format_approx_size(crate::install::set_download_bytes(c, ModelSet::Lite, planned))
         ),
         None => "Lite models".to_string(),
     }
