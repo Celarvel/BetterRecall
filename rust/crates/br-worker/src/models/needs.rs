@@ -27,6 +27,12 @@ pub fn init(home: PathBuf) {
     *HOME.lock().unwrap_or_else(|e| e.into_inner()) = Some(home);
 }
 
+/// Gives a thread the engine's home without changing the process-wide one (the worker's
+/// background model load runs on its own thread).
+pub fn init_thread(home: PathBuf) {
+    THREAD_HOME.with(|h| *h.borrow_mut() = Some(home));
+}
+
 fn home() -> Option<PathBuf> {
     THREAD_HOME
         .with(|h| h.borrow().clone())

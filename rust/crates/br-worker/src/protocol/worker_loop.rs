@@ -134,6 +134,18 @@ impl WorkerLoop {
                             Log::info("idle exit skipped: a request arrived");
                             continue;
                         }
+                        // 0.4.4: models hello left loading keep the worker: no idle exit, and a
+                        // keepalive so the agent's idle stop (idle exit + 15 s) does not end it.
+                        if handler.engine_loading() {
+                            let write_ok = {
+                                let _w = write_lock.lock().expect("write lock");
+                                pipe.write_frame(&keepalive_header, &[]).is_ok()
+                            };
+                            if !write_ok {
+                                return LoopExit::PipeClosed;
+                            }
+                            continue;
+                        }
                         Log::info(&format!(
                             "idle for {:.0} s, exiting",
                             idle_exit.as_secs_f64()

@@ -42,6 +42,11 @@ impl<'a> RequestHandler<'a> {
         }
     }
 
+    /// True while the engine still loads models in the background after hello.
+    pub fn engine_loading(&self) -> bool {
+        self.engine.loading()
+    }
+
     pub fn handle(&self, header_bytes: &[u8], payload: &[u8]) -> WorkerReply {
         let req: WorkerRequest = match serde_json::from_slice(header_bytes) {
             Ok(r) => r,

@@ -73,6 +73,11 @@ pub trait IWorkerEngine: Sync {
     fn embedder(&self) -> Option<EmbedderIdentity> {
         None
     }
+
+    /// True while models hello started are still loading in the background (0.4.4).
+    fn loading(&self) -> bool {
+        false
+    }
 }
 
 /// Factory returning `FakeEngine` when `settings.fake` is true, else `RealEngine`.

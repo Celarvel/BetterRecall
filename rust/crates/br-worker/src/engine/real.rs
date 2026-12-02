@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use br_contracts::{
     BenchDevice, BenchResult, DataPaths, OcrEntity, OcrLine, OcrResult, TokenBench,
@@ -36,6 +36,12 @@ use crate::protocol::{WorkerError, WorkerErrors};
 use crate::vectors::VectorMath;
 
 pub const RUN_FAILURES_BEFORE_REPLAN: usize = 2;
+/// An OCR request waits this long for a PaddleOCR load hello started when Windows OCR cannot
+/// stand in, then answers `Model loading: ocr.` (below the agent's 30 s OCR timeout, so the agent
+/// sees why).
+pub const OCR_LOAD_WAIT: Duration = Duration::from_secs(20);
+const EMBEDDER_LOADING: &str = "embedder";
+const NSFW_LOADING: &str = "nsfw gate";
 pub const BENCH_TEXT: &str =
     "BetterRecall benchmark: quarterly sales spreadsheet, Tabelle mit Umsatzzahlen, bảng doanh thu.";
 
@@ -52,6 +58,59 @@ fn outcome_key(o: &BenchOutcome) -> OutcomeKey {
 struct TokenRow {
     model: String,
     row: TokenBench,
+}
+
+/// Models hello leaves loading after it answers (0.4.4), in this order: PaddleOCR, the embedder,
+/// the NSFW gate. A flag stays set until its load finished or failed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Preload {
+    pub ocr: bool,
+    pub embedder: bool,
+    pub nsfw: bool,
+}
+
+impl Preload {
+    pub fn pending(&self) -> bool {
+        self.ocr || self.embedder || self.nsfw
+    }
+
+    fn set(&mut self, step: PreloadStep, on: bool) {
+        match step {
+            PreloadStep::Ocr => self.ocr = on,
+            PreloadStep::Embedder => self.embedder = on,
+            PreloadStep::Nsfw { .. } => self.nsfw = on,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreloadStep {
+    Ocr,
+    Embedder,
+    Nsfw { detector: bool },
+}
+
+impl PreloadStep {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ocr => "ocr",
+            Self::Embedder => "embedder",
+            Self::Nsfw { .. } => "nsfw gate",
+        }
+    }
+}
+
+/// Which engine reads an OCR request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcrRoute {
+    /// `ocr.engine` is `windows`.
+    Windows,
+    /// PaddleOCR is still loading after hello: Windows OCR reads meanwhile.
+    WindowsStandIn,
+    /// PaddleOCR: loaded, or loaded now on this request (as before 0.4.4).
+    Paddle,
+    /// PaddleOCR is still loading and Windows OCR has no language pack here: wait for it.
+    WaitForPaddle,
 }
 
 struct RealState {
@@ -79,47 +138,36 @@ struct RealState {
     run_failures: HashMap<String, usize>,
     /// Model unloaded by a run-time failure (sweep 4 A-M3).
     replan_model: Option<String>,
+    /// Loads hello started and that have not finished yet.
+    preload: Preload,
+    preload_started: bool,
+    /// Windows OCR has no language pack for the OCR languages: it cannot stand in for PaddleOCR.
+    win_ocr_missing: bool,
+    stand_in_logged: bool,
 }
 
-/// Real models. Everything loads lazily on first use; the serial worker loop guarantees one NPU
-/// job at a time.
+/// Real models. Hello answers at once and leaves PaddleOCR, then the embedder, then the NSFW gate
+/// loading on a background thread (0.4.4: a real user's iGPU compiles took longer than the
+/// agent's 10-minute hello timeout, so OCR never came up). Each load runs on a scratch copy of
+/// the state, off the engine lock, and is installed when done, so requests are never blocked
+/// behind it. Anything not preloaded loads lazily on first use.
 pub struct RealEngine {
-    state: Mutex<RealState>,
+    state: Arc<Mutex<RealState>>,
+    /// Signalled whenever a preload step finishes.
+    loaded: Arc<Condvar>,
     ner_gate: Mutex<NerGate>,
+    /// Preload on a background thread (the worker); off, hello loads before it answers (tests).
+    background: bool,
 }
 
 impl RealEngine {
     pub fn new(settings: WorkerSettings, home: PathBuf) -> Self {
         crate::models::needs::init(home.clone());
-        Self {
-            state: Mutex::new(RealState {
-                s: settings,
-                home,
-                main: None,
-                cpu_ort: None,
-                gpu_ort: None,
-                adapters: None,
-                dml: None,
-                gpus: None,
-                embedder: None,
-                choice: None,
-                nsfw: None,
-                vad: None,
-                whisper: None,
-                whisper_device: None,
-                ocr: None,
-                win_ocr: None,
-                ner: None,
-                probe_dml: true,
-                failed_devices: HashSet::new(),
-                run_failures: HashMap::new(),
-                replan_model: None,
-            }),
-            ner_gate: Mutex::new(NerGate::new()),
-        }
+        Self::from_state(RealState::fresh(settings, home, None, None, true), true)
     }
 
-    /// Test seam: inject backends (`main` and `cpu`), disabling live DXGI/DirectML probing.
+    /// Test seam: inject backends (`main` and `cpu`), disabling live DXGI/DirectML probing. Hello
+    /// loads before it answers unless [`Self::with_background_preload`] is called.
     pub fn with_backends(
         settings: WorkerSettings,
         home: PathBuf,
@@ -127,31 +175,59 @@ impl RealEngine {
         cpu: Arc<dyn IInferenceBackend>,
     ) -> Self {
         crate::models::needs::init(home.clone());
+        Self::from_state(
+            RealState::fresh(settings, home, Some(main), Some(cpu), false),
+            false,
+        )
+    }
+
+    /// Test seam: hello leaves the models loading on a background thread, as in the worker.
+    pub fn with_background_preload(mut self) -> Self {
+        self.background = true;
+        self
+    }
+
+    fn from_state(state: RealState, background: bool) -> Self {
         Self {
-            state: Mutex::new(RealState {
-                s: settings,
-                home,
-                main: Some(main),
-                cpu_ort: Some(cpu),
-                gpu_ort: None,
-                adapters: None,
-                dml: None,
-                gpus: None,
-                embedder: None,
-                choice: None,
-                nsfw: None,
-                vad: None,
-                whisper: None,
-                whisper_device: None,
-                ocr: None,
-                win_ocr: None,
-                ner: None,
-                probe_dml: false,
-                failed_devices: HashSet::new(),
-                run_failures: HashMap::new(),
-                replan_model: None,
-            }),
+            state: Arc::new(Mutex::new(state)),
+            loaded: Arc::new(Condvar::new()),
             ner_gate: Mutex::new(NerGate::new()),
+            background,
+        }
+    }
+
+    /// Loads hello started that are still running (for tests).
+    pub fn preload(&self) -> Preload {
+        self.state.lock().expect("real engine lock").preload
+    }
+
+    /// Waits up to `timeout` for the loads hello started; true when none is left (for tests).
+    pub fn wait_preloaded(&self, timeout: Duration) -> bool {
+        let st = self.state.lock().expect("real engine lock");
+        let (st, _) = self
+            .loaded
+            .wait_timeout_while(st, timeout, |st| st.preload.pending())
+            .expect("real engine lock");
+        !st.preload.pending()
+    }
+
+    /// Which engine reads an OCR request: `engine_setting` is `ocr.engine`, `windows_ocr` is
+    /// `Some(true)` when Windows OCR is loaded, `Some(false)` when it has no language pack here,
+    /// `None` when not tried yet. Pure.
+    pub fn ocr_route(
+        engine_setting: &str,
+        paddle_ready: bool,
+        paddle_loading: bool,
+        windows_ocr: Option<bool>,
+    ) -> OcrRoute {
+        if engine_setting == "windows" {
+            OcrRoute::Windows
+        } else if paddle_ready || !paddle_loading {
+            OcrRoute::Paddle
+        } else if windows_ocr == Some(false) {
+            OcrRoute::WaitForPaddle
+        } else {
+            OcrRoute::WindowsStandIn
         }
     }
 
@@ -257,6 +333,161 @@ impl RealEngine {
 }
 
 impl RealState {
+    fn fresh(
+        s: WorkerSettings,
+        home: PathBuf,
+        main: Option<Arc<dyn IInferenceBackend>>,
+        cpu_ort: Option<Arc<dyn IInferenceBackend>>,
+        probe_dml: bool,
+    ) -> Self {
+        Self {
+            s,
+            home,
+            main,
+            cpu_ort,
+            gpu_ort: None,
+            adapters: None,
+            dml: None,
+            gpus: None,
+            embedder: None,
+            choice: None,
+            nsfw: None,
+            vad: None,
+            whisper: None,
+            whisper_device: None,
+            ocr: None,
+            win_ocr: None,
+            ner: None,
+            probe_dml,
+            failed_devices: HashSet::new(),
+            run_failures: HashMap::new(),
+            replan_model: None,
+            preload: Preload::default(),
+            preload_started: false,
+            win_ocr_missing: false,
+            stand_in_logged: false,
+        }
+    }
+
+    /// A copy a preload step loads into off the engine lock: settings, backends and device probes
+    /// are shared, loaded models are not.
+    fn scratch(&self) -> Self {
+        let mut s = Self::fresh(
+            self.s.clone(),
+            self.home.clone(),
+            self.main.clone(),
+            self.cpu_ort.clone(),
+            self.probe_dml,
+        );
+        s.gpu_ort = self.gpu_ort.clone();
+        s.adapters = self.adapters.clone();
+        s.dml = self.dml;
+        s.gpus = self.gpus.clone();
+        s.failed_devices = self.failed_devices.clone();
+        s.replan_model = self.replan_model.clone();
+        s
+    }
+
+    /// Installs what a preload step loaded into `o`, unless a request loaded the same thing first,
+    /// and keeps the backends and probes it created.
+    fn absorb(&mut self, o: &mut Self) {
+        if self.main.is_none() {
+            self.main = o.main.take();
+        }
+        if self.cpu_ort.is_none() {
+            self.cpu_ort = o.cpu_ort.take();
+        }
+        if self.gpu_ort.is_none() {
+            self.gpu_ort = o.gpu_ort.take();
+        }
+        if self.adapters.is_none() {
+            self.adapters = o.adapters.take();
+        }
+        if self.dml.is_none() {
+            self.dml = o.dml;
+        }
+        if self.gpus.is_none() {
+            self.gpus = o.gpus.take();
+        }
+        if self.ocr.is_none() {
+            self.ocr = o.ocr.take();
+        }
+        if self.embedder.is_none()
+            && let Some(e) = o.embedder.take()
+        {
+            self.embedder = Some(e);
+            self.choice = o.choice.take();
+            self.replan_model = o.replan_model.take();
+        }
+        if self.nsfw.is_none() {
+            self.nsfw = o.nsfw.take();
+        }
+    }
+
+    /// What hello leaves loading, in order: PaddleOCR (what keyframes wait for), the embedder,
+    /// the NSFW gate.
+    fn preload_plan(&self, missing: &[String]) -> Vec<PreloadStep> {
+        let mut steps = Vec::new();
+        if self.s.ocr_enabled
+            && self.s.ocr_engine != "windows"
+            && !missing.iter().any(|m| m == ModelCatalog::OCR)
+            && self.ocr.is_none()
+        {
+            steps.push(PreloadStep::Ocr);
+        }
+        // No embedder installed: requests answer "Model not installed" at once, as before.
+        if self.embedder.is_none()
+            && (ModelCatalog::load_embedder(&self.s.model_dir).is_some()
+                || ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_some())
+        {
+            steps.push(PreloadStep::Embedder);
+        }
+        // Checked on disk, not in `missing`: Lite leaves NSFW out of `missing` without installing it.
+        if self.s.nsfw_filter && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW).is_some() {
+            let detector = self.s.nsfw_detector
+                && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_DETECTOR).is_some();
+            if !self
+                .nsfw
+                .as_ref()
+                .is_some_and(|g| !detector || g.detector.is_some())
+            {
+                steps.push(PreloadStep::Nsfw { detector });
+            }
+        }
+        steps
+    }
+
+    /// Model id, revision and execution provider the embedder will have, while it still loads:
+    /// the cached device choice, else the only installed embedder. `None` when that is not known
+    /// (no device cache and both EmbeddingGemma 2 and SigLIP 2 installed, or none).
+    fn expected_embedder(&mut self) -> Option<(String, String, Option<String>)> {
+        let (primary, fallback, key) = self.models().ok()?;
+        if let Some(cached) = DeviceCache::read(&DataPaths::device_cache(&self.home), &key)
+            && let Some(cc) = cached.chosen
+        {
+            let m = if cc.model == ModelCatalog::SIGLIP {
+                fallback.as_ref()
+            } else {
+                primary.as_ref()
+            }?;
+            return Some((m.id.clone(), m.revision.clone(), Some(cc.ep)));
+        }
+        match (primary, fallback) {
+            (Some(m), None) | (None, Some(m)) => Some((m.id, m.revision, None)),
+            _ => None,
+        }
+    }
+
+    fn windows_ocr_state(&self) -> Option<bool> {
+        if self.win_ocr.is_some() {
+            Some(true)
+        } else if self.win_ocr_missing {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     fn main_backend(&mut self) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
         if let Some(ref b) = self.main {
             return Ok(Arc::clone(b));
@@ -1296,36 +1527,6 @@ impl RealState {
         }))
     }
 
-    fn preload_ocr(&mut self, missing: &[String]) -> Option<String> {
-        if !self.s.ocr_enabled {
-            return None;
-        }
-        let attempt = (|| -> Result<Option<String>, WorkerError> {
-            if self.s.ocr_engine == "windows" {
-                self.ensure_windows_ocr()?;
-                return Ok(self
-                    .win_ocr
-                    .as_ref()
-                    .map(|w| format!("windows {}", w.language)));
-            }
-            if missing.iter().any(|m| m == ModelCatalog::OCR) {
-                return Ok(None);
-            }
-            self.ensure_ocr()?;
-            Ok(self
-                .ocr
-                .as_ref()
-                .map(|o| format!("onnx {}", NsfwDevicePlan::label(&o.device))))
-        })();
-        match attempt {
-            Ok(v) => v,
-            Err(e) => {
-                Log::warn(&format!("hello: ocr not loaded: {}", e.wire_message()));
-                None
-            }
-        }
-    }
-
     fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
         self.ensure_ocr()?;
         let dev = self.ocr.as_ref().expect("ocr").device.clone();
@@ -1518,48 +1719,86 @@ impl IWorkerEngine for RealEngine {
     fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
         let mut st = self.state.lock().expect("real engine lock");
         let missing = st.missing();
-        let mut device = "CPU".to_string();
-        let mut ep = match st.main_backend() {
+        let backend_ep = match st.main_backend() {
             Ok(b) if b.name() == "OpenVINO" => "OpenVINO".to_string(),
             Ok(_) => "CPU".to_string(),
             Err(_) => "CPU".to_string(),
         };
-        let mut model = "google/embeddinggemma-2".to_string();
-        let mut rev = String::new();
-        match st.ensure_embedder() {
-            Ok(()) => {
-                if let (Some(c), Some(e)) = (&st.choice, &st.embedder) {
-                    device = c.device.clone();
-                    ep = c.ep.clone();
-                    model = e.manifest.id.clone();
-                    rev = e.manifest.revision.clone();
+        let steps = if st.preload_started {
+            Vec::new()
+        } else {
+            st.preload_started = true;
+            st.preload_plan(&missing)
+        };
+        for &step in &steps {
+            st.preload.set(step, true);
+        }
+        // Windows OCR loads in well under a second: before the answer, as before.
+        if st.s.ocr_enabled
+            && st.s.ocr_engine == "windows"
+            && let Err(e) = st.ensure_windows_ocr()
+        {
+            Log::warn(&format!("hello: ocr not loaded: {}", e.wire_message()));
+        }
+        drop(st);
+        if !steps.is_empty() {
+            let order: Vec<&str> = steps.iter().map(|s| s.name()).collect();
+            if self.background {
+                Log::info(&format!("hello: loading [{}] in the background", order.join(", ")));
+                let state = Arc::clone(&self.state);
+                let loaded = Arc::clone(&self.loaded);
+                let home = state.lock().expect("real engine lock").home.clone();
+                let bg_steps = steps.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("BetterRecall.WorkerPreload".to_string())
+                    .spawn(move || {
+                        crate::models::needs::init_thread(home);
+                        preload_run(&state, &loaded, &bg_steps);
+                    });
+                if let Err(e) = spawned {
+                    Log::warn(&format!("hello: no preload thread ({e}); loading now"));
+                    preload_run(&self.state, &self.loaded, &steps);
                 }
-            }
-            Err(WorkerError::ModelNotInstalled(_)) => {}
-            Err(e) => {
-                Log::error(&format!("hello: no usable device: {}", e.wire_message()));
+            } else {
+                preload_run(&self.state, &self.loaded, &steps);
             }
         }
-        // Preload NSFW gate when filter enabled so hello reports `nsfwDevice`.
-        // Checked on disk, not in `missing`: Lite leaves NSFW out of `missing` without installing it.
-        let nsfw_device = if st.s.nsfw_filter
-            && ModelCatalog::load(&st.s.model_dir, ModelCatalog::NSFW).is_some()
-        {
-            let need_det = st.s.nsfw_detector
-                && ModelCatalog::load(&st.s.model_dir, ModelCatalog::NSFW_DETECTOR).is_some();
-            match st.ensure_nsfw(need_det) {
-                Ok(()) => st.nsfw.as_ref().map(|g| g.device_label.clone()),
-                Err(e) => {
-                    Log::warn(&format!("hello: nsfw gate not loaded: {}", e.wire_message()));
-                    None
+
+        let mut st = self.state.lock().expect("real engine lock");
+        let mut device = "CPU".to_string();
+        let mut ep = backend_ep;
+        let mut model = "google/embeddinggemma-2".to_string();
+        let mut rev = String::new();
+        if let (Some(c), Some(e)) = (&st.choice, &st.embedder) {
+            device = c.device.clone();
+            ep = c.ep.clone();
+            model = e.manifest.id.clone();
+            rev = e.manifest.revision.clone();
+        } else if st.preload.embedder {
+            // Still loading: no device is claimed ("none" shows as "Not loaded"); the first reply
+            // after the load names it. Model and revision are said when they are already certain,
+            // so the agent can accept the embedding space.
+            device = "none".to_string();
+            if let Some((m, r, e)) = st.expected_embedder() {
+                model = m;
+                rev = r;
+                if let Some(e) = e {
+                    ep = e;
                 }
             }
-        } else {
-            None
-        };
+        }
+        let nsfw_device = st.nsfw.as_ref().map(|g| g.device_label.clone());
         let vad = ModelCatalog::vad_path(&st.s.model_dir).is_some();
         let asr = ModelCatalog::whisper_present(&st.s.model_dir) && WhisperGenAi::runtime_present();
-        let ocr_device = st.preload_ocr(&missing);
+        let ocr_device = if !st.s.ocr_enabled {
+            None
+        } else if st.s.ocr_engine == "windows" {
+            st.win_ocr.as_ref().map(|w| format!("windows {}", w.language))
+        } else {
+            st.ocr
+                .as_ref()
+                .map(|o| format!("onnx {}", NsfwDevicePlan::label(&o.device)))
+        };
         Ok(WorkerHello {
             protocol: 1,
             device,
@@ -1573,6 +1812,14 @@ impl IWorkerEngine for RealEngine {
             nsfw_device,
             ocr_device,
         })
+    }
+
+    fn loading(&self) -> bool {
+        self.state
+            .lock()
+            .expect("real engine lock")
+            .preload
+            .pending()
     }
 
     fn embed_image(
@@ -1590,6 +1837,13 @@ impl IWorkerEngine for RealEngine {
         };
         if text_only {
             return Err(Embedder::no_image_model());
+        }
+        // 0.4.4: the agent retries a model still loading after hello without counting a failure.
+        if st.preload.embedder {
+            return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
+        }
+        if st.preload.nsfw && (nsfw_threshold.is_some() || nsfw_detector.is_some()) {
+            return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
         }
         let rgb = ImagePipeline::decode(image)?;
         if nsfw_threshold.is_some() || nsfw_detector.is_some() {
@@ -1662,6 +1916,9 @@ impl IWorkerEngine for RealEngine {
 
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
         let mut st = self.state.lock().expect("real engine lock");
+        if st.preload.embedder {
+            return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
+        }
         st.ensure_embedder()?;
         let devs = {
             let emb = st.embedder.as_ref().expect("embedder");
@@ -1730,7 +1987,12 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn bench(&self) -> Result<BenchResult, WorkerError> {
-        let mut st = self.state.lock().expect("real engine lock");
+        let st = self.state.lock().expect("real engine lock");
+        // The user's bench replaces the embedder: let the one hello started finish first.
+        let mut st = self
+            .loaded
+            .wait_while(st, |st| st.preload.embedder)
+            .expect("real engine lock");
         st.embedder = None;
         st.choice = None;
         // User's bench chooses afresh; its reply tells the agent the model it chose.
@@ -1745,15 +2007,52 @@ impl IWorkerEngine for RealEngine {
             // E5/E2: the decoded pixels are zeroized on every path, early `?` returns included.
             let guard = crate::ZeroOnDrop::new(ImagePipeline::decode(image)?);
             let rgb = &*guard;
-            let res = if st.s.ocr_engine == "windows" {
-                st.ensure_windows_ocr()?;
-                st.win_ocr
+            let wait_until = Instant::now() + OCR_LOAD_WAIT;
+            let res = loop {
+                let route = Self::ocr_route(
+                    &st.s.ocr_engine,
+                    st.ocr.is_some(),
+                    st.preload.ocr,
+                    st.windows_ocr_state(),
+                );
+                match route {
+                    OcrRoute::Windows => {
+                        st.ensure_windows_ocr()?;
+                    }
+                    OcrRoute::WindowsStandIn => {
+                        if let Err(e) = st.ensure_windows_ocr() {
+                            st.win_ocr_missing = true;
+                            Log::info(&format!(
+                                "ocr: Windows OCR cannot stand in while PaddleOCR loads ({}): reads wait for PaddleOCR",
+                                e.wire_message()
+                            ));
+                            continue;
+                        }
+                        if !st.stand_in_logged {
+                            st.stand_in_logged = true;
+                            Log::info("ocr: Windows OCR reads while PaddleOCR loads");
+                        }
+                    }
+                    OcrRoute::Paddle => break st.ocr_onnx(rgb).map(|l| (l, "onnx")),
+                    OcrRoute::WaitForPaddle => {
+                        let left = wait_until.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            return Err(WorkerError::Loading(ModelCatalog::OCR.to_string()));
+                        }
+                        st = self
+                            .loaded
+                            .wait_timeout(st, left)
+                            .expect("real engine lock")
+                            .0;
+                        continue;
+                    }
+                }
+                break st
+                    .win_ocr
                     .as_ref()
                     .expect("win_ocr")
                     .read(rgb)
-                    .map(|l| (l, "windows"))
-            } else {
-                st.ocr_onnx(rgb).map(|l| (l, "onnx"))
+                    .map(|l| (l, "windows"));
             };
             res?
         };
@@ -1783,6 +2082,52 @@ impl IWorkerEngine for RealEngine {
             device: c.device.clone(),
         })
     }
+}
+
+/// Runs the preload steps in order. Every step's flag is cleared at the end, even after a panic,
+/// so no request waits for a load that will never finish.
+fn preload_run(state: &Mutex<RealState>, loaded: &Condvar, steps: &[PreloadStep]) {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for &step in steps {
+            preload_step(state, loaded, step);
+        }
+    }));
+    if res.is_err() {
+        Log::error("preload thread panicked");
+    }
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    st.preload = Preload::default();
+    drop(st);
+    loaded.notify_all();
+}
+
+/// One load on a scratch copy of the state, off the engine lock, then installed.
+fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
+    let started = Instant::now();
+    let mut scratch = state.lock().expect("real engine lock").scratch();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match step {
+        PreloadStep::Ocr => scratch.ensure_ocr(),
+        PreloadStep::Embedder => scratch.ensure_embedder(),
+        PreloadStep::Nsfw { detector } => scratch.ensure_nsfw(detector),
+    }));
+    let mut st = state.lock().expect("real engine lock");
+    st.absorb(&mut scratch);
+    let name = step.name();
+    match res {
+        Ok(Ok(())) => Log::info(&format!(
+            "preload: {name} ready in {} ms",
+            started.elapsed().as_millis()
+        )),
+        Ok(Err(WorkerError::ModelNotInstalled(_))) if step == PreloadStep::Embedder => {}
+        Ok(Err(e)) if step == PreloadStep::Embedder => {
+            Log::error(&format!("preload: no usable device: {}", e.wire_message()));
+        }
+        Ok(Err(e)) => Log::warn(&format!("preload: {name} not loaded: {}", e.wire_message())),
+        Err(_) => Log::error(&format!("preload: loading the {name} panicked")),
+    }
+    st.preload.set(step, false);
+    drop(st);
+    loaded.notify_all();
 }
 
 fn dml_device(adapter_setting: &str, what: &str) -> Option<DeviceInfo> {

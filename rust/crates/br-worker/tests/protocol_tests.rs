@@ -1239,3 +1239,82 @@ fn connect_or_fail(server: HANDLE, ev: HANDLE, child: &mut std::process::Child, 
         }
     }
 }
+
+// ---- 0.4.4: a worker still loading models after hello stays up ----
+
+struct LoadingEngine {
+    loading: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl IWorkerEngine for LoadingEngine {
+    fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
+        FakeEngine.hello(dim)
+    }
+    fn embed_image(
+        &self,
+        image: &ImageInput<'_>,
+        t: Option<f64>,
+        grid: i32,
+        det: Option<f64>,
+    ) -> Result<ImageEmbedding, WorkerError> {
+        FakeEngine.embed_image(image, t, grid, det)
+    }
+    fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
+        FakeEngine.embed_text(text, kind)
+    }
+    fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
+        FakeEngine.transcribe(pcm, src, lang)
+    }
+    fn bench(&self) -> Result<BenchResult, WorkerError> {
+        FakeEngine.bench()
+    }
+    fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
+        FakeEngine.ocr(image, entities)
+    }
+    fn loading(&self) -> bool {
+        self.loading.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[test]
+fn loading_worker_sends_keepalives_instead_of_exiting_idle() {
+    use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
+    let dir = ScopedDir::new("loading-idle");
+    let s = test_settings(dir.path(), |x| x.inference.fake = true);
+    let loading = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut h = PipeHarness::start(
+        Arc::new(LoadingEngine {
+            loading: Arc::clone(&loading),
+        }),
+        s,
+        Duration::from_millis(200),
+        WorkerLoop::KEEPALIVE_EVERY,
+        WorkerLoop::KEEPALIVE_MAX,
+        false,
+    );
+    // No request at all: while the engine loads, idle periods send keepalives and the loop stays.
+    for _ in 0..3 {
+        let FrameRead::Frame(hdr, payload) = h
+            .server()
+            .read_frame_idle(Duration::from_secs(10))
+            .expect("read frame")
+        else {
+            panic!("worker exited while loading");
+        };
+        let resp: WorkerResponse = serde_json::from_slice(&hdr).unwrap();
+        assert_eq!(0, resp.id);
+        assert!(resp.ok);
+        assert!(payload.is_empty());
+    }
+    loading.store(false, std::sync::atomic::Ordering::Release);
+    // Loaded: the next idle period ends the loop as before.
+    let started = Instant::now();
+    loop {
+        assert!(started.elapsed() < Duration::from_secs(10), "no idle exit");
+        if h.loop_thread.as_ref().is_some_and(|t| t.is_finished()) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(LoopExit::Idle, h.join_loop());
+}
