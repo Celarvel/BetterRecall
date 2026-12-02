@@ -865,6 +865,71 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     host.shutdown();
 }
 
+/// Sweep 13 N1: Setup's stage 2 benchmark wrote `device.json` before SigLIP 2 was downloaded
+/// (it could not choose it); the agent must not read that as "SigLIP 2 not chosen" and delete
+/// the model Setup just fetched. A benchmark newer than the SigLIP 2 install still prunes it.
+#[test]
+fn siglip_installed_after_the_benchmark_is_kept() {
+    let dir = TempDir::new("siglip-after-bench");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![Component {
+            id: "siglip2-base".to_string(),
+            sets: vec!["full".to_string()],
+            bytes: 1,
+            files: vec![
+                catalog_file("manifest.json", b"manifest.json"),
+                catalog_file("text.onnx", b"text.onnx"),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+    fs::create_dir_all(home.join("cache")).unwrap();
+    let device = DataPaths::device_cache(&home);
+    fs::write(
+        &device,
+        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
+    )
+    .unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(600);
+    fs::File::options()
+        .write(true)
+        .open(&device)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    fs::create_dir_all(models.join("siglip2-base")).unwrap();
+    for f in ["manifest.json", "text.onnx"] {
+        fs::write(models.join("siglip2-base").join(f), f.as_bytes()).unwrap();
+    }
+
+    host.prune_stale_models();
+    assert!(
+        models.join("siglip2-base").join("manifest.json").is_file(),
+        "a benchmark older than the SigLIP 2 install did not choose against it"
+    );
+    assert!(br_fetch::Selection::load(&models).wants_component("siglip2-base"));
+
+    // A newer benchmark that again chose EmbeddingGemma 2 does prune it.
+    fs::write(
+        &device,
+        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
+    )
+    .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&device)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+        .unwrap();
+    host.prune_stale_models();
+    assert!(!models.join("siglip2-base").exists());
+    host.shutdown();
+}
+
 // 0.4.3: what the worker wanted but this PC left out is listed with its size and comes only with
 // `models download needed`, which takes it back into the selection.
 #[test]

@@ -2651,10 +2651,23 @@ impl AgentHost {
             return;
         }
         let home = &self.opt.home;
-        let chosen = std::fs::read_to_string(DataPaths::device_cache(home))
+        let device_cache = DataPaths::device_cache(home);
+        let chosen = std::fs::read_to_string(&device_cache)
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
+        // Sweep 13 N1: a benchmark older than the SigLIP 2 install never had SigLIP 2 to choose
+        // (Setup's stage 2 writes device.json, then downloads SigLIP 2 on an NPU failure; a user
+        // download comes later too), so it says nothing against keeping it.
+        let siglip_manifest = models_dir
+            .join(br_fetch::selection::SIGLIP)
+            .join("manifest.json");
+        let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let bench_saw_siglip = match (mtime(&device_cache), mtime(&siglip_manifest)) {
+            (Some(bench), Some(installed)) => bench >= installed,
+            _ => true,
+        };
+        let chosen = chosen.filter(|_| bench_saw_siglip);
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
         // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
         let res = br_fetch::Selection::update(models_dir, |sel| {
