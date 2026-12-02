@@ -533,7 +533,7 @@ fn format_reason(reason: &str, args: &[String]) -> String {
             "{0} on {1} encodes a frame in {2} ms (95th percentile), under half of the {3} ms frame time."
         }
         "R_fps_headroom" => {
-            "{0} fps keeps up in real time ({1} ms per frame, frame time {2} ms) and uses {3}% of one CPU core on a still screen."
+            "{0} fps keeps up in real time ({1} ms per frame, frame time {2} ms) and uses {3}% of the processor."
         }
         "R_bitrate_quality" => {
             "{0} kbps gives good quality for {1}x{2} at {3} fps ({4} bits per pixel)."
@@ -734,19 +734,19 @@ impl Render for BenchView {
                                             .gap(px(12.0))
                                             .child(
                                                 caption("Setting")
-                                                    .w(gpui::relative(0.5))
+                                                    .w(gpui::relative(0.63))
                                                     .min_w_0()
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
                                                 caption("Current")
-                                                    .w(gpui::relative(0.25))
+                                                    .w(gpui::relative(0.165))
                                                     .min_w_0()
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
                                                 caption("Proposed")
-                                                    .w(gpui::relative(0.25))
+                                                    .w(gpui::relative(0.205))
                                                     .min_w_0()
                                                     .text_color(t.text_primary),
                                             ),
@@ -771,6 +771,8 @@ impl Render for BenchView {
                 .into_any_element()
         });
 
+        // A device the bench measured at one budget only shows that time under the set budget.
+        let set_tokens = self.agent.settings().inference.image_tokens;
         let raw_expander = self.report.as_ref().map(|rep| {
             let expanded = self.raw_expanded;
             let hover_bg = t.subtle_fill_secondary;
@@ -782,7 +784,7 @@ impl Render for BenchView {
                         h_flex()
                             .w_full()
                             .gap(px(16.0))
-                            .child(caption("Device").w(px(150.0)).text_color(t.text_secondary))
+                            .child(caption("Device").w(px(240.0)).text_color(t.text_secondary))
                             .child(caption("70 tokens").w(px(90.0)).text_color(t.text_secondary))
                             .child(caption("140 tokens").w(px(90.0)).text_color(t.text_secondary))
                             .child(caption("280 tokens").w(px(90.0)).text_color(t.text_secondary))
@@ -795,17 +797,23 @@ impl Render for BenchView {
                             inf.tokens
                                 .iter()
                                 .find(|x| x.device == dev.device && x.image_tokens == tok)
-                                .map(|x| format!("{} ms", format_one_dec(x.image_ms)))
+                                .map(|x| x.image_ms)
+                                .or_else(|| (tok == set_tokens && dev.image_ms > 0.0).then_some(dev.image_ms))
+                                .map(|ms| format!("{} ms", format_one_dec(ms)))
                                 .unwrap_or_else(|| "—".to_string())
                         };
-                        let label = format!("{} ({})", dev.device, dev.ep);
+                        // Two GPUs both read "GPU (DirectML)": name the adapter.
+                        let label = match &dev.adapter {
+                            Some(a) if !a.is_empty() => format!("{a} ({})", dev.ep),
+                            _ => format!("{} ({})", dev.device, dev.ep),
+                        };
                         let is_chosen = dev.device.eq_ignore_ascii_case(&inf.chosen);
                         let name_el = if is_chosen {
                             body_strong(label)
                         } else {
                             body(label)
                         }
-                        .w(px(150.0))
+                        .w(px(240.0))
                         .text_color(t.text_primary);
 
                         let row = if dev.ok {

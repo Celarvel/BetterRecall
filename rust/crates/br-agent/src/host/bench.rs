@@ -62,6 +62,9 @@ pub trait BenchTarget {
     fn monitor_count(&self) -> i32;
     fn pause_replay(&self);
     fn resume_replay(&self);
+    /// Holds keyframe capture during the encoder runs: the CPU reading is the whole agent
+    /// process, so keyframe encodes landed in whichever run they overlapped.
+    fn hold_capture(&self, _on: bool) {}
     fn run_encoder(
         &self,
         spec: &EncoderBenchSpec,
@@ -72,6 +75,14 @@ pub trait BenchTarget {
 }
 
 struct ResumeGuard<'a>(&'a dyn BenchTarget);
+
+struct HoldGuard<'a>(&'a dyn BenchTarget);
+
+impl Drop for HoldGuard<'_> {
+    fn drop(&mut self) {
+        self.0.hold_capture(false);
+    }
+}
 
 impl Drop for ResumeGuard<'_> {
     fn drop(&mut self) {
@@ -125,6 +136,8 @@ impl BenchRunner {
         target.pause_replay();
         {
             let _resume = ResumeGuard(target);
+            target.hold_capture(true);
+            let _hold = HoldGuard(target);
 
             let mut run_one = |spec: EncoderBenchSpec| -> Result<EncoderBench, BenchError> {
                 if ct.is_cancelled() {
@@ -231,6 +244,7 @@ impl BenchRunner {
                 sw.elapsed().as_millis()
             ));
 
+            target.hold_capture(false);
             match target.run_capture(ct) {
                 Ok(c) => capture = c,
                 Err(BenchError::Cancelled) => return Err(BenchError::Cancelled),
@@ -286,6 +300,8 @@ pub struct AgentBenchTarget {
     settings: SettingsFn,
     devices: Arc<GpuDeviceCache>,
     encoder_cache: Mutex<HashMap<EncoderCacheKey, EncoderBench>>,
+    /// The capture service's keyframe hold (none in the dev self-test).
+    hold: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
 
 impl AgentBenchTarget {
@@ -298,14 +314,16 @@ impl AgentBenchTarget {
         let engine = capture
             .engine()
             .ok_or_else(|| BenchError::Failed("Replay engine is not running.".to_string()))?;
-        let cap_out = capture;
-        Ok(Self::new(
+        let cap_out = capture.clone();
+        let mut target = Self::new(
             Arc::new(move || cap_out.outputs()),
             engine,
             worker_bench,
             settings,
             devices,
-        ))
+        );
+        target.hold = Some(Arc::new(move |on| capture.set_bench_hold(on)));
+        Ok(target)
     }
 
     /// Without a `CaptureService`: the dev self-test drives its own captures and replay engine.
@@ -323,6 +341,7 @@ impl AgentBenchTarget {
             settings,
             devices,
             encoder_cache: Mutex::new(HashMap::new()),
+            hold: None,
         }
     }
 }
@@ -389,6 +408,12 @@ impl BenchTarget for AgentBenchTarget {
 
     fn pause_replay(&self) {
         self.engine.suspend();
+    }
+
+    fn hold_capture(&self, on: bool) {
+        if let Some(h) = &self.hold {
+            h(on);
+        }
     }
 
     fn resume_replay(&self) {

@@ -1157,8 +1157,9 @@ fn cpu_topology_counts_efficiency_classes() {
 fn background_threads_follow_the_topology() {
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
-    assert_eq!(4, topo(&hybrid).background_threads());
-    // Hybrid with only two efficiency cores: no more threads than those.
+    // 0.4.4-beta.hotfix1: every efficiency core (12 of 20 here; 0.4.4-beta used 4).
+    assert_eq!(12, topo(&hybrid).background_threads());
+    // Hybrid with only two efficiency cores (the lowest class): those two.
     assert_eq!(2, topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]).background_threads());
     // Uniform: a quarter of the logical processors, at least two, no cap of four.
     assert_eq!(2, topo(&[0u8; 4]).background_threads());
@@ -1175,7 +1176,7 @@ fn openvino_cpu_props_use_ecore_only_on_hybrid_cpus_only() {
     hybrid.extend([0u8; 12]);
     let h = OpenVinoBackend::properties_for_cpu(DeviceKind::Cpu, None, &topo(&hybrid));
     assert_eq!(Some("ECORE_ONLY"), prop(&h, "SCHEDULING_CORE_TYPE"));
-    assert_eq!(Some("4"), prop(&h, "INFERENCE_NUM_THREADS"));
+    assert_eq!(Some("12"), prop(&h, "INFERENCE_NUM_THREADS"));
     assert_eq!(Some("NO"), prop(&h, "ENABLE_CPU_PINNING"));
     let u = OpenVinoBackend::properties_for_cpu(DeviceKind::Cpu, None, &topo(&[0u8; 12]));
     assert_eq!(None, prop(&u, "SCHEDULING_CORE_TYPE"));
@@ -1199,7 +1200,7 @@ fn whisper_props_cap_cpu_threads_by_topology() {
     assert!(h.len() <= 4);
     assert_eq!(Some(r"C:\cache\whisper-1"), prop(&h, "CACHE_DIR"));
     assert_eq!(Some("ECORE_ONLY"), prop(&h, "SCHEDULING_CORE_TYPE"));
-    assert_eq!(Some("4"), prop(&h, "INFERENCE_NUM_THREADS"));
+    assert_eq!(Some("12"), prop(&h, "INFERENCE_NUM_THREADS"));
     let u = WhisperGenAi::properties("CPU", Some(dir), &topo(&[0u8; 8]));
     assert_eq!(None, prop(&u, "SCHEDULING_CORE_TYPE"));
     assert_eq!(Some("2"), prop(&u, "INFERENCE_NUM_THREADS"));

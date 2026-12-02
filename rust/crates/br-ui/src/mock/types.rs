@@ -700,6 +700,8 @@ pub struct BenchDevice {
     pub error: Option<String>,
     pub model: Option<String>,
     pub compile_ms: Option<f64>,
+    /// The graphics adapter, when the PC has more than one (0.4.4-beta.hotfix1).
+    pub adapter: Option<String>,
 }
 
 #[derive(Debug, Clone)]

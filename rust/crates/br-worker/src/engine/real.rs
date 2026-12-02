@@ -14,7 +14,7 @@ use chrono::{SecondsFormat, Utc};
 
 use crate::audio::{SileroVad, WhisperGenAi};
 use crate::engine::{EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
-use crate::hosting::{Log, PowerWatch, WorkerSettings};
+use crate::hosting::{FullSpeed, Log, PowerWatch, WorkerSettings};
 use crate::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
 };
@@ -40,6 +40,8 @@ pub const RUN_FAILURES_BEFORE_REPLAN: usize = 2;
 /// stand in, then answers `Model loading: ocr.` (below the agent's 30 s OCR timeout, so the agent
 /// sees why).
 pub const OCR_LOAD_WAIT: Duration = Duration::from_secs(20);
+/// After a failed background Whisper load, how long requests get its error before another try.
+const WHISPER_RETRY_AFTER: Duration = Duration::from_secs(60);
 const EMBEDDER_LOADING: &str = "embedder";
 const NSFW_LOADING: &str = "nsfw gate";
 pub const BENCH_TEXT: &str =
@@ -67,11 +69,13 @@ pub struct Preload {
     pub ocr: bool,
     pub embedder: bool,
     pub nsfw: bool,
+    /// 0.4.4-beta.hotfix1: Whisper loads on its own thread once speech arrives.
+    pub whisper: bool,
 }
 
 impl Preload {
     pub fn pending(&self) -> bool {
-        self.ocr || self.embedder || self.nsfw
+        self.ocr || self.embedder || self.nsfw || self.whisper
     }
 
     fn set(&mut self, step: PreloadStep, on: bool) {
@@ -79,6 +83,7 @@ impl Preload {
             PreloadStep::Ocr => self.ocr = on,
             PreloadStep::Embedder => self.embedder = on,
             PreloadStep::Nsfw { .. } => self.nsfw = on,
+            PreloadStep::Whisper => self.whisper = on,
         }
     }
 }
@@ -88,6 +93,7 @@ enum PreloadStep {
     Ocr,
     Embedder,
     Nsfw { detector: bool },
+    Whisper,
 }
 
 impl PreloadStep {
@@ -96,6 +102,7 @@ impl PreloadStep {
             Self::Ocr => "ocr",
             Self::Embedder => "embedder",
             Self::Nsfw { .. } => "nsfw gate",
+            Self::Whisper => "whisper",
         }
     }
 }
@@ -132,6 +139,9 @@ struct RealState {
     whisper: Option<WhisperGenAi>,
     /// Device the loaded Whisper runs on, for run-failure failover (S5-4).
     whisper_device: Option<DeviceInfo>,
+    /// When a background Whisper load last failed and why: requests in the next minute get that
+    /// error instead of starting another load.
+    whisper_failed: Option<(Instant, String)>,
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
     ner: Option<PiiNer>,
@@ -400,6 +410,7 @@ impl RealState {
             vad: None,
             whisper: None,
             whisper_device: None,
+            whisper_failed: None,
             ocr: None,
             win_ocr: None,
             ner: None,
@@ -470,6 +481,12 @@ impl RealState {
         }
         if self.nsfw.is_none() {
             self.nsfw = o.nsfw.take();
+        }
+        if self.whisper.is_none()
+            && let Some(w) = o.whisper.take()
+        {
+            self.whisper = Some(w);
+            self.whisper_device = o.whisper_device.take();
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
     }
@@ -1754,6 +1771,9 @@ impl RealState {
         }
         .compiled_id();
         let cache_root = DataPaths::compiled_cache(&self.home);
+        // 0.4.4-beta.hotfix1: a real user's first Whisper compile on the NPU ran over 26 minutes
+        // under EcoQoS and background priority; compiles run at full speed like the others.
+        let _fast = FullSpeed::begin("whisper load");
         let mut last: Option<WorkerError> = None;
         for dev in devices {
             let cache_dir = DeviceCache::compiled_dir(&cache_root, ModelCatalog::WHISPER, &key);
@@ -2112,6 +2132,27 @@ impl IWorkerEngine for RealEngine {
                 ms: started.elapsed().as_millis() as i64,
             });
         }
+        if st.whisper.is_none() && self.background {
+            // 0.4.4-beta.hotfix1: the load runs off the request line. Loaded here, it held every
+            // OCR read behind it until the agent gave up on them (real user, 0.4.4-beta).
+            if !ModelCatalog::whisper_present(&st.s.model_dir) {
+                return Err(WorkerError::ModelNotInstalled(
+                    ModelCatalog::WHISPER.to_string(),
+                ));
+            }
+            if let Some((at, msg)) = &st.whisper_failed
+                && at.elapsed() < WHISPER_RETRY_AFTER
+            {
+                return Err(WorkerError::DeviceFailed(msg.clone()));
+            }
+            if !st.preload.whisper {
+                st.preload.set(PreloadStep::Whisper, true);
+                Log::info("whisper: loading in the background");
+                drop(st);
+                self.spawn_preload(vec![PreloadStep::Whisper]);
+            }
+            return Err(WorkerError::Loading(ModelCatalog::WHISPER.to_string()));
+        }
         st.load_whisper()?;
         let res = st
             .whisper
@@ -2286,9 +2327,17 @@ fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
         PreloadStep::Ocr => scratch.ensure_ocr(),
         PreloadStep::Embedder => scratch.ensure_embedder(),
         PreloadStep::Nsfw { detector } => scratch.ensure_nsfw(detector),
+        PreloadStep::Whisper => scratch.load_whisper(),
     }));
     let mut st = state.lock().expect("real engine lock");
     st.absorb(&mut scratch);
+    if step == PreloadStep::Whisper {
+        st.whisper_failed = match &res {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some((Instant::now(), e.wire_message())),
+            Err(_) => Some((Instant::now(), "whisper load panicked".to_string())),
+        };
+    }
     let name = step.name();
     match res {
         Ok(Ok(())) => Log::info(&format!(

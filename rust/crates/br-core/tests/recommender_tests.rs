@@ -709,8 +709,26 @@ fn old_intel_without_av1() {
     assert_eq!(r["replay.encoder"].value, "\"hevc\"");
     assert_eq!(r["replay.layout"].value, "\"perMonitor\"");
     assert_eq!(r["replay.layout"].reason, Recommender::R_LAYOUT);
+    // 0.4.4-beta.hotfix1: 1.4% of one core on 12 threads is 0.12% of the processor.
+    assert_eq!(r["replay.fps"].value, "60");
+    assert_eq!(r["replay.fps"].reason, Recommender::R_FPS);
+    // The bitrate follows 60 fps; no row when it equals the current setting.
+    let kbps = Recommender::bitrate_kbps(1920, 1080, 60, "hevc");
+    if kbps == Settings::default().replay.bitrate_kbps {
+        assert!(!r.contains_key("replay.bitrateKbps"));
+    } else {
+        assert_eq!(r["replay.bitrateKbps"].value, kbps.to_string());
+    }
+}
+
+#[test]
+fn fps_over_the_cpu_budget_keeps_the_current_fps_when_it_keeps_up() {
+    let mut rep = old_intel();
+    for e in &mut rep.encoders {
+        e.cpu_percent = 40.0;
+    }
+    let r = run(&rep, None);
     assert!(!r.contains_key("replay.fps"));
-    assert_eq!(r["replay.bitrateKbps"].value, "3000");
 }
 
 #[test]
