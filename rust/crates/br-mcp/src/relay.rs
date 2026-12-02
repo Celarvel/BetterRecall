@@ -320,6 +320,9 @@ where
     let client_init = Arc::new(Mutex::new(Option::<Value>::None));
     let out_gate = Arc::new(Mutex::new(client_out));
     let client_ended = Arc::new(AtomicBool::new(false));
+    // Sweep 13 N24: the client has asked for the tool list. Clients on the modern protocol send
+    // no `initialize`, so this, not a re-initialize, decides whether a restart is announced.
+    let client_listed = Arc::new(AtomicBool::new(false));
 
     // Read client stdin on a dedicated thread so requests keep queueing while waiting for the
     // setup mutex or restarting the server.
@@ -327,11 +330,16 @@ where
     let pending_in = Arc::clone(&pending_gate);
     let ended_in = Arc::clone(&client_ended);
     let init_in = Arc::clone(&client_init);
+    let listed_in = Arc::clone(&client_listed);
     thread::spawn(move || {
         let mut splitter = LineSplitter::new(client_in);
         while let Some(line) = splitter.read_line() {
             let id = message_id(&line, true);
-            let is_init = id.is_some() && is_initialize_request(&line);
+            let method = id.as_ref().and_then(|_| request_method(&line));
+            let is_init = method.as_deref() == Some("initialize");
+            if method.as_deref() == Some("tools/list") {
+                listed_in.store(true, Ordering::Release);
+            }
             if is_init && let Some(params) = initialize_params(&line) {
                 *init_in.lock().unwrap_or_else(|e| e.into_inner()) = Some(params);
             }
@@ -471,6 +479,11 @@ where
             } else {
                 st.stdin = Some(stdin);
             }
+        }
+        // Sweep 13 N24: no re-initialize went out (modern client), but the new server still
+        // has no record of the client's tools/list: have the client list again now.
+        if restart_needs_list_changed(first, reinit_pending, client_listed.load(Ordering::Acquire)) {
+            write_client(&out_gate, LIST_CHANGED_LINE);
         }
 
         let pending_pump = Arc::clone(&pending_gate);
@@ -636,12 +649,21 @@ pub fn reinit_request(protocol_version: &str, client_params: Option<&Value>) -> 
     line
 }
 
-fn is_initialize_request(line: &[u8]) -> bool {
+/// `method` of a client request line.
+fn request_method(line: &[u8]) -> Option<String> {
     let json = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
     serde_json::from_slice::<Value>(json)
-        .ok()
-        .and_then(|v| v.get("method").and_then(Value::as_str).map(|m| m == "initialize"))
-        .unwrap_or(false)
+        .ok()?
+        .get("method")?
+        .as_str()
+        .map(String::from)
+}
+
+/// Whether a server start must tell the client to list its tools again without waiting for a
+/// re-initialize answer: a restart, no re-initialize sent, and the client has listed before.
+/// Pure (sweep 13 N24).
+pub fn restart_needs_list_changed(first: bool, reinit_sent: bool, client_listed: bool) -> bool {
+    !first && !reinit_sent && client_listed
 }
 
 fn extract_protocol_version(line: &[u8]) -> Option<String> {

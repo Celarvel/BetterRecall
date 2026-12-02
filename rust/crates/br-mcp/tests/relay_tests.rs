@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use br_contracts::InstallLayout;
 use br_integrity::INTEGRITY_EXIT_CODE;
-use br_mcp::relay::reinit_request;
+use br_mcp::relay::{reinit_request, restart_needs_list_changed};
 use br_mcp::{
     ChildHandles, ChildWaiter, McpServer, PipeAnswer, RelayConfig, RelayDeps, StartError,
     message_id, resolve_install_dir, run_relay,
@@ -794,4 +794,66 @@ fn reinit_request_replays_the_client_params() {
         fallback["params"]["clientInfo"]["name"]
     );
     assert_eq!("2025-06-18", fallback["params"]["protocolVersion"]);
+}
+
+// Sweep 13 N24: a modern client sends no `initialize`, yet still hears about a restart.
+#[test]
+fn modern_client_without_initialize_is_told_to_list_again_after_restart() {
+    let (mut client_w, relay_in) = mem_pipe();
+    let (relay_out, client_r) = mem_pipe();
+    let mut client_reader = io::BufReader::new(client_r);
+
+    let generation = Arc::new(Mutex::new(0usize));
+    let relay_thread = thread::spawn(move || {
+        let mut stderr = Vec::new();
+        run_relay(RelayDeps {
+            client_in: relay_in,
+            client_out: relay_out,
+            stderr: &mut stderr,
+            install_dir: PathBuf::from(r"C:\fake\install"),
+            mutex_exists: || false,
+            start_child: move |_: &Path| {
+                let mut g = generation.lock().unwrap();
+                *g += 1;
+                let cur = *g;
+                let mut srv = McpServer::new(|_cmd| {
+                    PipeAnswer::ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#)
+                });
+                Ok(script_child(move |line| {
+                    let v: Value = serde_json::from_str(line).unwrap();
+                    assert_ne!(v["method"], "initialize", "no re-initialize for a modern client");
+                    if cur == 1 && v.get("id").and_then(Value::as_i64) == Some(2) {
+                        return (None, Some(InstallLayout::MCP_RESTART_EXIT_CODE));
+                    }
+                    (srv.handle(line), None)
+                }))
+            },
+            config: fast_config(),
+        })
+    });
+
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#;
+    writeln!(client_w, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{meta}}}}}"#).unwrap();
+    let first = read_json_line(&mut client_reader);
+    assert_eq!(first["id"].as_i64(), Some(1));
+
+    // Request 2 makes child 1 exit 75; child 2 answers it after the client is told to list again.
+    writeln!(client_w, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{{meta}}}}}"#).unwrap();
+    let changed = read_json_line(&mut client_reader);
+    assert_eq!(changed["method"], "notifications/tools/list_changed");
+    let again = read_json_line(&mut client_reader);
+    assert_eq!(again["id"].as_i64(), Some(2));
+
+    drop(client_w);
+    let outcome = relay_thread.join().unwrap();
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(outcome.restarts, 1);
+}
+
+#[test]
+fn list_changed_without_reinit_only_after_a_listed_restart_n24() {
+    assert!(restart_needs_list_changed(false, false, true));
+    assert!(!restart_needs_list_changed(true, false, true), "first start");
+    assert!(!restart_needs_list_changed(false, true, true), "re-initialize answer sends it");
+    assert!(!restart_needs_list_changed(false, false, false), "client never listed");
 }
