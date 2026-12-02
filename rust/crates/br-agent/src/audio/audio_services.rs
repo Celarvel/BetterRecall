@@ -1027,6 +1027,9 @@ impl Transcriber {
     pub const HOLD_MS: i64 = 4000;
     pub const JOIN_GAP_100NS: i64 = 30_000_000;
     pub const MAX_HOLD_MS: i64 = 120_000;
+    /// How long a segment waits before asking again while the worker loads Whisper in the
+    /// background (0.4.4-beta.hotfix1). Loading does not count as a failed try.
+    pub const LOADING_WAIT: Duration = Duration::from_secs(5);
 
     pub fn new(
         worker: Arc<dyn TranscribeBackend>,
@@ -1266,6 +1269,19 @@ impl Transcriber {
             let lang = (self.settings)().audio.language;
             match self.worker.transcribe(&seg.samples, src.source(), &lang, ct) {
                 Ok(r) => return Ok(Some(r)),
+                Err(e) if e.model_loading() => {
+                    AgentLog::debug(&format!(
+                        "transcribe {}: {} Segment kept",
+                        src.source(),
+                        e.message()
+                    ));
+                    if ct.wait_timeout(Self::LOADING_WAIT) {
+                        return Ok(None);
+                    }
+                    if src.clear_gen() != clear_gen {
+                        return Ok(None);
+                    }
+                }
                 Err(WorkerError::Reply(msg)) => return Err(msg),
                 Err(WorkerError::Cancelled) if ct.is_cancelled() => return Ok(None),
                 Err(e) if attempt < Self::MAX_ATTEMPTS => {
