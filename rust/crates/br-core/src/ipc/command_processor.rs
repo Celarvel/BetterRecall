@@ -936,7 +936,9 @@ impl CommandProcessor {
 
             let reply = if Self::is_long_running(conn.kind, &line) {
                 // Sweep 12 Ac1: work the user started finishes before a background relock.
-                let _busy = UiBusyGuard::new(self.d.agent.as_ref());
+                // Sweep 13 N6: only work that reads the history holds the UI open; a model or
+                // update download or a benchmark does not keep the history unlocked.
+                let _busy = Self::holds_ui(&line).then(|| UiBusyGuard::new(self.d.agent.as_ref()));
                 let req_cts = Arc::new(CancelSource::linked(ct));
                 let req_ct = req_cts.token();
                 let mut bg_reader = reader.take().expect("reader present");
@@ -1012,6 +1014,15 @@ impl CommandProcessor {
     }
 
     /// Verbs that may run for minutes (UI pipe only). Closing the pipe cancels them.
+    /// Sweep 13 N6: the long UI requests that read the history (export, chat, search, describe)
+    /// and so hold the UI side of the gate open until they end. Downloads, update checks and
+    /// benchmarks run long too but read nothing from the history. Pure.
+    pub fn holds_ui(line: &str) -> bool {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let verb = parts.first().map(|v| v.to_ascii_lowercase()).unwrap_or_default();
+        !matches!(verb.as_str(), "models" | "update" | "bench")
+    }
+
     pub fn is_long_running(kind: PipeKind, line: &str) -> bool {
         if kind != PipeKind::Ui {
             return false;
