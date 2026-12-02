@@ -203,4 +203,8 @@ From the plan: IME, D13 at 150%, U34 (installer UI Automation), B3, B4 at 120 Hz
 
 ## VirusTotal
 
-Pending: added after the signed 0.4.4-beta installer is checked.
+Signed installer `BetterRecall-Setup-0.4.4-beta.exe` (release key `b1bb9014`, 141,971,970 bytes, SHA-256 `5e6255cf2fcec1d1b65f1e4b88a06c92e7040959afe5c393e30e484fa649e874`), uploaded 2026-12-02 with `Scripts/virustotal_check.py --upload`: https://www.virustotal.com/gui/file/5e6255cf2fcec1d1b65f1e4b88a06c92e7040959afe5c393e30e484fa649e874
+
+- Result: 2 of 72 engines flag it, 0 suspicious, 64 undetected (1 timeout, 1 failure, 5 type-unsupported).
+- Flagged by Antiy-AVL (`Trojan/Win32.Etset`) and Gridinsoft (`Trojan.Heur!.02016023`), both generic heuristic names. No major engine (Microsoft, Kaspersky, BitDefender, ESET, Avast/AVG, Sophos, Symantec, Trend Micro, McAfee, CrowdStrike, SentinelOne, Malwarebytes, Google) flags it, so the release rule in `docs/release-procedure.md` allows the release once both detections are reported to the vendors as false positives.
+- False-positive reports to Antiy and Gridinsoft: not sent yet.
