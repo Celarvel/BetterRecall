@@ -190,7 +190,7 @@ No retest of these fixes in the sandbox is recorded.
 - Item 2 on the main PC (the banner should clear within one sample interval after start and after Retry).
 - Item 8 Hello owner (needs Hello on a real PC).
 - Laptop mode and CPU topology on real hardware (battery laptop without a graphics card; AMD or older Intel CPU).
-- Checked in the sandbox (Parts D to G2): U33, V27, timeline filters, Export logs, dark Setup, tour GIFs, the laptop setting, the donation prompt and About row. The G2 keyboard fixes (`469713e`) were partly rechecked in Part G3 before it was stopped; the dimming fix (`b8b1dc1`) was checked by the user.
+- Checked in the sandbox (Parts D to G2): U33, V27, timeline filters, Export logs, dark Setup, tour GIFs, the laptop setting, the donation prompt and About row. The G2 keyboard fixes (`469713e`) were partly rechecked in Part G3 before it was stopped; the dimming fix (`b8b1dc1`) was not checked on screen.
 
 ### Still open (need the sandbox or real hardware)
 
