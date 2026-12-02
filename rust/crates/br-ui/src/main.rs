@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod agent;
+mod approval_prompt;
 mod args;
 mod fluent;
 mod integrity_gate;
@@ -34,6 +35,11 @@ use crate::views::shell::MainShell;
 
 fn main() {
     integrity_gate::enforce();
+    // Sweep 12 V27: the agent's MCP approval prompt runs on its own, before the single-instance
+    // check, so it shows while the app is open too.
+    if std::env::args().nth(1).as_deref() == Some(approval_prompt::FLAG) {
+        approval_prompt::run();
+    }
     let args = LaunchArgs::parse_from_env();
     if let Some(build) = args.mock_build {
         views::edition::set_build_override(build);

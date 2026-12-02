@@ -3149,7 +3149,13 @@ impl AgentControl for AgentHost {
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
         abandoned: &dyn Fn() -> bool,
     ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
-        let answer = self.mcp_prompter.ask(req, abandoned);
+        let s = self.settings();
+        let ui = crate::host::mcp_approval::FluentPromptUi {
+            install_dir: &self.opt.install_dir,
+            theme: &s.ui.theme,
+            accent: &s.ui.catppuccin_accent,
+        };
+        let answer = self.mcp_prompter.ask(req, abandoned, Some(ui));
         AgentLog::info(&format!(
             "mcp: {} by {}: {answer:?}",
             req.tool,

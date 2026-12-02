@@ -9,13 +9,18 @@
 //! unknown. A signed client is keyed by its signer and file name (so an update in a new folder keeps
 //! its approvals); an unsigned one by its file SHA-256.
 //!
-//! Prompt: a topmost task dialog, one at a time, denied after 60 s without an answer.
+//! Prompt: one at a time, denied after 60 s without an answer. Sweep 12 V27: it is a Fluent window
+//! of the UI exe (`--approval-prompt`), started by the agent after checking the exe against the
+//! signed manifest, with the request on stdin and the answer on stdout; a topmost task dialog is
+//! the fallback when that process cannot start or gives no answer.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use br_contracts::InstallLayout;
 use br_core::ipc::mcp_gate::{
@@ -34,8 +39,8 @@ use windows::Win32::UI::Controls::{
     TDN_CREATED, TDN_TIMER,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, LoadIconW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow,
-    SetWindowPos,
+    AllowSetForegroundWindow, HWND_TOPMOST, LoadIconW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+    SetForegroundWindow, SetWindowPos,
 };
 use windows::core::{HRESULT, PCWSTR};
 
@@ -665,6 +670,148 @@ pub fn answer_label(answer: McpApprovalAnswer) -> &'static str {
     }
 }
 
+/// V27: answer id on the Fluent prompt's stdin/stdout.
+pub fn answer_id(answer: McpApprovalAnswer) -> &'static str {
+    match answer {
+        McpApprovalAnswer::Once => "once",
+        McpApprovalAnswer::Always => "always",
+        McpApprovalAnswer::For15Minutes => "15min",
+        McpApprovalAnswer::Deny => "deny",
+    }
+}
+
+/// V27: the answer the Fluent prompt printed, if it is one this request offered. Pure.
+pub fn answer_from_id(line: &str, offered: &[McpApprovalAnswer]) -> Option<McpApprovalAnswer> {
+    let id = line.trim();
+    offered.iter().copied().find(|a| answer_id(*a) == id)
+}
+
+/// V27: the request for `BetterRecall.UI.exe --approval-prompt` (one JSON object). Pure.
+pub fn fluent_request_json(req: &McpApprovalRequest, theme: &str, accent: &str) -> String {
+    let (main, body) = prompt_text(req);
+    let answers: Vec<serde_json::Value> = req
+        .answers()
+        .into_iter()
+        .map(|a| serde_json::json!({ "id": answer_id(a), "label": answer_label(a) }))
+        .collect();
+    serde_json::json!({
+        "main": main,
+        "body": body,
+        "footer": PROMPT_FOOTER,
+        "answers": answers,
+        "timeoutMs": PROMPT_TIMEOUT_MS,
+        "theme": theme,
+        "accent": accent,
+    })
+    .to_string()
+}
+
+/// V27: where the Fluent prompt comes from and how it looks.
+pub struct FluentPromptUi<'a> {
+    pub install_dir: &'a Path,
+    pub theme: &'a str,
+    pub accent: &'a str,
+}
+
+/// V27: the Fluent prompt answered (or was ended: deny), or could not be used (task dialog).
+enum FluentOutcome {
+    Answered(McpApprovalAnswer),
+    Unavailable,
+}
+
+fn ask_fluent(
+    req: &McpApprovalRequest,
+    abandoned: &dyn Fn() -> bool,
+    ui: &FluentPromptUi<'_>,
+) -> FluentOutcome {
+    let exe = InstallLayout::full(ui.install_dir, InstallLayout::UI_EXE);
+    if !exe.is_file() {
+        return FluentOutcome::Unavailable;
+    }
+    // The prompt process decides what the user allows: start it only while it matches the
+    // signed manifest (as for the UI itself, sweep 9 F1).
+    if !br_core::install_integrity::verify_install_file(ui.install_dir, InstallLayout::UI_EXE) {
+        AgentLog::warn("MCP approval: the UI exe does not match the install manifest; using the task dialog");
+        return FluentOutcome::Unavailable;
+    }
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--approval-prompt")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            AgentLog::warn_err("MCP approval prompt start", &e.to_string());
+            return FluentOutcome::Unavailable;
+        }
+    };
+    unsafe {
+        let _ = AllowSetForegroundWindow(child.id());
+    }
+    let request = fluent_request_json(req, ui.theme, ui.accent);
+    let sent = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(request.as_bytes()).is_ok());
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return FluentOutcome::Unavailable;
+    };
+    if !sent {
+        let _ = child.kill();
+        let _ = child.wait();
+        return FluentOutcome::Unavailable;
+    }
+    let (tx, rx) = mpsc::channel::<String>();
+    let reader = std::thread::Builder::new()
+        .name("BetterRecall.McpPrompt".to_string())
+        .spawn(move || {
+            let mut line = String::new();
+            if BufReader::new(stdout.take(256)).read_line(&mut line).is_ok() && !line.is_empty() {
+                let _ = tx.send(line);
+            }
+        });
+    if reader.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return FluentOutcome::Unavailable;
+    }
+    let offered = req.answers();
+    let started = Instant::now();
+    let limit = Duration::from_millis(PROMPT_TIMEOUT_MS as u64);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => {
+                let _ = child.wait();
+                // Anything but an offered answer counts as Don't allow.
+                return FluentOutcome::Answered(
+                    answer_from_id(&line, &offered).unwrap_or(McpApprovalAnswer::Deny),
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if abandoned() || started.elapsed() >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return FluentOutcome::Answered(McpApprovalAnswer::Deny);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // Ended without an answer (bad request, no window): the task dialog asks instead.
+                let status = child.wait();
+                AgentLog::warn(&format!(
+                    "MCP approval prompt ended without an answer ({status:?}); using the task dialog"
+                ));
+                return FluentOutcome::Unavailable;
+            }
+        }
+    }
+}
+
 /// The prompt's whole content: the request line, then the body.
 pub fn prompt_content(main: &str, body: &str) -> String {
     format!("{main}.\n\n{body}")
@@ -731,12 +878,31 @@ impl Default for McpPrompter {
 }
 
 impl McpPrompter {
-    pub fn ask(&self, req: &McpApprovalRequest, abandoned: &dyn Fn() -> bool) -> McpApprovalAnswer {
+    /// Asks the user. With `ui` the Fluent prompt of the UI exe is used (V27); the task dialog is
+    /// the fallback, and the only prompt without `ui`.
+    pub fn ask(
+        &self,
+        req: &McpApprovalRequest,
+        abandoned: &dyn Fn() -> bool,
+        ui: Option<FluentPromptUi<'_>>,
+    ) -> McpApprovalAnswer {
         let _one = self.one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
         // Sweep 11: a call that waited behind another prompt and is already void shows nothing.
         if abandoned() {
             return McpApprovalAnswer::Deny;
         }
+        if let Some(ui) = ui
+            && let FluentOutcome::Answered(a) = ask_fluent(req, abandoned, &ui)
+        {
+            return a;
+        }
+        if abandoned() {
+            return McpApprovalAnswer::Deny;
+        }
+        Self::ask_task_dialog(req, abandoned)
+    }
+
+    fn ask_task_dialog(req: &McpApprovalRequest, abandoned: &dyn Fn() -> bool) -> McpApprovalAnswer {
         let abandoned_ref: &dyn Fn() -> bool = abandoned;
         let (main, body) = prompt_text(req);
         let labels: Vec<(i32, McpApprovalAnswer, Vec<u16>)> = req
