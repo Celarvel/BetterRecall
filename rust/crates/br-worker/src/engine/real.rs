@@ -152,6 +152,8 @@ struct RealState {
     /// Hello left PaddleOCR unloaded because Windows OCR reads for power; it loads in the
     /// background once PaddleOCR is wanted again (back on AC).
     paddle_deferred: bool,
+    /// PaddleOCR failed to load on the NPU: `npuElseWindowsOcr` then reads with Windows OCR.
+    paddle_npu_failed: bool,
 }
 
 /// Real models. Hello answers at once and leaves PaddleOCR, then the embedder, then the NSFW gate
@@ -411,6 +413,7 @@ impl RealState {
             stand_in_logged: false,
             power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
             paddle_deferred: false,
+            paddle_npu_failed: false,
         }
     }
 
@@ -468,6 +471,7 @@ impl RealState {
         if self.nsfw.is_none() {
             self.nsfw = o.nsfw.take();
         }
+        self.paddle_npu_failed |= o.paddle_npu_failed;
     }
 
     /// What hello leaves loading, in order: PaddleOCR (what keyframes wait for), the embedder,
@@ -572,7 +576,7 @@ impl RealState {
             return false;
         }
         let plan = self.power.plan();
-        plan.windows_ocr || (plan.paddle_npu_only && !self.has_npu())
+        plan.windows_ocr || (plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu()))
     }
 
     fn main_backend(&mut self) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
@@ -1617,6 +1621,9 @@ impl RealState {
                         c.device.ep,
                         c.device.id
                     ));
+                    if c.device.kind == DeviceKind::Npu {
+                        self.paddle_npu_failed = true;
+                    }
                     last = Some(msg);
                 }
                 Err(e) => {

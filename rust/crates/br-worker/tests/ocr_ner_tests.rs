@@ -1790,3 +1790,79 @@ fn laptop_mode_keeps_paddle_ocr_off_the_igpu_unless_allowed() {
         assert_eq!(Some(want), hello.ocr_device.as_deref(), "{mode} {power:?}");
     }
 }
+
+/// An OpenVINO backend with an NPU on which every load fails.
+struct BrokenNpuBackend {
+    inner: Arc<dyn IInferenceBackend>,
+    devices: Vec<DeviceInfo>,
+}
+
+impl IInferenceBackend for BrokenNpuBackend {
+    fn name(&self) -> &str {
+        "OpenVINO"
+    }
+    fn version(&self) -> &str {
+        "1"
+    }
+    fn npu_driver_version(&self) -> &str {
+        "1"
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+    fn is_openvino_backend(&self) -> bool {
+        true
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        device: &DeviceInfo,
+        cache_dir: Option<&Path>,
+        static_shapes: Option<&HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+        if device.kind == br_worker::inference::DeviceKind::Npu {
+            return Err(WorkerError::DeviceFailed("NPU compile failed".into()));
+        }
+        self.inner.load(model_path, device, cache_dir, static_shapes)
+    }
+}
+
+#[test]
+fn npu_only_paddle_ocr_that_fails_on_the_npu_leaves_windows_ocr_reading() {
+    if WindowsOcr::try_create(&[]).is_none() {
+        eprintln!("no Windows OCR language pack on this PC: skipped");
+        return;
+    }
+    let dir = ScopedDir::new("laptop-ocr-npu-broken");
+    let models = dir.path().join("models");
+    install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.laptop_mode = "npuElseWindowsOcr".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let mock = ocr_ner_mock_backend(
+        true,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let main: Arc<dyn IInferenceBackend> = Arc::new(BrokenNpuBackend {
+        inner: Arc::clone(&mock),
+        devices: vec![common::dev_npu(), common::dev_cpu()],
+    });
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock).with_power(
+        br_contracts::PowerState {
+            power_limited: true,
+            on_battery: false,
+        },
+    );
+    // On AC with an NPU, PaddleOCR is tried there (and only there) at hello; it fails.
+    let hello = engine.hello(768).unwrap();
+    assert!(hello.ocr_device.is_none(), "{:?}", hello.ocr_device);
+    assert_eq!(None, hello.image_embedding, "an NPU is present");
+    let bytes = bgra_pixel_bytes(64, 64);
+    assert_eq!("windows", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
+}
