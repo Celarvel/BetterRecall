@@ -61,6 +61,13 @@ Status is "fixed" unless an entry says otherwise. "Repro" notes come from the sw
 
 ## Worker/models
 
+- **Text recognition never started on a PC with a slow iGPU** (real user, 0.4.3-beta, Intel UHD 770 + RTX 4060, no NPU). The worker loaded the embedding model (5-6.5 min per start on the iGPU), the NSFW gate and PaddleOCR before answering the agent's `hello`; after 600 s the agent cancelled, killed the worker and started again, so OCR was never ready and the replay text warning stayed on. Fixes:
+  - `hello` answers at once; PaddleOCR, then the embedder, then the NSFW gate load in the background, off the engine lock (`0130716`). Embed requests answer "Model loading" and the agent requeues them without counting them as failures (`f3d6acb`).
+  - While PaddleOCR loads, Windows OCR reads the screen (when its language pack is installed), so redaction masks and text search work from the start (`0130716`).
+  - A graph's first compile runs at full speed (EcoQoS and background mode lifted for its duration); each compile logs whether the cache was reused, and warns when a cached graph still compiles slowly (`d169825`).
+  - The compiled-cache prune matched by name prefix (`nsfw-` also matched `nsfw-detector-`); it matches `<model>-<16 hex>` only (`589a139`).
+  - Why that PC recompiled on every start is not proven: on the test PC the same calls reuse the cache. The new compile log line shows it on the next run.
+
 - **OpenVINO CPU compiles were never cached**: the worker passed only properties the device lists, and the CPU plugin does not list `CACHE_DIR` (the core caches with it anyway: 222 ms -> 69 ms). Commit `c82a638`.
 
 - **Item 3** (main PC). Symptom: both set buttons in Settings > Models read "Download ... (0.0 MB)" after the models were downloaded. Cause: 0.4.3 counts only the files this PC keeps; the agent had removed SigLIP 2 and excluded it, so every set came out 0. Fix: set buttons read "<Set> installed" when nothing is left (`set_button_label`); a model left out by `selection.json` is state `not-needed` ("Not needed on this PC") with its catalog size. Commit `cc7929c`. Agent test `left_out_model_is_not_needed_and_installed_sets_have_nothing_left` and a UI test pass.
