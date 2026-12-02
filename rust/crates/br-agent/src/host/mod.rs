@@ -6,6 +6,7 @@ pub mod agent_state;
 pub mod bench;
 pub mod capture_app;
 pub mod dev_self_test;
+pub mod diag_log;
 pub mod diagnostics;
 pub mod hardware_probe;
 pub mod hotkey_parser;

@@ -217,6 +217,11 @@ pub struct AgentHost {
     window: Mutex<Option<Arc<MessageWindow>>>,
     /// 0.4.4: br-ui's window in front and the UI's process id (`hello-owner`).
     hello_owner: Mutex<Option<(isize, i32)>>,
+    /// 0.4.4 item 7: over-limit state and the last CPU reading for the resource lines.
+    resource_monitor: Mutex<(
+        crate::host::diag_log::ResourceMonitor,
+        Option<(u64, std::time::Instant)>,
+    )>,
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
@@ -354,6 +359,7 @@ impl AgentHost {
             cts: CancelSource::new(),
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
+            resource_monitor: Mutex::new(Default::default()),
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
@@ -959,6 +965,46 @@ impl AgentHost {
             Duration::from_secs(30),
             |h| h.storage_check(),
         ));
+        // 0.4.4 item 7: system and configuration once, then resource limits every minute.
+        list.push(self.spawn_timer(
+            "BetterRecall.DiagTimer",
+            Duration::from_secs(10),
+            Duration::from_secs(60),
+            |h| h.diag_tick(),
+        ));
+    }
+
+    /// 0.4.4 item 7: the first tick logs the system and the whole configuration and takes the
+    /// CPU baseline; every later tick checks the resource limits.
+    fn diag_tick(self: &Arc<Self>) {
+        use crate::host::diag_log;
+        let limits = diag_log::ResourceLimits::from_settings(&self.settings());
+        let (first, lines) = {
+            let mut g = self
+                .resource_monitor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let first = g.1.is_none();
+            let r = diag_log::sample(&self.opt.home, &mut g.1);
+            let lines = if first {
+                Vec::new()
+            } else {
+                g.0.check(r, limits, std::time::Instant::now())
+            };
+            (first, lines)
+        };
+        for l in lines {
+            AgentLog::warn(&l);
+        }
+        if first {
+            AgentLog::info(&diag_log::system_line(
+                &self.opt.home,
+                br_core::ipc::command_processor::CommandProcessor::APP_VERSION,
+            ));
+            for l in diag_log::config_lines(&self.settings()) {
+                AgentLog::info(&l);
+            }
+        }
     }
 
     fn os_integrity_tick(self: &Arc<Self>) {
@@ -1527,6 +1573,10 @@ impl AgentHost {
             std::mem::replace(&mut *snap, s.clone())
         };
         AgentLog::set_level(&s.log.level);
+        // 0.4.4 item 7: what changed, key by key.
+        for l in crate::host::diag_log::config_changes(&old, &s) {
+            AgentLog::info(&l);
+        }
 
         if let Some(win) = self
             .window

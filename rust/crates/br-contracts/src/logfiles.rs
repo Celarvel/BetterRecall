@@ -143,11 +143,9 @@ pub fn prune_log_dir(
         if !is_current && total.saturating_add(len) > max_total {
             full = true;
         }
-        if !is_current && (too_old || full) {
-            if fs::remove_file(&path).is_ok() {
-                removed += 1;
-                continue;
-            }
+        if !is_current && (too_old || full) && fs::remove_file(&path).is_ok() {
+            removed += 1;
+            continue;
         }
         total = total.saturating_add(len);
     }

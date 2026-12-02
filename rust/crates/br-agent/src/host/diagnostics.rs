@@ -103,7 +103,7 @@ impl Diagnostics {
     }
 }
 
-fn process_cpu_100ns() -> u64 {
+pub(crate) fn process_cpu_100ns() -> u64 {
     let mut c = FILETIME::default();
     let mut e = FILETIME::default();
     let mut k = FILETIME::default();
@@ -115,7 +115,7 @@ fn process_cpu_100ns() -> u64 {
     }
 }
 
-fn process_memory_mb() -> (usize, usize) {
+pub(crate) fn process_memory_mb() -> (usize, usize) {
     let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()
