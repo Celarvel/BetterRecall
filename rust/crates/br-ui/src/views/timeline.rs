@@ -22,10 +22,14 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentCalendarDatePicker, FluentInfoBar, FluentSlider, FluentToggleButton,
-    InfoBarSeverity, MenuFlyoutEntry, menu_action, render_calendar_popup, render_content_dialog,
-    render_menu_flyout,
+    FluentButton, FluentCalendarDatePicker, FluentDropdownButton, FluentInfoBar, FluentSlider,
+    FluentToggleButton, InfoBarSeverity, MenuFlyoutEntry, menu_action, render_calendar_popup,
+    render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_menu_flyout,
 };
+use crate::views::timeline_filter::{
+    TimelineFilter, TypeFilter, facet_options, filtered_count_text,
+};
+use gpui_component::input::{InputEvent, InputState};
 use crate::fluent::icons::{
     CHEVRON_LEFT, CHEVRON_RIGHT, COPY, DELETE, DISMISS, GLOBE, SAVE_AS, glyph_icon,
 };
@@ -167,6 +171,22 @@ pub struct TimelineView {
     /// 0.4.2 item 7.4: MCP capture pauses of the day, marked above the grid.
     pauses: Vec<br_contracts::PauseSpan>,
     focus_handle: FocusHandle,
+    /// 0.4.4 item 6: type, app, website and text filters (kept when the day changes).
+    filter: TimelineFilter,
+    /// The filter ComboBox whose list is open.
+    filter_open: Option<FilterBox>,
+    /// Window bounds of the filter ComboBoxes (recorded at prepaint) to anchor their lists.
+    filter_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<FilterBox, gpui::Bounds<gpui::Pixels>>>>,
+    /// The text filter box, made on the first render (it needs the window).
+    filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
+}
+
+/// 0.4.4 item 6: the Timeline's filter ComboBoxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FilterBox {
+    Type,
+    App,
+    Site,
 }
 
 impl TimelineView {
@@ -198,6 +218,10 @@ impl TimelineView {
             busy: false,
             error_message: None,
             pending_count: 0,
+            filter: TimelineFilter::default(),
+            filter_open: None,
+            filter_bounds: Default::default(),
+            filter_input: None,
             truncated: false,
             card_menu: None,
             dialog: None,
@@ -288,7 +312,7 @@ impl TimelineView {
             self.detail.clear();
         }
         self.all_items.retain(|it| !matches(&it.id, it.ts));
-        self.hour_counts = compute_hour_counts(&self.all_items);
+        self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
         self.apply_hour_filter(cx);
         cx.notify();
     }
@@ -378,7 +402,7 @@ impl TimelineView {
                             .iter()
                             .map(|m| CaptureItem::from_meta(m, now))
                             .collect();
-                        this.hour_counts = compute_hour_counts(&this.all_items);
+                        this.hour_counts = compute_hour_counts(&this.filter.apply(&this.all_items));
                         this.apply_hour_filter(cx);
                     }
                     Err(err) => {
@@ -408,7 +432,7 @@ impl TimelineView {
     }
 
     fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
-        self.visible = filter_items_by_hour(&self.all_items, self.selected_hour);
+        self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
         if let Some(ref sel_id) = self.selected_id.clone() {
             if let Some(item) = self.visible.iter().find(|i| &i.id == sel_id).cloned() {
                 self.load_detail_for(item, cx);
@@ -879,9 +903,222 @@ impl TimelineView {
         }
     }
 
+    // ---------------- 0.4.4 item 6: filters ----------------
+
+    /// Filters changed: recount the hours and refill the grid.
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
+        self.apply_hour_filter(cx);
+        cx.notify();
+    }
+
+    fn filter_choices(&self, which: FilterBox) -> Vec<(String, String)> {
+        match which {
+            FilterBox::Type => TypeFilter::ALL
+                .iter()
+                .map(|k| (k.label().to_string(), String::new()))
+                .collect(),
+            FilterBox::App => facet_options(
+                &self.all_items,
+                |i| i.app.as_str(),
+                "All apps",
+                &self.filter.app,
+                |a| app_name(a).to_string(),
+            ),
+            FilterBox::Site => facet_options(
+                &self.all_items,
+                |i| i.site.as_str(),
+                "All websites",
+                &self.filter.site,
+                |s| s.to_string(),
+            ),
+        }
+    }
+
+    fn filter_selected(&self, which: FilterBox, choices: &[(String, String)]) -> usize {
+        match which {
+            FilterBox::Type => TypeFilter::ALL
+                .iter()
+                .position(|&k| k == self.filter.kind)
+                .unwrap_or(0),
+            FilterBox::App => choices
+                .iter()
+                .position(|(_, v)| v.eq_ignore_ascii_case(&self.filter.app))
+                .unwrap_or(0),
+            FilterBox::Site => choices
+                .iter()
+                .position(|(_, v)| v.eq_ignore_ascii_case(&self.filter.site))
+                .unwrap_or(0),
+        }
+    }
+
+    fn select_filter(&mut self, which: FilterBox, idx: usize, cx: &mut Context<Self>) {
+        let choices = self.filter_choices(which);
+        let value = choices.get(idx).map(|(_, v)| v.clone()).unwrap_or_default();
+        match which {
+            FilterBox::Type => self.filter.kind = TypeFilter::from_index(idx),
+            FilterBox::App => self.filter.app = value,
+            FilterBox::Site => self.filter.site = value,
+        }
+        self.filter_open = None;
+        self.refilter(cx);
+    }
+
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter = TimelineFilter::default();
+        self.filter_open = None;
+        if let Some((input, _)) = &self.filter_input {
+            input.update(cx, |st, cx| st.set_value("", window, cx));
+        }
+        self.refilter(cx);
+    }
+
+    fn render_filter_row(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.filter_input.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Filter by title, app or text")
+            });
+            let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let text = state.read(cx).value().to_string();
+                    if text != this.filter.text {
+                        this.filter.text = text;
+                        this.refilter(cx);
+                    }
+                }
+            });
+            self.filter_input = Some((input, sub));
+        }
+        let input = self.filter_input.as_ref().map(|(i, _)| i.clone());
+        let combo = |this: &Self, which: FilterBox, id: &'static str, min_w: f32, cx: &mut Context<Self>| {
+            let choices = this.filter_choices(which);
+            let sel = this.filter_selected(which, &choices);
+            let label = choices.get(sel).map(|(l, _)| l.clone()).unwrap_or_default();
+            let bounds = this.filter_bounds.clone();
+            div()
+                .relative()
+                .child(
+                    FluentDropdownButton::new(id, label)
+                        .min_w(px(min_w))
+                        .max_w(px(240.0))
+                        .disabled(which != FilterBox::Type && choices.len() <= 1)
+                        .open(this.filter_open == Some(which))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.filter_open = if this.filter_open == Some(which) {
+                                None
+                            } else {
+                                Some(which)
+                            };
+                            this.cal_open = false;
+                            this.card_menu = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    gpui::canvas(
+                        move |b, _, _| {
+                            bounds.borrow_mut().insert(which, b);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+        };
+        let active = self.filter.is_active();
+        h_flex()
+            .w_full()
+            .pr(px(24.0))
+            .pt(px(8.0))
+            .gap(px(8.0))
+            .items_center()
+            .flex_wrap()
+            .child(combo(self, FilterBox::Type, "timeline-filter-type", 130.0, cx))
+            .child(combo(self, FilterBox::App, "timeline-filter-app", 150.0, cx))
+            .child(combo(self, FilterBox::Site, "timeline-filter-site", 150.0, cx))
+            .when_some(input, |d, input| {
+                d.child(
+                    div()
+                        .w(px(240.0))
+                        .child(render_fluent_text_box("timeline-filter-text", &input, false, false, Some(200.0), window, cx)),
+                )
+            })
+            .when(active, |d| {
+                d.child(
+                    FluentButton::new("timeline-filter-clear")
+                        .label("Clear filters")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_filters(window, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_filter_popup(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let which = self.filter_open?;
+        let choices = self.filter_choices(which);
+        let labels: Vec<gpui::SharedString> =
+            choices.iter().map(|(l, _)| gpui::SharedString::from(l.clone())).collect();
+        let sel = self.filter_selected(which, &choices);
+        let anchor = self.filter_bounds.borrow().get(&which).copied();
+        let entity = cx.entity().downgrade();
+        let popup = render_dropdown_popup(
+            "timeline-filter-popup",
+            &labels,
+            sel,
+            None,
+            anchor.map(|b| f32::from(b.size.width)).unwrap_or(160.0),
+            t,
+            move |idx, _window, cx| {
+                let _ = entity.update(cx, |this, cx| this.select_filter(which, idx, cx));
+            },
+        );
+        let backdrop = div()
+            .id("timeline-filter-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.filter_open = None;
+                    cx.notify();
+                }),
+            );
+        Some(match anchor {
+            Some(b) => backdrop
+                .child(
+                    gpui::anchored()
+                        .position(point(b.left(), b.bottom()))
+                        .offset(point(px(0.0), px(4.0)))
+                        .child(popup),
+                )
+                .into_any_element(),
+            None => backdrop
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(popup)
+                .into_any_element(),
+        })
+    }
+
     fn message_text(&self) -> String {
         if let Some(ref err) = self.error_message {
             return err.clone();
+        }
+        // 0.4.4 item 6: with filters on, how many of the period's captures they keep.
+        if self.filter.is_active() && !self.all_items.is_empty() {
+            let total = filter_items_by_hour(&self.all_items, self.selected_hour).len();
+            let text = filtered_count_text(self.visible.len(), total);
+            return match self.selected_hour {
+                Some(h) => format!("{text} · {}", format_hour_label(h)),
+                None => text,
+            };
         }
         let count = self.visible.len();
         if count == 0 {
@@ -1603,6 +1840,7 @@ impl Render for TimelineView {
                     .mb(px(12.0)),
             )
             .child(toolbar)
+            .child(self.render_filter_row(window, cx))
             .child(scrubber)
             .when_some(self.pause_marker(), |d, msg| {
                 d.child(
@@ -1756,6 +1994,7 @@ impl Render for TimelineView {
         });
 
         let menu_overlay = self.render_card_menu(&t, cx);
+        let filter_overlay = self.render_filter_popup(&t, cx);
         let dialog_overlay = self.render_dialog(&t, cx);
 
         div()
@@ -1872,6 +2111,7 @@ impl Render for TimelineView {
             })
             .when_some(cal_overlay, |d, el| d.child(el))
             .when_some(menu_overlay, |d, el| d.child(el))
+            .when_some(filter_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
             .into_any_element()
     }
