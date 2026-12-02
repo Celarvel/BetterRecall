@@ -1584,3 +1584,32 @@ fn concurrent_selection_updates_keep_every_change() {
         }
     }
 }
+
+/// Sweep 13 N3: taking a whole component back in (SigLIP 2 after an NPU failure, a model the
+/// user downloads) brings only the graphs of this PC's backends; only named files (a failover
+/// to the other backend) bring graphs of another backend.
+#[test]
+fn whole_component_include_keeps_the_backend_filter() {
+    let comp = Component {
+        id: "sig".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: vec![
+            catalog_file("manifest.json", b"m"),
+            tagged("vision.xml", b"x", Backend::Openvino),
+            tagged("vision.onnx", b"o", Backend::Onnx),
+        ],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp.clone()]);
+    let mut sel = Selection::for_hardware(&HardwareProfile {
+        intel_cpu: true,
+        ..Default::default()
+    });
+    sel.exclude("sig", None);
+    sel.include(&catalog, "sig", None);
+    assert!(sel.wants_component("sig"));
+    assert!(sel.wants_file("sig", &comp.files[1]), "the OpenVINO graph comes");
+    assert!(!sel.wants_file("sig", &comp.files[2]), "the ONNX graph stays out");
+    sel.include(&catalog, "sig", Some(&["vision.onnx".to_string()]));
+    assert!(sel.wants_file("sig", &comp.files[2]), "named after a failover: it comes");
+}

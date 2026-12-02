@@ -202,8 +202,9 @@ impl Selection {
         }
     }
 
-    /// Takes `files` of `comp_id` back in (`None`: the whole component and all its files),
-    /// including graphs of a backend outside `backends`.
+    /// Takes `files` of `comp_id` back in. `None`: the whole component, with the graphs of
+    /// this PC's `backends` only (sweep 13 N3: it took every backend's graphs, up to 1.5 GB a PC
+    /// never loads). Named files come even when they belong to another backend (a failover).
     pub fn include(&mut self, catalog: &Catalog, comp_id: &str, files: Option<&[String]>) {
         self.exclude_components.remove(comp_id);
         let Some(comp) = catalog.component(comp_id) else {
@@ -220,7 +221,8 @@ impl Selection {
             }
         }
         for f in &comp.files {
-            if wanted.contains(&f.path)
+            if files.is_some()
+                && wanted.contains(&f.path)
                 && let (Some(b), Some(set)) = (f.backend, &self.backends)
                 && !set.contains(&b)
             {
