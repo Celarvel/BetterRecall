@@ -7,7 +7,7 @@
       "title": "Search what you saw",
       "text": "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.",
       "image": "01-search.gif",
-      "alt": "The search box opens with its hotkey, a few words are typed and results with thumbnails appear."
+      "alt": "The search window opens, a word is typed and text, visual and audio matches with thumbnails appear."
     },
     {
       "id": "timeline",
@@ -42,7 +42,7 @@
       "title": "Privacy controls",
       "text": "Pause anytime. Private windows, excluded apps, passwords and card numbers are never kept. Delete an hour, a day or everything.",
       "image": "06-privacy.gif",
-      "alt": "Pausing from the tray, the excluded apps list and deleting the last hour."
+      "alt": "Pausing capture, the excluded apps list and choosing a time range to delete."
     },
     {
       "id": "security",
@@ -63,7 +63,7 @@
       "title": "On your PC, your choice",
       "text": "AI runs on this PC's NPU or GPU. Cloud AI is off unless you turn it on.",
       "image": "09-local-ai.gif",
-      "alt": "The Models page with the device that runs each model."
+      "alt": "The Models page, then the inference settings that choose the NPU, GPU or CPU."
     },
     {
       "id": "mcp",
@@ -77,7 +77,7 @@
       "title": "Scripts and the command line",
       "text": "Your own scripts can search and control BetterRecall through its command line and local pipe. Off until you turn it on.",
       "image": "11-ipc.gif",
-      "alt": "Allowing scripts in Settings and a search run from a terminal."
+      "alt": "Allowing scripts and setting the pipe name on the IPC and MCP page."
     }
   ]
 }
