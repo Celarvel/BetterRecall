@@ -125,6 +125,12 @@ impl Governance {
         }
     }
 
+    /// 0.4.4 laptop mode: with `defer_images` (on battery) image embedding waits until the user
+    /// has been idle for [`Self::IDLE_DRAIN_MS`]. Pure.
+    pub fn defer_image_embedding(defer_images: bool, user_idle_ms: i64) -> bool {
+        defer_images && user_idle_ms < Self::IDLE_DRAIN_MS
+    }
+
     /// Keyframes pause in fullscreen D3D and presentation mode when `capture.pauseOnFullscreen`.
     pub fn pause_keyframes(n: UserNotificationState, c: &CaptureSettings) -> bool {
         c.pause_on_fullscreen

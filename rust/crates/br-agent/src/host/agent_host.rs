@@ -223,6 +223,8 @@ pub struct AgentHost {
         Option<(u64, std::time::Instant)>,
     )>,
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
+    /// 0.4.4 `inference.laptopMode`: power-limited laptop and the last AC/battery state.
+    laptop_power: crate::host::laptop_power::LaptopPower,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
     probe: Mutex<Option<Arc<Mutex<SystemProbe>>>>,
@@ -360,6 +362,7 @@ impl AgentHost {
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
             resource_monitor: Mutex::new(Default::default()),
+            laptop_power: crate::host::laptop_power::LaptopPower::new(),
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
@@ -2033,8 +2036,24 @@ impl AgentHost {
         }
     }
 
+    /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
+    /// interval doubles, and in `igpuOnAcOnly` an AC/battery change restarts the worker.
+    fn laptop_power_tick(&self, s: &Settings) {
+        let (plan, t) = self.laptop_power.tick(s);
+        if t.restart_worker {
+            self.supervisor.request_restart("power");
+        }
+        if let Some(sc) = self.scheduler() {
+            sc.set_defer_images(plan.defer_image_embedding);
+        }
+        if let Some(c) = self.capture() {
+            c.set_keyframe_interval_factor(plan.keyframe_interval_factor);
+        }
+    }
+
     fn status_tick(self: &Arc<Self>) {
         let s = self.settings();
+        self.laptop_power_tick(&s);
         let n = SystemProbe::notification();
         if Governance::pause_keyframes(n, &s.capture) {
             if !self.pause.has("fullscreen") {

@@ -57,6 +57,7 @@ fn worker_settings_keys_are_pinned() {
             "inference.imageTokens",
             "inference.idleExitS",
             "inference.fake",
+            "inference.laptopMode",
             "index.dim",
             "audio.language",
             "governance.ecoQos",
@@ -73,4 +74,14 @@ fn worker_settings_keys_are_pinned() {
         ],
         WorkerSettingsDiff::KEY_NAMES
     );
+}
+
+#[test]
+fn laptop_mode_goes_to_the_worker_and_restarts_it() {
+    let a = Settings::default();
+    let mut b = a.clone();
+    b.inference.laptop_mode = "igpuOnAcOnly".into();
+    assert_eq!(Some("inference.laptopMode"), WorkerSettingsDiff::changed(&a, &b));
+    let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&b)).unwrap();
+    assert_eq!("igpuOnAcOnly", root["inference"]["laptopMode"].as_str().unwrap());
 }

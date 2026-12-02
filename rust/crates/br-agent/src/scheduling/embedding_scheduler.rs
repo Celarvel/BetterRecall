@@ -106,6 +106,10 @@ struct SchedulerInner {
     dropped: AtomicUsize,
     cts: CancelSource,
     hello_listener_id: AtomicI64,
+    /// 0.4.4: the worker embeds images (hello `imageEmbedding` is not `false`).
+    image_embedding: AtomicBool,
+    /// 0.4.4 laptop mode on battery: image embedding waits for AC or an idle user.
+    defer_images: AtomicBool,
 }
 
 pub struct EmbeddingScheduler {
@@ -179,6 +183,8 @@ impl EmbeddingScheduler {
             dropped: AtomicUsize::new(0),
             cts: CancelSource::new(),
             hello_listener_id: AtomicI64::new(0),
+            image_embedding: AtomicBool::new(true),
+            defer_images: AtomicBool::new(false),
         });
 
         let sched = Arc::new(Self {
@@ -336,6 +342,30 @@ impl EmbeddingScheduler {
         q.queue.extend(jobs);
     }
 
+    /// 0.4.4 laptop mode: image embedding waits for AC or an idle user while `on`. Turning it off
+    /// wakes the loop.
+    pub fn set_defer_images(&self, on: bool) {
+        let was = self.inner.defer_images.swap(on, Ordering::AcqRel);
+        if was && !on {
+            self.signal();
+        }
+    }
+
+    /// A screen job goes to the image model (not by its OCR text): Full edition, and the worker
+    /// embeds images.
+    fn embeds_image(&self, job: &PendingJob, s: &Settings) -> bool {
+        // Plan 0.4.2 item 9: without image search (Lite) a screen gets a vector of its OCR text,
+        // in the same embedding space as Full's image vectors. 0.4.4: so does a screen on a
+        // laptop whose mode keeps image models off it (hello `imageEmbedding` false).
+        job.kind != CaptureKind::Audio
+            && br_contracts::edition::is_on(
+                br_contracts::Feature::ImageSearch,
+                br_contracts::Edition::parse(&s.inference.edition),
+                0,
+            )
+            && self.inner.image_embedding.load(Ordering::Acquire)
+    }
+
     fn set_decision(&self, d: &str) {
         *self
             .inner
@@ -345,6 +375,14 @@ impl EmbeddingScheduler {
     }
 
     fn on_hello(&self, h: &WorkerHello) {
+        let images = h.image_embedding != Some(false);
+        if self.inner.image_embedding.swap(images, Ordering::AcqRel) != images {
+            AgentLog::info(if images {
+                "embedding: screens by their image"
+            } else {
+                "embedding: screens by their OCR text (laptop mode keeps image models off this PC)"
+            });
+        }
         if h.model.is_empty() || h.revision.is_empty() {
             let missing = h.missing.join(",");
             AgentLog::warn(&format!(
@@ -434,6 +472,7 @@ impl EmbeddingScheduler {
         matches!(
             d,
             "battery"
+                | "battery-image"
                 | "fullscreen"
                 | "cpu"
                 | "gpu"
@@ -518,11 +557,18 @@ impl EmbeddingScheduler {
             q.queue.extend(jobs);
         }
 
-        let decision = Governance::decide((self.inner.probe)(), &s.governance, &s.capture);
+        let inputs = (self.inner.probe)();
+        let decision = Governance::decide(inputs, &s.governance, &s.capture);
         self.set_decision(decision.reason);
         if !decision.run {
             return decision.next_check;
         }
+        // 0.4.4 laptop mode on battery: image jobs wait for AC or an idle user; text jobs in the
+        // queue still run.
+        let hold_images = Governance::defer_image_embedding(
+            self.inner.defer_images.load(Ordering::Acquire),
+            inputs.user_idle_ms,
+        );
 
         if !self.has_accepted_space() {
             if let Err(e) = self.inner.worker.prewarm(ct) {
@@ -558,7 +604,21 @@ impl EmbeddingScheduler {
         for _ in 0..decision.batch_size {
             let mut job = {
                 let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(j) = q.queue.pop_front() else { break };
+                let next = if hold_images {
+                    q.queue.iter().position(|j| !self.embeds_image(j, &s))
+                } else if q.queue.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                let Some(j) = next.and_then(|i| q.queue.remove(i)) else {
+                    if hold_images && !q.queue.is_empty() {
+                        drop(q);
+                        self.set_decision("battery-image");
+                        return Duration::from_secs(30);
+                    }
+                    break;
+                };
                 q.in_flight = Some(j.id.clone());
                 q.in_flight_dropped = false;
                 j
@@ -720,14 +780,7 @@ impl EmbeddingScheduler {
         s: &Settings,
         ct: &CancelToken,
     ) -> Result<(), JobErr> {
-        // Plan 0.4.2 item 9: without image search (Lite) a screen gets a vector of its OCR text,
-        // in the same embedding space as Full's image vectors.
-        let image_search = br_contracts::edition::is_on(
-            br_contracts::Feature::ImageSearch,
-            br_contracts::Edition::parse(&s.inference.edition),
-            0,
-        );
-        if job.kind != CaptureKind::Audio && image_search {
+        if self.embeds_image(job, s) {
             let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref()) else {
                 let _ = store.fail_embedding(&job.id, "no image");
                 return Ok(());

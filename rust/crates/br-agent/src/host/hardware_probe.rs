@@ -99,6 +99,30 @@ impl HardwareProbe {
         None
     }
 
+    /// 0.4.4 laptop mode: a DXGI adapter that is not integrated, software or Basic Render (more
+    /// than 1 GB dedicated memory, `br_contracts::is_discrete_adapter`).
+    pub fn discrete_gpu_present() -> bool {
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return false;
+        };
+        let mut idx = 0u32;
+        while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
+            idx += 1;
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+            let software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+            if br_contracts::is_discrete_adapter(
+                desc.VendorId,
+                desc.DedicatedVideoMemory as u64,
+                software,
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn probe_cpu() -> String {
         reg_get_string(
             HKEY_LOCAL_MACHINE,
