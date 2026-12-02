@@ -373,7 +373,7 @@ unsafe extern "system" fn licence_proc(
         return r;
     }
     if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+        crate::wizard::dark::page_init(hwnd);
     }
     match msg {
         WM_INITDIALOG => {
@@ -426,7 +426,7 @@ unsafe extern "system" fn syscheck_proc(
         return r;
     }
     if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+        crate::wizard::dark::page_init(hwnd);
     }
     match msg {
         WM_INITDIALOG => {
@@ -517,7 +517,7 @@ unsafe extern "system" fn models_proc(
         return r;
     }
     if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+        crate::wizard::dark::page_init(hwnd);
     }
     match msg {
         WM_INITDIALOG => {
@@ -581,7 +581,7 @@ unsafe extern "system" fn ready_proc(
         return r;
     }
     if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+        crate::wizard::dark::page_init(hwnd);
     }
     match msg {
         WM_INITDIALOG => {
@@ -643,7 +643,7 @@ unsafe extern "system" fn uninstall_confirm_proc(
         return r;
     }
     if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+        crate::wizard::dark::page_init(hwnd);
     }
     match msg {
         WM_INITDIALOG => {
@@ -733,7 +733,7 @@ unsafe extern "system" fn progress_proc(
         return r;
     }
     if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+        crate::wizard::dark::page_init(hwnd);
     }
     match msg {
         WM_INITDIALOG => {
@@ -952,7 +952,7 @@ unsafe extern "system" fn finish_proc(
         return r;
     }
     if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd, unsafe { GetParent(hwnd) }.ok());
+        crate::wizard::dark::page_init(hwnd);
     }
     match msg {
         WM_INITDIALOG => {

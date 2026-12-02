@@ -8,7 +8,7 @@
 //! Pages answer `WM_CTLCOLOR*` with the dark brush, push buttons and scroll bars take the
 //! system's `DarkMode_Explorer` theme, and check boxes and radio buttons are drawn here (their
 //! themed text stays black otherwise). The Aero Wizard frame paints its header and button bar
-//! itself; [`sheet_proc`] lets it paint into a bitmap and turns its greys dark.
+//! itself; [`frame_proc`] darkens what it painted.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -17,10 +17,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC,
+    CreateRectRgn, DCX_CACHE, DCX_CLIPCHILDREN, DCX_CLIPSIBLINGS, GetDCEx, GetRgnBox, GetUpdateRgn, HRGN,
+    NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RGN_ERROR, RedrawWindow, ReleaseDC,
+    SelectClipRgn, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC,
     CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DT_CALCRECT, DT_HIDEPREFIX, DT_LEFT,
     DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW,
-    EndPaint, FillRect, GetDeviceCaps, HBRUSH, HDC, HFONT, HGDIOBJ, LOGPIXELSX, PAINTSTRUCT,
+    FillRect, GetDeviceCaps, HBRUSH, HDC, HFONT, HGDIOBJ, LOGPIXELSX,
     SRCCOPY, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -34,11 +36,11 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, DWLP_MSGRESULT, EnumChildWindows, WINDOW_LONG_PTR_INDEX, GWL_STYLE, GetClassNameW, GetClientRect,
-    GetWindowLongW, GetWindowTextW, PRF_CLIENT, PRF_ERASEBKGND, SPI_GETHIGHCONTRAST,
+    BM_GETCHECK, DWLP_MSGRESULT, EnumChildWindows, GA_ROOT, GetAncestor, WINDOW_LONG_PTR_INDEX, GWL_STYLE, GetClassNameW,
+    GetWindowLongW, GetWindowTextW, SPI_GETHIGHCONTRAST,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetWindowLongPtrW, SystemParametersInfoW,
     UISF_HIDEACCEL, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
-    WM_ERASEBKGND, WM_GETFONT, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE,
+    WM_GETFONT, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_QUERYUISTATE,
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, w};
 
@@ -200,7 +202,13 @@ pub fn page_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Opt
 }
 
 /// Call from each page's `WM_INITDIALOG`: themes its controls and, once, the wizard frame.
-pub fn page_init(page: HWND, sheet: Option<HWND>) {
+///
+/// With `PSH_AEROWIZARD` a page's parent is only a `CtrlNotifySink` host. The frame is the root
+/// window (`NativeHWNDHost`): it gets the dark title bar, and its `DirectUIHWND` child, which
+/// draws the header, the margins and the button bar, is darkened after each paint
+/// ([`frame_proc`]). Next/Back/Cancel sit in their own `CtrlNotifySink` hosts under it, so the
+/// whole tree is themed (sweep 13 GIF run: only the page rectangle was dark).
+pub fn page_init(page: HWND) {
     if !is_dark() {
         return;
     }
@@ -208,22 +216,72 @@ pub fn page_init(page: HWND, sheet: Option<HWND>) {
     unsafe {
         let _ = EnumChildWindows(Some(page), Some(theme_child), LPARAM(0));
     }
-    if let Some(sheet) = sheet
-        && !SHEET_DONE.swap(true, Ordering::AcqRel)
-    {
-        allow_dark_for(sheet);
-        let on = BOOL(1);
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                sheet,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                std::ptr::from_ref(&on).cast(),
-                std::mem::size_of::<BOOL>() as u32,
-            );
-            let _ = EnumChildWindows(Some(sheet), Some(theme_child), LPARAM(0));
-            let _ = SetWindowSubclass(sheet, Some(sheet_proc), 1, 0);
+    let root = unsafe { GetAncestor(page, GA_ROOT) };
+    if root.is_invalid() || root == page {
+        return;
+    }
+    // The buttons may be created after the first page, so the frame tree is themed every time.
+    unsafe {
+        let _ = EnumChildWindows(Some(root), Some(theme_child), LPARAM(0));
+    }
+    if SHEET_DONE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    allow_dark_for(root);
+    let on = BOOL(1);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            root,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            std::ptr::from_ref(&on).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+        let mut found = 0usize;
+        let _ = EnumChildWindows(
+            Some(root),
+            Some(subclass_frame_child),
+            LPARAM(std::ptr::from_mut(&mut found) as isize),
+        );
+        if found == 0 {
+            // Not an Aero wizard tree: the root paints the frame itself.
+            let _ = SetWindowSubclass(root, Some(frame_proc), 1, 0);
+        }
+        let _ = RedrawWindow(Some(root), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+}
+
+unsafe extern "system" fn subclass_frame_child(child: HWND, lparam: LPARAM) -> BOOL {
+    let class = class_name(child);
+    unsafe {
+        if class == "DirectUIHWND" {
+            let _ = SetWindowSubclass(child, Some(frame_proc), 1, 0);
+            *(lparam.0 as *mut usize) += 1;
+        } else if class == "CtrlNotifySink" {
+            let _ = SetWindowSubclass(child, Some(host_proc), 2, 0);
         }
     }
+    BOOL(1)
+}
+
+/// The `CtrlNotifySink` hosts of the frame's buttons: dark brush for what the buttons leave.
+unsafe extern "system" fn host_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            return LRESULT(color_dc(HDC(wparam.0 as *mut c_void)));
+        }
+        WM_NCDESTROY => unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(host_proc), 2);
+        },
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 fn color_dc(hdc: HDC) -> isize {
@@ -359,43 +417,44 @@ fn draw_check(hwnd: HWND, cd: &NMCUSTOMDRAW, kind: u32) {
     }
 }
 
-/// Turns a light grey into its dark counterpart: white becomes [`BG`], black becomes white.
-/// Colours (not greys) stay as they are. Pure.
+/// Inverts a pixel's lightness and keeps its hue and saturation: white becomes [`BG`], black
+/// becomes white, the wizard's dark blue title turns light blue, and anti-aliased edges between
+/// them stay smooth. Pure.
 pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
-    let max = b.max(g).max(r);
-    let min = b.min(g).min(r);
-    if max - min > 12 {
-        return (b, g, r);
+    let (bf, gf, rf) = (f32::from(b), f32::from(g), f32::from(r));
+    let max = bf.max(gf).max(rf);
+    let min = bf.min(gf).min(rf);
+    let l = (max + min) / 2.0;
+    let lo = f32::from(0x20u8);
+    let l2 = lo + (255.0 - l) * (255.0 - lo) / 255.0;
+    let c = max - min;
+    if c < 1.0 {
+        let v = l2.round() as u8;
+        return (v, v, v);
     }
-    let grey = (u32::from(b) + u32::from(g) + u32::from(r)) / 3;
-    let lo = u32::from(0x20u8);
-    let v = (lo + (255 - grey) * (255 - lo) / 255) as u8;
-    (v, v, v)
+    // HSL: chroma = S * (255 - |2L - 255|); the hue fixes each channel's share of the chroma.
+    let span = 255.0 - (2.0 * l - 255.0).abs();
+    let sat = if span > 0.0 { (c / span).min(1.0) } else { 0.0 };
+    let c2 = sat * (255.0 - (2.0 * l2 - 255.0).abs());
+    let m2 = l2 - c2 / 2.0;
+    let ch = |v: f32| (m2 + c2 * (v - min) / c).round().clamp(0.0, 255.0) as u8;
+    (ch(bf), ch(gf), ch(rf))
 }
 
-/// Darkens a top-down BGRA bitmap below the frame's glass rows (all-black rows at the top,
-/// where Windows draws the caption). Pure.
-pub fn darken_bitmap(px: &mut [u8], w: usize, h: usize) {
-    let row = w * 4;
-    let probe = 4.min(w.saturating_sub(1));
-    let first = (0..h)
-        .find(|&y| {
-            let i = y * row + probe * 4;
-            px[i] != 0 || px[i + 1] != 0 || px[i + 2] != 0
-        })
-        .unwrap_or(h);
-    for y in first..h {
-        for x in 0..w {
-            let i = y * row + x * 4;
-            let (b, g, r) = darken_pixel(px[i], px[i + 1], px[i + 2]);
-            px[i] = b;
-            px[i + 1] = g;
-            px[i + 2] = r;
-        }
+/// Darkens every pixel of a BGRA bitmap. Pure.
+pub fn darken_bitmap(px: &mut [u8]) {
+    for p in px.as_chunks_mut::<4>().0 {
+        let (b, g, r) = darken_pixel(p[0], p[1], p[2]);
+        p[0] = b;
+        p[1] = g;
+        p[2] = r;
     }
 }
 
-unsafe extern "system" fn sheet_proc(
+/// The frame window (`DirectUIHWND`): paints as usual, then the freshly painted region is read
+/// back, darkened and put back. Only the update region is touched, so nothing is darkened twice,
+/// and child windows (pages, buttons) are clipped out.
+unsafe extern "system" fn frame_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -407,61 +466,66 @@ unsafe extern "system" fn sheet_proc(
         WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             return LRESULT(color_dc(HDC(wparam.0 as *mut c_void)));
         }
-        WM_ERASEBKGND => return LRESULT(1),
-        WM_PAINT => {
-            paint_sheet(hwnd);
-            return LRESULT(0);
-        }
+        WM_PAINT => unsafe {
+            let rgn = CreateRectRgn(0, 0, 0, 0);
+            let kind = GetUpdateRgn(hwnd, rgn, false);
+            let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if kind != NULLREGION && kind != RGN_ERROR {
+                darken_region(hwnd, rgn);
+            }
+            let _ = DeleteObject(HGDIOBJ(rgn.0));
+            return r;
+        },
         WM_NCDESTROY => unsafe {
-            let _ = RemoveWindowSubclass(hwnd, Some(sheet_proc), 1);
+            let _ = RemoveWindowSubclass(hwnd, Some(frame_proc), 1);
         },
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-/// Lets the wizard frame paint itself into a bitmap, darkens it and puts it on screen.
-fn paint_sheet(hwnd: HWND) {
+fn darken_region(hwnd: HWND, rgn: HRGN) {
     unsafe {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(hwnd, &mut ps);
         let mut rc = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rc);
-        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-        if w > 0 && h > 0 {
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let mem = CreateCompatibleDC(Some(hdc));
-            if let Ok(dib) = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-                && !bits.is_null()
-            {
-                let old = SelectObject(mem, HGDIOBJ(dib.0));
-                DefSubclassProc(
-                    hwnd,
-                    WM_PRINTCLIENT,
-                    WPARAM(mem.0 as usize),
-                    LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize),
-                );
-                let px = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize);
-                darken_bitmap(px, w as usize, h as usize);
-                let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
-                SelectObject(mem, old);
-                let _ = DeleteObject(HGDIOBJ(dib.0));
-            }
-            let _ = DeleteDC(mem);
+        if GetRgnBox(rgn, &mut rc) == RGN_ERROR {
+            return;
         }
-        let _ = EndPaint(hwnd, &ps);
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let hdc = GetDCEx(Some(hwnd), None, DCX_CACHE | DCX_CLIPCHILDREN | DCX_CLIPSIBLINGS);
+        if hdc.is_invalid() {
+            return;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let mem = CreateCompatibleDC(Some(hdc));
+        if let Ok(dib) = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            && !bits.is_null()
+        {
+            let old = SelectObject(mem, HGDIOBJ(dib.0));
+            let _ = BitBlt(mem, 0, 0, w, h, Some(hdc), rc.left, rc.top, SRCCOPY);
+            let px = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize);
+            darken_bitmap(px);
+            SelectClipRgn(hdc, Some(rgn));
+            let _ = BitBlt(hdc, rc.left, rc.top, w, h, Some(mem), 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            let _ = DeleteObject(HGDIOBJ(dib.0));
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(Some(hwnd), hdc);
     }
 }
 
@@ -479,25 +543,25 @@ mod tests {
     }
 
     #[test]
-    fn greys_flip_and_colours_stay() {
+    fn lightness_flips_and_hue_stays() {
         assert_eq!((0x20, 0x20, 0x20), darken_pixel(0xff, 0xff, 0xff));
         assert_eq!((0xff, 0xff, 0xff), darken_pixel(0, 0, 0));
         let (v, _, _) = darken_pixel(0xf0, 0xf0, 0xf0);
         assert!((0x2a..=0x30).contains(&v), "command bar grey {v:#x}");
-        assert_eq!((0xd7, 0x78, 0x00), darken_pixel(0xd7, 0x78, 0x00), "accent kept");
+        // Dark blue title (BGR 0x99,0x33,0x00) turns a light blue: blue still the largest channel.
+        let (b, g, r) = darken_pixel(0x99, 0x33, 0x00);
+        assert!(b > g && g > r, "hue kept: {b:#x} {g:#x} {r:#x}");
+        assert!(u32::from(b) + u32::from(g) + u32::from(r) > 3 * 0x90, "light enough: {b:#x} {g:#x} {r:#x}");
     }
 
     #[test]
-    fn glass_rows_at_the_top_stay_black() {
-        let (w, h) = (8, 3);
-        let mut px = vec![0u8; w * h * 4];
-        // Rows 1 and 2 are white content.
-        for b in &mut px[w * 4..] {
-            *b = 0xff;
-        }
-        darken_bitmap(&mut px, w, h);
-        assert!(px[..w * 4].iter().all(|&b| b == 0), "glass row untouched");
-        assert_eq!(0x20, px[w * 4]);
+    fn bitmap_is_darkened_pixel_by_pixel() {
+        let mut px = vec![0xffu8; 2 * 4];
+        px[4..7].copy_from_slice(&[0, 0, 0]);
+        darken_bitmap(&mut px);
+        assert_eq!(&px[..3], &[0x20, 0x20, 0x20]);
+        assert_eq!(&px[4..7], &[0xff, 0xff, 0xff]);
+        assert_eq!(px[3], 0xff, "alpha untouched");
     }
 
     #[test]
