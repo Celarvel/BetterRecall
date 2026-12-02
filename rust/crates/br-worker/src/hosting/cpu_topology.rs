@@ -53,19 +53,19 @@ impl CpuTopology {
     }
 
     /// Threads for one background inference session (OpenVINO CPU `INFERENCE_NUM_THREADS`, ONNX
-    /// Runtime intra-op threads). Hybrid: a quarter of the logical processors, 2 to 4, and no more
-    /// than the efficiency cores when there are at least two (OpenVINO keeps the work there by
-    /// core type, never by affinity). Uniform: a quarter of the logical processors, at least 2; EcoQoS
-    /// keeps it in the background. Pure.
+    /// Runtime intra-op threads). Hybrid: every efficiency core when there are at least two
+    /// (0.4.4-beta.hotfix1 user rule; 0.4.4-beta used at most 4), else a quarter of the logical
+    /// processors, 2 to 4 (OpenVINO keeps the work on the efficiency cores by core type, never by
+    /// affinity). Uniform: a quarter of the logical processors, at least 2; EcoQoS keeps it in the
+    /// background. Pure.
     pub fn background_threads(&self) -> usize {
         let logical = self.logical.max(1);
         let quarter = logical / 4;
         if self.hybrid() {
-            let n = quarter.clamp(2, 4);
             if self.efficiency >= 2 {
-                n.min(self.efficiency)
+                self.efficiency
             } else {
-                n
+                quarter.clamp(2, 4)
             }
         } else {
             quarter.max(2)
