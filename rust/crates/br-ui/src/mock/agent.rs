@@ -449,6 +449,8 @@ impl MockAgent {
                 env!("CARGO_PKG_VERSION").to_string()
             }
         });
+        // The donation prompt showed with the last onboarding (so a mock start shows none).
+        settings.ui.donate_shown = settings.ui.onboarded.clone();
         // Matches MockAgent.cs line 83: demo shows cloud describe on
         settings.ai.enabled = true;
 
@@ -1040,6 +1042,7 @@ impl AgentApi for MockAgent {
             "mcp.enabled" => s.mcp.enabled = value,
             "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = value,
             "ui.startMinimized" => s.ui.start_minimized = value,
+            "ui.donateHidden" => s.ui.donate_hidden = value,
             "ocr.enabled" => s.ocr.enabled = value,
             "ai.enabled" => s.ai.enabled = value,
             "ai.chatHistory" => s.ai.chat_history = value,
@@ -1062,6 +1065,7 @@ impl AgentApi for MockAgent {
             "ui.theme" => s.ui.theme = value,
             "ui.catppuccinAccent" => s.ui.catppuccin_accent = value,
             "ui.onboarded" => s.ui.onboarded = value,
+            "ui.donateShown" => s.ui.donate_shown = value,
             "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
                 s.inference.edition = value
             }

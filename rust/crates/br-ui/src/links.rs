@@ -9,8 +9,7 @@ pub const MODELS: &str = "https://huggingface.co/Celarvel/BetterRecall-models";
 pub const LICENCES: &str = "https://github.com/Celarvel/BetterRecall/blob/main/LICENSING.md";
 pub const ISSUES_NEW: &str = "https://github.com/Celarvel/BetterRecall/issues/new";
 pub const USER_GUIDE: &str = "https://github.com/Celarvel/BetterRecall/blob/main/docs/user-guide.md";
-// TODO(user): real link
-pub const SUPPORT: &str = "https://buymeacoffee.com/PLACEHOLDER";
+pub const DONATE: &str = "https://celarvel.com/BetterRecall/donations";
 
 /// Percent-encode a query parameter value per RFC 3986 unreserved characters.
 pub fn percent_encode(input: &str) -> String {
@@ -35,12 +34,6 @@ pub fn build_bug_report_url(version: &str, windows_build: &str) -> String {
         percent_encode(version),
         percent_encode(windows_build)
     )
-}
-
-/// Pure rule deciding whether to display the dismissible "Support development" card on Home.
-#[allow(dead_code)]
-pub fn should_show_support_card(days_used: u32, dismissed: bool) -> bool {
-    days_used >= 14 && !dismissed
 }
 
 /// Open a URL via the OS shell, or log it to stderr when `no_shell` (`--mock-no-shell`) is active.
@@ -103,11 +96,6 @@ pub fn format_diagnostics(
     out
 }
 
-/// False while `SUPPORT` is still a placeholder; the Support link is then not shown.
-pub fn support_link_ready() -> bool {
-    !SUPPORT.contains("PLACEHOLDER")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,16 +116,6 @@ mod tests {
             params[2],
             ("windows", "10.0.26100.2314%20%2824H2%29%26foo%3Dbar")
         );
-    }
-
-    #[test]
-    fn support_card_rule() {
-        assert!(!should_show_support_card(0, false));
-        assert!(!should_show_support_card(13, false));
-        assert!(should_show_support_card(14, false));
-        assert!(should_show_support_card(90, false));
-        assert!(!should_show_support_card(14, true));
-        assert!(!should_show_support_card(90, true));
     }
 
     #[test]

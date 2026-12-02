@@ -2,7 +2,7 @@
 // Copyright (c) BetterRecall contributors
 
 use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AppContext as _, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -15,6 +15,13 @@ use crate::links;
 use crate::motion;
 use crate::platform;
 use crate::theme::NativeThemeInfo;
+
+/// About asks the shell to open the donation prompt.
+pub enum AboutEvent {
+    ShowDonate,
+}
+
+impl EventEmitter<AboutEvent> for AboutView {}
 
 pub struct AboutView {
     no_shell: bool,
@@ -319,17 +326,37 @@ impl Render for AboutView {
                         bug_report_url,
                         cx,
                     ))
-                    // Dc10: no Support row while the link is a placeholder (TODO(user): real link in links.rs).
-                    .when(links::support_link_ready(), |d| {
-                        d.child(link_row(
-                            "about-support",
-                            "Support development",
-                            "Help fund BetterRecall development",
-                            "Support development",
-                            links::SUPPORT.to_string(),
-                            cx,
-                        ))
-                    })
+                    // 0.4.4: the Donate button opens the donation prompt.
+                    .child(
+                        fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(16.0))
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            body_strong("Support BetterRecall")
+                                                .text_color(t.text_primary),
+                                        )
+                                        .child(
+                                            caption("Donate to or sponsor Celarvel, the team behind BetterRecall")
+                                                .text_color(t.text_secondary),
+                                        ),
+                                )
+                                .child(
+                                    FluentButton::new("about-donate")
+                                        .label("\u{2764}\u{FE0F} Donate")
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(AboutEvent::ShowDonate);
+                                        })),
+                                ),
+                        ),
+                    )
                     .child(
                         fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                             h_flex()

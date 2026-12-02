@@ -3105,6 +3105,7 @@ pub struct FluentCheckBox {
     disabled: bool,
     label: Option<SharedString>,
     on_toggle: Option<ToggleHandler>,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl FluentCheckBox {
@@ -3115,6 +3116,7 @@ impl FluentCheckBox {
             disabled: false,
             label: None,
             on_toggle: None,
+            focus_handle: None,
         }
     }
 
@@ -3128,6 +3130,12 @@ impl FluentCheckBox {
         self
     }
 
+    /// The caller's focus handle (a dialog that keeps Tab inside it).
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
     pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(f));
         self
@@ -3137,7 +3145,10 @@ impl FluentCheckBox {
 impl RenderOnce for FluentCheckBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-chk-focus");
+        let focus_handle = match self.focus_handle {
+            Some(h) => h,
+            None => keyed_focus_handle(window, cx, &self.id, "fluent-chk-focus"),
+        };
 
         let checked = self.checked;
         let disabled = self.disabled;
