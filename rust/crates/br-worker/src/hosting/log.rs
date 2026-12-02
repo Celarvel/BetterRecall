@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 use br_contracts::full_path;
-use br_contracts::logfiles::{self, pick_log_path, prune_logs};
+use br_contracts::logfiles::{self, pick_log_path, prune_log_dir, prune_logs};
 use chrono::{DateTime, FixedOffset, Local};
 
 /// Rolling daily log in `<home>\logs\worker-YYYYMMDD.log`. Never logs captured content, titles,
@@ -135,6 +135,16 @@ impl LogSink {
     fn prune_locked(&self) {
         if let Some(ref dir) = self.dir {
             prune_logs(dir, "worker", self.current_path.as_deref(), Log::KEEP_FILES);
+            // 0.4.4: 3 days and 50 MiB for the whole folder.
+            let now = (self.now)();
+            let ms = now.timestamp_millis().max(0) as u64;
+            prune_log_dir(
+                dir,
+                self.current_path.as_deref(),
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms),
+                logfiles::MAX_AGE,
+                logfiles::MAX_TOTAL_BYTES,
+            );
         }
     }
 }

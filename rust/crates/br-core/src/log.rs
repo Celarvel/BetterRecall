@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use br_contracts::full_path;
-use br_contracts::logfiles::{self, pick_log_path, prune_logs};
+use br_contracts::logfiles::{self, pick_log_path, prune_log_dir, prune_logs};
 use chrono::{DateTime, FixedOffset, Local};
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 
@@ -43,7 +43,8 @@ impl LogLevel {
 }
 
 /// Rolling file log in `<home>\logs`. Callers must never pass captured content: no titles, queries,
-/// transcripts, paths of captured windows or key material. One file per day per prefix, 10 MiB cap, 14 files kept.
+/// transcripts, paths of captured windows or key material. One file per day per prefix, 10 MiB cap, 14 files kept;
+/// 0.4.4: every log in the folder is pruned after 3 days and beyond 50 MiB in total.
 pub struct Log;
 
 static GLOBAL_LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Info as u8);
@@ -256,12 +257,24 @@ impl LogSink {
     fn prune_locked(&self) {
         if let Some(ref dir) = self.dir {
             prune_logs(dir, &self.prefix, self.current_path.as_deref(), Log::KEEP_FILES);
+            prune_log_dir(
+                dir,
+                self.current_path.as_deref(),
+                system_time((self.now)()),
+                logfiles::MAX_AGE,
+                logfiles::MAX_TOTAL_BYTES,
+            );
         }
     }
 }
 
 fn is_over_limit(path: &Path) -> bool {
     logfiles::is_over_limit(path, Log::MAX_FILE_BYTES, false)
+}
+
+fn system_time(t: DateTime<FixedOffset>) -> std::time::SystemTime {
+    let ms = t.timestamp_millis().max(0) as u64;
+    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms)
 }
 
 fn current_thread_num() -> u64 {

@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, FixedOffset};
 
@@ -92,4 +92,64 @@ pub fn prune_logs(dir: &Path, prefix: &str, current: Option<&Path>, keep: usize)
     for f in files.into_iter().skip(keep) {
         let _ = fs::remove_file(f.path);
     }
+}
+
+/// 0.4.4: logs are kept for 3 days.
+pub const MAX_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// 0.4.4: all logs together stay under 50 MiB.
+pub const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+
+/// 0.4.4: prunes every `*.log` in `dir` (agent, worker, setup, ...): files last written more than
+/// `max_age` before `now` go, then the oldest until the rest fit in `max_total` bytes. `current`
+/// (the file the caller writes) is never removed. Returns the number of files removed.
+pub fn prune_log_dir(
+    dir: &Path,
+    current: Option<&Path>,
+    now: SystemTime,
+    max_age: Duration,
+    max_total: u64,
+) -> usize {
+    let current_name = current
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_ascii_lowercase());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut files: Vec<(PathBuf, SystemTime, u64, bool)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if !name.ends_with(".log") {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let is_current = current_name.as_deref() == Some(name.as_str());
+            Some((e.path(), modified, meta.len(), is_current))
+        })
+        .collect();
+    // Current first, then newest first.
+    files.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| b.1.cmp(&a.1)));
+    let cutoff = now.checked_sub(max_age).unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut total = 0u64;
+    let mut removed = 0usize;
+    // Once a file does not fit, every older one goes too (the newest logs are kept whole).
+    let mut full = false;
+    for (path, modified, len, is_current) in files {
+        let too_old = modified < cutoff;
+        if !is_current && total.saturating_add(len) > max_total {
+            full = true;
+        }
+        if !is_current && (too_old || full) {
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+                continue;
+            }
+        }
+        total = total.saturating_add(len);
+    }
+    removed
 }
