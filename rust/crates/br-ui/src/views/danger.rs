@@ -152,6 +152,8 @@ pub struct DangerZoneView {
 
     dialog: Option<DangerDialog>,
     focus_handle: FocusHandle,
+    /// The open dialog's container: Tab stays inside it (sweep 13 Part E).
+    dialog_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -221,6 +223,7 @@ impl DangerZoneView {
             all_pass_input,
             dialog: None,
             focus_handle,
+            dialog_focus: cx.focus_handle(),
             _subscriptions: vec![sub1, sub2],
         }
     }
@@ -970,20 +973,47 @@ impl Render for DangerZoneView {
         let col_w = (viewport_w - nav_w).clamp(320.0, 997.0);
 
         // Sweep 13 Part D: Escape did not close these dialogs (it did on Replays). With a dialog
-        // open the page takes focus so Escape reaches it.
-        if self.dialog.is_some() && !self.focus_handle.contains_focused(window, cx) {
-            window.focus(&self.focus_handle, cx);
+        // open, focus moves into it so Escape reaches the page and Tab starts inside it.
+        if self.dialog.is_some() && !self.dialog_focus.contains_focused(window, cx) {
+            window.focus(&self.dialog_focus, cx);
         }
         div()
             .id("danger-root")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key.as_str() == "escape" && this.dialog.is_some() {
-                    this.dialog = None;
-                    cx.notify();
-                    cx.stop_propagation();
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.dialog.is_none() {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        this.dialog = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    // Sweep 13 Part E: Tab walked the page behind the dialog. Move on until the
+                    // focus is inside the dialog again (a modal focus trap).
+                    "tab" => {
+                        let back = ev.keystroke.modifiers.shift;
+                        for _ in 0..64 {
+                            if back {
+                                window.focus_prev(cx);
+                            } else {
+                                window.focus_next(cx);
+                            }
+                            if this.dialog_focus.contains_focused(window, cx)
+                                && !this.dialog_focus.is_focused(window)
+                            {
+                                break;
+                            }
+                        }
+                        if !this.dialog_focus.contains_focused(window, cx) {
+                            window.focus(&this.dialog_focus, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    _ => {}
                 }
             }))
             .child(
@@ -1475,7 +1505,16 @@ impl Render for DangerZoneView {
                             ),
                     ),
             )
-            .when_some(dialog_overlay, |d, el| d.child(el))
+            .when_some(dialog_overlay, |d, el| {
+                d.child(
+                    div()
+                        .id("danger-dialog-focus")
+                        .absolute()
+                        .inset_0()
+                        .track_focus(&self.dialog_focus)
+                        .child(el),
+                )
+            })
     }
 }
 

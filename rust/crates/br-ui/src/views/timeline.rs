@@ -1642,13 +1642,14 @@ impl Render for TimelineView {
             )
             .child(
                 // Sweep 13 Part D: one line cut "Nothing indexed in this period yet. 1 capt..."
-                // short next to the date controls; two lines fit every message.
+                // short next to the date controls. Three lines fit every message down to a
+                // 1000 px window (Part E: two lines still cut off there).
                 body(self.message_text())
                     .text_color(t.text_secondary)
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .line_clamp(2)
+                    .line_clamp(3)
                     .text_ellipsis(),
             );
 

@@ -57,8 +57,8 @@ const TRACK: COLORREF = rgb(0x45, 0x45, 0x45);
 /// Frame push button face, its pressed/hot face and border (WinUI dark `ControlFillColorDefault`
 /// over the button bar, roughly).
 const BUTTON: COLORREF = rgb(0x37, 0x37, 0x37);
-const BUTTON_HOT: COLORREF = rgb(0x3e, 0x3e, 0x3e);
-const BUTTON_BORDER: COLORREF = rgb(0x4a, 0x4a, 0x4a);
+const BUTTON_HOT: COLORREF = rgb(0x4a, 0x4a, 0x4a);
+const BUTTON_BORDER: COLORREF = rgb(0x55, 0x55, 0x55);
 
 /// `BM_GETSTATE` bits.
 const BST_PUSHED: u32 = 0x4;
@@ -573,6 +573,13 @@ pub fn darken_bitmap(px: &mut [u8], w: usize, glass: usize, header_top: usize) {
             // blend over the header colour.
             let a = u32::from(p[3]);
             let header = y >= header_top;
+            // GDI draws with alpha 0: the back arrow and its hover square have colour but no
+            // alpha. Only black with alpha 0 is blank glass (sweep 13 Part E: the arrow vanished).
+            if a == 0 && (p[0] != 0 || p[1] != 0 || p[2] != 0) {
+                let (b, g, r) = darken_pixel(p[0], p[1], p[2]);
+                *p = [b, g, r, if header { 0xff } else { 0 }];
+                continue;
+            }
             if a == 0 {
                 if header {
                     *p = [rgb_b(BG), rgb_g(BG), rgb_r(BG), 0xff];
@@ -799,6 +806,17 @@ mod tests {
         let expect = 128 + 0x20 * 127 / 255;
         assert_eq!(u32::from(px[0]), expect);
         assert_eq!(&px[4..8], &[0x20, 0x20, 0x20, 0xff], "blank header glass is BG");
+    }
+
+    #[test]
+    fn gdi_pixels_on_glass_flip_instead_of_vanishing() {
+        // The back arrow (GDI, alpha 0, dark grey) becomes light; its hover square (light grey)
+        // becomes dark; blank glass in the header row is BG.
+        let mut px = vec![0x40u8, 0x40, 0x40, 0, 0xe0, 0xe0, 0xe0, 0, 0, 0, 0, 0];
+        darken_bitmap(&mut px, 3, 1, 0);
+        assert!(px[0] > 0xc0 && px[3] == 0xff, "arrow light: {:?}", &px[..4]);
+        assert!(px[4] < 0x40 && px[7] == 0xff, "hover square dark: {:?}", &px[4..8]);
+        assert_eq!(&px[8..12], &[0x20, 0x20, 0x20, 0xff]);
     }
 
     #[test]
