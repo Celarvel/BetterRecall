@@ -1013,6 +1013,17 @@ impl AgentApi for PipeAgent {
         Ok(())
     }
 
+    fn export_logs(&self, path: &str, ui_text: &str) -> Result<(u64, usize), AgentError> {
+        let req = serde_json::json!({ "path": path, "ui": ui_text });
+        self.send_main_raw(&format!("logs-export {req}"))
+            .into_typed(|d| {
+                Ok((
+                    d.get("bytes").and_then(|v| v.as_u64()).ok_or(())?,
+                    d.get("logFiles").and_then(|v| v.as_u64()).ok_or(())? as usize,
+                ))
+            })
+    }
+
     fn lock(&self) -> Result<(), AgentError> {
         self.send_main_raw("lock").into_unit()?;
         self.set_locked(true);

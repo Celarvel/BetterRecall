@@ -454,6 +454,7 @@ impl CommandProcessor {
     pub const USAGE_AUDIT: &'static str = "Usage: audit [limit]";
     pub const USAGE_BENCH: &'static str = "Usage: bench | bench full | bench last";
     pub const USAGE_EXPORT: &'static str = "Usage: export <json>";
+    pub const USAGE_LOGS_EXPORT: &'static str = "Usage: logs-export <json>";
     pub const ERR_LOCKED: &'static str = "Store is locked.";
     pub const ERR_NOT_OPEN: &'static str = "Store is not open.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
@@ -555,9 +556,10 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 28] = [
+    const UI_ONLY_VERBS: [&'static str; 29] = [
         "unlock",
         "hello-owner",
+        "logs-export",
         "presence",
         "lock",
         "consent",
@@ -1501,6 +1503,7 @@ impl CommandProcessor {
             "ai" => self.ai_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
+            "logs-export" => self.logs_export(rest),
             "chat" => self.chat_verb(s, rest, ct),
             "models" => self.models_verb(&args, ct),
             "update" => self.update_verb(&args, ct),
@@ -2082,6 +2085,44 @@ impl CommandProcessor {
         let reply = Reply::ok(CoreJson::to_string(&ui).unwrap());
         ui.bytes.zeroize();
         reply
+    }
+
+    /// 0.4.4 item 7: writes the logs bundle (`{"path": "...tar.gz", "ui": "<UI diagnostics>"}`).
+    /// Logs hold no captured content, so this works while locked too.
+    fn logs_export(&self, rest: &str) -> Reply {
+        #[derive(serde::Deserialize)]
+        struct Req {
+            path: String,
+            #[serde(default)]
+            ui: String,
+        }
+        if rest.is_empty() {
+            return Reply::err(Self::USAGE_LOGS_EXPORT);
+        }
+        let Ok(r) = serde_json::from_str::<Req>(rest) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        if !crate::log_export::valid_dest(&r.path) {
+            return Reply::err("Invalid path.");
+        }
+        let Some(home) = self.d.home.as_ref() else {
+            return Reply::err(Self::ERR_INTERNAL);
+        };
+        let logs = br_contracts::DataPaths::logs_dir(home);
+        let ui: String = r.ui.chars().take(64 * 1024).collect();
+        match crate::log_export::write_bundle(
+            &logs,
+            std::path::Path::new(r.path.trim()),
+            &self.d.agent.diag_report(),
+            &ui,
+            Self::APP_VERSION,
+        ) {
+            Ok(res) => Reply::ok(CoreJson::to_string(&res).unwrap()),
+            Err(e) => {
+                Log::warn(&format!("logs export failed: {e}"));
+                Reply::err(&format!("Could not write the file: {e}"))
+            }
+        }
     }
 
     fn export(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {

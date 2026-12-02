@@ -878,6 +878,7 @@ dependencies = [
  "br-trust",
  "chrono",
  "fancy-regex",
+ "flate2",
  "libloading 0.9.1",
  "p256",
  "rand_core 0.6.4",

@@ -3059,6 +3059,22 @@ impl AgentControl for AgentHost {
         self.unlock_detailed(ct).is_verified()
     }
 
+    fn diag_report(&self) -> String {
+        use crate::host::diag_log;
+        let mut out = diag_log::system_line(
+            &self.opt.home,
+            br_core::ipc::command_processor::CommandProcessor::APP_VERSION,
+        );
+        out.push('\n');
+        for l in diag_log::config_lines(&self.settings()) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        out.push('\n');
+        out.push_str(&crate::host::diagnostics::Diagnostics::report(self));
+        out
+    }
+
     fn set_hello_owner(&self, hwnd: isize, client_pid: i32) {
         // Only a window of the connected UI process may own the prompt.
         if client_pid > 0 && window_pid(hwnd) == Some(client_pid as u32) {
