@@ -447,12 +447,17 @@ impl CommandProcessor {
         // Sweep 10 L20: the MCP server reads at most 16 MiB per reply; stop adding images well
         // before that (full-size images can be large) and count the rest as skipped.
         const REPLY_IMAGE_BUDGET: usize = 12 * 1024 * 1024;
+        // Sweep 13 N2: a Lock or Panic after the approval stops the images; none leave.
+        let lock_ct = self.lock_token(s.kind);
         let mut items = Vec::new();
         let mut skipped = 0usize;
         let mut bytes = 0usize;
         for (id, mut meta) in metas {
             if ct.is_cancelled() {
                 break;
+            }
+            if lock_ct.is_cancelled() || self.is_locked(s.kind) {
+                return Err(Self::ERR_TOOL_LOCKED.to_string());
             }
             if bytes >= REPLY_IMAGE_BUDGET {
                 skipped += 1;
@@ -473,6 +478,9 @@ impl CommandProcessor {
                 }
                 None => skipped += 1,
             }
+        }
+        if lock_ct.is_cancelled() || self.is_locked(s.kind) {
+            return Err(Self::ERR_TOOL_LOCKED.to_string());
         }
         self.audit(
             s,
@@ -566,6 +574,8 @@ impl CommandProcessor {
         if !self.mcp_gate.take_images(&client, 1) {
             return Err(Self::ERR_IMAGE_RATE.to_string());
         }
+        // Sweep 13 N2: a Lock or Panic after the approval stops the screenshot.
+        let lock_ct = self.lock_token(s.kind);
         let raw = self.d.agent.mcp_capture_app(app, ct).map_err(|e| match e {
             crate::traits::AgentError::NotSupported => {
                 "Capturing an app now is not available.".to_string()
@@ -575,6 +585,9 @@ impl CommandProcessor {
         let img = self
             .mcp_redact("now", raw, ct)
             .ok_or_else(|| Self::ERR_IMAGES_UNCHECKED.to_string())?;
+        if lock_ct.is_cancelled() || self.is_locked(s.kind) {
+            return Err(Self::ERR_TOOL_LOCKED.to_string());
+        }
         self.audit(
             s,
             &format!("mcp capture_app_now ({})", client.label()),
