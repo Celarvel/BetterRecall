@@ -798,3 +798,40 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
     unsafe { CloseHandle(client) }.expect("close client");
     assert!(stream.peer_gone(), "closed client must count as gone");
 }
+
+// Sweep 9 F1r1: a running program renamed away from its path, with another file put there,
+// no longer counts as running from that path.
+#[test]
+fn image_moved_away_after_start_is_not_still_at_path() {
+    let dir = common::test_tmp_root().join(format!("f1r1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("client.exe");
+    let away = dir.join("moved.exe");
+    std::fs::copy(r"C:\Windows\System32\cmd.exe", &exe).unwrap();
+    let mut child = std::process::Command::new(&exe)
+        .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let path = exe.to_string_lossy().into_owned();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut first = None;
+    while Instant::now() < deadline {
+        first = br_core::ProcessInfo::image_still_at_path(pid, &path);
+        if first.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let moved = (|| {
+        std::fs::rename(&exe, &away).ok()?;
+        std::fs::copy(r"C:\Windows\System32\cmd.exe", &exe).ok()?;
+        br_core::ProcessInfo::image_still_at_path(pid, &path)
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(Some(true), first, "the program runs from its own path");
+    assert_eq!(Some(false), moved, "renamed away and replaced");
+}

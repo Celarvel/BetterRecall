@@ -10,7 +10,8 @@ use std::sync::{Mutex, OnceLock};
 
 use br_contracts::{InstallLayout, PipeNames};
 use chrono::{DateTime, Duration, Utc};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HLOCAL, HMODULE, LocalFree};
+use windows::Win32::System::ProcessStatus::{K32EnumProcessModules, K32GetMappedFileNameW};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
@@ -18,7 +19,8 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    QueryFullProcessImageNameW,
 };
 use windows::core::PWSTR;
 
@@ -85,6 +87,49 @@ impl ProcessInfo {
             return u32::MAX;
         }
         win32::process_id_to_session_id(pid as u32).unwrap_or(u32::MAX)
+    }
+
+    /// Sweep 9 F1r1: whether the file at `path` (where the process started from) is still the
+    /// file the process runs, compared by volume and file id. `None` when it cannot be told, such
+    /// as an elevated process this one may not read: callers keep the path check alone.
+    pub fn image_still_at_path(pid: i32, path: &str) -> Option<bool> {
+        if pid <= 0 {
+            return None;
+        }
+        let h = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
+                false,
+                pid as u32,
+            )
+        }
+        .ok()?;
+        let _guard = OwnedHandle(h);
+        // The first module is the program's own image.
+        let mut module = HMODULE::default();
+        let mut needed = 0u32;
+        let ok = unsafe {
+            K32EnumProcessModules(
+                h,
+                &mut module,
+                std::mem::size_of::<HMODULE>() as u32,
+                &mut needed,
+            )
+        };
+        if !ok.as_bool() || module.is_invalid() {
+            return None;
+        }
+        // The mapped file's name as it is now: a rename after the start shows here.
+        let mut buf = vec![0u16; 32_768];
+        let n = unsafe { K32GetMappedFileNameW(h, module.0 as *const c_void, &mut buf) } as usize;
+        if n == 0 {
+            return None;
+        }
+        let mut mapped: Vec<u16> = r"\\?\GLOBALROOT".encode_utf16().collect();
+        mapped.extend_from_slice(&buf[..n]);
+        let running = file_identity(&OsString::from_wide(&mapped))?;
+        let at_path = file_identity(std::ffi::OsStr::new(path))?;
+        Some(running == at_path)
     }
 
     pub fn image_path_by_pid(pid: i32) -> Option<String> {
@@ -164,6 +209,22 @@ impl ProcessInfo {
         image_path_handle(h)
     }
 
+    /// Sweep 5 C3: image path of the pipe server `pid` when its start time cannot be compared
+    /// with the connect time (the clock stepped back after it started). With `pid` opened, a
+    /// pipe whose server end is still open proves `pid` is still that server: a process id is not
+    /// given to another process while its process lives.
+    pub fn image_path_while(pid: i32, still_connected: impl Fn() -> bool) -> Option<String> {
+        if pid <= 0 {
+            return None;
+        }
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }.ok()?;
+        let _guard = OwnedHandle(h);
+        if !still_connected() {
+            return None;
+        }
+        image_path_handle(h)
+    }
+
     /// Reads session, user SID, integrity RID, AppContainer flag, image path, and creation time.
     pub fn read(pid: i32, session: u32) -> PeerInfo {
         if pid < 0 {
@@ -191,6 +252,18 @@ impl ProcessInfo {
         };
         let _proc_guard = OwnedHandle(h);
         let image = image_path_handle(h);
+        // Sweep 9 F1r1: a program renamed away while it runs, with the real exe put back at its
+        // path, would pass the path check and the hash of the file now at that path. Its image
+        // then names no path at all. (`h` stays open, so the pid is not reused meanwhile.)
+        let image = match image {
+            Some(path) if ProcessInfo::image_still_at_path(pid, &path) == Some(false) => {
+                Log::warn(&format!(
+                    "pipe client {pid}: its program was moved away from {path} after it started"
+                ));
+                None
+            }
+            other => other,
+        };
         let created_utc = created_utc_handle(h);
 
         let mut sid: Option<String> = None;
@@ -297,6 +370,42 @@ impl ProcessInfo {
         };
         Self::normalize(a).eq_ignore_ascii_case(&Self::normalize(b))
     }
+}
+
+/// Volume serial and 128-bit file id of the file at `path`, opened for attributes only (a
+/// running program's image opens that way too).
+fn file_identity(path: &std::ffi::OsStr) -> Option<(u64, [u8; 16])> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+        GetFileInformationByHandleEx, OPEN_EXISTING,
+    };
+    let wide: Vec<u16> = path.encode_wide().chain(std::iter::once(0)).collect();
+    let file = unsafe {
+        CreateFileW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }
+    .ok()?;
+    let _guard = OwnedHandle(file);
+    let mut info = FILE_ID_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(
+            file,
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast::<c_void>(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .ok()?;
+    Some((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
 fn image_path_handle(h: HANDLE) -> Option<String> {
