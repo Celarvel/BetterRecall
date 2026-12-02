@@ -11,7 +11,7 @@ use std::time::Instant;
 use half::f16;
 use libloading::Library;
 
-use crate::hosting::{FullSpeed, Log};
+use crate::hosting::{CpuTopology, FullSpeed, Log};
 use crate::inference::compile_cache::{CompileCache, CompileCacheUse};
 use crate::inference::{
     DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession, TensorSpec,
@@ -376,8 +376,19 @@ impl OpenVinoBackend {
         set
     }
 
-    /// Background-friendly compile properties per device (research.md 2.3).
+    /// Background-friendly compile properties per device (research.md 2.3), for this PC's CPU.
     pub fn properties_for(kind: DeviceKind, cache_dir: Option<&Path>) -> Vec<(&'static str, String)> {
+        Self::properties_for_cpu(kind, cache_dir, CpuTopology::current())
+    }
+
+    /// [`Self::properties_for`] for a given CPU topology. The CPU device gets
+    /// [`CpuTopology::background_threads`] threads; `SCHEDULING_CORE_TYPE` `ECORE_ONLY` only on a
+    /// hybrid CPU (AMD and older Intel CPUs have no efficiency cores); never pinned. Pure.
+    pub fn properties_for_cpu(
+        kind: DeviceKind,
+        cache_dir: Option<&Path>,
+        cpu: &CpuTopology,
+    ) -> Vec<(&'static str, String)> {
         let mut p = vec![
             ("PERFORMANCE_HINT", "LATENCY".to_string()),
             ("PERFORMANCE_HINT_NUM_REQUESTS", "1".to_string()),
@@ -396,11 +407,10 @@ impl OpenVinoBackend {
                 p.push(("INFERENCE_PRECISION_HINT", "f32".to_string()));
             }
             DeviceKind::Cpu => {
-                let cpus = std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(4);
-                p.push(("INFERENCE_NUM_THREADS", (cpus / 4).clamp(2, 4).to_string()));
-                p.push(("SCHEDULING_CORE_TYPE", "ECORE_ONLY".to_string()));
+                p.push(("INFERENCE_NUM_THREADS", cpu.background_threads().to_string()));
+                if cpu.hybrid() {
+                    p.push(("SCHEDULING_CORE_TYPE", "ECORE_ONLY".to_string()));
+                }
                 p.push(("INFERENCE_PRECISION_HINT", "f32".to_string()));
                 p.push(("ENABLE_CPU_PINNING", "NO".to_string()));
             }

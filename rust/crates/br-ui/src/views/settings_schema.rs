@@ -818,7 +818,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "governance.ecoQos", group: "governance", kind: SettingKind::Bool,
         label: "Efficiency mode",
-        description: Some("Run on efficiency cores at low priority."),
+        description: Some("Run at low priority in Windows efficiency mode."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

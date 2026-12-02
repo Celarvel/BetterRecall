@@ -1118,3 +1118,101 @@ fn full_speed_lifts_on_the_first_guard_and_restores_on_the_last() {
     }
     assert_eq!(before, FullSpeed::depth());
 }
+
+// ---- 0.4.4: CPU topology (no hybrid-CPU assumption) ----
+
+fn topo(classes: &[u8]) -> br_worker::hosting::CpuTopology {
+    br_worker::hosting::CpuTopology::from_classes(classes, 8)
+}
+
+fn prop<'a>(p: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
+    p.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn cpu_topology_counts_efficiency_classes() {
+    // Core Ultra 7 265K: 8 P-cores (class 1), 12 E-cores (class 0).
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    let t = topo(&hybrid);
+    assert!(t.hybrid());
+    assert_eq!((20, 12, 2), (t.logical, t.efficiency, t.classes));
+    assert_eq!("cpu: hybrid, 20 logical, 12 efficiency", t.log_line());
+    // Meteor Lake style: three classes; the lowest one counts as efficiency.
+    let mtl = topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
+    assert!(mtl.hybrid());
+    assert_eq!(2, mtl.efficiency);
+    // Ryzen and older Intel: one class.
+    let ryzen = topo(&[0u8; 16]);
+    assert!(!ryzen.hybrid());
+    assert_eq!((16, 0), (ryzen.logical, ryzen.efficiency));
+    assert_eq!("cpu: uniform, 16 logical, 0 efficiency", ryzen.log_line());
+    // Probe failed: uniform with the fallback count.
+    let unknown = topo(&[]);
+    assert!(!unknown.hybrid());
+    assert_eq!(8, unknown.logical);
+}
+
+#[test]
+fn background_threads_follow_the_topology() {
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    assert_eq!(4, topo(&hybrid).background_threads());
+    // Hybrid with only two efficiency cores: no more threads than those.
+    assert_eq!(2, topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]).background_threads());
+    // Uniform: a quarter of the logical processors, at least two, no cap of four.
+    assert_eq!(2, topo(&[0u8; 4]).background_threads());
+    assert_eq!(2, topo(&[0u8; 8]).background_threads());
+    assert_eq!(4, topo(&[0u8; 16]).background_threads());
+    assert_eq!(8, topo(&[0u8; 32]).background_threads());
+    assert_eq!(2, topo(&[0u8; 1]).background_threads());
+}
+
+#[test]
+fn openvino_cpu_props_use_ecore_only_on_hybrid_cpus_only() {
+    use br_worker::inference::openvino::OpenVinoBackend;
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    let h = OpenVinoBackend::properties_for_cpu(DeviceKind::Cpu, None, &topo(&hybrid));
+    assert_eq!(Some("ECORE_ONLY"), prop(&h, "SCHEDULING_CORE_TYPE"));
+    assert_eq!(Some("4"), prop(&h, "INFERENCE_NUM_THREADS"));
+    assert_eq!(Some("NO"), prop(&h, "ENABLE_CPU_PINNING"));
+    let u = OpenVinoBackend::properties_for_cpu(DeviceKind::Cpu, None, &topo(&[0u8; 12]));
+    assert_eq!(None, prop(&u, "SCHEDULING_CORE_TYPE"));
+    assert_eq!(Some("3"), prop(&u, "INFERENCE_NUM_THREADS"));
+    assert_eq!(Some("NO"), prop(&u, "ENABLE_CPU_PINNING"));
+    // Accelerators never get CPU thread settings.
+    for kind in [DeviceKind::Npu, DeviceKind::Gpu] {
+        let a = OpenVinoBackend::properties_for_cpu(kind, None, &topo(&hybrid));
+        assert_eq!(None, prop(&a, "SCHEDULING_CORE_TYPE"));
+        assert_eq!(None, prop(&a, "INFERENCE_NUM_THREADS"));
+    }
+}
+
+#[test]
+fn whisper_props_cap_cpu_threads_by_topology() {
+    use br_worker::audio::WhisperGenAi;
+    let dir = Path::new(r"C:\cache\whisper-1");
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    let h = WhisperGenAi::properties("CPU", Some(dir), &topo(&hybrid));
+    assert!(h.len() <= 4);
+    assert_eq!(Some(r"C:\cache\whisper-1"), prop(&h, "CACHE_DIR"));
+    assert_eq!(Some("ECORE_ONLY"), prop(&h, "SCHEDULING_CORE_TYPE"));
+    assert_eq!(Some("4"), prop(&h, "INFERENCE_NUM_THREADS"));
+    let u = WhisperGenAi::properties("CPU", Some(dir), &topo(&[0u8; 8]));
+    assert_eq!(None, prop(&u, "SCHEDULING_CORE_TYPE"));
+    assert_eq!(Some("2"), prop(&u, "INFERENCE_NUM_THREADS"));
+    assert_eq!(Some("NO"), prop(&u, "ENABLE_CPU_PINNING"));
+    let n = WhisperGenAi::properties("NPU", None, &topo(&hybrid));
+    assert_eq!(vec![("NPU_TURBO", "NO".to_string())], n);
+}
+
+#[test]
+fn cpu_topology_probe_reads_this_pc() {
+    let t = br_worker::hosting::CpuTopology::probe();
+    println!("{}", t.log_line());
+    assert!(t.logical >= 1);
+    assert!(t.efficiency < t.logical);
+    assert!(t.background_threads() >= 2);
+}

@@ -9,6 +9,7 @@ use std::time::Instant;
 use br_contracts::{TranscribeResult, TranscriptSegment};
 use libloading::Library;
 
+use crate::hosting::CpuTopology;
 use crate::inference::{find_native_dll, load_native_library};
 use crate::protocol::WorkerError;
 
@@ -158,6 +159,33 @@ impl WhisperGenAi {
         global_genai().is_ok()
     }
 
+    /// Pipeline properties (at most four): `CACHE_DIR`; on the NPU `NPU_TURBO` off; on the CPU
+    /// the background thread count of the CPU topology, `ECORE_ONLY` only on a hybrid CPU, and
+    /// no pinning (without them OpenVINO GenAI would take every core). Pure.
+    pub fn properties(
+        device_id: &str,
+        cache_dir: Option<&Path>,
+        cpu: &CpuTopology,
+    ) -> Vec<(&'static str, String)> {
+        let mut p = Vec::new();
+        if let Some(dir) = cache_dir {
+            let s = dir.to_string_lossy();
+            if !s.is_empty() {
+                p.push(("CACHE_DIR", s.into_owned()));
+            }
+        }
+        if device_id.starts_with("NPU") {
+            p.push(("NPU_TURBO", "NO".to_string()));
+        } else if device_id.starts_with("CPU") {
+            p.push(("INFERENCE_NUM_THREADS", cpu.background_threads().to_string()));
+            if cpu.hybrid() {
+                p.push(("SCHEDULING_CORE_TYPE", "ECORE_ONLY".to_string()));
+            }
+            p.push(("ENABLE_CPU_PINNING", "NO".to_string()));
+        }
+        p
+    }
+
     pub fn new(
         model_dir: &Path,
         device_id: &str,
@@ -169,40 +197,28 @@ impl WhisperGenAi {
         let c_dev = CString::new(device_id)
             .map_err(|_| WorkerError::Internal("whisper device id contains NUL".into()))?;
         let mut pipe: *mut c_void = std::ptr::null_mut();
-
-        let st = match cache_dir {
-            None => unsafe { (api.create)(c_model.as_ptr(), c_dev.as_ptr(), 0, &mut pipe) },
-            Some(dir) => {
-                let c_k1 = CString::new("CACHE_DIR").expect("static");
-                let c_v1 = CString::new(dir.to_string_lossy().as_bytes())
-                    .map_err(|_| WorkerError::Internal("whisper cache path contains NUL".into()))?;
-                if device_id.starts_with("NPU") {
-                    let c_k2 = CString::new("NPU_TURBO").expect("static");
-                    let c_v2 = CString::new("NO").expect("static");
-                    unsafe {
-                        (api.create)(
-                            c_model.as_ptr(),
-                            c_dev.as_ptr(),
-                            4,
-                            &mut pipe,
-                            c_k1.as_ptr(),
-                            c_v1.as_ptr(),
-                            c_k2.as_ptr(),
-                            c_v2.as_ptr(),
-                        )
-                    }
-                } else {
-                    unsafe {
-                        (api.create)(
-                            c_model.as_ptr(),
-                            c_dev.as_ptr(),
-                            2,
-                            &mut pipe,
-                            c_k1.as_ptr(),
-                            c_v1.as_ptr(),
-                        )
-                    }
-                }
+        let props = Self::properties(device_id, cache_dir, CpuTopology::current())
+            .into_iter()
+            .map(|(k, v)| Ok((CString::new(k).expect("static"), CString::new(v)?)))
+            .collect::<Result<Vec<_>, std::ffi::NulError>>()
+            .map_err(|_| WorkerError::Internal("whisper cache path contains NUL".into()))?;
+        let p = |i: usize| -> (*const c_char, *const c_char) {
+            (props[i].0.as_ptr(), props[i].1.as_ptr())
+        };
+        let (m, d) = (c_model.as_ptr(), c_dev.as_ptr());
+        // The C API takes the properties as variadic key/value pairs after their count.
+        let st = unsafe {
+            match props.len() {
+                0 => (api.create)(m, d, 0, &mut pipe),
+                1 => (api.create)(m, d, 2, &mut pipe, p(0).0, p(0).1),
+                2 => (api.create)(m, d, 4, &mut pipe, p(0).0, p(0).1, p(1).0, p(1).1),
+                3 => (api.create)(
+                    m, d, 6, &mut pipe, p(0).0, p(0).1, p(1).0, p(1).1, p(2).0, p(2).1,
+                ),
+                _ => (api.create)(
+                    m, d, 8, &mut pipe, p(0).0, p(0).1, p(1).0, p(1).1, p(2).0, p(2).1, p(3).0,
+                    p(3).1,
+                ),
             }
         };
         if st != 0 || pipe.is_null() {

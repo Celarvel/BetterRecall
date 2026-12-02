@@ -146,7 +146,7 @@ static FULL_SPEED_DEPTH: Mutex<usize> = Mutex::new(0);
 /// While alive, the worker runs at full speed: EcoQoS (`ControlMask` EXECUTION_SPEED with
 /// `StateMask` 0) and background mode (`PROCESS_MODE_BACKGROUND_END`) are lifted. Held around a
 /// first OpenVINO compile: the GPU and NPU compilers run on the CPU, and a real user's first
-/// iGPU compile took over five minutes on throttled E-cores. Reference counted, so overlapping
+/// iGPU compile took over five minutes while throttled. Reference counted, so overlapping
 /// compiles (OCR on the request thread, the embedder in the background) lift once and restore
 /// once. Each setting is touched only when the hardening applied it.
 pub struct FullSpeed {

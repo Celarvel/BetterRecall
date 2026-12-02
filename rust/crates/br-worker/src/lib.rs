@@ -82,6 +82,7 @@ pub fn run() -> i32 {
         settings.image_tokens,
         settings.nsfw_device,
     ));
+    Log::info(&crate::hosting::CpuTopology::current().log_line());
 
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
 
