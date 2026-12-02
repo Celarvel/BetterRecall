@@ -136,16 +136,18 @@ END
 STYLE 0x40000040
 FONT 9, "Segoe UI"
 BEGIN
-  LTEXT "", 1401, 0, 14, 317, 14, 0x0080
-  CONTROL "", 1402, "msctls_progress32", 0x50000001, 0, 34, 317, 14
-  LTEXT "", 1403, 0, 54, 317, 14, 0x0080
+  LTEXT "", 1401, 0, 0, 317, 12, 0x0080
+  CONTROL "", 1402, "msctls_progress32", 0x50000001, 0, 14, 317, 10
+  LTEXT "", 1403, 0, 28, 317, 12, 0x0080
   // Sweep 11 U4: the feature tour starts hidden (RC makes controls visible by default); it
   // shows only while models download.
-  CONTROL "", 1404, "Static", 0x4000000D | NOT 0x10000000, 0, 74, 150, 88
-  LTEXT "", 1405, 158, 74, 159, 12, 0x0080 | NOT 0x10000000
-  LTEXT "", 1406, 158, 88, 159, 52, 0x0080 | NOT 0x10000000
+  // Plan 0.4.4 item 5 (sweep 13 Part C): the picture was 150 x 88 DLU, about 55 % of the
+  // 480 x 270 GIFs, too small to read their text. It now takes 212 x 119 DLU next to the text.
+  CONTROL "", 1404, "Static", 0x4000000D | NOT 0x10000000, 0, 44, 212, 119
+  LTEXT "", 1405, 218, 44, 99, 24, 0x0080 | NOT 0x10000000
+  LTEXT "", 1406, 218, 70, 99, 80, 0x0080 | NOT 0x10000000
   // Plan 0.4.4 item 5: no Back and Next; slides move on after two plays of their GIF.
-  LTEXT "", 1409, 158, 149, 159, 10, 0x0080 | NOT 0x10000000
+  LTEXT "", 1409, 218, 153, 99, 10, 0x0080 | NOT 0x10000000
 END
 
 106 DIALOGEX 0, 0, 317, 165

@@ -12,14 +12,14 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DCX_CACHE, DCX_CLIPCHILDREN, DCX_CLIPSIBLINGS, GetDCEx, GetRgnBox, GetUpdateRgn, HRGN,
     NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RGN_ERROR, RedrawWindow, ReleaseDC,
-    SelectClipRgn, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC,
+    SelectClipRgn, CreatePen, DT_CENTER, PS_SOLID, RoundRect, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC,
     CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DT_CALCRECT, DT_HIDEPREFIX, DT_LEFT,
     DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW,
     FillRect, GetDeviceCaps, HBRUSH, HDC, HFONT, HGDIOBJ, LOGPIXELSX,
@@ -29,14 +29,14 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::{
-    CDDS_PREPAINT, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED, CDRF_DODEFAULT, CDRF_SKIPDEFAULT,
+    CDDS_PREPAINT, DRAWITEMSTRUCT, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED, CDRF_DODEFAULT, CDRF_SKIPDEFAULT,
     CloseThemeData, DrawThemeBackground, GetThemePartSize, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR,
     OpenThemeData, PBM_SETBARCOLOR, PBM_SETBKCOLOR, SetWindowTheme, TS_DRAW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, DWLP_MSGRESULT, EnumChildWindows, GA_ROOT, GetAncestor, WINDOW_LONG_PTR_INDEX, GWL_STYLE, GetClassNameW,
+    BM_GETCHECK, DWLP_MSGRESULT, EnumChildWindows, GA_ROOT, GetAncestor, GetClientRect, WM_DRAWITEM, WINDOW_LONG_PTR_INDEX, GWL_STYLE, GetClassNameW,
     GetWindowLongW, GetWindowTextW, SPI_GETHIGHCONTRAST,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetWindowLongPtrW, SystemParametersInfoW,
     UISF_HIDEACCEL, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
@@ -52,6 +52,13 @@ pub const TEXT: COLORREF = rgb(0xff, 0xff, 0xff);
 pub const TEXT_DISABLED: COLORREF = rgb(0x78, 0x78, 0x78);
 /// Progress bar fill.
 const ACCENT: COLORREF = rgb(0x4c, 0xc2, 0xff);
+/// Progress bar track (sweep 13 Part C: the bar had no visible track on [`BG`]).
+const TRACK: COLORREF = rgb(0x45, 0x45, 0x45);
+/// Frame push button face, its pressed/hot face and border (WinUI dark `ControlFillColorDefault`
+/// over the button bar, roughly).
+const BUTTON: COLORREF = rgb(0x37, 0x37, 0x37);
+const BUTTON_HOT: COLORREF = rgb(0x3e, 0x3e, 0x3e);
+const BUTTON_BORDER: COLORREF = rgb(0x4a, 0x4a, 0x4a);
 
 /// First Windows build with the dark app mode this module relies on (1903).
 const MIN_BUILD: u32 = 18362;
@@ -63,6 +70,9 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 static DARK: OnceLock<bool> = OnceLock::new();
 static BRUSH: OnceLock<isize> = OnceLock::new();
 static SHEET_DONE: AtomicBool = AtomicBool::new(false);
+/// Rows at the top of the frame that are DWM glass (the header band with the caption and back
+/// arrow); -1 until a paint from the top has measured them.
+static GLASS_ROWS: AtomicI32 = AtomicI32::new(-1);
 
 /// Whether Setup is dark. Decided once, by [`init`].
 pub fn is_dark() -> bool {
@@ -176,7 +186,7 @@ unsafe extern "system" fn theme_child(child: HWND, _: LPARAM) -> BOOL {
         } else if class.eq_ignore_ascii_case("msctls_progress32") {
             // The themed bar has no dark look: a flat bar in the accent colour.
             let _ = SetWindowTheme(child, w!(""), w!(""));
-            SendMessageW(child, PBM_SETBKCOLOR, None, Some(LPARAM(BG.0 as isize)));
+            SendMessageW(child, PBM_SETBKCOLOR, None, Some(LPARAM(TRACK.0 as isize)));
             SendMessageW(child, PBM_SETBARCOLOR, None, Some(LPARAM(ACCENT.0 as isize)));
         }
     }
@@ -276,12 +286,95 @@ unsafe extern "system" fn host_proc(
         WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             return LRESULT(color_dc(HDC(wparam.0 as *mut c_void)));
         }
+        WM_NOTIFY => {
+            let hdr = unsafe { &*(lparam.0 as *const NMHDR) };
+            if hdr.code == NM_CUSTOMDRAW
+                && class_name(hdr.hwndFrom).eq_ignore_ascii_case("Button")
+                && matches!(button_kind(hdr.hwndFrom), 0 | 1)
+            {
+                let cd = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
+                if cd.dwDrawStage == CDDS_PREPAINT {
+                    draw_push_button(hdr.hwndFrom, cd);
+                    return LRESULT(CDRF_SKIPDEFAULT as isize);
+                }
+                return LRESULT(CDRF_DODEFAULT as isize);
+            }
+        }
+        WM_DRAWITEM => {
+            let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+            if class_name(dis.hwndItem).eq_ignore_ascii_case("Button") {
+                let cd = NMCUSTOMDRAW {
+                    hdc: dis.hDC,
+                    rc: dis.rcItem,
+                    uItemState: windows::Win32::UI::Controls::NMCUSTOMDRAW_DRAW_STATE_FLAGS(
+                        if dis.itemState.0 & 1 != 0 { CDIS_SELECTED.0 } else { 0 }
+                            | if dis.itemState.0 & 0x10 != 0 { CDIS_FOCUS.0 } else { 0 },
+                    ),
+                    ..Default::default()
+                };
+                draw_push_button(dis.hwndItem, &cd);
+                return LRESULT(1);
+            }
+        }
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(host_proc), 2);
         },
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// A frame push button (Next, Back, Install, Cancel, ...) in the dark look: a filled rounded
+/// rectangle with a border and centred text (sweep 13 Part C: the frame drew them light).
+fn draw_push_button(hwnd: HWND, cd: &NMCUSTOMDRAW) {
+    let hdc = cd.hdc;
+    let rc = cd.rc;
+    let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    let hot = cd.uItemState.contains(CDIS_HOT) || cd.uItemState.contains(CDIS_SELECTED);
+    unsafe {
+        if let Some(b) = background_brush() {
+            FillRect(hdc, &rc, b);
+        }
+        let dpi = GetDeviceCaps(Some(hdc), LOGPIXELSX).max(96);
+        let radius = 8 * dpi / 96;
+        let face = CreateSolidBrush(if hot && enabled { BUTTON_HOT } else { BUTTON });
+        let pen = CreatePen(PS_SOLID, 1, BUTTON_BORDER);
+        let old_brush = SelectObject(hdc, HGDIOBJ(face.0));
+        let old_pen = SelectObject(hdc, HGDIOBJ(pen.0));
+        let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
+        let _ = DeleteObject(HGDIOBJ(face.0));
+        let _ = DeleteObject(HGDIOBJ(pen.0));
+
+        let font = SendMessageW(hwnd, WM_GETFONT, None, None).0;
+        let old_font = (font != 0).then(|| SelectObject(hdc, HGDIOBJ(HFONT(font as *mut c_void).0)));
+        let mut text = [0u16; 128];
+        let n = GetWindowTextW(hwnd, &mut text).max(0) as usize;
+        let hide_accel =
+            SendMessageW(hwnd, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEACCEL != 0;
+        let mut flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+        if hide_accel {
+            flags |= DT_HIDEPREFIX;
+        }
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, if enabled { TEXT } else { TEXT_DISABLED });
+        let mut text_rc = rc;
+        DrawTextW(hdc, &mut text[..n], &mut text_rc, flags);
+        if cd.uItemState.contains(CDIS_FOCUS) && !hide_accel {
+            let inset = 3 * dpi / 96;
+            let f = RECT {
+                left: rc.left + inset,
+                top: rc.top + inset,
+                right: rc.right - inset,
+                bottom: rc.bottom - inset,
+            };
+            let _ = DrawFocusRect(hdc, &f);
+        }
+        if let Some(old) = old_font {
+            SelectObject(hdc, old);
+        }
+    }
 }
 
 fn color_dc(hdc: HDC) -> isize {
@@ -428,7 +521,9 @@ pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     let lo = f32::from(0x20u8);
     let l2 = lo + (255.0 - l) * (255.0 - lo) / 255.0;
     let c = max - min;
-    if c < 1.0 {
+    // Low-chroma pixels are greys or ClearType fringes; as greys the inverted text has no
+    // mauve/teal edges (sweep 13 Part C).
+    if c < 48.0 {
         let v = l2.round() as u8;
         return (v, v, v);
     }
@@ -441,14 +536,33 @@ pub fn darken_pixel(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     (ch(bf), ch(gf), ch(rf))
 }
 
-/// Darkens every pixel of a BGRA bitmap. Pure.
-pub fn darken_bitmap(px: &mut [u8]) {
-    for p in px.as_chunks_mut::<4>().0 {
+/// Darkens a top-down BGRA bitmap of `w` pixels per row whose first `glass` rows are DWM glass.
+/// Glass pixels that were not drawn on (black, alpha 0) stay as they are, so the dark frame
+/// colour shows through; text and icons drawn there (alpha above 0) flip like the rest. Before
+/// this the glass header turned white and hid its caption (sweep 13 Part C). Pure.
+pub fn darken_bitmap(px: &mut [u8], w: usize, glass: usize) {
+    for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        if i / w.max(1) < glass && p[3] == 0 {
+            continue;
+        }
         let (b, g, r) = darken_pixel(p[0], p[1], p[2]);
         p[0] = b;
         p[1] = g;
         p[2] = r;
     }
+}
+
+/// Number of glass rows at the top of a top-down BGRA bitmap: rows whose outermost pixels
+/// (2 px in from each side) are black with alpha 0. Pure.
+pub fn glass_rows(px: &[u8], w: usize, h: usize) -> usize {
+    if w < 6 {
+        return 0;
+    }
+    let blank = |y: usize, x: usize| {
+        let i = (y * w + x) * 4;
+        px[i..i + 4] == [0, 0, 0, 0]
+    };
+    (0..h).take_while(|&y| blank(y, 2) && blank(y, w - 3)).count()
 }
 
 /// The frame window (`DirectUIHWND`): paints as usual, then the freshly painted region is read
@@ -518,7 +632,13 @@ fn darken_region(hwnd: HWND, rgn: HRGN) {
             let old = SelectObject(mem, HGDIOBJ(dib.0));
             let _ = BitBlt(mem, 0, 0, w, h, Some(hdc), rc.left, rc.top, SRCCOPY);
             let px = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize);
-            darken_bitmap(px);
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            if rc.top == 0 && rc.left == 0 && rc.right >= client.right {
+                GLASS_ROWS.store(glass_rows(px, w as usize, h as usize) as i32, Ordering::Release);
+            }
+            let glass = (GLASS_ROWS.load(Ordering::Acquire) - rc.top).max(0) as usize;
+            darken_bitmap(px, w as usize, glass);
             SelectClipRgn(hdc, Some(rgn));
             let _ = BitBlt(hdc, rc.left, rc.top, w, h, Some(mem), 0, 0, SRCCOPY);
             SelectObject(mem, old);
@@ -558,10 +678,32 @@ mod tests {
     fn bitmap_is_darkened_pixel_by_pixel() {
         let mut px = vec![0xffu8; 2 * 4];
         px[4..7].copy_from_slice(&[0, 0, 0]);
-        darken_bitmap(&mut px);
+        darken_bitmap(&mut px, 2, 0);
         assert_eq!(&px[..3], &[0x20, 0x20, 0x20]);
         assert_eq!(&px[4..7], &[0xff, 0xff, 0xff]);
         assert_eq!(px[3], 0xff, "alpha untouched");
+    }
+
+    #[test]
+    fn glass_rows_keep_blank_pixels_and_flip_drawn_ones() {
+        // 8 x 3: rows 0-1 glass (blank, one drawn text pixel), row 2 white content.
+        let (w, h) = (8, 3);
+        let mut px = vec![0u8; w * h * 4];
+        px[(w + 4) * 4..(w + 4) * 4 + 4].copy_from_slice(&[0, 0, 0, 0xff]);
+        for p in px[2 * w * 4..].chunks_mut(4) {
+            p.copy_from_slice(&[0xff, 0xff, 0xff, 0]);
+        }
+        assert_eq!(2, glass_rows(&px, w, h));
+        darken_bitmap(&mut px, w, 2);
+        assert_eq!(&px[..4], &[0, 0, 0, 0], "blank glass stays");
+        assert_eq!(&px[(w + 4) * 4..(w + 4) * 4 + 3], &[0xff, 0xff, 0xff], "caption pixel flips");
+        assert_eq!(&px[2 * w * 4..2 * w * 4 + 3], &[0x20, 0x20, 0x20], "content darkened");
+    }
+
+    #[test]
+    fn cleartype_fringes_turn_grey() {
+        let (b, g, r) = darken_pixel(0xe0, 0xd0, 0xf0);
+        assert!(b == g && g == r, "fringe {b:#x} {g:#x} {r:#x}");
     }
 
     #[test]
