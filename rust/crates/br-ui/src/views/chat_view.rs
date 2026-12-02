@@ -196,9 +196,7 @@ impl ChatView {
                     let ai = self.agent.ai_status();
                     self.m.usage = ai.usage;
                     self.local_endpoint = ai.local;
-                    if let Some(cb) = &self.on_turn_done {
-                        cb(window, cx);
-                    }
+                    self.turn_done(window, cx);
                 }
                 Err(err) => {
                     self.m.error_text = Some(err.message);
@@ -326,10 +324,17 @@ impl ChatView {
             self.decode_approval_thumbs(cx);
         }
         cx.notify();
-        if matches!(e.event_type.as_str(), "done" | "approval")
-            && let Some(cb) = &self.on_turn_done
-        {
-            cb(window, cx);
+        if matches!(e.event_type.as_str(), "done" | "approval") {
+            self.turn_done(window, cx);
+        }
+    }
+
+    /// Runs `on_turn_done` once this view's update has ended: the Ask page's callback reads this
+    /// view (`chat_id`), which panics while it is still being updated (sweep 13 GIF run: Ask
+    /// aborted on send).
+    fn turn_done(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cb) = self.on_turn_done.clone() {
+            window.defer(cx, move |window, cx| cb(window, cx));
         }
     }
 
