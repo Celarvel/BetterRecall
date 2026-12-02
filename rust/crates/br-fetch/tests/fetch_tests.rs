@@ -1555,3 +1555,32 @@ fn embedded_catalog_tags_both_backends_of_twin_models() {
         );
     }
 }
+
+/// Sweep 13 N12: Setup and the agent change `selection.json` at the same moment; every change
+/// must survive (before, the later save of an older copy dropped the other writer's change, and
+/// both used one temporary file name).
+#[test]
+fn concurrent_selection_updates_keep_every_change() {
+    let dir = TestDir::new("selection-race");
+    let models = dir.path().to_path_buf();
+    let threads: Vec<_> = (0..8)
+        .map(|i| {
+            let models = models.clone();
+            thread::spawn(move || {
+                for j in 0..10 {
+                    Selection::update(&models, |s| s.exclude(&format!("comp-{i}-{j}"), None))
+                        .expect("update");
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let sel = Selection::load(&models);
+    for i in 0..8 {
+        for j in 0..10 {
+            assert!(!sel.wants_component(&format!("comp-{i}-{j}")), "lost comp-{i}-{j}");
+        }
+    }
+}

@@ -2651,40 +2651,42 @@ impl AgentHost {
             return;
         }
         let home = &self.opt.home;
-        let mut sel = br_fetch::Selection::load(models_dir);
-        let before = sel.clone();
         let chosen = std::fs::read_to_string(DataPaths::device_cache(home))
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
-        if let Some(model) = chosen
-            && !model.is_empty()
-            && model != br_fetch::selection::SIGLIP
-            && models_dir.join(br_fetch::selection::SIGLIP).is_dir()
-        {
-            sel.exclude(br_fetch::selection::SIGLIP, None);
-        }
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
-        for id in ["nsfw-classifier", "ocr"] {
-            let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id)) else {
-                continue;
-            };
-            if files.is_empty() {
-                continue;
+        // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
+        let res = br_fetch::Selection::update(models_dir, |sel| {
+            if let Some(model) = chosen
+                && !model.is_empty()
+                && model != br_fetch::selection::SIGLIP
+                && models_dir.join(br_fetch::selection::SIGLIP).is_dir()
+            {
+                sel.exclude(br_fetch::selection::SIGLIP, None);
             }
-            let drop: Vec<String> = comp
-                .files
-                .iter()
-                .map(|f| f.path.clone())
-                .filter(|p| (p.ends_with(".onnx") || p.ends_with(".txt")) && !files.contains(p))
-                .collect();
-            if !drop.is_empty() {
-                sel.exclude(id, Some(&drop));
+            for id in ["nsfw-classifier", "ocr"] {
+                let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))
+                else {
+                    continue;
+                };
+                if files.is_empty() {
+                    continue;
+                }
+                let drop: Vec<String> = comp
+                    .files
+                    .iter()
+                    .map(|f| f.path.clone())
+                    .filter(|p| {
+                        (p.ends_with(".onnx") || p.ends_with(".txt")) && !files.contains(p)
+                    })
+                    .collect();
+                if !drop.is_empty() {
+                    sel.exclude(id, Some(&drop));
+                }
             }
-        }
-        if sel != before
-            && let Err(e) = sel.save(models_dir)
-        {
+        });
+        if let Err(e) = res {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
             return;
         }
@@ -3409,9 +3411,8 @@ impl AgentControl for AgentHost {
             let _ = std::fs::remove_file(&needed_path);
             return Ok(());
         }
-        {
-            let mut sel = br_fetch::Selection::load(&models_dir);
-            let before = sel.clone();
+        // Sweep 13 N12: changed under the selection lock.
+        br_fetch::Selection::update(&models_dir, |sel| {
             if target.eq_ignore_ascii_case("needed") {
                 for id in &needed_ids {
                     let files: Vec<String> = needed_list
@@ -3426,11 +3427,8 @@ impl AgentControl for AgentHost {
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
             }
-            if sel != before {
-                sel.save(&models_dir)
-                    .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
-            }
-        }
+        })
+        .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
         let ctx = crate::host::models::DownloadContext {
             models_dir: &models_dir,
             catalog: &catalog,

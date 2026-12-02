@@ -1581,15 +1581,16 @@ fn write_model_selection(home: &Path) {
     let hw = crate::hwcheck::probe();
     let profile = crate::hwcheck::hardware_profile(&hw, crate::hwcheck::intel_cpu());
     let had_file = br_fetch::Selection::path(&models_dir).is_file();
-    let mut sel = br_fetch::Selection::load(&models_dir);
-    sel.backends = br_fetch::Selection::for_hardware(&profile).backends;
     let siglip = br_fetch::selection::SIGLIP;
     let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
-    if !profile.intel_npu || (!had_file && !siglip_present) {
-        sel.exclude(siglip, None);
-    }
-    match sel.save(&models_dir) {
-        Ok(()) => log_line(
+    // Sweep 13 N12: under the selection lock (the agent Setup just started may write it too).
+    match br_fetch::Selection::update(&models_dir, |sel| {
+        sel.backends = br_fetch::Selection::for_hardware(&profile).backends;
+        if !profile.intel_npu || (!had_file && !siglip_present) {
+            sel.exclude(siglip, None);
+        }
+    }) {
+        Ok(sel) => log_line(
             home,
             &format!(
                 "model selection: backends {:?}, intel_npu={}, siglip={}",
@@ -1616,9 +1617,9 @@ fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Prog
     let Some(comp) = catalog.component(siglip) else {
         return;
     };
-    let mut sel = br_fetch::Selection::load(&models_dir);
-    sel.include(catalog, siglip, None);
-    if let Err(e) = sel.save(&models_dir) {
+    if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+        sel.include(catalog, siglip, None);
+    }) {
         log_line(
             home,
             &format!("SigLIP 2 not downloaded: selection.json: {e}"),
