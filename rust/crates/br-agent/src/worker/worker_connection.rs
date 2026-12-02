@@ -45,6 +45,9 @@ pub enum WorkerError {
     Cancelled,
 }
 
+/// Reply prefix of a request for a model the worker still loads after hello (0.4.4).
+pub const MODEL_LOADING: &str = "Model loading";
+
 impl WorkerError {
     pub fn is_reply(&self) -> bool {
         matches!(self, Self::Reply(_))
@@ -52,6 +55,12 @@ impl WorkerError {
 
     pub fn model_missing(&self) -> bool {
         matches!(self, Self::Reply(msg) if msg.starts_with("Model not installed"))
+    }
+
+    /// 0.4.4: the worker answered hello and still loads this model in the background. Not a
+    /// failure: ask again later.
+    pub fn model_loading(&self) -> bool {
+        matches!(self, Self::Reply(msg) if msg.starts_with(MODEL_LOADING))
     }
 
     pub fn message(&self) -> &str {

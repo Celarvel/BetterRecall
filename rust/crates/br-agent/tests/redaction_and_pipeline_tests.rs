@@ -3076,3 +3076,70 @@ fn grab_dropped_while_the_store_is_closed_asks_for_a_new_one_n21() {
     pipe.stop();
 }
 
+// ---- 0.4.4: the worker answers hello before its OCR model has loaded ----
+
+#[test]
+fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model loading: ocr.".to_string()))
+    });
+    let s1 = s.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s1.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let cs = CaptureService::new(
+        Arc::new(move || s.clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        make_guard(),
+        Some(pipe.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        false,
+    );
+
+    pipe.track_monitors(&[0]);
+    pipe.post(non_forced_grab(
+        0,
+        64,
+        32,
+        10,
+        true,
+        false,
+        Some(Utc::now() - ChronoDuration::seconds(2)),
+    ));
+    assert!(until(|| pipe.worker_starting(), Duration::from_secs(5)));
+    assert!(pipe.masks_unchecked());
+    // Loading is not failing: no read counted, and the 5 s warning delay does not apply.
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert!(!cs.replay_text_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(
+        tick_count64() - CaptureService::WARN_AFTER_STARTING_MS,
+    );
+    assert!(cs.replay_text_unchecked());
+
+    // Loaded (or Windows OCR stands in): the next read checks the masks.
+    reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
+    pipe.post(non_forced_grab(
+        0,
+        64,
+        32,
+        40,
+        true,
+        false,
+        Some(Utc::now() - ChronoDuration::seconds(1)),
+    ));
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(!pipe.worker_starting());
+    assert!(!pipe.masks_unchecked());
+    assert!(!cs.replay_text_unchecked());
+    pipe.stop();
+}

@@ -1294,3 +1294,54 @@ fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
     sched.stop();
     sup.dispose();
 }
+
+#[test]
+fn an_embedder_still_loading_after_hello_is_waited_for_without_counting_attempts() {
+    let store = FakeStore::new();
+    store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let launcher = FakeWorker::new();
+    let loading_left = Arc::new(AtomicI32::new(EmbeddingScheduler::MAX_TRANSIENT_ATTEMPTS + 3));
+    let ll = loading_left.clone();
+    launcher.set_handler(move |req, _| {
+        if req.op == "embed_image" && ll.fetch_sub(1, Ordering::AcqRel) > 0 {
+            Some((resp_err(req.id, "Model loading: embedder."), Vec::new()))
+        } else {
+            None
+        }
+    });
+    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+
+    for _ in 0..(EmbeddingScheduler::MAX_TRANSIENT_ATTEMPTS + 3) {
+        assert_eq!(
+            EmbeddingScheduler::MODEL_LOADING_RETRY,
+            sched.step(&CancelToken::none())
+        );
+        assert_eq!("model-loading", sched.last_decision());
+        assert!(store.inner.lock().unwrap().failed.is_empty());
+        assert_eq!(1, sched.queued());
+    }
+    sched.step(&CancelToken::none());
+    assert_eq!(1, store.inner.lock().unwrap().vectors.len());
+    assert!(store.inner.lock().unwrap().failed.is_empty());
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn model_loading_is_its_own_kind_of_worker_error() {
+    let loading = WorkerError::Reply("Model loading: embedder.".to_string());
+    assert!(loading.model_loading());
+    assert!(!loading.model_missing());
+    assert!(!EmbeddingScheduler::is_transient(&loading));
+    assert!(!WorkerError::Reply("Model not installed: ocr.".to_string()).model_loading());
+    assert!(!WorkerError::Transport("Model loading".to_string()).model_loading());
+}

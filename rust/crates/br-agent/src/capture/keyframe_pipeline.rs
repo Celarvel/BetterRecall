@@ -222,6 +222,9 @@ struct MaskState {
     by_monitor: HashMap<i32, i64>,
     queued: HashMap<i32, (usize, i64)>,
     worker_starting: bool,
+    /// 0.4.4: the worker is up but answered that its OCR model is still loading (no Windows OCR
+    /// to stand in). Counts as starting for the replay-text warning.
+    ocr_loading: bool,
     all_unchecked_since: i64,
     no_text_masks: bool,
     /// Sweep 13 N20: `track_monitors` ran, so `by_monitor` holds exactly the live monitors and a
@@ -508,6 +511,7 @@ impl KeyframePipeline {
                 by_monitor: HashMap::new(),
                 queued: HashMap::new(),
                 worker_starting: false,
+                ocr_loading: false,
                 all_unchecked_since: 0,
                 no_text_masks: false,
                 tracked: false,
@@ -668,13 +672,15 @@ impl KeyframePipeline {
         self.inner.any_unchecked.load(Ordering::Acquire)
     }
 
-    /// The OCR worker is starting (after its idle stop, or at first use) and loading its model.
+    /// The OCR worker is starting (after its idle stop, or at first use) or, once up, still
+    /// loading its OCR model.
     pub fn worker_starting(&self) -> bool {
-        self.inner
+        let ms = self
+            .inner
             .mask_state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .worker_starting
+            .unwrap_or_else(|e| e.into_inner());
+        ms.worker_starting || ms.ocr_loading
     }
 
     pub fn unchecked_for_ms(&self) -> i64 {
@@ -736,10 +742,11 @@ impl KeyframePipeline {
             })
             .collect();
         format!(
-            "masks: [{}], no_text_masks {}, worker_starting {}, reader {}",
+            "masks: [{}], no_text_masks {}, worker_starting {}, ocr_loading {}, reader {}",
             monitors.join(", "),
             ms.no_text_masks,
             ms.worker_starting,
+            ms.ocr_loading,
             self.inner.reader.is_some()
         )
     }
@@ -1228,7 +1235,9 @@ fn process_grab(
                 inner.mark_unchecked(g.monitor, g.grab_ticks);
             }
             // Sweep 11 U10: the worker held for a model prune is not text recognition failing.
-            let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE);
+            // 0.4.4: nor is an OCR model the worker still loads after hello.
+            let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE)
+                || why.starts_with(crate::worker::worker_connection::MODEL_LOADING);
             if !held && inner.ocr_health.failed() {
                 AgentLog::warn(&format!(
                     "text recognition failing ({}+ reads in a row, last: {why}): {}",
@@ -1479,6 +1488,14 @@ fn read_ocr(
         let sw = Instant::now();
         let read_res = reader.read(&copy, g.width, g.height, g.stride, entities, &tok);
         cs.cancel();
+        if !matches!(read_res, Err(WorkerError::Cancelled)) {
+            let loading = matches!(read_res, Err(ref e) if e.model_loading());
+            inner
+                .mask_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ocr_loading = loading;
+        }
         match read_res {
             Ok(r) => {
                 let next = KeyframePipeline::next_ocr_wait(

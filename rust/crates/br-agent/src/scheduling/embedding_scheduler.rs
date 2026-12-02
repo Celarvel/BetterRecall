@@ -116,6 +116,8 @@ pub struct EmbeddingScheduler {
 impl EmbeddingScheduler {
     pub const MAX_TRANSIENT_ATTEMPTS: i32 = 5;
     pub const MAX_CRASH_ATTEMPTS: i32 = 3;
+    /// Next try after the worker answered that the embedder is still loading.
+    pub const MODEL_LOADING_RETRY: Duration = Duration::from_secs(15);
 
     pub fn new(
         store: StoreProvider,
@@ -592,6 +594,15 @@ impl EmbeddingScheduler {
                     AgentLog::warn(&format!("indexing waits: {msg} (retry in 10 min)"));
                     self.set_decision("model-missing");
                     return Duration::from_secs(600);
+                }
+                // 0.4.4: hello answers before the embedder has loaded; the job waits for it
+                // without counting an attempt.
+                Err(JobErr::Worker(ref e)) if e.model_loading() => {
+                    let msg = e.message().to_string();
+                    let _ = self.requeue(job);
+                    AgentLog::debug(&format!("indexing waits: {msg}"));
+                    self.set_decision("model-loading");
+                    return Self::MODEL_LOADING_RETRY;
                 }
                 Err(JobErr::Worker(ref e)) if Self::is_transient(e) => {
                     let n = self.note_attempt(&job.id);
