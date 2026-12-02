@@ -62,6 +62,9 @@ pub enum Slot {
 
 struct Presence {
     agent: Arc<dyn AgentApi>,
+    /// Sweep 13 N18: reports go out one at a time, in order, so a `background` queued before a
+    /// newer `foreground` cannot reach the agent after it.
+    queue: async_channel::Sender<&'static str>,
     active: [bool; 2],
     /// What the agent was last told: Some(true) foreground, Some(false) background.
     reported_front: Option<bool>,
@@ -72,8 +75,18 @@ struct Presence {
 impl Global for Presence {}
 
 pub fn init(agent: Arc<dyn AgentApi>, cx: &mut App) {
+    let (queue, rx) = async_channel::unbounded::<&'static str>();
+    let sender = agent.clone();
+    cx.background_executor()
+        .spawn(async move {
+            while let Ok(what) = rx.recv().await {
+                sender.ui_presence(what);
+            }
+        })
+        .detach();
     cx.set_global(Presence {
         agent,
+        queue,
         active: [false; 2],
         reported_front: None,
         last_activity: None,
@@ -86,10 +99,7 @@ fn send(cx: &mut App, what: &'static str) {
     let Some(p) = cx.try_global::<Presence>() else {
         return;
     };
-    let agent = p.agent.clone();
-    cx.background_executor()
-        .spawn(async move { agent.ui_presence(what) })
-        .detach();
+    let _ = p.queue.try_send(what);
 }
 
 /// Sweep 12 Dc8: the status push carries no settings, so a change made through MCP or the CLI
