@@ -1569,3 +1569,29 @@ fn absent_graph_is_reported_and_the_model_still_loads() {
     .unwrap();
     assert!(ModelCatalog::load(&models, ModelCatalog::EMBEDDING_GEMMA).is_none());
 }
+
+/// Sweep 13 N5 (A4): when every device fails only because this PC left the graph out, the
+/// worker says "Model not installed" (the agent waits), not "Device failed" (the agent retries
+/// five times, then fails the capture and deletes its keyframe).
+#[test]
+fn only_absent_graphs_is_model_not_installed_not_device_failed() {
+    let dir = ScopedDir::new("absent-only");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    for f in ["vision_70.onnx", "fusion_70.onnx", "text_16.onnx", "text_32.onnx"] {
+        fs::remove_file(models.join(ModelCatalog::EMBEDDING_GEMMA).join(f)).unwrap();
+    }
+
+    let s = test_settings(dir.path(), |x| x.inference.device = "cpu".into());
+    let ort = Arc::new(OnnxBackend::new(true).unwrap());
+    let engine = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        Arc::clone(&ort) as Arc<dyn IInferenceBackend>,
+        ort,
+    );
+    match engine.embed_text("query", TextKind::Query) {
+        Err(WorkerError::ModelNotInstalled(_)) => {}
+        other => panic!("expected ModelNotInstalled, got {other:?}"),
+    }
+}

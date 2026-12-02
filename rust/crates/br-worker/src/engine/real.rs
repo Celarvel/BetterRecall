@@ -756,6 +756,22 @@ impl RealState {
                 .iter()
                 .find_map(|o| o.error.clone())
                 .unwrap_or_else(|| "no device passed".to_string());
+            // Sweep 13 N5: every device failed only because this PC left the graphs out: the model
+            // is not installed here (the agent waits and the banner offers the download), not a
+            // device failure (the agent would fail the capture after five tries).
+            if !outcomes.is_empty()
+                && outcomes.iter().all(|o| {
+                    o.error
+                        .as_deref()
+                        .is_some_and(|e| e.ends_with(crate::models::embedder::ABSENT_GRAPH))
+                })
+            {
+                let model = outcomes
+                    .first()
+                    .map(|o| o.model.clone())
+                    .unwrap_or_default();
+                return Err(WorkerError::ModelNotInstalled(model));
+            }
             return Err(WorkerError::DeviceFailed(why));
         };
         let chosen_embedder = chosen_embedder.expect("chosen outcome had embedder");

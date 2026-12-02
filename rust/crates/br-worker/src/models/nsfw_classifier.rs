@@ -53,7 +53,7 @@ impl NsfwClassifier {
             };
             if other.is_empty() || manifest.is_absent(&other) {
                 return Err(WorkerError::DeviceFailed(format!(
-                    "nsfw graph {file} is not installed on this PC"
+                    "nsfw graph {file} {}", crate::models::embedder::ABSENT_GRAPH
                 )));
             }
             file = other;
