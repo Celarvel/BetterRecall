@@ -502,3 +502,61 @@ fn d1_path_cache_keyed_by_pid_and_creation_time() {
     let later = WindowInspector::process_path_with(pid + 1, |_| Some(3000), path_of(r"C:\App\x.exe"));
     assert_eq!(r"C:\App\x.exe", later);
 }
+
+/// 0.4.4 hotfix2: private-window titles beyond a tag at the very end.
+#[test]
+fn root_name_private_tag_in_the_middle_and_firefox() {
+    let cases = [
+        ("Bing - [InPrivate] - Microsoft\u{200B} Edge", true),
+        ("Bing - InPrivate - Microsoft Edge", true),
+        ("New Tab - Google Chrome (Incognito\u{200B})", true),
+        ("Example \u{2014} Mozilla Firefox Private Browsing", true),
+        ("Example - Mozilla Firefox (Private Browsing)", true),
+        ("Tab mới - Google Chrome (Ẩn danh)", true),
+        // Brave Nightly keeps a plain title in a private window: the profile button decides.
+        ("New Private Tab - Brave", false),
+        ("Private equity news - Google Chrome", false),
+        ("Example \u{2014} Mozilla Firefox", false),
+    ];
+    for (name, expected) in cases {
+        assert_eq!(
+            expected,
+            BrowserBadgeDetector::root_name_is_private(Some(name)),
+            "name={name:?}"
+        );
+    }
+}
+
+/// 0.4.4 hotfix2: the profile button names the mode, not always alone (main PC: Brave Nightly).
+#[test]
+fn avatar_button_name_marks_a_private_window() {
+    for name in [
+        "You're Private",
+        "You\u{2019}re Private",
+        "Incognito",
+        "Incognito (2)",
+        "InPrivate browsing",
+        "Ẩn danh (2)",
+        "Navigation privée",
+    ] {
+        assert!(BrowserBadgeDetector::avatar_name_is_private(name), "{name:?}");
+    }
+    for name in ["Minh", "Person 1", "Work (Sync is paused)", ""] {
+        assert!(!BrowserBadgeDetector::avatar_name_is_private(name), "{name:?}");
+    }
+    assert!(BrowserBadgeDetector::AVATAR_CLASSES.contains(&"BraveAvatarToolbarButton"));
+}
+
+/// 0.4.4 hotfix2: a "not private" answer is checked again when the title changes.
+#[test]
+fn badge_cache_rechecks_on_title_change() {
+    let ttl = BrowserBadgeDetector::NO_BADGE_TTL_MS;
+    assert!(BrowserBadgeDetector::cached_still_good(BadgeResult::NoBadge, ttl - 1, true));
+    assert!(!BrowserBadgeDetector::cached_still_good(BadgeResult::NoBadge, ttl, true));
+    assert!(!BrowserBadgeDetector::cached_still_good(BadgeResult::NoBadge, 0, false));
+    assert!(!BrowserBadgeDetector::cached_still_good(BadgeResult::CheckFailed, 0, false));
+    assert!(
+        BrowserBadgeDetector::cached_still_good(BadgeResult::Private, 0, false),
+        "private stays private"
+    );
+}
