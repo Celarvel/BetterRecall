@@ -1,0 +1,32 @@
+# Rebuilds celarvel.com when a release changes, so /BetterRecall, /BetterRecall/Downloads
+# and /BetterRecall/Changelogs pick it up without a manual deploy.
+# Needs the repository secret CELARVEL_SITE_DEPLOY_HOOK: a Vercel deploy hook URL for the
+# Celarvel site project, created for its production branch. Without it the job is skipped.
+name: Redeploy celarvel.com
+
+on:
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: site-redeploy
+  cancel-in-progress: true
+
+jobs:
+  redeploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the Vercel deploy hook
+        env:
+          HOOK: ${{ secrets.CELARVEL_SITE_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::warning::CELARVEL_SITE_DEPLOY_HOOK is not set; skipped."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 30 -X POST "$HOOK" -o /dev/null
+          echo "Deploy started."
