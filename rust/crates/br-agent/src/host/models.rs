@@ -372,6 +372,9 @@ fn sanitize_error(err: &FetchError) -> String {
             "Another model download is running (BetterRecall Setup or this page). Try again when it ends."
                 .to_string()
         }
+        FetchError::FileOpen { .. } => {
+            "A model file is in use. Restart BetterRecall and try again.".to_string()
+        }
     }
 }
 

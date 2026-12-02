@@ -247,6 +247,35 @@ fn close_running_hooked_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     close_running_report(ctx)
 }
 
+/// Sweep 9 E5: closes the running app so a model file it holds can be replaced. Only when this
+/// run may start it again (`may_close`); records in `early` whether its window was open.
+fn free_model_files(
+    ctx: &Ctx,
+    progress: &dyn Progress,
+    may_close: bool,
+    early: &std::cell::Cell<Option<bool>>,
+) -> bool {
+    if !may_close || !ctx.start_after {
+        return false;
+    }
+    progress.step(Step::Closing);
+    let closed = acquire_setup_mutex(&ctx.home).and_then(|_mutex| close_running_hooked_report(ctx));
+    match closed {
+        Ok(c) => {
+            // Nothing of ours was running: the file is held by something else.
+            if !c.agent && !c.ui_visible {
+                return false;
+            }
+            early.set(Some(c.ui_visible));
+            true
+        }
+        Err(e) => {
+            log_line(&ctx.home, &format!("could not close BetterRecall to replace a model file: {e}"));
+            false
+        }
+    }
+}
+
 /// Resolves the models directory for `home`, honoring `settings.json` when present.
 pub fn resolve_models_dir(home: &Path) -> PathBuf {
     read_custom_models_dir(home)
@@ -649,7 +678,14 @@ where
     // C1: model download runs after the new agent was started, with SETUP_MUTEX released.
     let models = if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
-        let (result, downloaded_files) = download_models_set(&ctx.home, cat, set, progress);
+        let early = std::cell::Cell::new(None::<bool>);
+        let free_files = || free_model_files(ctx, progress, agent_started, &early);
+        let (result, mut downloaded_files) =
+            download_models_set(&ctx.home, cat, set, progress, &free_files);
+        // Sweep 9 E5: the app was closed for a file replacement; start it again below.
+        if early.get().is_some() {
+            downloaded_files = downloaded_files.max(1);
+        }
         // C1: if any component was downloaded and the agent was started by this run, restart it
         // (holding SETUP_MUTEX only around close + start) so the worker loads the new models.
         // Checkpoint 5b C4: also after a Stop or failure that left newly completed components.
@@ -667,7 +703,7 @@ where
             start_agent(ctx)?;
             // Sweep 9 E4: the user opened BetterRecall while the models downloaded; bring the
             // window back instead of leaving only the (tray) agent running.
-            if closed.ui_visible {
+            if closed.ui_visible || early.get() == Some(true) {
                 start_ui(ctx);
             }
         } else if measure && check_speed(ctx, set, progress) {
@@ -1093,7 +1129,12 @@ fn modify_with_progress_inner(
             // B1 / F1: download first WITHOUT holding SETUP_MUTEX and WITHOUT closing the app,
             // so at most one close/start pair happens per Modify.
             progress.step(Step::DownloadingModels);
-            let (result, downloaded_files) = download_models_set(&ctx.home, &cat, set, progress);
+            let early = std::cell::Cell::new(None::<bool>);
+            let free_files = || free_model_files(ctx, progress, true, &early);
+            let (result, downloaded_files) =
+                download_models_set(&ctx.home, &cat, set, progress, &free_files);
+            // Sweep 9 E5: closed for a file replacement, so it is started again below.
+            let closed_for_replace = early.get().is_some();
 
             // Checkpoint 5b C2: after the point of no return only "Stop download" can end the
             // download early. It stops the models, not the Modify: the Full-only components are
@@ -1113,7 +1154,10 @@ fn modify_with_progress_inner(
                 // do not close the app at all.
                 // Sweep 8 S7-11: a reload alone only makes sense when the agent will be started
                 // again; with /norun it would stop a running agent and leave it stopped.
-                if need_remove || (need_reload && ctx.start_after && agent_running(ctx)) {
+                if need_remove
+                    || closed_for_replace
+                    || (need_reload && ctx.start_after && agent_running(ctx))
+                {
                     if need_remove {
                         // F4: disable Cancel once removal starts.
                         progress.step(Step::RemovingModels);
@@ -1123,7 +1167,7 @@ fn modify_with_progress_inner(
                     let agent_was_running = close_running_hooked(ctx)?;
                     let mut restart_on_exit = RestartAgentGuard {
                         ctx,
-                        armed: agent_was_running && ctx.start_after,
+                        armed: (agent_was_running || closed_for_replace) && ctx.start_after,
                         op: "modify",
                     };
 
@@ -1150,7 +1194,7 @@ fn modify_with_progress_inner(
                     }
 
                     restart_on_exit.armed = false;
-                    if agent_was_running && ctx.start_after {
+                    if (agent_was_running || closed_for_replace) && ctx.start_after {
                         start_agent(ctx)?;
                     }
                 }
@@ -1312,6 +1356,7 @@ fn download_models_set(
     catalog: &Catalog,
     set: ModelSet,
     progress: &dyn Progress,
+    free_files: &dyn Fn() -> bool,
 ) -> (ModelsResult, u64) {
     record_hook(TestHookEvent::DownloadModels);
     let models_dir = resolve_models_dir(home);
@@ -1350,13 +1395,29 @@ fn download_models_set(
             models_dir.display()
         ),
     );
-    match install_components(
-        &models_dir,
-        &components,
-        &fetch_opts,
-        &bridge,
-        &|| progress.stop_models_requested(),
-    ) {
+    let run = || {
+        install_components(
+            &models_dir,
+            &components,
+            &fetch_opts,
+            &bridge,
+            &|| progress.stop_models_requested(),
+        )
+    };
+    let mut outcome = run();
+    // Sweep 9 E5: a file being replaced is open in the running app's worker. Close the app (the
+    // caller starts it again afterwards) and finish the same download; its verified parts stay.
+    if let Err(FetchError::FileOpen { ref path }) = outcome {
+        log_line(
+            home,
+            &format!("model file in use, closing BetterRecall to replace it: {}", path.display()),
+        );
+        if free_files() {
+            progress.step(Step::DownloadingModels);
+            outcome = run();
+        }
+    }
+    match outcome {
         Ok(report) => {
             log_line(
                 home,

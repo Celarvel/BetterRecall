@@ -2111,6 +2111,7 @@ fn sanitize_fetch_error(err: &FetchError) -> String {
         FetchError::Io { .. } => "Transfer or disk error while downloading update.".to_string(),
         FetchError::Catalog(msg) => format!("Invalid update data: {msg}"),
         FetchError::InUse => "Another download is writing this file.".to_string(),
+        FetchError::FileOpen { .. } => "A file of the download is in use.".to_string(),
     }
 }
 

@@ -89,6 +89,15 @@ impl Drop for UiStreamGuard<'_> {
     }
 }
 
+/// Sets the flag when dropped: the long request it guards has ended (sweep 8 S3-11).
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// Per-connection state: who is connected, purge tokens, describe tokens.
 pub struct ClientSession {
     pub kind: PipeKind,
@@ -989,6 +998,9 @@ impl CommandProcessor {
                 let (tx, rx) = mpsc::sync_channel(1);
                 let ct_bg = ct.clone();
                 let req_cts_bg = req_cts.clone();
+                let done = Arc::new(AtomicBool::new(false));
+                let done_bg = done.clone();
+                let stream_bg = stream.clone();
                 let _ = thread::Builder::new()
                     .name("BetterRecall.PipeLongRead".to_string())
                     .spawn(move || {
@@ -996,10 +1008,21 @@ impl CommandProcessor {
                         let eof_or_err = matches!(&res, Ok(None) | Err(_));
                         if eof_or_err {
                             req_cts_bg.cancel();
+                        } else {
+                            // Sweep 8 S3-11: a pipelined next line ends the read, not the watch:
+                            // a client that hangs up while the request runs still cancels it.
+                            while !done_bg.load(Ordering::Acquire) && !req_cts_bg.is_cancelled() {
+                                if stream_bg.peer_gone() {
+                                    req_cts_bg.cancel();
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(100));
+                            }
                         }
                         let _ = tx.send((bg_reader, res));
                     });
                 pending_rx = Some(rx);
+                let _done = SetOnDrop(done);
 
                 let r = self.handle(&mut session, &line, &req_ct);
                 if let Some(producer) = r.stream {
