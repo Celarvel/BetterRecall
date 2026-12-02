@@ -986,34 +986,38 @@ impl Render for DangerZoneView {
         if self.dialog.is_some() && !self.dialog_focus.contains_focused(window, cx) {
             window.focus(&self.dialog_buttons.1, cx);
         }
-        div()
+        // Sweep 13 Part E/F/G2: Tab walked the page behind the dialog. Tab arrives as Root's action
+        // (before any key handler), so `trap_tab` catches it: with a dialog open, Tab and
+        // Shift+Tab switch between its two buttons; otherwise Root moves focus as usual.
+        let tab = cx.entity().downgrade();
+        let root = div()
             .id("danger-root")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.dialog.is_none() {
-                    return;
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                if this.dialog.is_some() && ev.keystroke.key == "escape" {
+                    this.dialog = None;
+                    cx.notify();
+                    cx.stop_propagation();
                 }
-                match ev.keystroke.key.as_str() {
-                    "escape" => {
-                        this.dialog = None;
-                        cx.notify();
-                        cx.stop_propagation();
+            }));
+        crate::fluent::controls::trap_tab(root, cx, move |_, window, cx| {
+            let open = tab
+                .update(cx, |this, cx| {
+                    if this.dialog.is_none() {
+                        return false;
                     }
-                    // Sweep 13 Part E: Tab walked the page behind the dialog. Part F: walking the
-                    // window's tab order to get back in gave up on long pages and parked focus on
-                    // the dialog box itself. The dialog has two buttons, so Tab and Shift+Tab
-                    // switch between them (a modal focus trap).
-                    "tab" => {
-                        let (primary, close) = this.dialog_buttons.clone();
-                        let next = if primary.is_focused(window) { close } else { primary };
-                        window.focus(&next, cx);
-                        cx.stop_propagation();
-                    }
-                    _ => {}
-                }
-            }))
+                    let (primary, close) = this.dialog_buttons.clone();
+                    let next = if primary.is_focused(window) { close } else { primary };
+                    window.focus(&next, cx);
+                    true
+                })
+                .unwrap_or(false);
+            if !open {
+                cx.propagate();
+            }
+        })
             .child(
                 v_flex()
                     .id("danger-scroll")

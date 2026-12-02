@@ -380,7 +380,11 @@ impl RenderOnce for FluentButton {
                     if reduced { s } else { s.opacity(0.95) }
                 })
                 .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
                 })
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -483,7 +487,11 @@ impl RenderOnce for FluentHyperlinkButton {
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .active(move |s| s.bg(active_bg).text_color(active_fg))
                 .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
                 })
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -744,7 +752,11 @@ impl RenderOnce for FluentToggleSwitch {
                         });
                     })
                     .when_some(on_toggle_click, |d, cb| {
-                        d.on_click(move |_, window, cx| cb(!checked, window, cx))
+                        d.on_click(move |ev, window, cx| {
+                            if !ev.is_keyboard() {
+                                cb(!checked, window, cx);
+                            }
+                        })
                     })
                     .when_some(on_toggle_key, |d, cb| {
                         d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -1485,7 +1497,11 @@ impl RenderOnce for FluentDropdownButton {
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
                 .active(move |s| s.bg(bg_active))
                 .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
                 })
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -1988,6 +2004,26 @@ pub fn render_content_dialog_async(
     )
 }
 
+/// Keeps Tab inside a dialog. Tab and Shift+Tab reach a page as gpui-component Root's
+/// `root::Tab` / `root::TabPrev` actions, and a keybinding runs before any key-down listener, so a
+/// dialog's own `"tab"` key handler never sees them (sweep 13 Part G2: Tab walked the page behind
+/// the donation prompt). `el` handles both actions with `on_tab(back)` and stops them there.
+pub fn trap_tab<E: gpui::InteractiveElement>(
+    el: E,
+    cx: &App,
+    on_tab: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> E {
+    let on_tab = Rc::new(on_tab);
+    let mut el = el;
+    for (name, back) in [("root::Tab", false), ("root::TabPrev", true)] {
+        if let Ok(action) = cx.build_action(name, None) {
+            let f = on_tab.clone();
+            el = el.on_boxed_action(&*action, move |_, window, cx| f(back, window, cx));
+        }
+    }
+    el
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_content_dialog_with(
     id_prefix: &'static str,
@@ -2047,6 +2083,10 @@ fn render_content_dialog_with(
         .items_center()
         .justify_center()
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        // Part G2: the wheel over a dialog scrolled the page behind it.
+        .on_scroll_wheel(|_, _, cx| {
             cx.stop_propagation();
         })
         // B1: the 16 px rise is visible: the fade ends after 83 ms, the rise runs the full 250 ms.
@@ -2581,7 +2621,11 @@ impl RenderOnce for FluentCalendarDatePicker {
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
                 .active(move |s| s.bg(bg_active))
                 .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
                 })
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -3202,7 +3246,11 @@ impl RenderOnce for FluentCheckBox {
                     .track_focus(&focus_handle)
                     .focus_visible(move |s| s.shadow(shadows.clone()))
                     .when_some(on_click, |d, cb| {
-                        d.on_click(move |_, window, cx| cb(!checked, window, cx))
+                        d.on_click(move |ev, window, cx| {
+                            if !ev.is_keyboard() {
+                                cb(!checked, window, cx);
+                            }
+                        })
                     })
                     .when_some(on_key, |d, cb| {
                         d.on_key_down(move |ev: &KeyDownEvent, window, cx| {

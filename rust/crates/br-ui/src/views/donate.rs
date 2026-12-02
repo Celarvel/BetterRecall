@@ -51,6 +51,13 @@ impl DonateFocus {
         }
     }
 
+    /// One of the prompt's three controls has focus.
+    pub fn contains(&self, window: &Window) -> bool {
+        self.check.is_focused(window)
+            || self.buttons.0.is_focused(window)
+            || self.buttons.1.is_focused(window)
+    }
+
     /// The next stop for Tab (`back` = Shift+Tab); Close when none of them has focus.
     pub fn next(&self, window: &Window, back: bool) -> FocusHandle {
         let order = [&self.check, &self.buttons.0, &self.buttons.1];

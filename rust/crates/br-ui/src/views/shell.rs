@@ -844,26 +844,25 @@ impl MainShell {
                 let _ = close.update(cx, |this, cx| this.close_donate(false, window, cx));
             },
         );
-        div()
+        let tab = cx.entity().downgrade();
+        let layer = div()
             .id("donate-layer")
             .absolute()
             .inset_0()
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                match ev.keystroke.key.as_str() {
-                    "escape" => {
-                        this.close_donate(false, window, cx);
-                        cx.stop_propagation();
-                    }
-                    "tab" => {
-                        let next = this.donate_focus.next(window, ev.keystroke.modifiers.shift);
-                        window.focus(&next, cx);
-                        cx.stop_propagation();
-                    }
-                    _ => {}
+                if ev.keystroke.key == "escape" {
+                    this.close_donate(false, window, cx);
+                    cx.stop_propagation();
                 }
             }))
-            .child(dialog)
-            .into_any_element()
+            .child(dialog);
+        crate::fluent::controls::trap_tab(layer, cx, move |back, window, cx| {
+            let _ = tab.update(cx, |this, cx| {
+                let next = this.donate_focus.next(window, back);
+                window.focus(&next, cx);
+            });
+        })
+        .into_any_element()
     }
 
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1712,6 +1711,11 @@ impl Render for MainShell {
             .child(nav_view)
             .child(self.modal_exit_layer(&t, crate::motion::is_reduced(cx)))
             .when(self.donate_open && !self.show_intro_wizard, |d| {
+                // Part G2: focus outside the prompt (a click on the page before it opened) left
+                // Escape and Tab with the page; it goes back to Close.
+                if !self.donate_focus.contains(window) {
+                    window.focus(&self.donate_focus.buttons.1, cx);
+                }
                 d.child(self.render_donate(&t, cx))
             })
             .when(self.recovery_open, |d| {
