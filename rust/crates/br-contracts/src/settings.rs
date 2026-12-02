@@ -543,6 +543,10 @@ pub struct InferenceSettings {
     /// Settings of features Lite drops keep their values and are gated at runtime.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub edition: String,
+    /// 0.4.4: what background models use on a laptop with a battery and no graphics card
+    /// (`laptop_power::LAPTOP_MODES`). An explicit device choice still wins.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub laptop_mode: String,
 }
 
 impl Default for InferenceSettings {
@@ -555,6 +559,7 @@ impl Default for InferenceSettings {
             idle_exit_s: 120,
             fake: false,
             edition: "full".to_string(),
+            laptop_mode: "npuElseCpu".to_string(),
         }
     }
 }
@@ -996,7 +1001,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 79] = [
+    let rules: [(&'static str, bool); 80] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1083,6 +1088,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         (
             "inference.edition",
             crate::edition::EDITIONS.contains(&s.inference.edition.as_str()),
+        ),
+        (
+            "inference.laptopMode",
+            crate::laptop_power::LAPTOP_MODES.contains(&s.inference.laptop_mode.as_str()),
         ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),

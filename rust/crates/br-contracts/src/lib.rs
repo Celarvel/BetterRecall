@@ -7,6 +7,7 @@
 pub mod edition;
 pub mod framing;
 pub mod json;
+pub mod laptop_power;
 pub mod layout;
 pub mod logfiles;
 pub mod mcp_tools;
@@ -24,6 +25,9 @@ pub use framing::{
 pub use json::{
     DotNetFormatter, DotNetPrettyFormatter, dotnet_base64, dotnet_float, merge_section,
     parse_jsonc_object, strip_jsonc, to_json_string, to_pretty_json_string, utc_timestamp,
+};
+pub use laptop_power::{
+    LAPTOP_MODES, LaptopMode, PowerPlan, PowerState, is_discrete_adapter,
 };
 pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
 pub use model_files::ModelFileList;

@@ -468,6 +468,7 @@ pub fn default_hello(rev: &str, dim: i32, device: &str) -> WorkerHello {
         },
         nsfw_device: None,
         ocr_device: None,
+        image_embedding: None,
     }
 }
 

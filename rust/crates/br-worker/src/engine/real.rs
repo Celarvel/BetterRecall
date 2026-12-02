@@ -7,14 +7,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchDevice, BenchResult, DataPaths, OcrEntity, OcrLine, OcrResult, TokenBench,
-    TranscribeResult, WorkerHello,
+    BenchDevice, BenchResult, DataPaths, LaptopMode, OcrEntity, OcrLine, OcrResult, PowerState,
+    TokenBench, TranscribeResult, WorkerHello,
 };
 use chrono::{SecondsFormat, Utc};
 
 use crate::audio::{SileroVad, WhisperGenAi};
 use crate::engine::{EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
-use crate::hosting::{Log, WorkerSettings};
+use crate::hosting::{Log, PowerWatch, WorkerSettings};
 use crate::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
 };
@@ -105,6 +105,9 @@ impl PreloadStep {
 pub enum OcrRoute {
     /// `ocr.engine` is `windows`.
     Windows,
+    /// 0.4.4: a power-limited laptop on battery (or `npuElseWindowsOcr` without an NPU): Windows
+    /// OCR reads instead of PaddleOCR.
+    WindowsForPower,
     /// PaddleOCR is still loading after hello: Windows OCR reads meanwhile.
     WindowsStandIn,
     /// PaddleOCR: loaded, or loaded now on this request (as before 0.4.4).
@@ -144,6 +147,11 @@ struct RealState {
     /// Windows OCR has no language pack for the OCR languages: it cannot stand in for PaddleOCR.
     win_ocr_missing: bool,
     stand_in_logged: bool,
+    /// `inference.laptopMode` and the power state (0.4.4).
+    power: Arc<PowerWatch>,
+    /// Hello left PaddleOCR unloaded because Windows OCR reads for power; it loads in the
+    /// background once PaddleOCR is wanted again (back on AC).
+    paddle_deferred: bool,
 }
 
 /// Real models. Hello answers at once and leaves PaddleOCR, then the embedder, then the NSFW gate
@@ -163,7 +171,10 @@ pub struct RealEngine {
 impl RealEngine {
     pub fn new(settings: WorkerSettings, home: PathBuf) -> Self {
         crate::models::needs::init(home.clone());
-        Self::from_state(RealState::fresh(settings, home, None, None, true), true)
+        let mode = LaptopMode::parse(&settings.laptop_mode);
+        let mut st = RealState::fresh(settings, home, None, None, true);
+        st.power = Arc::new(PowerWatch::probe(mode));
+        Self::from_state(st, true)
     }
 
     /// Test seam: inject backends (`main` and `cpu`), disabling live DXGI/DirectML probing. Hello
@@ -184,6 +195,23 @@ impl RealEngine {
     /// Test seam: hello leaves the models loading on a background thread, as in the worker.
     pub fn with_background_preload(mut self) -> Self {
         self.background = true;
+        self
+    }
+
+    /// Test seam: a fixed power state for `inference.laptopMode` (default: not a power-limited
+    /// laptop).
+    pub fn with_power(self, state: PowerState) -> Self {
+        {
+            let mut st = self.state.lock().expect("real engine lock");
+            let mode = LaptopMode::parse(&st.s.laptop_mode);
+            st.power = Arc::new(PowerWatch::fixed(mode, state));
+        }
+        self
+    }
+
+    /// Test seam: the power state from a custom source (re-read on every use).
+    pub fn with_power_watch(self, watch: PowerWatch) -> Self {
+        self.state.lock().expect("real engine lock").power = Arc::new(watch);
         self
     }
 
@@ -220,8 +248,23 @@ impl RealEngine {
         paddle_loading: bool,
         windows_ocr: Option<bool>,
     ) -> OcrRoute {
+        Self::ocr_route_for_power(engine_setting, false, paddle_ready, paddle_loading, windows_ocr)
+    }
+
+    /// [`Self::ocr_route`] with `prefer_windows`: the laptop mode wants Windows OCR now. Windows
+    /// OCR without a language pack here (`windows_ocr` `Some(false)`) leaves PaddleOCR reading.
+    /// Pure.
+    pub fn ocr_route_for_power(
+        engine_setting: &str,
+        prefer_windows: bool,
+        paddle_ready: bool,
+        paddle_loading: bool,
+        windows_ocr: Option<bool>,
+    ) -> OcrRoute {
         if engine_setting == "windows" {
             OcrRoute::Windows
+        } else if prefer_windows && windows_ocr != Some(false) {
+            OcrRoute::WindowsForPower
         } else if paddle_ready || !paddle_loading {
             OcrRoute::Paddle
         } else if windows_ocr == Some(false) {
@@ -366,6 +409,8 @@ impl RealState {
             preload_started: false,
             win_ocr_missing: false,
             stand_in_logged: false,
+            power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
+            paddle_deferred: false,
         }
     }
 
@@ -385,6 +430,7 @@ impl RealState {
         s.gpus = self.gpus.clone();
         s.failed_devices = self.failed_devices.clone();
         s.replan_model = self.replan_model.clone();
+        s.power = Arc::clone(&self.power);
         s
     }
 
@@ -426,10 +472,18 @@ impl RealState {
 
     /// What hello leaves loading, in order: PaddleOCR (what keyframes wait for), the embedder,
     /// the NSFW gate.
-    fn preload_plan(&self, missing: &[String]) -> Vec<PreloadStep> {
+    /// `windows_reads`: Windows OCR reads for power now, so PaddleOCR is not loaded yet;
+    /// `image_models_off`: the laptop mode keeps the NSFW gate off this PC (no NPU).
+    fn preload_plan(
+        &self,
+        missing: &[String],
+        windows_reads: bool,
+        image_models_off: bool,
+    ) -> Vec<PreloadStep> {
         let mut steps = Vec::new();
         if self.s.ocr_enabled
             && self.s.ocr_engine != "windows"
+            && !windows_reads
             && !missing.iter().any(|m| m == ModelCatalog::OCR)
             && self.ocr.is_none()
         {
@@ -443,7 +497,10 @@ impl RealState {
             steps.push(PreloadStep::Embedder);
         }
         // Checked on disk, not in `missing`: Lite leaves NSFW out of `missing` without installing it.
-        if self.s.nsfw_filter && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW).is_some() {
+        if self.s.nsfw_filter
+            && !image_models_off
+            && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW).is_some()
+        {
             let detector = self.s.nsfw_detector
                 && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_DETECTOR).is_some();
             if !self
@@ -486,6 +543,36 @@ impl RealState {
         } else {
             None
         }
+    }
+
+    /// The main backend has an NPU.
+    fn has_npu(&mut self) -> bool {
+        self.main_backend()
+            .map(|b| b.devices().iter().any(|d| d.kind == DeviceKind::Npu))
+            .unwrap_or(false)
+    }
+
+    /// `inference.device` after the laptop mode (an explicit choice wins).
+    fn embedder_setting(&mut self) -> String {
+        let plan = self.power.plan();
+        let npu = self.has_npu();
+        plan.embedder_device(&self.s.device, npu).to_string()
+    }
+
+    /// The laptop mode keeps image embedding and the NSFW gate off this PC (`npuElseWindowsOcr`
+    /// without an NPU): screens are embedded by their text.
+    fn image_models_off(&mut self) -> bool {
+        self.power.plan().image_models_npu_only && !self.has_npu()
+    }
+
+    /// The laptop mode wants Windows OCR now: on battery, or `npuElseWindowsOcr` without an NPU.
+    /// Only for `ocr.engine` `onnx` with `ocr.device` `auto` (an explicit device wins).
+    fn ocr_prefers_windows(&mut self) -> bool {
+        if !self.s.ocr_enabled || self.s.ocr_engine == "windows" || self.s.ocr_device != "auto" {
+            return false;
+        }
+        let plan = self.power.plan();
+        plan.windows_ocr || (plan.paddle_npu_only && !self.has_npu())
     }
 
     fn main_backend(&mut self) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
@@ -707,7 +794,7 @@ impl RealState {
             runtime_version: b.version().to_string(),
             npu_driver: b.npu_driver_version().to_string(),
             model_hash,
-            setting: DeviceCacheKey::setting_of(&self.s.device, &self.s.gpu_adapter),
+            setting: DeviceCacheKey::setting_of(&self.embedder_setting(), &self.s.gpu_adapter),
             image_tokens: self.s.image_tokens,
         };
         Ok((primary, fallback, key))
@@ -850,7 +937,9 @@ impl RealState {
         let base_allowed = if text_only {
             self.text_only_devices(gpu.as_ref())?
         } else {
-            DevicePolicy::allowed(&self.s.device, &main_devices, gpu.as_ref())
+            // 0.4.4: `auto` on a power-limited laptop may become `npu` (NPU, then the CPU).
+            let setting = self.embedder_setting();
+            DevicePolicy::allowed(&setting, &main_devices, gpu.as_ref())
         };
         let mut allowed = if force {
             base_allowed
@@ -1351,7 +1440,22 @@ impl RealState {
             available.push(cpu);
         }
 
-        let order = self.without_failed(&NsfwDevicePlan::order(setting, &available));
+        let mut order = self.without_failed(&NsfwDevicePlan::order(setting, &available));
+        // 0.4.4 laptop mode, for `auto` only (an explicit device wins): no GPU when the plan rules
+        // it out (on these laptops every GPU is integrated), and the NSFW gate or PaddleOCR only
+        // on the NPU when the mode asks for that.
+        if setting == "auto" {
+            let plan = self.power.plan();
+            let npu_only = match tag {
+                "nsfw" => plan.image_models_npu_only,
+                "ocr" => plan.paddle_npu_only,
+                _ => false,
+            };
+            order.retain(|d| {
+                (!npu_only || d.kind == DeviceKind::Npu)
+                    && (plan.igpu_allowed || d.kind != DeviceKind::Gpu)
+            });
+        }
         let ov_cache = if order.iter().any(|d| d.ep == "OpenVINO") {
             let main = self.main_backend()?;
             let cache_id = DeviceCacheKey {
@@ -1715,6 +1819,27 @@ impl RealState {
     }
 }
 
+impl RealEngine {
+    /// Runs `steps` on a background preload thread (their flags are already set); loads them here
+    /// when no thread can be started.
+    fn spawn_preload(&self, steps: Vec<PreloadStep>) {
+        let state = Arc::clone(&self.state);
+        let loaded = Arc::clone(&self.loaded);
+        let home = state.lock().expect("real engine lock").home.clone();
+        let bg_steps = steps.clone();
+        let spawned = std::thread::Builder::new()
+            .name("BetterRecall.WorkerPreload".to_string())
+            .spawn(move || {
+                crate::models::needs::init_thread(home);
+                preload_run(&state, &loaded, &bg_steps);
+            });
+        if let Err(e) = spawned {
+            Log::warn(&format!("no preload thread ({e}); loading now"));
+            preload_run(&self.state, &self.loaded, &steps);
+        }
+    }
+}
+
 impl IWorkerEngine for RealEngine {
     fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
         let mut st = self.state.lock().expect("real engine lock");
@@ -1728,7 +1853,24 @@ impl IWorkerEngine for RealEngine {
             Vec::new()
         } else {
             st.preload_started = true;
-            st.preload_plan(&missing)
+            // 0.4.4 laptop mode: Windows OCR reads for power when it has a language pack here;
+            // PaddleOCR then waits until it is wanted again.
+            let windows_reads = st.ocr_prefers_windows() && {
+                match st.ensure_windows_ocr() {
+                    Ok(()) => true,
+                    Err(e) => {
+                        st.win_ocr_missing = true;
+                        Log::info(&format!(
+                            "ocr: Windows OCR cannot read for power ({}): PaddleOCR reads",
+                            e.wire_message()
+                        ));
+                        false
+                    }
+                }
+            };
+            st.paddle_deferred = windows_reads;
+            let image_off = st.image_models_off();
+            st.preload_plan(&missing, windows_reads, image_off)
         };
         for &step in &steps {
             st.preload.set(step, true);
@@ -1742,23 +1884,10 @@ impl IWorkerEngine for RealEngine {
         }
         drop(st);
         if !steps.is_empty() {
-            let order: Vec<&str> = steps.iter().map(|s| s.name()).collect();
             if self.background {
+                let order: Vec<&str> = steps.iter().map(|s| s.name()).collect();
                 Log::info(&format!("hello: loading [{}] in the background", order.join(", ")));
-                let state = Arc::clone(&self.state);
-                let loaded = Arc::clone(&self.loaded);
-                let home = state.lock().expect("real engine lock").home.clone();
-                let bg_steps = steps.clone();
-                let spawned = std::thread::Builder::new()
-                    .name("BetterRecall.WorkerPreload".to_string())
-                    .spawn(move || {
-                        crate::models::needs::init_thread(home);
-                        preload_run(&state, &loaded, &bg_steps);
-                    });
-                if let Err(e) = spawned {
-                    Log::warn(&format!("hello: no preload thread ({e}); loading now"));
-                    preload_run(&self.state, &self.loaded, &steps);
-                }
+                self.spawn_preload(steps);
             } else {
                 preload_run(&self.state, &self.loaded, &steps);
             }
@@ -1792,13 +1921,15 @@ impl IWorkerEngine for RealEngine {
         let asr = ModelCatalog::whisper_present(&st.s.model_dir) && WhisperGenAi::runtime_present();
         let ocr_device = if !st.s.ocr_enabled {
             None
-        } else if st.s.ocr_engine == "windows" {
+        } else if st.s.ocr_engine == "windows" || (st.ocr.is_none() && st.paddle_deferred) {
             st.win_ocr.as_ref().map(|w| format!("windows {}", w.language))
         } else {
             st.ocr
                 .as_ref()
                 .map(|o| format!("onnx {}", NsfwDevicePlan::label(&o.device)))
         };
+        // 0.4.4: `npuElseWindowsOcr` without an NPU: the agent embeds screens by their text.
+        let image_embedding = st.image_models_off().then_some(false);
         Ok(WorkerHello {
             protocol: 1,
             device,
@@ -1811,6 +1942,7 @@ impl IWorkerEngine for RealEngine {
             missing,
             nsfw_device,
             ocr_device,
+            image_embedding,
         })
     }
 
@@ -1837,6 +1969,13 @@ impl IWorkerEngine for RealEngine {
         };
         if text_only {
             return Err(Embedder::no_image_model());
+        }
+        // 0.4.4 `npuElseWindowsOcr` without an NPU: no image model runs here. Hello told the agent
+        // (`imageEmbedding` false); "Model not installed" makes a stray request wait, not fail.
+        if st.image_models_off() {
+            return Err(WorkerError::ModelNotInstalled(
+                "image embedder (laptop mode: NPU only)".to_string(),
+            ));
         }
         // 0.4.4: the agent retries a model still loading after hello without counting a failure.
         if st.preload.embedder {
@@ -2009,8 +2148,10 @@ impl IWorkerEngine for RealEngine {
             let rgb = &*guard;
             let wait_until = Instant::now() + OCR_LOAD_WAIT;
             let res = loop {
-                let route = Self::ocr_route(
+                let prefer_windows = st.ocr_prefers_windows();
+                let route = Self::ocr_route_for_power(
                     &st.s.ocr_engine,
+                    prefer_windows,
                     st.ocr.is_some(),
                     st.preload.ocr,
                     st.windows_ocr_state(),
@@ -2018,6 +2159,32 @@ impl IWorkerEngine for RealEngine {
                 match route {
                     OcrRoute::Windows => {
                         st.ensure_windows_ocr()?;
+                    }
+                    OcrRoute::WindowsForPower => {
+                        if let Err(e) = st.ensure_windows_ocr() {
+                            st.win_ocr_missing = true;
+                            Log::info(&format!(
+                                "ocr: Windows OCR cannot read for power ({}): PaddleOCR reads",
+                                e.wire_message()
+                            ));
+                            continue;
+                        }
+                    }
+                    // Back on AC after hello deferred PaddleOCR: load it in the background and
+                    // let Windows OCR stand in meanwhile.
+                    OcrRoute::Paddle
+                        if st.paddle_deferred
+                            && st.ocr.is_none()
+                            && self.background
+                            && st.windows_ocr_state() == Some(true) =>
+                    {
+                        st.paddle_deferred = false;
+                        st.preload.set(PreloadStep::Ocr, true);
+                        Log::info("ocr: PaddleOCR wanted again: loading it in the background");
+                        drop(st);
+                        self.spawn_preload(vec![PreloadStep::Ocr]);
+                        st = self.state.lock().expect("real engine lock");
+                        continue;
                     }
                     OcrRoute::WindowsStandIn => {
                         if let Err(e) = st.ensure_windows_ocr() {
@@ -2095,8 +2262,11 @@ fn preload_run(state: &Mutex<RealState>, loaded: &Condvar, steps: &[PreloadStep]
     if res.is_err() {
         Log::error("preload thread panicked");
     }
+    // Only this run's flags: another run (PaddleOCR wanted again on AC) may still be loading.
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    st.preload = Preload::default();
+    for &step in steps {
+        st.preload.set(step, false);
+    }
     drop(st);
     loaded.notify_all();
 }

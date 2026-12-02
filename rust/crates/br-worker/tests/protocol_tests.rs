@@ -711,6 +711,7 @@ impl IWorkerEngine for OcrStubEngine {
             missing: Vec::new(),
             nsfw_device: None,
             ocr_device: None,
+            image_embedding: None,
         })
     }
     fn embed_image(

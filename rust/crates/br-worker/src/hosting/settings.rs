@@ -34,6 +34,8 @@ pub struct WorkerSettings {
     pub ocr_engine: String,
     pub ocr_languages: String,
     pub ocr_device: String,
+    /// `inference.laptopMode` (0.4.4), a valid value or the default.
+    pub laptop_mode: String,
 }
 
 impl WorkerSettings {
@@ -208,6 +210,10 @@ impl WorkerSettings {
                 ocr_lang_trim.to_string()
             };
 
+        let laptop_mode = br_contracts::LaptopMode::parse(&inf.laptop_mode)
+            .as_str()
+            .to_string();
+
         Self {
             fake: inf.fake,
             device,
@@ -228,6 +234,7 @@ impl WorkerSettings {
             ocr_engine,
             ocr_languages,
             ocr_device,
+            laptop_mode,
         }
     }
 }

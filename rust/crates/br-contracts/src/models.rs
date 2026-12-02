@@ -1139,6 +1139,11 @@ pub struct WorkerHello {
     pub nsfw_device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_device: Option<String>,
+    /// 0.4.4: `false` when `inference.laptopMode` keeps image embedding off this PC
+    /// (`npuElseWindowsOcr` without an NPU): the agent embeds screens by their OCR text. Absent
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_embedding: Option<bool>,
 }
 
 /// Entity found by the NER model in an OCR line: UTF-16 Start and Length in the line text.

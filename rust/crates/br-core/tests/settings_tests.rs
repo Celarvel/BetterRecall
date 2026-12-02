@@ -772,3 +772,22 @@ fn try_update_merges_mcp_tools_entry_by_entry() {
     assert_eq!(Some(&false), t.get("get_transcript"));
     assert_eq!(Some(&true), t.get("get_images"));
 }
+
+#[test]
+fn laptop_mode_defaults_and_validates() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!("npuElseCpu", s.current().inference.laptop_mode);
+    for mode in ["igpuOnAcOnly", "npuElseWindowsOcr", "npuElseCpu"] {
+        assert_eq!(
+            None,
+            s.try_update(&j(&format!(r#"{{"inference":{{"laptopMode":"{mode}"}}}}"#)))
+        );
+        assert_eq!(mode, s.current().inference.laptop_mode);
+    }
+    assert_eq!(
+        Some("Invalid inference.laptopMode.".to_string()),
+        s.try_update(&j(r#"{"inference":{"laptopMode":"igpu"}}"#))
+    );
+    assert_eq!("npuElseCpu", s.current().inference.laptop_mode);
+}

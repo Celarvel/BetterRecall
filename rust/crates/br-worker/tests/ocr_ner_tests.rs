@@ -1610,3 +1610,183 @@ fn windows_ocr_stands_in_while_paddle_ocr_loads() {
     assert_eq!("call john", after.lines[0].text);
     assert!(engine.hello(768).unwrap().ocr_device.is_some());
 }
+
+// ---- 0.4.4: power-limited laptop mode and OCR ----
+
+#[test]
+fn ocr_route_for_power_prefers_windows_ocr_when_it_can_read() {
+    use br_worker::engine::real::OcrRoute;
+    let route = RealEngine::ocr_route_for_power;
+    assert_eq!(OcrRoute::WindowsForPower, route("onnx", true, true, false, None));
+    assert_eq!(OcrRoute::WindowsForPower, route("onnx", true, false, true, Some(true)));
+    // No Windows OCR language pack: PaddleOCR keeps reading.
+    assert_eq!(OcrRoute::Paddle, route("onnx", true, true, false, Some(false)));
+    assert_eq!(OcrRoute::WaitForPaddle, route("onnx", true, false, true, Some(false)));
+    // `ocr.engine` windows and no power preference behave as before.
+    assert_eq!(OcrRoute::Windows, route("windows", true, false, false, None));
+    assert_eq!(OcrRoute::Paddle, route("onnx", false, true, false, Some(true)));
+}
+
+#[test]
+fn laptop_on_battery_reads_with_windows_ocr_and_paddle_returns_on_ac() {
+    use br_contracts::LaptopMode;
+    use br_worker::hosting::PowerWatch;
+    if WindowsOcr::try_create(&[]).is_none() {
+        eprintln!("no Windows OCR language pack on this PC: skipped");
+        return;
+    }
+    let dir = ScopedDir::new("laptop-ocr");
+    let models = dir.path().join("models");
+    install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let gate = Gate::new();
+    let mock = ocr_ner_mock_backend(
+        true,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let gated: Arc<dyn IInferenceBackend> = Arc::new(GatedBackend {
+        inner: mock,
+        folder: ModelCatalog::OCR,
+        gate: Arc::clone(&gate),
+    });
+    let battery = Arc::new(AtomicBool::new(true));
+    let b = Arc::clone(&battery);
+    let watch = PowerWatch::with_source(
+        LaptopMode::NpuElseCpu,
+        true,
+        Box::new(move || b.load(Ordering::Acquire)),
+    )
+    .recheck_every(Duration::ZERO);
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&gated), gated)
+        .with_background_preload()
+        .with_power_watch(watch);
+    let hello = engine.hello(768).unwrap();
+    assert!(
+        hello.ocr_device.as_deref().is_some_and(|d| d.starts_with("windows ")),
+        "{:?}",
+        hello.ocr_device
+    );
+    assert!(!engine.preload().ocr, "no PaddleOCR load on battery");
+    let bytes = bgra_pixel_bytes(64, 64);
+    let on_battery = engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap();
+    assert_eq!("windows", on_battery.engine);
+    assert_eq!(0, gate.reached.load(Ordering::Acquire));
+
+    // Back on AC: PaddleOCR loads in the background, Windows OCR stands in meanwhile.
+    battery.store(false, Ordering::Release);
+    let switching = engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap();
+    assert_eq!("windows", switching.engine);
+    assert!(gate.wait_reached(Duration::from_secs(30)), "PaddleOCR load never started");
+    gate.open();
+    assert!(engine.wait_preloaded(Duration::from_secs(30)));
+    let on_ac = engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap();
+    assert_eq!("onnx", on_ac.engine);
+
+    // On battery again: Windows OCR reads, PaddleOCR stays loaded for AC.
+    battery.store(true, Ordering::Release);
+    assert_eq!("windows", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
+}
+
+#[test]
+fn an_explicit_ocr_device_keeps_paddle_ocr_on_battery() {
+    let dir = ScopedDir::new("laptop-ocr-explicit");
+    let models = dir.path().join("models");
+    install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.device = "cpu".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let mock = ocr_ner_mock_backend(
+        true,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&mock), mock)
+        .with_power(br_contracts::PowerState {
+            power_limited: true,
+            on_battery: true,
+        });
+    let hello = engine.hello(768).unwrap();
+    assert!(hello.ocr_device.as_deref().is_some_and(|d| d.starts_with("onnx ")));
+    let bytes = bgra_pixel_bytes(64, 64);
+    assert_eq!("onnx", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
+}
+
+/// The OCR mock as an OpenVINO backend with an integrated GPU.
+struct IgpuBackend {
+    inner: Arc<dyn IInferenceBackend>,
+    devices: Vec<DeviceInfo>,
+}
+
+impl IInferenceBackend for IgpuBackend {
+    fn name(&self) -> &str {
+        "OpenVINO"
+    }
+    fn version(&self) -> &str {
+        "1"
+    }
+    fn npu_driver_version(&self) -> &str {
+        ""
+    }
+    fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+    fn is_openvino_backend(&self) -> bool {
+        true
+    }
+    fn load(
+        &self,
+        model_path: &Path,
+        device: &DeviceInfo,
+        cache_dir: Option<&Path>,
+        static_shapes: Option<&HashMap<String, Vec<i64>>>,
+    ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+        self.inner.load(model_path, device, cache_dir, static_shapes)
+    }
+}
+
+#[test]
+fn laptop_mode_keeps_paddle_ocr_off_the_igpu_unless_allowed() {
+    use br_contracts::PowerState;
+    for (mode, power, want) in [
+        ("npuElseCpu", PowerState { power_limited: true, on_battery: false }, "onnx CPU"),
+        ("igpuOnAcOnly", PowerState { power_limited: true, on_battery: false }, "onnx iGPU"),
+        ("npuElseCpu", PowerState::default(), "onnx iGPU"),
+    ] {
+        let dir = ScopedDir::new(&format!("laptop-ocr-igpu-{mode}-{}", power.power_limited));
+        let models = dir.path().join("models");
+        install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+        let s = test_settings(dir.path(), |x| {
+            x.inference.device = "cpu".into();
+            x.inference.laptop_mode = mode.into();
+            x.ocr.enabled = true;
+            x.ocr.engine = "onnx".into();
+            x.privacy.nsfw_filter = false;
+        });
+        let mock = ocr_ner_mock_backend(
+            true,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        let main: Arc<dyn IInferenceBackend> = Arc::new(IgpuBackend {
+            inner: Arc::clone(&mock),
+            devices: vec![common::dev_igpu(), common::dev_cpu()],
+        });
+        let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock)
+            .with_power(power);
+        let hello = engine.hello(768).unwrap();
+        assert_eq!(Some(want), hello.ocr_device.as_deref(), "{mode} {power:?}");
+    }
+}
