@@ -1073,6 +1073,11 @@ impl WorkerSupervisor {
         hold
     }
 
+    /// True while a [`Self::hold_stopped`] guard keeps the worker stopped (models being removed).
+    pub fn is_held(&self) -> bool {
+        self.inner.holds.load(Ordering::Acquire) > 0
+    }
+
     /// Sweep 13 N15: kills worker `pid` (a no-op for 0 or an exited one) and waits up to 2 s
     /// for it to end.
     fn stop_process(&self, pid: u32) {

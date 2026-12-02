@@ -858,9 +858,13 @@ impl AgentApi for PipeAgent {
     }
 
     fn is_agent_dead(&self) -> bool {
+        // Sweep 9 B7 (recheck): `is_alive` can fire the exit callback, which takes the state
+        // write lock on this thread; so the read lock is not held across it.
+        if self.state.read().unwrap().agent_exited || !self.exit_watch.is_alive() {
+            return true;
+        }
         let st = self.state.read().unwrap();
         st.agent_exited
-            || !self.exit_watch.is_alive()
             || (self.exit_watch.pid() == 0
                 && matches!(
                     st.connection,

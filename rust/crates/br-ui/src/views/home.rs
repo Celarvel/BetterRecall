@@ -489,7 +489,8 @@ pub fn render_home_page(
                             )
                             .child(
                                 FluentToggleSwitch::new(("home-feat-sw", idx), checked)
-                                    .disabled(gated.is_some())
+                                    // Sweep 2 D31 (recheck): off while the agent is not reachable.
+                                    .disabled(gated.is_some() || is_offline || is_connecting)
                                     .accessible_name(*label)
                                     .on_toggle(
                                     move |next, window, cx| {

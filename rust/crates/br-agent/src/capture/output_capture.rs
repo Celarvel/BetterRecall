@@ -1233,7 +1233,11 @@ impl CaptureWorker {
             union_rect = DirtyMapper::union(union_rect, Rect::from_win32(*dr));
         }
         for mr in &self.move_buf[..move_n] {
-            union_rect = DirtyMapper::union(union_rect, Rect::from_win32(mr.DestinationRect));
+            // Sweep 8 S1-13 (recheck): moved content (scroll, drag) changes the screen too;
+            // its destination counts toward the change, or a scroll-only frame read as 0 %.
+            let d = mr.DestinationRect;
+            dirty_area += (d.right - d.left) as i64 * (d.bottom - d.top) as i64;
+            union_rect = DirtyMapper::union(union_rect, Rect::from_win32(d));
         }
         let pct = 100.0 * dirty_area as f64 / ((self.src_w as i64) * (self.src_h as i64)).max(1) as f64;
         let dirty_pct = if dirty_n == 0 && move_n == 0 { 1.0 } else { pct };

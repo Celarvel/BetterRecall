@@ -2232,7 +2232,9 @@ impl AgentHost {
         if self.release_key_revoked() {
             list.push("release-key-revoked".to_string());
         }
-        if self.capture().is_some_and(|c| c.replay_text_unchecked()) {
+        // Sweep 11 U10 (recheck): while models are removed the worker is held on purpose; the
+        // masks stay closed, but that is no "cannot check screen text" problem to report.
+        if !self.supervisor.is_held() && self.capture().is_some_and(|c| c.replay_text_unchecked()) {
             list.push("replay-text-unchecked".to_string());
         }
         if Self::capture_state(

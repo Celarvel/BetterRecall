@@ -1532,9 +1532,13 @@ impl UpdateManager {
                     if let Err(e) = save_bytes_atomic(&json_path, &trust_bytes)
                         .and_then(|()| save_bytes_atomic(&sig_path, &sig_bytes))
                     {
+                        // Sweep 10 M18 (recheck): trust that is not on disk is not used either;
+                        // apply reloads trust from disk, so check and apply would disagree.
                         AgentLog::warn(&format!(
-                            "trust v{next_ver} verified but could not be stored: {e}"
+                            "trust v{next_ver} verified but could not be stored: {e}; keeping v{}",
+                            current.version
                         ));
+                        break;
                     } else {
                         AgentLog::info(&format!(
                             "trust updated to v{next_ver} (expires {})",

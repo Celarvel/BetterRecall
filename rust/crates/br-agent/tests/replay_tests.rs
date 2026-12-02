@@ -1198,6 +1198,16 @@ fn watchdog_ignores_a_pause_without_attempts() {
     assert!(w.check(60_000, 1, None).is_none());
     w.attempt(61_000);
     assert!(w.check(61_000, 2, None).is_none());
+
+    // Sweep 8 S1-17: the check right after a pause runs before that tick's attempt.
+    let mut w = EncoderWatchdog::new(0, 3000);
+    for t in (0..1000).step_by(100) {
+        w.attempt(t);
+        assert!(w.check(t, t / 100 + 1, None).is_none());
+    }
+    assert!(w.check(5_000, 10, None).is_none());
+    w.attempt(5_000);
+    assert!(w.check(5_100, 11, None).is_none());
 }
 
 #[test]

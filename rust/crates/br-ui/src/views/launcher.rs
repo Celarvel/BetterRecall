@@ -658,6 +658,10 @@ impl LauncherView {
         self.describe_seq = self.describe_seq.wrapping_add(1);
         // Sweep 12 Dc4: a search answered after the drop is discarded, not kept in memory.
         self.search_seq = self.search_seq.wrapping_add(1);
+        // Sweep 2 C6 (recheck): late side-data and detail replies are dropped too, so recent
+        // searches, app/site names and a capture's text do not come back into memory.
+        self.facets_seq = self.facets_seq.wrapping_add(1);
+        self.detail_seq = self.detail_seq.wrapping_add(1);
         self.search_key = None;
         self.clear_results();
         self.history.clear();

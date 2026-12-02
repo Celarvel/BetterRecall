@@ -65,6 +65,8 @@ pub struct CaptureService {
     audio_retry: Mutex<RetryBackoff>,
     /// Serializes `sync_replay_audio` (sweep 12 Bc1).
     audio_sync: Mutex<()>,
+    /// Bc1 recheck: a sync was asked for while another ran; the running one repeats.
+    audio_resync: AtomicBool,
     outputs: Mutex<OutputsState>,
     tick_state: Mutex<TickState>,
     pending_trigger_at: AtomicI64,
@@ -145,6 +147,7 @@ impl CaptureService {
             audio: Mutex::new(None),
             audio_retry: Mutex::new(RetryBackoff::new(2000, 120_000)),
             audio_sync: Mutex::new(()),
+            audio_resync: AtomicBool::new(false),
             outputs: Mutex::new(OutputsState {
                 outputs: Vec::new(),
                 layout_gen: 0,
@@ -420,11 +423,30 @@ impl CaptureService {
         }
     }
 
+    /// Sweep 12 Bc1: opening or stopping the WASAPI device can take seconds. It runs outside the
+    /// `audio` lock so panic, lock and forget_recent never wait on it; `audio_sync` keeps two
+    /// syncs from racing. Recheck: a sync that finds another one running does not wait for it
+    /// (panic's settings apply on the message thread waited up to 7 s); it asks the running one
+    /// to sync again with the settings as they are then.
     fn sync_replay_audio(&self, s: &Settings, replay_paused: bool) {
-        // Sweep 12 Bc1: opening or stopping the WASAPI device can take seconds. Do it outside the
-        // `audio` lock so panic, lock and forget_recent never wait on it; `audio_sync` keeps two
-        // syncs from racing each other.
-        let _sync = self.audio_sync.lock().unwrap_or_else(|e| e.into_inner());
+        let _sync = match self.audio_sync.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.audio_resync.store(true, Ordering::Release);
+                return;
+            }
+        };
+        self.audio_resync.store(false, Ordering::Release);
+        self.sync_replay_audio_locked(s, replay_paused);
+        while self.audio_resync.swap(false, Ordering::AcqRel) {
+            let s = (self.settings)();
+            let rp = (self.replay_paused_fn)();
+            self.sync_replay_audio_locked(&s, rp);
+        }
+    }
+
+    fn sync_replay_audio_locked(&self, s: &Settings, replay_paused: bool) {
         let r = &s.replay;
         let clamped_seconds = r.seconds.clamp(15, 600);
         let want_audio = r.enabled && r.audio;

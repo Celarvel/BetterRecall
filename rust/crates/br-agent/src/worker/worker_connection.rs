@@ -806,18 +806,14 @@ impl WorkerConnection {
 
         // A2: once started, the frame is written whole without ct; if ct fires here, abandon the reply.
         if let Err(e) = done.wait(ct) {
-            if matches!(e, WorkerError::Cancelled) {
-                self.inner
-                    .abandoned
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(id, started);
+            // Sweep 8 S2-7 (recheck): both maps under their locks (same order as below), and an
+            // id is abandoned only while it is still pending; a reply that already came in
+            // left an `abandoned` entry forever, which later read as a hung worker.
+            let mut ab = self.inner.abandoned.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pend = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if pend.remove(&id).is_some() && matches!(e, WorkerError::Cancelled) {
+                ab.insert(id, started);
             }
-            self.inner
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
             return Err(e);
         }
 
