@@ -267,8 +267,11 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
         let script = command_line
             .map(split_command_line)
             .and_then(|args| script_of(&file, &args));
+        // Sweep 13 N13: only a script that names one program gets a key (standing grants).
         info.key = match (&info.key, &script) {
-            (Some(_), Some(script)) => Some(script_host_key(path, script)),
+            (Some(_), Some(script)) if script_names_one_program(script) => {
+                Some(script_host_key(path, script))
+            }
             _ => None,
         };
         info.check = McpClientCheck::ScriptHost;
@@ -284,6 +287,27 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
         info.display = format!("A copy of the BetterRecall MCP relay ({})", path.display());
     }
     info
+}
+
+/// Sweep 13 N13: whether a script host's script (as [`script_of`] gives it) names one program:
+/// inline code (keyed by its hash) or an absolute script path. A shell command that only starts
+/// our relay (`cmd /c "...betterrecall-mcp.exe"`, every shell-started client looks the same), a
+/// relative script (`node index.js` in any folder) or a `python -m` module (found through the
+/// working folder) could be any program, so it gets no standing grants.
+pub fn script_names_one_program(script: &str) -> bool {
+    if script.starts_with("inline:") {
+        return true;
+    }
+    if script.starts_with("module:") {
+        return false;
+    }
+    if let Some(cmd) = script.strip_prefix("cmd:") {
+        return !cmd.contains("betterrecall-mcp");
+    }
+    let s = script.trim_matches('"');
+    let b = s.as_bytes();
+    (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+        || s.starts_with("\\\\")
 }
 
 /// Identity key of one script under one interpreter: the interpreter's full image path and the
@@ -830,5 +854,23 @@ mod relay_copy_tests {
         assert!(!is_relay_copy(&other, &relay), "same size, other content");
         assert!(!is_relay_copy(&base.join("missing.exe"), &relay));
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod script_key_tests {
+    use super::script_names_one_program;
+
+    /// Sweep 13 N13: shell-started relays, relative scripts and modules get no standing grants.
+    #[test]
+    fn only_specific_scripts_get_a_key() {
+        assert!(script_names_one_program("c:\\tools\\client\\index.js"));
+        assert!(script_names_one_program("inline:ab12"));
+        assert!(script_names_one_program("cmd:node c:\\x\\a.js"));
+        assert!(!script_names_one_program("index.js"));
+        assert!(!script_names_one_program("module:client"));
+        assert!(!script_names_one_program(
+            "cmd:\"c:\\users\\u\\appdata\\local\\betterrecall\\app\\bin\\betterrecall-mcp.exe\""
+        ));
     }
 }
