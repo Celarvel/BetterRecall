@@ -803,7 +803,9 @@ fn uninstall_with_progress_inner(
         op: "uninstall",
     };
 
-    if progress.cancelled() {
+    // Sweep 8 S7-3 (recheck): past this point Cancel is refused (commit), so the page does not
+    // say "Cancelling..." while the removal runs to its end.
+    if progress.cancelled() || !progress.commit() {
         log_line(&ctx.home, "uninstall cancelled before removing files");
         return Err(InstallError::Cancelled);
     }

@@ -120,6 +120,9 @@ struct WizardProgress {
     bytes_done: Arc<AtomicU64>,
     bytes_total: Arc<AtomicU64>,
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
+    /// Sweep 8 S7-1 (recheck): the bar position last posted; a chunk that does not move the
+    /// bar posts nothing (it was one window message per download chunk).
+    last_pos: AtomicU64,
 }
 
 impl Progress for WizardProgress {
@@ -141,6 +144,9 @@ impl Progress for WizardProgress {
         self.bytes_done.store(done, Ordering::Relaxed);
         self.bytes_total.store(total, Ordering::Relaxed);
         let pos = scale_progress(done, total);
+        if self.last_pos.swap(pos as u64, Ordering::Relaxed) == pos as u64 {
+            return;
+        }
         let hwnd = HWND(self.hwnd as *mut c_void);
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_APP_BYTES, WPARAM(pos as usize), LPARAM(0));
@@ -819,6 +825,12 @@ unsafe extern "system" fn progress_proc(
                     set_item_text(hwnd, IDC_PROGRESS_DETAIL, "");
                 }
                 apply_buttons(hwnd, state.model.buttons_for(PageId::Progress));
+                // Sweep 8 S7-18 (recheck): a step that arrives after Cancel was pressed keeps
+                // "Cancelling..." and the disabled Cancel button.
+                if state.gate.cancelled() && step != Step::Done {
+                    set_item_text(hwnd, IDC_PROGRESS_STATUS, strings::PROGRESS_CANCELLING);
+                    set_sheet_cancel(hwnd, false, true);
+                }
             }
             1
         }
@@ -967,6 +979,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
             bytes_done,
             bytes_total,
             speed,
+            last_pos: AtomicU64::new(u64::MAX),
         };
         let result = match action {
             Action::Install => install_with_progress(

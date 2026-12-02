@@ -38,6 +38,9 @@ fn main() {
 
     // The manifest comes from the .res; no linker-generated one beside it.
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
+    // Sweep 9 F3 (recheck): Setup runs from Downloads; DLLs its imports pull in load from
+    // System32 only (LOAD_LIBRARY_SEARCH_SYSTEM32), never from the folder beside it.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOAD:0x800");
     println!("cargo:rustc-link-arg-bins={}", res_path.display());
 }
 

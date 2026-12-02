@@ -157,8 +157,12 @@ pub fn run_bench(
 
 fn spawn(worker: &Path, out: &Path, home: &Path) -> Result<Child, String> {
     use std::os::windows::process::CommandExt;
-    Command::new(worker)
-        .arg("--bench-once")
+    let mut cmd = Command::new(worker);
+    // Sweep 9 F3 (recheck): run from the worker's own folder, never Setup's download folder.
+    if let Some(dir) = worker.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.arg("--bench-once")
         .arg(out)
         .arg("--home")
         .arg(home)

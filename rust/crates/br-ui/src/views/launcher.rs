@@ -1089,6 +1089,7 @@ impl LauncherView {
         let fallback_title = item.display_title().to_string();
         let assets_dir = self.assets_dir.clone();
         let agent = self.agent.clone();
+        let copy_seq = self.search_seq;
 
         cx.spawn(async move |weak, cx| {
             enum CopyPayload {
@@ -1125,6 +1126,13 @@ impl LauncherView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                // Sweep 8 S8-2 (recheck): a lock (or hide) while the image was fetched and
+                // converted writes nothing to the clipboard.
+                if this.agent.status().locked || this.search_seq != copy_seq {
+                    this.message_text = "BetterRecall locked before it was done, so nothing was written.".to_string();
+                    cx.notify();
+                    return;
+                }
                 let res = match payload {
                     CopyPayload::Image(Some(png)) => platform::clipboard::copy_png_excluded(&png),
                     CopyPayload::Image(None) => {
@@ -1174,6 +1182,10 @@ impl LauncherView {
         cx.spawn(async move |weak, cx| {
             let write_res: Result<(), String> = cx
                 .background_spawn(async move {
+                    // Sweep 8 S8-2 (recheck): nothing is written after a lock.
+                    if agent.status().locked {
+                        return Err("BetterRecall locked before it was done, so nothing was written.".to_string());
+                    }
                     if has_image {
                         let png = if is_live {
                             agent
@@ -1244,6 +1256,14 @@ impl LauncherView {
                 .unwrap_or_else(|| file_name.clone());
             let write_res: Result<(), String> = cx
                 .background_spawn(async move {
+                    // Sweep 8 S8-2 (recheck): checked again right before the file is written.
+                    let unlocked = |agent: &Arc<dyn AgentApi>| {
+                        if agent.status().locked {
+                            Err("BetterRecall locked before it was done, so nothing was written.".to_string())
+                        } else {
+                            Ok(())
+                        }
+                    };
                     if has_image {
                         let raw = agent
                             .keyframe(&id)
@@ -1251,11 +1271,13 @@ impl LauncherView {
                         let png = raw
                             .and_then(|raw| wire_image_to_png(&raw))
                             .ok_or_else(|| "Something went wrong in the agent.".to_string())?;
+                        unlocked(&agent)?;
                         std::fs::write(&path, png).map_err(|e| e.to_string())
                     } else {
                         let detail = agent
                             .get_capture(&id)
                             .map_err(|e| friendly_error_text(e.kind, Some(&e.message)))?;
+                        unlocked(&agent)?;
                         std::fs::write(&path, detail.text).map_err(|e| e.to_string())
                     }
                 })

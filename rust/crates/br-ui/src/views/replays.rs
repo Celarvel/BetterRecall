@@ -404,7 +404,11 @@ impl ReplaysView {
         let ct = source.token();
         self.export_seq += 1;
         let seq = self.export_seq;
-        self.export_cancel = Some((seq, source));
+        // Sweep 8 S8-3 (recheck): a new export stops the one before it; its cancel source was
+        // replaced unseen, so Lock or leaving the page no longer stopped it.
+        if let Some((_, old)) = self.export_cancel.replace((seq, source)) {
+            old.cancel();
+        }
         self.banner = Some(ReplayBanner {
             severity: InfoBarSeverity::Informational,
             title: String::new(),

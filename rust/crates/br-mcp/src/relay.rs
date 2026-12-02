@@ -406,6 +406,9 @@ where
 
         let child = match start_child(&install_dir) {
             Ok(c) => c,
+            // Sweep 8 S6-4 (recheck): Setup took its mutex after the check above and is
+            // swapping files; wait for it again instead of failing the client.
+            Err(_) if mutex_exists() => continue,
             Err(StartError::Integrity(msg)) => {
                 let _ = writeln!(stderr, "betterrecall-mcp: {msg}");
                 fail_pending(
