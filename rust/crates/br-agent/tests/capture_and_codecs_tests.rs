@@ -1336,3 +1336,25 @@ fn stall_streak_and_device_renewal() {
     assert!(CaptureService::all_stalled(&[true]));
     assert!(CaptureService::all_stalled(&[true, true]));
 }
+
+// Sweep 13 N10: an output whose duplication never comes up counts as stalled after 10 s, gets
+// its own warning when the other outputs run, and does not raise the replay-text warning alone.
+#[test]
+fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
+    assert!(!OutputCapture::down_stalled(0, 50_000));
+    assert!(!OutputCapture::down_stalled(1_000, 10_999));
+    assert!(OutputCapture::down_stalled(1_000, 11_000));
+
+    use br_agent::capture::CaptureService;
+    assert!(CaptureService::some_stalled(&[false, true]));
+    assert!(!CaptureService::some_stalled(&[true, true]));
+    assert!(!CaptureService::some_stalled(&[false, false]));
+    assert!(!CaptureService::some_stalled(&[]));
+
+    // Only the stalled output is unchecked: no text warning (it has its own).
+    assert!(!CaptureService::text_warning_applies(&[1], &[1]));
+    // A running output is unchecked too: the text warning stays.
+    assert!(CaptureService::text_warning_applies(&[0, 1], &[1]));
+    // Nothing tracked yet keeps the warning (masks stay closed).
+    assert!(CaptureService::text_warning_applies(&[], &[1]));
+}

@@ -221,6 +221,33 @@ impl CaptureService {
         !stalled.is_empty() && stalled.iter().all(|s| *s)
     }
 
+    /// Sweep 13 N10: some outputs deliver no frames while others do. Pure.
+    pub fn some_stalled(stalled: &[bool]) -> bool {
+        stalled.iter().any(|s| *s) && !Self::all_stalled(stalled)
+    }
+
+    /// Indices of the outputs that deliver no frames.
+    pub fn stalled_outputs(&self) -> Vec<i32> {
+        self.outputs()
+            .iter()
+            .filter(|o| o.stalled())
+            .map(|o| o.info().index)
+            .collect()
+    }
+
+    /// Sweep 13 N10: capture runs, but one or more (not all) outputs deliver no frames.
+    pub fn some_outputs_stalled(&self) -> bool {
+        let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
+        Self::some_stalled(&flags)
+    }
+
+    /// Sweep 13 N10: the replay-text warning is about text; a monitor that gets no images has
+    /// its own warning. On when an unchecked monitor is not a stalled output (or none is
+    /// tracked, which keeps the masks closed). Pure.
+    pub fn text_warning_applies(unchecked: &[i32], stalled: &[i32]) -> bool {
+        unchecked.is_empty() || unchecked.iter().any(|m| !stalled.contains(m))
+    }
+
     /// Capture runs but no output delivers frames, so nothing new is stored.
     pub fn capture_stalled(&self) -> bool {
         let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
@@ -579,7 +606,14 @@ impl CaptureService {
             && self
                 .pipeline
                 .as_ref()
-                .is_some_and(|p| p.masks_unchecked() && p.unchecked_for_ms() >= Self::WARN_AFTER_MS)
+                .is_some_and(|p| {
+                    p.masks_unchecked()
+                        && p.unchecked_for_ms() >= Self::WARN_AFTER_MS
+                        && Self::text_warning_applies(
+                            &p.unchecked_monitors(),
+                            &self.stalled_outputs(),
+                        )
+                })
             && Self::text_masks_needed(&s);
         // 0.4.4: once per warning period, log why (which monitor never had a text read, and
         // what its output did), so a warning on a real PC can be traced from the log.

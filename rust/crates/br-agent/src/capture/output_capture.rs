@@ -226,6 +226,8 @@ struct SharedCapture {
     panic_epoch: AtomicU64,
     /// Duplications in a row lost before their first frame; 0 once a frame arrives (sweep 12 V14).
     barren_streak: AtomicI32,
+    /// Sweep 13 N10: tick (ms) of the first failed duplication try in a row; 0 while up.
+    down_since: AtomicI64,
     /// Set by [`OutputCapture::retry_duplication_now`]: skip the barren back-off once.
     retry_now: AtomicBool,
 }
@@ -271,6 +273,7 @@ impl OutputCapture {
                 panic_epoch: AtomicU64::new(0),
                 skipped_no_change: AtomicU64::new(0),
                 barren_streak: AtomicI32::new(0),
+                down_since: AtomicI64::new(0),
                 retry_now: AtomicBool::new(false),
             }),
             thread: Mutex::new(None),
@@ -317,6 +320,9 @@ impl OutputCapture {
                     Some(next)
                 }
             }
+            // Sweep 13 N9: a benchmark request never replaces a pending real one (the real
+            // keyframe would be lost); the bench sets its request again a moment later.
+            (Some(prev), Some(next)) if !prev.bench && next.bench => Some(prev),
             (_, req) => req,
         };
     }
@@ -516,9 +522,25 @@ impl OutputCapture {
         streak > 0 && streak % Self::RENEW_DEVICE_EVERY == 0
     }
 
-    /// True while this output delivers no frames (see [`Self::stalled_streak`]).
+    /// Sweep 13 N10: a duplication that never comes up for this long counts as stalled.
+    pub const DOWN_STALL_MS: i64 = 10_000;
+    /// Sweep 13 N10: a failed-duplication warning is logged again at most this often.
+    pub const DOWN_LOG_EVERY_MS: i64 = 600_000;
+
+    /// The duplication has failed every try since `down_since` (0: it is up) for
+    /// [`Self::DOWN_STALL_MS`] or more at `now`. Pure.
+    pub const fn down_stalled(down_since: i64, now: i64) -> bool {
+        down_since > 0 && now - down_since >= Self::DOWN_STALL_MS
+    }
+
+    /// True while this output delivers no frames: its duplications die before a frame
+    /// (see [`Self::stalled_streak`]) or never come up (sweep 13 N10).
     pub fn stalled(&self) -> bool {
         Self::stalled_streak(self.shared.barren_streak.load(Ordering::Acquire))
+            || Self::down_stalled(
+                self.shared.down_since.load(Ordering::Acquire),
+                tick_count64(),
+            )
     }
 
     /// Tries a new duplication at once instead of waiting out the back-off (session unlock).
@@ -586,6 +608,8 @@ struct CaptureWorker {
     frames_at_up: u64,
     lost_why: Option<String>,
     barren: RetryBackoff,
+    /// Sweep 13 N10: when a failed duplication was last logged at warn.
+    down_logged_at: i64,
 }
 
 impl CaptureWorker {
@@ -623,6 +647,31 @@ impl CaptureWorker {
             frames_at_up: 0,
             lost_why: None,
             barren: RetryBackoff::new(1000, OutputCapture::BARREN_MAX_MS),
+            down_logged_at: 0,
+        }
+    }
+
+    /// Sweep 13 N10: a duplication try failed. The first failure in a row is logged at warn
+    /// (it was debug-only, so an output that never came up left no trace), then once per
+    /// [`OutputCapture::DOWN_LOG_EVERY_MS`].
+    fn note_down(&mut self, why: &str) {
+        let now = tick_count64();
+        let first = self
+            .shared
+            .down_since
+            .compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        if first || now - self.down_logged_at >= OutputCapture::DOWN_LOG_EVERY_MS {
+            self.down_logged_at = now;
+            AgentLog::warn(&format!(
+                "duplication output {} failed: {why}; trying again every second",
+                self.shared.info.index
+            ));
+        } else {
+            AgentLog::debug(&format!(
+                "duplication output {} failed: {why}",
+                self.shared.info.index
+            ));
         }
     }
 
@@ -767,10 +816,7 @@ impl CaptureWorker {
                 }
                 Err(e) => {
                     self.set_state("unavailable");
-                    AgentLog::debug(&format!(
-                        "duplication output {} failed: {e}",
-                        self.shared.info.index
-                    ));
+                    self.note_down(&e.to_string());
                     return false;
                 }
             },
@@ -829,6 +875,7 @@ impl CaptureWorker {
         match res {
             Ok(dup) => {
                 self.dup = Some(dup);
+                self.shared.down_since.store(0, Ordering::Release);
                 self.keyframe_gate.invalidate();
                 self.sample_gate.invalidate();
                 self.set_state(if self.rotation_blocked {
@@ -861,10 +908,7 @@ impl CaptureWorker {
             }
             Err(e) => {
                 self.set_state("unavailable");
-                AgentLog::debug(&format!(
-                    "duplication output {} failed: {e}",
-                    self.shared.info.index
-                ));
+                self.note_down(&e);
                 self.drop_device_if_removed();
                 false
             }
@@ -1214,7 +1258,9 @@ impl CaptureWorker {
             self.finish_grab();
         }
         let stamp = KeyframePipeline::next_stamp();
-        if self.shared.retry_keyframe.swap(false, Ordering::AcqRel) {
+        // Sweep 13 N9: a benchmark grab leaves the change gates (and a pending retry) alone, so
+        // a still screen is not left without its next real keyframe or text read.
+        if !req.bench && self.shared.retry_keyframe.swap(false, Ordering::AcqRel) {
             self.keyframe_gate.invalidate();
             self.sample_gate.invalidate();
         }
@@ -1264,10 +1310,10 @@ impl CaptureWorker {
                 scaler.run(&latest, true)?;
             }
         }
-        if req.keyframe || req.force {
+        if !req.bench && (req.keyframe || req.force) {
             self.keyframe_gate.reset();
         }
-        if req.replay_sample || req.force {
+        if !req.bench && (req.replay_sample || req.force) {
             self.sample_gate.reset();
         }
         self.pending_grab = Some(PendingGrab {
@@ -1344,13 +1390,15 @@ impl CaptureWorker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(cb) = deliver {
+        // Sweep 13 N9: the bench override takes only bench grabs; real ones still reach the
+        // keyframe pipeline while a benchmark runs.
+        if !grab.request.bench {
+            (self.shared.on_grab)(grab);
+        } else if let Some(cb) = deliver {
             cb(grab);
-        } else if grab.request.bench {
+        } else {
             // D4: bench requests bypass guardrails/secrets; never deliver to the real store path.
             AgentLog::warn("capture: dropped orphaned bench keyframe grab");
-        } else {
-            (self.shared.on_grab)(grab);
         }
     }
 }

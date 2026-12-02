@@ -2868,11 +2868,18 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(kept.force);
     assert_eq!("editor", kept.app);
 
-    // Bench request stays separate and does not inherit normal flags.
+    // Sweep 13 N9: a bench request does not replace a pending real one.
     let mut bench_req = white_grab(0, 64, 64, None, 4, None).request.clone();
     bench_req.bench = true;
     bench_req.force = false;
     bench_req.replay_sample = false;
+    out.set_pending_keyframe(Some(bench_req.clone()));
+    let still_real = out.pending_keyframe().expect("real pending");
+    assert!(!still_real.bench);
+    assert_eq!("editor", still_real.app);
+
+    // On an empty slot the bench request stays separate and does not inherit normal flags.
+    out.set_pending_keyframe(None);
     out.set_pending_keyframe(Some(bench_req));
     let pending_bench = out.pending_keyframe().expect("bench pending");
     assert!(pending_bench.bench);

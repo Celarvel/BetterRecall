@@ -2244,6 +2244,16 @@ impl AgentHost {
         .1
         {
             list.push("capture-stalled".to_string());
+        } else if Self::capture_state(
+            self.capture_started.load(Ordering::Acquire),
+            self.pause.current().0.is_some(),
+            self.settings().capture.enabled,
+            false,
+        )
+        .0 && self.capture().is_some_and(|c| c.some_outputs_stalled())
+        {
+            // Sweep 13 N10: one screen gets no images while the others do.
+            list.push("capture-output-stalled".to_string());
         }
         if self.settings().ocr.enabled {
             if self.keyframes().is_some_and(|k| k.ocr_failing()) {

@@ -660,6 +660,26 @@ impl KeyframePipeline {
         self.inner.monitor_unchecked(monitor)
     }
 
+    /// Sweep 13 N10: tracked monitors whose text masks are unchecked (empty with no text masks).
+    pub fn unchecked_monitors(&self) -> Vec<i32> {
+        let ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if ms.no_text_masks {
+            return Vec::new();
+        }
+        let mut ids: Vec<i32> = ms
+            .by_monitor
+            .iter()
+            .filter(|(_, v)| **v != MASK_CHECKED)
+            .map(|(m, _)| *m)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// 0.4.4 diagnostics: the text-mask state of each tracked monitor, for the log line written
     /// when the replay-text warning turns on.
     pub fn mask_state_text(&self) -> String {
