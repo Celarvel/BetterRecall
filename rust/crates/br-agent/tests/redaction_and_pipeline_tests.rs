@@ -2941,3 +2941,48 @@ fn bc2_panic_drops_pending_keyframe_requests() {
     assert!(out.pending_keyframe().is_none());
 }
 
+// Sweep 8 S2-3 / S5-1 (recheck): cuts per UTF-16 unit (an emoji before the span) map to the
+// right characters, and right-to-left (falling) cuts still give a box of the span's width.
+#[test]
+fn span_box_maps_utf16_cuts_and_falling_cuts() {
+    let text = "\u{1F600} ab";
+    // UTF-16: emoji = 2 units, space, a, b -> 5 units, 6 cuts, 10 px each.
+    let cuts: Vec<i32> = (0..=5).map(|i| i * 10).collect();
+    let line = OcrLine {
+        text: text.to_string(),
+        x: 0,
+        y: 0,
+        w: 50,
+        h: 20,
+        confidence: 0.99,
+        cuts,
+        entities: None,
+    };
+    // Characters: emoji(0) space(1) a(2) b(3): "ab" = [2, 4) -> units [3, 5) -> x 30..50.
+    let b = Redactor::span_box(&line, 2, 4);
+    let want = Redactor::span_box(
+        &OcrLine {
+            cuts: vec![0, 20, 30, 40, 50],
+            ..line.clone()
+        },
+        2,
+        4,
+    );
+    assert_eq!(want, b);
+    let rtl = OcrLine {
+        cuts: vec![50, 40, 30, 20, 10],
+        text: "abcd".to_string(),
+        ..line
+    };
+    let r = Redactor::span_box(&rtl, 1, 3);
+    let ltr = Redactor::span_box(
+        &OcrLine {
+            cuts: vec![10, 20, 30, 40, 50],
+            ..rtl.clone()
+        },
+        1,
+        3,
+    );
+    assert_eq!(ltr.w, r.w);
+}
+

@@ -502,9 +502,13 @@ impl Redactor {
         let mut x0 = l.x;
         let mut x1 = l.x + l.w;
         let char_len = l.text.chars().count();
-        if l.cuts.len() == char_len + 1 && e > s && e <= char_len {
-            x0 = l.cuts[s];
-            x1 = l.cuts[e];
+        if let Some(cuts) = cuts_by_char(l)
+            && e > s
+            && e <= char_len
+        {
+            // Sweep 8 S5-1 (recheck): right-to-left text can give falling cuts.
+            x0 = cuts[s].min(cuts[e]);
+            x1 = cuts[s].max(cuts[e]);
         }
         PixelBox::new(
             x0 - Self::PAD,
@@ -748,15 +752,34 @@ fn count_digits(s: &str) -> usize {
 }
 
 fn char_box(l: &OcrLine, c: usize, char_len: usize) -> Option<PixelBox> {
-    if l.cuts.len() != char_len + 1 || c >= char_len {
+    if c >= char_len {
         return None;
     }
-    Some(PixelBox::new(
-        l.cuts[c],
-        l.y,
-        (l.cuts[c + 1] - l.cuts[c]).max(1),
-        l.h,
-    ))
+    let cuts = cuts_by_char(l)?;
+    let (a, b) = (cuts[c].min(cuts[c + 1]), cuts[c].max(cuts[c + 1]));
+    Some(PixelBox::new(a, l.y, (b - a).max(1), l.h))
+}
+
+/// The line's cuts indexed by character. Sweep 8 S2-3 (recheck): the worker sends one cut per
+/// UTF-16 code unit (as the UI and contracts count), so a line with a character outside the
+/// BMP (an emoji) had more cuts than characters and its secrets went unmasked. `None` when the
+/// cuts fit neither count.
+fn cuts_by_char(l: &OcrLine) -> Option<std::borrow::Cow<'_, [i32]>> {
+    let char_len = l.text.chars().count();
+    if l.cuts.len() == char_len + 1 {
+        return Some(std::borrow::Cow::Borrowed(&l.cuts));
+    }
+    if l.cuts.len() != l.text.encode_utf16().count() + 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(char_len + 1);
+    let mut u = 0usize;
+    for ch in l.text.chars() {
+        out.push(l.cuts[u]);
+        u += ch.len_utf16();
+    }
+    out.push(l.cuts[u]);
+    Some(std::borrow::Cow::Owned(out))
 }
 
 fn is_card(s: &str) -> bool {

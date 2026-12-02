@@ -748,24 +748,24 @@ fn set_input(
     match spec.ty {
         TensorType::Float32 => {
             let src = need_slice(t.floats.as_deref(), n, &t.name)?;
-            let dst = unsafe { std::slice::from_raw_parts_mut(data_ptr.cast::<f32>(), n) };
+            let dst = unsafe { ov_slice_mut(data_ptr.cast::<f32>(), n) };
             dst.copy_from_slice(src);
         }
         TensorType::Float16 => {
             let src = need_slice(t.floats.as_deref(), n, &t.name)?;
-            let dst = unsafe { std::slice::from_raw_parts_mut(data_ptr.cast::<u16>(), n) };
+            let dst = unsafe { ov_slice_mut(data_ptr.cast::<u16>(), n) };
             for (d, &s) in dst.iter_mut().zip(src.iter()) {
                 *d = f16::from_f32(s).to_bits();
             }
         }
         TensorType::Int64 => {
             let src = need_slice(t.longs.as_deref(), n, &t.name)?;
-            let dst = unsafe { std::slice::from_raw_parts_mut(data_ptr.cast::<i64>(), n) };
+            let dst = unsafe { ov_slice_mut(data_ptr.cast::<i64>(), n) };
             dst.copy_from_slice(src);
         }
         TensorType::Int32 => {
             let src = need_slice(t.longs.as_deref(), n, &t.name)?;
-            let dst = unsafe { std::slice::from_raw_parts_mut(data_ptr.cast::<i32>(), n) };
+            let dst = unsafe { ov_slice_mut(data_ptr.cast::<i32>(), n) };
             for (d, &s) in dst.iter_mut().zip(src.iter()) {
                 *d = i32::try_from(s).map_err(|_| {
                     WorkerError::DeviceFailed(format!("input {} value out of Int32 range", t.name))
@@ -803,7 +803,7 @@ fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor
         dims: std::ptr::null_mut(),
     };
     api.check(unsafe { (api.ov_tensor_get_shape)(tensor, &mut shape) }, "output shape")?;
-    let dims = unsafe { std::slice::from_raw_parts(shape.dims, shape.rank as usize) }.to_vec();
+    let dims = unsafe { ov_slice(shape.dims, shape.rank as usize) }.to_vec();
     unsafe { (api.ov_shape_free)(&mut shape) };
 
     let mut et: c_int = 0;
@@ -819,17 +819,17 @@ fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor
     let mut floats = vec![0.0f32; size];
     match et {
         ET_F32 => {
-            let src = unsafe { std::slice::from_raw_parts(data_ptr.cast::<f32>(), size) };
+            let src = unsafe { ov_slice(data_ptr.cast::<f32>(), size) };
             floats.copy_from_slice(src);
         }
         ET_F16 => {
-            let src = unsafe { std::slice::from_raw_parts(data_ptr.cast::<u16>(), size) };
+            let src = unsafe { ov_slice(data_ptr.cast::<u16>(), size) };
             for (d, &s) in floats.iter_mut().zip(src.iter()) {
                 *d = f16::from_bits(s).to_f32();
             }
         }
         ET_BF16 => {
-            let src = unsafe { std::slice::from_raw_parts(data_ptr.cast::<u16>(), size) };
+            let src = unsafe { ov_slice(data_ptr.cast::<u16>(), size) };
             for (d, &s) in floats.iter_mut().zip(src.iter()) {
                 *d = f32::from_bits((s as u32) << 16);
             }
@@ -869,7 +869,7 @@ fn ports(api: &OvApi, model: *mut c_void, input: bool) -> Result<Vec<TensorSpec>
             dims: std::ptr::null_mut(),
         };
         let dims = if unsafe { (api.ov_const_port_get_shape)(port, &mut shape) } == OV_OK {
-            let d = unsafe { std::slice::from_raw_parts(shape.dims, shape.rank as usize) }.to_vec();
+            let d = unsafe { ov_slice(shape.dims, shape.rank as usize) }.to_vec();
             unsafe { (api.ov_shape_free)(&mut shape) };
             d
         } else {
@@ -910,4 +910,29 @@ fn get_prop(api: &OvApi, core: *mut c_void, device: &str, key: &str) -> Option<S
 
 fn wide_null(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+/// Sweep 8 S5-8 (recheck): `from_raw_parts` with a null pointer is undefined behaviour even for
+/// length 0, and OpenVINO hands back null dims for rank 0 (and may for empty data).
+///
+/// # Safety
+/// When `p` is non-null it must point to `n` readable `T`s that outlive the slice.
+unsafe fn ov_slice<'a, T>(p: *const T, n: usize) -> &'a [T] {
+    if p.is_null() || n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(p, n) }
+    }
+}
+
+/// Mutable form of [`ov_slice`]: an empty slice for a null pointer or length 0.
+///
+/// # Safety
+/// When `p` is non-null it must point to `n` writable `T`s, unaliased for the slice's life.
+unsafe fn ov_slice_mut<'a, T>(p: *mut T, n: usize) -> &'a mut [T] {
+    if p.is_null() || n == 0 {
+        &mut []
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(p, n) }
+    }
 }

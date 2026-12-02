@@ -270,6 +270,23 @@ impl Reply {
         }
     }
 
+    /// Sweep 9 O5 (recheck): like [`Self::ok`] for replies that carry image bytes; the JSON
+    /// buffer is wiped once the line is built (the line is wiped after it is written).
+    pub fn ok_wiped(mut json: String) -> Self {
+        let r = Self::ok_ref(&json);
+        json.zeroize();
+        r
+    }
+
+    fn ok_ref(json: &str) -> Self {
+        Self {
+            line: Envelope::ok_raw(json),
+            subscribe: Subscription::None,
+            close: false,
+            stream: None,
+        }
+    }
+
     pub fn err(msg: &str) -> Self {
         Self {
             line: Envelope::error(msg),
@@ -959,7 +976,7 @@ impl CommandProcessor {
 
                 let r = self.handle(&mut session, &line, &req_ct);
                 if let Some(producer) = r.stream {
-                    if !Self::run_stream(&stream, producer, &req_ct) {
+                    if !Self::run_stream(&stream, producer, &req_ct, &req_cts) {
                         return;
                     }
                     continue;
@@ -973,7 +990,11 @@ impl CommandProcessor {
                 self.stream_subscription(&stream, reply.subscribe, &reply.line, ct, conn.kind);
                 return;
             }
-            if stream.write_line(&reply.line, None, ct).is_err() {
+            let mut reply = reply;
+            let written = stream.write_line(&reply.line, None, ct);
+            // Sweep 9 O5 (recheck): a reply can carry image bytes or text; not left in freed memory.
+            reply.line.zeroize();
+            if written.is_err() {
                 return;
             }
             if reply.close {
@@ -982,8 +1003,15 @@ impl CommandProcessor {
         }
     }
 
-    /// Writes a multi-line reply as the producer emits it. Returns `false` when the client went away.
-    pub fn run_stream(stream: &PipeStream, producer: StreamProducer, ct: &CancelToken) -> bool {
+    /// Writes a multi-line reply as the producer emits it. Returns `false` when the client went
+    /// away; the producer is then cancelled through `cancel` before it is joined (sweep 8 S3-11
+    /// recheck: the join waited for a producer nobody had stopped).
+    pub fn run_stream(
+        stream: &PipeStream,
+        producer: StreamProducer,
+        ct: &CancelToken,
+        cancel: &CancelSource,
+    ) -> bool {
         let (tx, rx) = mpsc::channel::<String>();
         let handle = thread::Builder::new()
             .name("BetterRecall.StreamProducer".to_string())
@@ -1004,6 +1032,7 @@ impl CommandProcessor {
         for line in rx {
             if ct.is_cancelled() || stream.write_line(&line, None, ct).is_err() {
                 ok = false;
+                cancel.cancel();
                 break;
             }
         }
@@ -3466,7 +3495,10 @@ impl CommandProcessor {
                 // sweeper thread serves every ticket (review 6: no thread per preview).
                 ensure_describe_sweeper(&self.describe_tickets, &self.describe_sweeper);
                 self.audit(s, "describe preview", 1, "");
-                Reply::ok(CoreJson::to_string(&preview).unwrap())
+                let mut preview = preview;
+                let reply = Reply::ok_wiped(CoreJson::to_string(&preview).unwrap());
+                preview.bytes.zeroize();
+                reply
             }
             "send" => {
                 let taken = self
@@ -4299,8 +4331,10 @@ fn status_for_parts(
         return st;
     }
     st.unlock_needs = None;
-    // 0.4.3: MCP and CLI see their own window, not the UI's relock state.
-    st.locked = key_locked || !agent.is_unlocked_for_pipes();
+    // 0.4.3: MCP and CLI see their own window, not the UI's relock state. Sweep 13 N23: the
+    // same test the pipe's tools pass (with `ipc.requireUnlocked` off they answer outside the
+    // unlock window, so status says unlocked too).
+    st.locked = key_locked || !unlocked_for(kind, s, agent);
     if st.locked {
         st.unlocked_until = None;
     }

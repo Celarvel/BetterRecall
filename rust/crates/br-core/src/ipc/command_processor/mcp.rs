@@ -376,6 +376,8 @@ impl CommandProcessor {
     }
 
     pub const ERR_IMAGES_UNCHECKED: &'static str = "Images are sent only after on-screen text reading has checked them, and it is off, not installed or failed.";
+    /// Sweep 13 N22: the client went away while its images were being made.
+    pub const ERR_CLIENT_GONE: &'static str = "The client disconnected before the images were sent.";
     pub const ERR_IMAGE_RATE: &'static str =
         "Too many images: at most 60 images per minute. Try again in a minute.";
 
@@ -449,12 +451,16 @@ impl CommandProcessor {
         const REPLY_IMAGE_BUDGET: usize = 12 * 1024 * 1024;
         // Sweep 13 N2: a Lock or Panic after the approval stops the images; none leave.
         let lock_ct = self.lock_token(s.kind);
+        // Sweep 13 N22: a client that hung up (killed, its app closed) stops the work too, and
+        // no audit row then claims images that never left.
+        let peer = s.peer.clone();
+        let hung_up = || ct.is_cancelled() || peer.as_ref().is_some_and(PipeStream::peer_gone);
         let mut items = Vec::new();
         let mut skipped = 0usize;
         let mut bytes = 0usize;
         for (id, mut meta) in metas {
-            if ct.is_cancelled() {
-                break;
+            if hung_up() {
+                return Err(Self::ERR_CLIENT_GONE.to_string());
             }
             if lock_ct.is_cancelled() || self.is_locked(s.kind) {
                 return Err(Self::ERR_TOOL_LOCKED.to_string());
@@ -481,6 +487,9 @@ impl CommandProcessor {
         }
         if lock_ct.is_cancelled() || self.is_locked(s.kind) {
             return Err(Self::ERR_TOOL_LOCKED.to_string());
+        }
+        if hung_up() {
+            return Err(Self::ERR_CLIENT_GONE.to_string());
         }
         self.audit(
             s,

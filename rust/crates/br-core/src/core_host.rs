@@ -56,6 +56,9 @@ pub struct CoreHost {
     clients_changed: Mutex<Vec<ClientsChangedHandler>>,
     purged_listeners: Arc<Mutex<Vec<(u64, PurgedHandler)>>>,
     next_purged_id: std::sync::atomic::AtomicU64,
+    /// Sweep 8 S3-8 (recheck): cancelled by `shutdown`, so a wait for a new passphrase after
+    /// purge all does not outlive the host.
+    shutdown_cts: crate::cancel::CancelSource,
     _settings_guard: ListenerGuard,
 }
 
@@ -122,6 +125,7 @@ impl CoreHost {
             clients_changed: Mutex::new(Vec::new()),
             purged_listeners: Arc::new(Mutex::new(Vec::new())),
             next_purged_id: std::sync::atomic::AtomicU64::new(1),
+            shutdown_cts: crate::cancel::CancelSource::new(),
             _settings_guard: settings_guard,
         })
     }
@@ -446,6 +450,16 @@ impl CoreHost {
     /// then opens a fresh empty store (or waits for a new passphrase).
     pub fn purge_all(self: &Arc<Self>, _ct: &CancelToken) -> i32 {
         let _gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner());
+        // Sweep 8 S3-8 (recheck): set before the store is taken, and cleared on every way out
+        // (a panic in the purge left it set for good).
+        self.purging_all.store(true, Ordering::Release);
+        struct PurgingAll<'a>(&'a AtomicBool);
+        impl Drop for PurgingAll<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let purging = PurgingAll(&self.purging_all);
         let (old_store, old_lid) = {
             let mut slot = self.store_slot.lock().unwrap_or_else(|e| e.into_inner());
             (slot.store.take(), slot.purged_listener_id.take())
@@ -463,7 +477,6 @@ impl CoreHost {
         {
             rows = n as i32;
         }
-        self.purging_all.store(true, Ordering::Release);
 
         if let Some(ref st) = old_store {
             if let Some(lid) = old_lid {
@@ -534,7 +547,7 @@ impl CoreHost {
             let mut slot = self.store_slot.lock().unwrap_or_else(|e| e.into_inner());
             slot.purged_all_at = Some(Utc::now());
         }
-        self.purging_all.store(false, Ordering::Release);
+        drop(purging);
 
         if self.vault.try_load_silent().unwrap_or(false) {
             if let Ok(new_store) =
@@ -547,10 +560,11 @@ impl CoreHost {
             }
         } else {
             let host_bg = self.clone();
+            let ct = self.shutdown_cts.token();
             let _ = thread::Builder::new()
                 .name("BetterRecall.ReopenAfterPurge".to_string())
                 .spawn(move || {
-                    let _ = host_bg.open_store(&CancelToken::none());
+                    let _ = host_bg.open_store(&ct);
                 });
         }
 
@@ -558,6 +572,7 @@ impl CoreHost {
     }
 
     pub fn shutdown(&self) {
+        self.shutdown_cts.cancel();
         self.stop_pipes();
         let mut slot = self.store_slot.lock().unwrap_or_else(|e| e.into_inner());
         slot.store = None;

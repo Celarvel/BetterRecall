@@ -432,6 +432,7 @@ impl Downloader {
                 range_header.as_deref(),
                 &[],
                 body_budget,
+                cancel,
             ) {
                 Ok(r) => r,
                 Err(SendErr::Connect) => {
@@ -674,7 +675,13 @@ impl Downloader {
             if cancel() {
                 return Err(FetchError::Cancelled);
             }
-            let resp = match self.send_following_redirects(url, None, headers, READ_STALL_TIMEOUT) {
+            let resp = match self.send_following_redirects(
+                url,
+                None,
+                headers,
+                READ_STALL_TIMEOUT,
+                cancel,
+            ) {
                 Ok(r) => r,
                 Err(SendErr::Connect) => {
                     if attempt == 0 {
@@ -767,12 +774,17 @@ impl Downloader {
         range_header: Option<&str>,
         extra_headers: &[(&str, &str)],
         body_budget: Duration,
+        cancel: &dyn Fn() -> bool,
     ) -> Result<ureq::http::Response<ureq::Body>, SendErr> {
         let mut current = initial_url.to_string();
         let has_custom_ua = extra_headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
         for hop in 0..=MAX_REDIRECTS {
+            // Sweep 8 S7-6 (recheck): Cancel is seen between redirect hops too.
+            if cancel() {
+                return Err(SendErr::Fatal(FetchError::Cancelled));
+            }
             if !is_allowed_url(&current) {
                 return Err(SendErr::Fatal(FetchError::Http {
                     status: 0,
