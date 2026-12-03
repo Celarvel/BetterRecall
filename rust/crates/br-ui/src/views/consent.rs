@@ -19,6 +19,7 @@ use crate::args::Page;
 use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, title};
+use crate::i18n::tr;
 use crate::mock::AgentApi;
 use crate::views::settings::SettingsNavigateCb;
 
@@ -97,7 +98,7 @@ impl Render for ConsentView {
         let bullet_w = (inner_card_w - 34.0).max(200.0);
 
         let wrap_body = |text: &'static str| {
-            body(text)
+            body(tr(text))
                 .w(px(bullet_w))
                 .min_w_0()
                 .text_color(t.text_primary)
@@ -127,13 +128,13 @@ impl Render for ConsentView {
                     .pb(px(24.0))
                     .gap(px(14.0))
                     .child(
-                        title("Before BetterRecall starts")
+                        title(tr("Before BetterRecall starts"))
                             .text_color(t.text_primary)
                             .min_h(px(38.0))
                             .mb(px(12.0)),
                     )
                     .child(
-                        body("BetterRecall keeps a searchable history of what you see and hear on this PC. Nothing is captured until you agree.")
+                        body(tr("BetterRecall keeps a searchable history of what you see and hear on this PC. Nothing is captured until you agree."))
                             .w(px(inner_card_w))
                             .min_w_0()
                             .text_color(t.text_primary),
@@ -144,7 +145,7 @@ impl Render for ConsentView {
                                 .w_full()
                                 .min_w_0()
                                 .gap(px(6.0))
-                                .child(body_strong("What is captured").text_color(t.text_primary))
+                                .child(body_strong(tr("What is captured")).text_color(t.text_primary))
                                 .child(wrap_body("• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name."))
                                 .child(wrap_body("• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay."))
                                 .child(wrap_body("• Audio transcripts, only if you turn on system audio or the microphone in Settings."))
@@ -157,7 +158,7 @@ impl Render for ConsentView {
                                 .w_full()
                                 .min_w_0()
                                 .gap(px(6.0))
-                                .child(body_strong("Where it is stored").text_color(t.text_primary))
+                                .child(body_strong(tr("Where it is stored")).text_color(t.text_primary))
                                 .child(wrap_body("• Only on this PC, in your user profile (%LOCALAPPDATA%\\BetterRecall), encrypted with a key protected by the TPM, a passphrase or Windows. Data protected by the TPM or Windows cannot be opened on another PC, after a TPM clear or a Windows reinstall; a passphrase or a recovery code can."))
                                 .child(wrap_body("• On a PC without a TPM, BetterRecall still runs but makes no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. A passphrase closes that gap."))
                                 .child(wrap_body("• Kept for 30 days by default. You can delete a time range, an app, or everything at any time."))
@@ -170,7 +171,7 @@ impl Render for ConsentView {
                                 .w_full()
                                 .min_w_0()
                                 .gap(px(6.0))
-                                .child(body_strong("What is never captured").text_color(t.text_primary))
+                                .child(body_strong(tr("What is never captured")).text_color(t.text_primary))
                                 .child(wrap_body("• Password managers, remote desktop, sign-in and UAC screens, and private browser windows."))
                                 .child(wrap_body("• Explicit images are filtered out before indexing. BetterRecall's own windows are hidden from capture.")),
                         ),
@@ -179,11 +180,11 @@ impl Render for ConsentView {
                         FluentInfoBar::new(
                             "consent-limit-bar",
                             InfoBarSeverity::Warning,
-                            "The limit",
-                            limit_text(
+                            tr("The limit"),
+                            tr(limit_text(
                                 self.agent.password_status().hello_available,
                                 &self.agent.settings().security.unlock_method,
-                            ),
+                            )),
                         )
                         .closable(false)
                         .available_width(inner_card_w),
@@ -201,20 +202,21 @@ impl Render for ConsentView {
                                     .w_full()
                                     .gap(px(8.0))
                                     .child(
-                                        body_strong("Tune BetterRecall for this PC?")
+                                        body_strong(tr("Tune BetterRecall for this PC?"))
                                             .text_color(t.text_primary),
                                     )
                                     .child(
-                                        body("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.")
+                                        body(tr("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply."))
                                             .text_color(t.text_primary),
                                     )
                                     .child(
                                         h_flex()
+                                            .flex_wrap()
                                             .gap(px(8.0))
                                             .child(
                                                 FluentButton::new("consent-bench-run")
                                                     .accent()
-                                                    .label("Run benchmark now")
+                                                    .label(tr("Run benchmark now"))
                                                     .on_click(move |_, window, cx| {
                                                         on_nav_bench(
                                                             Page::Bench,
@@ -226,7 +228,7 @@ impl Render for ConsentView {
                                             )
                                             .child(
                                                 FluentButton::new("consent-bench-skip")
-                                                    .label("Skip")
+                                                    .label(tr("Skip"))
                                                     .on_click(move |_, window, cx| {
                                                         on_nav_skip(Page::Home, None, window, cx);
                                                     }),
@@ -250,7 +252,7 @@ impl Render for ConsentView {
                                 .justify_between()
                                 .child(
                                     FluentButton::new("consent-not-now-btn")
-                                        .label("Not now")
+                                        .label(tr("Not now"))
                                         .on_click(move |_, window, cx| {
                                             on_not_now(window, cx);
                                         }),
@@ -259,7 +261,7 @@ impl Render for ConsentView {
                                     FluentButton::new("consent-agree-btn")
                                         .accent()
                                         .focus_handle(self.agree_focus_handle.clone())
-                                        .label("I agree, start capturing")
+                                        .label(tr("I agree, start capturing"))
                                         .disabled(self.agree_busy)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if this.agree_busy {

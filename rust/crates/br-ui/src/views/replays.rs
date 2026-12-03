@@ -26,6 +26,7 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{DELETE, PLAY, VIDEO, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::i18n::{tr, trf};
 use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, ReplayClip, format_bytes, format_duration,
     format_full_date_time_f, friendly_error_text, parse_replay_link,
@@ -231,7 +232,7 @@ impl ReplaysView {
             self.banner = Some(ReplayBanner {
                 severity: InfoBarSeverity::Warning,
                 title: String::new(),
-                message: "That replay no longer exists.".to_string(),
+                message: tr("That replay no longer exists.").to_string(),
                 action: None,
             });
             return;
@@ -240,12 +241,12 @@ impl ReplaysView {
         let at = format_duration(offset_ms);
         self.banner = Some(ReplayBanner {
             severity: InfoBarSeverity::Informational,
-            title: "Replay match".to_string(),
-            message: format!("Replay of {when}, at {at}."),
+            title: tr("Replay match").to_string(),
+            message: trf("Replay of {0}, at {1}.", &[&when, &at]),
             action: Some(ReplayBannerAction::PlayAt {
                 clip,
                 offset_ms,
-                label: format!("Play from {at}"),
+                label: trf("Play from {0}", &[&at]),
             }),
         });
     }
@@ -266,7 +267,7 @@ impl ReplaysView {
                         this.banner = Some(ReplayBanner {
                             severity: InfoBarSeverity::Success,
                             title: String::new(),
-                            message: format!("Saved the last {}.", format_duration(clip.duration_ms)),
+                            message: trf("Saved the last {0}.", &[&format_duration(clip.duration_ms)]),
                             action: None,
                         });
                         this.load(cx);
@@ -340,8 +341,8 @@ impl ReplaysView {
                 }
                 this.banner = Some(ReplayBanner {
                     severity: InfoBarSeverity::Success,
-                    title: "Exported".to_string(),
-                    message: format!("Saved to {export_str}. This copy is not encrypted."),
+                    title: tr("Exported").to_string(),
+                    message: trf("Saved to {0}. This copy is not encrypted.", &[&export_str]),
                     action: Some(ReplayBannerAction::OpenExported {
                         clip: clip.clone(),
                         path: export_str.clone(),
@@ -412,7 +413,7 @@ impl ReplaysView {
         self.banner = Some(ReplayBanner {
             severity: InfoBarSeverity::Informational,
             title: String::new(),
-            message: "Saving the clip\u{2026}".to_string(),
+            message: tr("Saving the clip…").to_string(),
             action: Some(ReplayBannerAction::CancelExport),
         });
         cx.notify();
@@ -461,7 +462,7 @@ impl ReplaysView {
             self.banner = Some(ReplayBanner {
                 severity: InfoBarSeverity::Informational,
                 title: String::new(),
-                message: "Saving cancelled. No file was kept.".to_string(),
+                message: tr("Saving cancelled. No file was kept.").to_string(),
                 action: None,
             });
             cx.notify();
@@ -486,8 +487,8 @@ impl ReplaysView {
         let exists = Path::new(&path).is_file();
         self.banner = Some(ReplayBanner {
             severity: InfoBarSeverity::Success,
-            title: "Exported".to_string(),
-            message: format!("Saved to {path}. This copy is not encrypted."),
+            title: tr("Exported").to_string(),
+            message: trf("Saved to {0}. This copy is not encrypted.", &[&path]),
             action: exists.then(|| ReplayBannerAction::OpenExported {
                 clip: clip.clone(),
                 path: path.clone(),
@@ -513,9 +514,9 @@ impl ReplaysView {
     ) {
         let when = format_full_date_time_f(clip.ts);
         let title_str = if offset_ms > 0 {
-            format!("Replay of {when} from {}", format_duration(offset_ms))
+            trf("Replay of {0} from {1}", &[&when, &format_duration(offset_ms)])
         } else {
-            format!("Replay of {when}")
+            trf("Replay of {0}", &[&when])
         };
 
         // Prefer real MP4 path if exported file or --video exists; otherwise show mock demo preview.
@@ -596,7 +597,7 @@ impl ReplaysView {
         let entries = vec![
             MenuFlyoutEntry::Item {
                 id: "replay-menu-play",
-                label: "Play".into(),
+                label: tr("Play").into(),
                 glyph: PLAY,
                 accelerator: None,
                 on_click: menu_action(cx, move |this, cx| {
@@ -606,7 +607,7 @@ impl ReplaysView {
             MenuFlyoutEntry::Separator,
             MenuFlyoutEntry::DangerItem {
                 id: "replay-menu-delete",
-                label: "Delete".into(),
+                label: tr("Delete").into(),
                 glyph: DELETE,
                 accelerator: Some("Del"),
                 on_click: menu_action(cx, move |this, cx| {
@@ -647,14 +648,14 @@ impl ReplaysView {
                 let offset = *offset_ms;
                 Some(render_content_dialog(
                     "replay-export-warn",
-                    "Export an unencrypted copy?",
+                    tr("Export an unencrypted copy?"),
                     body(
-                        "To play this replay, BetterRecall writes a decrypted MP4 to the place you choose next. That copy is not encrypted and stays until you delete it.",
+                        tr("To play this replay, BetterRecall writes a decrypted MP4 to the place you choose next. That copy is not encrypted and stays until you delete it."),
                     )
                     .text_color(t.text_primary)
                     .into_any_element(),
-                    "Choose where to save",
-                    "Cancel",
+                    tr("Choose where to save"),
+                    tr("Cancel"),
                     false,
                     false,
                     t,
@@ -672,14 +673,15 @@ impl ReplaysView {
                 let when = format_full_date_time_f(clip.ts);
                 Some(render_content_dialog(
                     "replay-delete-dlg",
-                    "Delete replay?",
-                    body(format!(
-                        "The replay from {when} will be deleted. This cannot be undone."
+                    tr("Delete replay?"),
+                    body(trf(
+                        "The replay from {0} will be deleted. This cannot be undone.",
+                        &[&when],
                     ))
                     .text_color(t.text_primary)
                     .into_any_element(),
-                    "Delete",
-                    "Cancel",
+                    tr("Delete"),
+                    tr("Cancel"),
                     true,
                     false,
                     t,
@@ -765,7 +767,7 @@ impl ReplaysView {
                                         .child(
                                             FluentButton::new("replay-player-open-ext")
                                                 .accent()
-                                                .label("Open in default player")
+                                                .label(tr("Open in default player"))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         if this.agent.is_live() {
@@ -792,7 +794,7 @@ impl ReplaysView {
                                         )
                                         .child(
                                             FluentButton::new("replay-player-close")
-                                                .label("Close")
+                                                .label(tr("Close"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.close_in_app_player(window, cx);
                                                 })),
@@ -839,7 +841,7 @@ impl Render for ReplaysView {
                 .pb(px(24.0))
                 .track_focus(&self.focus_handle)
                 .child(
-                    title("Instant replays")
+                    title(tr("Instant replays"))
                         .text_color(t.text_primary)
                         .min_h(px(38.0))
                         .mb(px(12.0)),
@@ -850,15 +852,15 @@ impl Render for ReplaysView {
                         .items_center()
                         .justify_center()
                         .gap(px(12.0))
-                        .child(body_strong("BetterRecall is locked").text_color(t.text_primary))
+                        .child(body_strong(tr("BetterRecall is locked")).text_color(t.text_primary))
                         .child(
-                            body("Unlock BetterRecall to view saved replays.")
+                            body(tr("Unlock BetterRecall to view saved replays."))
                                 .text_color(t.text_secondary),
                         )
                         .child(
                             FluentButton::new("replays-unlock-btn")
                                 .accent()
-                                .label("Unlock")
+                                .label(tr("Unlock"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let agent = this.agent.clone();
                                     // Live: Windows Hello (the agent prompts); mock: fixed secret.
@@ -889,7 +891,7 @@ impl Render for ReplaysView {
             .child(
                 FluentButton::new("replays-save-now")
                     .accent()
-                    .label("Save replay now")
+                    .label(tr("Save replay now"))
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save_now(cx);
@@ -897,7 +899,7 @@ impl Render for ReplaysView {
             )
             .child(
                 FluentButton::new("replays-refresh")
-                    .label("Refresh")
+                    .label(tr("Refresh"))
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reload(cx);
@@ -911,8 +913,8 @@ impl Render for ReplaysView {
         let warning_bar = FluentInfoBar::new(
             "replays-export-warning",
             InfoBarSeverity::Warning,
-            "Exported copies are not encrypted",
-            "Play writes a decrypted MP4 to a place you pick. Anyone who can open that folder can watch it. Delete the copy when you are done.",
+            tr("Exported copies are not encrypted"),
+            tr("Play writes a decrypted MP4 to a place you pick. Anyone who can open that folder can watch it. Delete the copy when you are done."),
         )
         .closable(false);
 
@@ -939,7 +941,7 @@ impl Render for ReplaysView {
                     }
                     ReplayBannerAction::OpenExported { clip, path } => {
                         bar = bar.action(
-                            "Open",
+                            tr("Open"),
                             cx.listener(move |this, _, window, cx| {
                                 if this.agent.is_live() {
                                     if !this.agent.status().locked {
@@ -959,7 +961,7 @@ impl Render for ReplaysView {
                     }
                     ReplayBannerAction::CancelExport => {
                         bar = bar.action(
-                            "Cancel",
+                            tr("Cancel"),
                             cx.listener(|this, _, _, cx| {
                                 this.cancel_export();
                                 cx.notify();
@@ -987,7 +989,7 @@ impl Render for ReplaysView {
                 .items_center()
                 .justify_center()
                 .child(
-                    body("No saved replays. Press the replay hotkey or Save replay now.")
+                    body(tr("No saved replays. Press the replay hotkey or Save replay now."))
                         .text_color(t.text_secondary),
                 )
                 .into_any_element()
@@ -999,9 +1001,9 @@ impl Render for ReplaysView {
                 .map(|(i, clip)| {
                     let when = format_full_date_time_f(clip.ts);
                     let enc = if clip.encrypted {
-                        "encrypted"
+                        tr("encrypted")
                     } else {
-                        "not encrypted"
+                        tr("not encrypted")
                     };
                     let details = format!(
                         "{} · {} · {enc}",
@@ -1062,7 +1064,7 @@ impl Render for ReplaysView {
                                 .items_center()
                                 .child(
                                     FluentButton::new(("replay-play-btn", i))
-                                        .label("Play")
+                                        .label(tr("Play"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.start_play_flow(clip_play.clone(), None, cx);
                                         })),
@@ -1078,7 +1080,7 @@ impl Render for ReplaysView {
                                 .child(
                                     FluentButton::new(("replay-delete-btn", i))
                                         .danger()
-                                        .label("Delete")
+                                        .label(tr("Delete"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.start_delete_flow(clip_del.clone(), cx);
                                         })),
@@ -1130,7 +1132,7 @@ impl Render for ReplaysView {
                     .pb(px(24.0))
                     .gap(px(12.0))
                     .child(
-                        title("Instant replays")
+                        title(tr("Instant replays"))
                             .text_color(t.text_primary)
                             .min_h(px(38.0))
                             .mb(px(12.0)),

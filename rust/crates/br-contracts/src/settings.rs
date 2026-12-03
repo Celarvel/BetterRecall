@@ -211,6 +211,9 @@ pub struct UiSettings {
     /// Accent for the Catppuccin themes (one of `CATPPUCCIN_ACCENTS`); the Windows themes use the system accent.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub catppuccin_accent: String,
+    /// 0.4.5: UI language, "auto" (the Windows display language) or one of `UI_LANGUAGES`.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub language: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
     /// Plan 0.4.2 item 4: the version whose onboarding (or "What's new") the user last finished
@@ -223,6 +226,10 @@ pub struct UiSettings {
     pub donate_shown: String,
     /// "Don't show this again" on the donation prompt: it then opens only from About or Home.
     pub donate_hidden: bool,
+    /// 0.4.5: Settings sections the user collapsed in the group list (comma-separated section
+    /// ids); empty = all open.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub settings_collapsed: String,
 }
 
 impl Default for UiSettings {
@@ -230,11 +237,13 @@ impl Default for UiSettings {
         Self {
             theme: "system".to_string(),
             catppuccin_accent: "mauve".to_string(),
+            language: "auto".to_string(),
             search_always_on_top: true,
             start_minimized: true,
             onboarded: String::new(),
             donate_shown: String::new(),
             donate_hidden: false,
+            settings_collapsed: String::new(),
         }
     }
 }
@@ -249,6 +258,9 @@ pub const UI_THEMES: &[&str] = &[
     "catppuccin-macchiato",
     "catppuccin-mocha",
 ];
+
+/// `ui.language` values (0.4.5): "auto" follows the Windows display language.
+pub const UI_LANGUAGES: &[&str] = &["auto", "en", "ja", "ko", "de", "zh-CN", "es", "fr", "pt-BR", "vi", "ru"];
 
 /// `ui.catppuccinAccent` values: the 14 Catppuccin accent colors.
 pub const CATPPUCCIN_ACCENTS: &[&str] = &[
@@ -555,6 +567,9 @@ pub struct InferenceSettings {
     /// (`laptop_power::LAPTOP_MODES`). An explicit device choice still wins.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub laptop_mode: String,
+    /// 0.4.5: threads for background AI work on the CPU; 0 is Auto (efficiency cores on a hybrid
+    /// CPU, else the benchmark's pick or a quarter of the logical processors).
+    pub cpu_threads: i32,
 }
 
 impl Default for InferenceSettings {
@@ -568,6 +583,7 @@ impl Default for InferenceSettings {
             fake: false,
             edition: "full".to_string(),
             laptop_mode: "npuElseCpu".to_string(),
+            cpu_threads: 0,
         }
     }
 }
@@ -736,7 +752,7 @@ pub struct LogSettings {
 impl Default for LogSettings {
     fn default() -> Self {
         Self {
-            level: "info".to_string(),
+            level: "error".to_string(),
         }
     }
 }
@@ -1009,7 +1025,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 81] = [
+    let rules: [(&'static str, bool); 84] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1101,6 +1117,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "inference.laptopMode",
             crate::laptop_power::LAPTOP_MODES.contains(&s.inference.laptop_mode.as_str()),
         ),
+        (
+            "inference.cpuThreads",
+            range_i32(s.inference.cpu_threads, 0, crate::cpu_threads::CPU_THREADS_MAX),
+        ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
         ("security.unlockTimeoutMin", range_i32(s.security.unlock_timeout_min, 1, 1440)),
@@ -1141,6 +1161,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ),
         ("ui.theme", UI_THEMES.contains(&s.ui.theme.as_str())),
         ("ui.catppuccinAccent", CATPPUCCIN_ACCENTS.contains(&s.ui.catppuccin_accent.as_str())),
+        ("ui.language", UI_LANGUAGES.contains(&s.ui.language.as_str())),
         (
             "ui.onboarded",
             s.ui.onboarded.len() <= 32
@@ -1150,6 +1171,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "ui.donateShown",
             s.ui.donate_shown.len() <= 32
                 && s.ui.donate_shown.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+        ),
+        (
+            "ui.settingsCollapsed",
+            s.ui.settings_collapsed.len() <= 256
+                && s.ui.settings_collapsed.bytes().all(|b| b.is_ascii_alphabetic() || b == b','),
         ),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),

@@ -546,6 +546,17 @@ impl AgentHost {
         }
         // Before the worker first starts: finish an edition switch's model cleanup.
         self.prune_stale_models();
+        // 0.4.5 (D1): OCR scripts 0.4.3/0.4.4 pruned come back after an in-app update too
+        // (Setup /S keeps the model mode and downloads nothing).
+        {
+            let me = Arc::clone(self);
+            let _ = std::thread::Builder::new()
+                .name("ocr-scripts".into())
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(90));
+                    me.fetch_missing_ocr_scripts();
+                });
+        }
         if s.security.memory_isolation {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
@@ -2746,6 +2757,37 @@ impl AgentHost {
     /// worker did not load (`cache\models-used.json`) go. Each is written to `selection.json`
     /// so no download brings it back unasked; when the worker later wants one, the Models page
     /// offers it. Then [`Self::tidy_models`] deletes.
+    /// 0.4.5 (D1): with OCR installed, downloads the recognisers missing from its folder
+    /// (verified files are skipped). Quiet: no UI stream, a log line either way.
+    pub fn fetch_missing_ocr_scripts(&self) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let live = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
+        let ocr_dir = models_dir.join("ocr");
+        let Some(comp) = catalog.component("ocr") else {
+            return;
+        };
+        if !ocr_dir.join("manifest.json").is_file() {
+            return;
+        }
+        let missing: Vec<&str> = comp
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|p| !ocr_dir.join(p).is_file())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        AgentLog::info(&format!("models: fetching OCR recognisers: {}", missing.join(", ")));
+        match self.models_download("ocr", &mut |_| {}, &CancelToken::none()) {
+            Ok(()) => AgentLog::info("models: OCR recognisers fetched"),
+            Err(e) => AgentLog::warn(&format!("models: OCR recognisers not fetched: {e}")),
+        }
+    }
+
     fn prune_after_bench(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
         if self.models_downloading.load(Ordering::Acquire) {
             return;
@@ -2778,7 +2820,9 @@ impl AgentHost {
             {
                 sel.exclude(br_fetch::selection::SIGLIP, None);
             }
-            for id in ["nsfw-classifier", "ocr"] {
+            // 0.4.5 (user decision D1): every OCR recogniser stays installed; only the NSFW
+            // precision this PC does not load is pruned.
+            for id in ["nsfw-classifier"] {
                 let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))
                 else {
                     continue;
@@ -3445,6 +3489,7 @@ impl AgentControl for AgentHost {
             ));
         };
         let worker = self.worker.clone();
+        let threads_worker = self.worker.clone();
         let settings_store = self.core.settings().clone();
         let devices = capture.devices().clone();
         let target = AgentBenchTarget::from_capture(
@@ -3460,7 +3505,12 @@ impl AgentControl for AgentHost {
         .map_err(|e| match e {
             BenchError::Cancelled => AgentError::Cancelled,
             BenchError::Failed(msg) => AgentError::InvalidOperation(msg),
-        })?;
+        })?
+        .with_cpu_threads_bench(Arc::new(move |ct2| match threads_worker.bench_threads(ct2) {
+            Ok(res) => Ok(res),
+            Err(WorkerError::Cancelled) => Err(BenchError::Cancelled),
+            Err(e) => Err(BenchError::Failed(e.message().to_string())),
+        }));
         let report =
             BenchRunner::run(&target, Duration::from_millis(2500), Utc::now, ct).map_err(|e| {
                 match e {

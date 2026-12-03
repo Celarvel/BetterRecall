@@ -80,6 +80,16 @@ Through the Update switch, so there is no new setting and no new network path (R
 
 Why a revoked key does not stop the app from starting: signatures carry no trustworthy time, so a revoked key cannot tell "signed before the theft" from "signed by the thief". Stopping every install signed with it would brick all of them at once, including the ones that are fine. Whoever can write the install folder can already patch the checkers (R9's limit), so refusing to start buys little. Refusing *updates* from that key is what stops the real attack.
 
+### Hybrid signatures (0.4.5)
+
+A future quantum computer could forge ECDSA signatures, and update signatures are what an attacker would forge. 0.4.5 therefore signs with ECDSA P-256 and ML-DSA-65 (FIPS 204) together; a forger has to break both. Plan: `docs\v0.4.5-pqc-plan.md`.
+
+- Every root and release key gets an ML-DSA-65 half. The `keyid` stays the fingerprint of the P-256 key.
+- A trust file with `"format": 2` carries `"mldsa65": "<base64 public key>"` on every key, and every signature under it carries `"mldsa65": "<base64 signature>"` next to `sig` (ML-DSA context `BetterRecall release trust`). A signature counts only when both halves verify. A chain never changes format: a format-2 file only follows a format-2 file.
+- 0.4.4 and older read every JSON file with unknown fields refused, so the classical files stay as they are: `trust-N` and `update.sig.json` keep P-256-only signatures. The hybrid chain is published next to them as `trust-pq-N.json` + `trust-pq-N.sig.json` on the `trust` release, and each release also gets `update.pq.sig.json`. Both chains are renewed and rotated together.
+- A build embeds one root. A hybrid build's embedded `trust-1.json` is format 2; that format decides what the build reads: it fetches `trust-pq-N`, stores them in `<home>\cache\updates\trust-pq\`, and checks `update.pq.sig.json`. `integrity.sig.json` in a hybrid layout is hybrid. Installed files keep the `trust-N` names in both schemes.
+- Signing tools: `br-sign pq-keygen` adds the half to an existing key, `trust init --pq` starts the hybrid chain, and `release_keys.py ceremony --pq` does both for the vault. See `rust\crates\br-sign\README.md`.
+
 ### Procedures
 
 **Planned release-key rotation** (yearly, or when moving to a hardware key):
@@ -95,6 +105,8 @@ Why a revoked key does not stop the app from starting: signatures carry no trust
 **Lost or stolen root key**: the two remaining root keys sign a trust file that replaces it with a new third root key (threshold still 2). If two root keys are lost, the trust chain cannot continue: publish a new build with a new `trust-1.json` and tell users to reinstall by hand. The three separate storage places exist to make this case unlikely.
 
 **Trust renewal**: before `expires`, two root keys sign the next version with only a new `expires`.
+
+From 0.4.5 every procedure runs on both chains (`trust-N` and `trust-pq-N`).
 
 Every procedure is a short checklist in `rust\crates\br-sign\README.md`, run on an offline machine for root keys. The private root keys never touch the signing or build machine.
 

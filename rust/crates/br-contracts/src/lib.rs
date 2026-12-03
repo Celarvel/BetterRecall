@@ -4,6 +4,7 @@
 //! Wire types, pipe framing (line and binary), full settings schema and validation,
 //! install/data layout, and Whisper language table shared across BetterRecall crates.
 
+pub mod cpu_threads;
 pub mod edition;
 pub mod framing;
 pub mod json;
@@ -17,6 +18,7 @@ pub mod settings;
 pub mod text;
 pub mod whisper_languages;
 
+pub use cpu_threads::{CPU_THREADS_MAX, CpuThreadsBench, CpuThreadsRun};
 pub use edition::{Availability, Edition, Feature, InstallChoice};
 pub use framing::{
     BinaryFrame, Envelope, ErrorReply, Frame, FrameError, LineError, LineProtocol, LineReader,

@@ -31,10 +31,11 @@ use crate::fluent::controls::{
     InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_content_dialog_async, render_dropdown_popup,
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
-use crate::fluent::icons::{MORE, glyph_icon};
+use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, MORE, glyph_icon};
 use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, RecoveryStatus, format_int_commas,
     friendly_error_text,
@@ -43,9 +44,10 @@ use crate::mock::{
 use crate::theme;
 use crate::views::models_page::ModelsView;
 use crate::views::settings_schema::{
-    SETTINGS_NAV_GROUPS, SettingDescriptor, SettingKind, SettingsEditor, adapter_choices,
-    descriptors_in_group, find_descriptor, format_num, format_setting_for_input, get_bool,
-    get_double, get_int, get_string, get_string_list, group_label,
+    SETTINGS_NAV_GROUPS, SETTINGS_NAV_SECTIONS, SettingDescriptor, SettingKind, SettingsEditor,
+    adapter_choices, descriptors_in_group, find_descriptor, format_collapsed, format_num,
+    format_setting_for_input, get_bool, get_double, get_int, get_string, get_string_list,
+    group_label, parse_collapsed, renamed_group, section_of_group,
 };
 use crate::views::os_integrity_page::OsIntegrityView;
 use crate::views::update_page::{SettingsChangedCallback, UpdateView};
@@ -56,6 +58,10 @@ const SHELL_TOP_BREAKPOINT: f32 = 860.0;
 
 /// V7: space between a combo box and its popup.
 const COMBO_POPUP_GAP: f32 = 4.0;
+
+/// How close to the end of a group the page may be scrolled for the save footer, when it
+/// appears, to keep the end in view (the footer is about 49 px tall).
+const FOOTER_PIN_SLACK: f32 = 64.0;
 
 /// Main nav folded to the compact rail (48 px) plus the content border, while Settings is open.
 const SETTINGS_RAIL_W: f32 = 49.0;
@@ -101,6 +107,10 @@ pub struct SettingsShellView {
     nav_scroll: gpui::ScrollHandle,
     nav_scrolled_to: String,
     nav_scrolled_h: f32,
+    /// The group page's scroll; the save footer keeps the page end in view when it appears.
+    group_scroll: gpui::ScrollHandle,
+    /// The save footer was shown at the last render.
+    footer_shown: std::cell::Cell<bool>,
     editor: SettingsEditor,
     on_navigate: SettingsNavigateCb,
     on_settings_changed: SettingsChangedCallback,
@@ -110,6 +120,10 @@ pub struct SettingsShellView {
     os_integrity_view: Entity<OsIntegrityView>,
     /// Benchmark, Help and About views, owned by the shell (`PAGE_GROUPS`).
     page_views: Vec<(&'static str, AnyView)>,
+    /// Extra views rendered under a schema group (e.g. Diagnostics under Logs).
+    group_extras: Vec<(&'static str, AnyView)>,
+    /// Collapsed section ids in the wide group list (`ui.settingsCollapsed`).
+    collapsed: Vec<&'static str>,
 
     /// Text/Number/Path/IntList input states keyed by setting key.
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -153,6 +167,8 @@ pub struct SettingsShellView {
 
     dialog: Option<SettingsDialog>,
     focus_handle: FocusHandle,
+    /// Language the input placeholders were set in; they are set again when it changes.
+    last_lang: &'static str,
     _subscriptions: Vec<Subscription>,
     /// 0.4.2 item 7.2: turn-on dialog for `ai.bypassPermissions`.
     bypass: crate::views::bypass::BypassFlow,
@@ -169,6 +185,10 @@ impl SettingsShellView {
     ) -> Self {
         let settings = agent.settings();
         let active_group = resolve_group(initial_group.as_deref(), "appearance");
+        let mut collapsed = parse_collapsed(&settings.ui.settings_collapsed);
+        if let Some(sec) = section_of_group(&active_group) {
+            collapsed.retain(|&id| id != sec.id);
+        }
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
         let update_view =
             cx.new(|cx| UpdateView::new(agent.clone(), on_settings_changed.clone(), cx));
@@ -191,15 +211,15 @@ impl SettingsShellView {
         let ai_status = agent.ai_status();
 
         let pw_current_input =
-            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Current password"));
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Current password")));
         let pw_new_input =
-            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("New password"));
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("New password")));
         let passphrase_input =
-            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Passphrase"));
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Passphrase")));
         let pw_again_input = cx
-            .new(|cx| InputState::new(window, cx).masked(true).placeholder("New password again"));
+            .new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("New password again")));
         let ai_key_input =
-            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Paste the API key"));
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Paste the API key")));
 
         let focus_handle = cx.focus_handle().tab_stop(true);
         let mut view = Self {
@@ -208,6 +228,8 @@ impl SettingsShellView {
             nav_scroll: gpui::ScrollHandle::new(),
             nav_scrolled_to: String::new(),
             nav_scrolled_h: 0.0,
+            group_scroll: gpui::ScrollHandle::new(),
+            footer_shown: std::cell::Cell::new(false),
             editor: SettingsEditor::new(settings),
             on_navigate,
             on_settings_changed,
@@ -215,6 +237,8 @@ impl SettingsShellView {
             update_view,
             os_integrity_view,
             page_views: Vec::new(),
+            group_extras: Vec::new(),
+            collapsed,
             inputs: HashMap::new(),
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
@@ -238,6 +262,7 @@ impl SettingsShellView {
             dialog: None,
             agent_busy: false,
             focus_handle,
+            last_lang: crate::i18n::current(),
             _subscriptions: Vec::new(),
             bypass: crate::views::bypass::BypassFlow::new(window, cx),
         };
@@ -266,9 +291,37 @@ impl SettingsShellView {
         self.page_views.push((group, view));
     }
 
+    /// Extra view shown at the bottom of a schema group.
+    pub fn set_group_extra(&mut self, group: &'static str, view: AnyView) {
+        self.group_extras.retain(|(g, _)| *g != group);
+        self.group_extras.push((group, view));
+    }
+
+    fn uncollapse_section_of(&mut self, group: &str) {
+        if let Some(sec) = section_of_group(group) {
+            self.collapsed.retain(|&id| id != sec.id);
+        }
+    }
+
+    fn toggle_section(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if let Some(pos) = self.collapsed.iter().position(|&s| s == id) {
+            self.collapsed.remove(pos);
+        } else {
+            self.collapsed.push(id);
+        }
+        cx.notify();
+        let value = format_collapsed(&self.collapsed);
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            let _ = agent.set_string_setting("ui.settingsCollapsed", value);
+        })
+        .detach();
+    }
+
     /// The shell shows a `PAGE_GROUPS` page inside Settings.
     pub fn show_page_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
         self.active_group = group.to_string();
+        self.uncollapse_section_of(group);
         self.open_dropdown = None;
         self.overflow_open = false;
         cx.notify();
@@ -302,6 +355,7 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) {
         let next = resolve_group(group, &self.active_group);
+        self.uncollapse_section_of(&next);
         self.active_group = next;
         self.open_dropdown = None;
         self.overflow_open = false;
@@ -344,6 +398,9 @@ impl SettingsShellView {
     /// fetching again here would emit another `SettingsLoaded` and loop forever.
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fresh = self.agent.settings();
+        // A section the user collapses may hold the open group: the header then shows the
+        // selection bar, so a settings push never reopens it.
+        self.collapsed = parse_collapsed(&fresh.ui.settings_collapsed);
         self.rebase_on(fresh, window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
@@ -405,6 +462,33 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    /// The UI language changed since the placeholders were set: set them again.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = crate::i18n::current();
+        if self.last_lang == lang {
+            return;
+        }
+        self.last_lang = lang;
+        for (inp, text) in [
+            (&self.pw_current_input, "Current password"),
+            (&self.pw_new_input, "New password"),
+            (&self.passphrase_input, "Passphrase"),
+            (&self.pw_again_input, "New password again"),
+            (&self.ai_key_input, "Paste the API key"),
+        ] {
+            inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
+        }
+        for (key, inp) in &self.inputs {
+            if let Some(d) = find_descriptor(key) {
+                let hint = input_placeholder(d);
+                inp.update(cx, |inp, cx| inp.set_placeholder(hint, window, cx));
+            }
+        }
+        for inp in self.list_add_inputs.values() {
+            inp.update(cx, |inp, cx| inp.set_placeholder(tr("Add an entry"), window, cx));
+        }
+    }
+
     fn ensure_group_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.active_group.clone();
         let descs: Vec<&'static SettingDescriptor> = descriptors_in_group(&group).collect();
@@ -422,18 +506,7 @@ impl SettingsShellView {
                             .get(d.key)
                             .cloned()
                             .unwrap_or_else(|| format_setting_for_input(&self.editor.working, d));
-                        let placeholder = match d.kind {
-                            SettingKind::Path => "Default location".to_string(),
-                            SettingKind::IntList => "All monitors".to_string(),
-                            SettingKind::Int | SettingKind::Double => {
-                                if let (Some(lo), Some(hi)) = (d.min, d.max) {
-                                    format!("{} to {}", format_num(lo), format_num(hi))
-                                } else {
-                                    String::new()
-                                }
-                            }
-                            _ => String::new(),
-                        };
+                        let placeholder = input_placeholder(d);
                         let ent = cx.new(|cx| {
                             let mut st = InputState::new(window, cx).placeholder(placeholder);
                             if !initial.is_empty() {
@@ -458,7 +531,7 @@ impl SettingsShellView {
                     }
                 }
                 SettingKind::StringList if !self.list_add_inputs.contains_key(d.key) => {
-                    let ent = cx.new(|cx| InputState::new(window, cx).placeholder("Add an entry"));
+                    let ent = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Add an entry")));
                     let key = d.key;
                     let sub = cx.subscribe_in(
                         &ent,
@@ -626,9 +699,9 @@ impl SettingsShellView {
                     .child(action_card_header("Recovery code", RECOVERY_CARD_TEXT, t))
                     .child(
                         caption(match (locked, set) {
-                            (true, _) => LOCKED_SECURITY_TEXT,
-                            (false, true) => "A recovery code is set.",
-                            (false, false) => "No recovery code is set.",
+                            (true, _) => tr(LOCKED_SECURITY_TEXT),
+                            (false, true) => tr("A recovery code is set."),
+                            (false, false) => tr("No recovery code is set."),
                         })
                         .text_color(t.text_secondary),
                     )
@@ -638,7 +711,7 @@ impl SettingsShellView {
                             .items_center()
                             .child(
                                 FluentButton::new("settings-recovery-create")
-                                    .label(if set { "Replace" } else { "Create a recovery code" })
+                                    .label(if set { tr("Replace") } else { tr("Create a recovery code") })
                                     .disabled(self.agent_busy || locked)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.run_agent_call(
@@ -667,7 +740,7 @@ impl SettingsShellView {
                             .when(set, |row| {
                                 row.child(
                                     FluentButton::new("settings-recovery-remove")
-                                        .label("Remove")
+                                        .label(tr("Remove"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.dialog =
                                                 Some(SettingsDialog::RecoveryRemove { error: None });
@@ -730,11 +803,11 @@ impl SettingsShellView {
                 }
             }
             let msg = if other_groups.is_empty() {
-                "Some values are not valid. Fix the highlighted settings.".to_string()
+                tr("Some values are not valid. Fix the highlighted settings.").to_string()
             } else {
-                format!(
-                    "Some values are not valid in: {}.",
-                    other_groups.join(", ")
+                trf(
+                    "Some values are not valid in: {0}.",
+                    &[&other_groups.join(", ")],
                 )
             };
             self.save_bar = Some((InfoBarSeverity::Error, msg));
@@ -770,8 +843,9 @@ impl SettingsShellView {
                 if theme_changed {
                     theme::apply_theme_setting(&new_theme.theme, &new_theme.catppuccin_accent, cx);
                 }
+                crate::i18n::apply_language_setting(&new_theme.language, cx);
                 (self.on_settings_changed)(window, cx);
-                self.save_bar = Some((InfoBarSeverity::Success, "Settings saved.".to_string()));
+                self.save_bar = Some((InfoBarSeverity::Success, tr("Settings saved.").to_string()));
             }
             Err(err) if is_passphrase_needed(&err.message) => {
                 // SettingsSaveFlow.SaveWithPassphraseAsync: ask, verify, then the same Save again.
@@ -785,9 +859,9 @@ impl SettingsShellView {
                 if let Some(bad) = self.editor.note_agent_error(&err.message) {
                     let msg = match find_descriptor(bad) {
                         Some(d) if d.group != self.active_group => {
-                            format!("Some values are not valid in: {}.", group_label(d.group))
+                            trf("Some values are not valid in: {0}.", &[&group_label(d.group)])
                         }
-                        _ => "Some values are not valid. Fix the highlighted settings.".to_string(),
+                        _ => tr("Some values are not valid. Fix the highlighted settings.").to_string(),
                     };
                     self.save_bar = Some((InfoBarSeverity::Error, msg));
                 } else {
@@ -832,13 +906,13 @@ impl SettingsShellView {
             .min_w_0()
             .gap(px(2.0))
             .justify_center()
-            .child(body(d.label).text_color(if enabled {
+            .child(body(tr(d.label)).text_color(if enabled {
                 t.text_primary
             } else {
                 t.text_disabled
             }))
             .when_some(
-                setting_description(d.key, d.description, self.pw_status.hello_available),
+                setting_description(d.key, d.description, self.pw_status.hello_available).map(tr),
                 |col, desc| {
                     col.child(caption(desc).text_color(if enabled {
                         t.text_secondary
@@ -899,7 +973,7 @@ impl SettingsShellView {
         match d.kind {
             SettingKind::ReadOnlyBool => {
                 let val = get_bool(&self.editor.working, d.key);
-                body(if val { "Yes" } else { "No" })
+                body(if val { tr("Yes") } else { tr("No") })
                     .text_color(t.text_primary)
                     .into_any_element()
             }
@@ -908,9 +982,9 @@ impl SettingsShellView {
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
-                    .accessible_name(d.label)
+                    .accessible_name(tr(d.label))
                     .disabled(!enabled)
-                    .on_off_content("On", "Off")
+                    .on_off_content(tr("On"), tr("Off"))
                     .on_toggle(move |next, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             if key == crate::views::bypass::AI_KEY && next {
@@ -976,7 +1050,7 @@ impl SettingsShellView {
                     .choices
                     .iter()
                     .find(|c| c.value == cur_val)
-                    .map(|c| c.label)
+                    .map(|c| choice_label(d.key, c))
                     .unwrap_or(cur_val.as_str())
                     .to_string();
                 let is_open = self.open_dropdown == Some(d.key);
@@ -999,7 +1073,7 @@ impl SettingsShellView {
                                             self.pw_status.hello_available,
                                         )
                                     })
-                                    .map(|c| SharedString::new_static(c.label))
+                                    .map(|c| SharedString::new_static(choice_label(key, c)))
                                     .collect(),
                             )
                             .disabled(!enabled)
@@ -1020,7 +1094,7 @@ impl SettingsShellView {
             SettingKind::Adapter => {
                 let cur_val = get_string(&self.editor.working, d.key);
                 let cur_label = if cur_val.eq_ignore_ascii_case("auto") || cur_val.is_empty() {
-                    "Automatic".to_string()
+                    tr("Automatic").to_string()
                 } else {
                     cur_val
                 };
@@ -1032,7 +1106,7 @@ impl SettingsShellView {
                         FluentDropdownButton::new(key_id("set-adapter", key), cur_label)
                             .min_w(px(260.0))
                             .fit_choices(
-                                std::iter::once(SharedString::new_static("Automatic"))
+                                std::iter::once(SharedString::new_static(tr("Automatic")))
                                     .chain(self.gpu_adapters.iter().map(|g| g.clone().into()))
                                     .collect(),
                             )
@@ -1106,7 +1180,7 @@ impl SettingsShellView {
                     ))
                     .child(
                         FluentButton::new(key_id("set-browse", key))
-                            .label("Browse")
+                            .label(tr("Browse"))
                             .disabled(!enabled)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if !this.agent.is_live() {
@@ -1235,7 +1309,7 @@ impl SettingsShellView {
                             ))
                             .child(
                                 FluentButton::new(key_id("set-listadd-btn", key))
-                                    .label("Add")
+                                    .label(tr("Add"))
                                     .disabled(!enabled)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.add_string_list_entry(key, window, cx);
@@ -1243,7 +1317,7 @@ impl SettingsShellView {
                             )
                             .child(
                                 FluentButton::new(key_id("set-listrem-btn", key))
-                                    .label("Remove selected")
+                                    .label(tr("Remove selected"))
                                     .disabled(!enabled || sel_idx.is_none())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_string_list_selected(key, cx);
@@ -1266,13 +1340,13 @@ impl SettingsShellView {
                     .gap(px(16.0))
                     .items_center()
                     .child(
-                        body("Measure this PC to get recommended settings.")
+                        body(tr("Measure this PC to get recommended settings."))
                             .text_color(t.text_primary)
                             .flex_1()
                             .min_w_0(),
                     )
                     .child(
-                        FluentHyperlinkButton::new("settings-open-bench", "Open benchmark")
+                        FluentHyperlinkButton::new("settings-open-bench", tr("Open benchmark"))
                             .on_click(move |_, window, cx| {
                                 on_nav(Page::Bench, None, window, cx);
                             }),
@@ -1298,7 +1372,7 @@ impl SettingsShellView {
                     .child(
                         h_flex().gap(px(8.0)).items_center().child(
                             FluentButton::new("settings-run-bench")
-                                .label("Run benchmark")
+                                .label(tr("Run benchmark"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let agent = this.agent.clone();
                                     cx.spawn(async move |weak, cx| {
@@ -1323,21 +1397,26 @@ impl SettingsShellView {
                                 v_flex()
                                     .gap(px(4.0))
                                     .child(
-                                        body_strong(format!("Chosen device: {chosen}"))
+                                        body_strong(trf("Chosen device: {0}", &[&chosen]))
                                             .text_color(t.text_primary),
                                     )
                                     .children(r.devices.iter().map(|dev| {
                                         let name = &dev.device;
                                         let line = if dev.ok {
-                                            format!(
-                                                "{name} ({}): image {:.1} ms, text {:.1} ms, match {:.4}",
-                                                dev.ep, dev.image_ms, dev.text_ms, dev.cosine
+                                            trf(
+                                                "{0} ({1}): image {2} ms, text {3} ms, match {4}",
+                                                &[
+                                                    &name,
+                                                    &dev.ep,
+                                                    &format!("{:.1}", dev.image_ms),
+                                                    &format!("{:.1}", dev.text_ms),
+                                                    &format!("{:.4}", dev.cosine),
+                                                ],
                                             )
                                         } else {
-                                            format!(
-                                                "{name} ({}): failed. {}",
-                                                dev.ep,
-                                                dev.error.as_deref().unwrap_or("")
+                                            trf(
+                                                "{0} ({1}): failed. {2}",
+                                                &[&name, &dev.ep, &dev.error.as_deref().unwrap_or("")],
                                             )
                                         };
                                         body(line).text_color(t.text_primary)
@@ -1355,14 +1434,14 @@ impl SettingsShellView {
         // Recheck W10: password and recovery code change only while the history is unlocked.
         let locked = self.agent.status().locked;
         let mut state_text =
-            password_state_text(is_set, self.pw_status.hello_available).to_string();
+            tr(password_state_text(is_set, self.pw_status.hello_available)).to_string();
         if locked {
-            state_text = format!("{state_text} {LOCKED_SECURITY_TEXT}");
+            state_text = trf("{0} {1}", &[&state_text, &tr(LOCKED_SECURITY_TEXT)]);
         }
         if self.pw_status.retry_after_s > 0 {
-            state_text.push_str(&format!(
-                " Too many wrong tries. Try again in {} s.",
-                self.pw_status.retry_after_s
+            state_text.push_str(&trf(
+                " Too many wrong tries. Try again in {0} s.",
+                &[&self.pw_status.retry_after_s],
             ));
         }
 
@@ -1387,9 +1466,9 @@ impl SettingsShellView {
                             .child(
                                 FluentButton::new("settings-pw-set")
                                     .label(if is_set {
-                                        "Change password"
+                                        tr("Change password")
                                     } else {
-                                        "Set password"
+                                        tr("Set password")
                                     })
                                     .disabled(locked)
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1419,7 +1498,7 @@ impl SettingsShellView {
                             .when(is_set, |row| {
                                 row.child(
                                     FluentButton::new("settings-pw-remove")
-                                        .label("Remove password")
+                                        .label(tr("Remove password"))
                                         .disabled(locked)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.pw_current_input.update(cx, |i, cx| {
@@ -1446,33 +1525,35 @@ impl SettingsShellView {
     ) -> AnyElement {
         let st = &self.ai_status;
         let state_text = if st.key_set {
-            format!(
-                "A key is saved. Sends go to {}, model {}, at {}.",
-                st.provider, st.model, st.endpoint
+            trf(
+                "A key is saved. Sends go to {0}, model {1}, at {2}.",
+                &[&st.provider, &st.model, &st.endpoint],
             )
         } else {
-            format!(
-                "No key saved. Provider {}, model {}, endpoint {}.",
-                st.provider, st.model, st.endpoint
+            trf(
+                "No key saved. Provider {0}, model {1}, endpoint {2}.",
+                &[&st.provider, &st.model, &st.endpoint],
             )
         };
         let usage_text = st.usage.as_ref().map(|u| {
             let req_lim = if u.request_limit <= 0 {
-                "no limit".to_string()
+                tr("no limit").to_string()
             } else {
                 format_int_commas(i64::from(u.request_limit))
             };
             let tok_lim = if u.token_limit <= 0 {
-                "no limit".to_string()
+                tr("no limit").to_string()
             } else {
                 format_int_commas(u.token_limit)
             };
-            format!(
-                "Today: {} of {} requests, {} of {} tokens",
-                format_int_commas(i64::from(u.requests)),
-                req_lim,
-                format_int_commas(u.tokens),
-                tok_lim
+            trf(
+                "Today: {0} of {1} requests, {2} of {3} tokens",
+                &[
+                    &format_int_commas(i64::from(u.requests)),
+                    &req_lim,
+                    &format_int_commas(u.tokens),
+                    &tok_lim,
+                ],
             )
         });
 
@@ -1514,7 +1595,7 @@ impl SettingsShellView {
                             )
                             .child(
                                 FluentButton::new("settings-ai-key-save")
-                                    .label("Save")
+                                    .label(tr("Save"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let key = this.ai_key_input.read(cx).value().to_string();
                                         if key.is_empty() {
@@ -1545,7 +1626,7 @@ impl SettingsShellView {
                             .when(st.key_set, |row| {
                                 row.child(
                                     FluentButton::new("settings-ai-key-remove")
-                                        .label("Remove key")
+                                        .label(tr("Remove key"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.run_agent_call(
                                                 |agent| agent.ai_clear_key(),
@@ -1579,7 +1660,7 @@ impl SettingsShellView {
         let (items, values, selected_idx, min_w): (Vec<SharedString>, Vec<String>, usize, f32) =
             if d.kind == SettingKind::Adapter {
                 let mut vals = vec!["auto".to_string()];
-                let mut labels = vec![SharedString::new_static("Automatic")];
+                let mut labels = vec![SharedString::new_static(tr("Automatic"))];
                 for gpu in &self.gpu_adapters {
                     vals.push(gpu.clone());
                     labels.push(gpu.clone().into());
@@ -1602,7 +1683,8 @@ impl SettingsShellView {
                     .iter()
                     .filter(|c| choice_offered(key, c.value, &cur, self.pw_status.hello_available))
                     .collect();
-                let labels: Vec<SharedString> = offered.iter().map(|c| c.label.into()).collect();
+                let labels: Vec<SharedString> =
+                    offered.iter().map(|c| choice_label(key, c).into()).collect();
                 let vals: Vec<String> = offered.iter().map(|c| c.value.to_string()).collect();
                 let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);
                 (labels, vals, idx, 180.0)
@@ -1716,19 +1798,20 @@ impl SettingsShellView {
     ) -> Option<AnyElement> {
         match self.dialog.as_ref()? {
             SettingsDialog::ConfirmCloudEnable { provider_label } => {
-                let msg = format!(
-                    "Turning this on ends the no-network guarantee: BetterRecall will be able to send images to {provider_label} over the internet.\n\n\
+                let msg = trf(
+                    "Turning this on ends the no-network guarantee: BetterRecall will be able to send images to {0} over the internet.\n\n\
                      - Nothing is sent until you press Describe on a capture and then Send.\n\
                      - Only the image shown in the preview is sent; when redaction is on, that is the redacted copy.\n\
-                     - {provider_label}'s own privacy terms apply to what you send.\n\
-                     - Turn cloud describe off to restore the guarantee."
+                     - {1}'s own privacy terms apply to what you send.\n\
+                     - Turn cloud describe off to restore the guarantee.",
+                    &[&provider_label, &provider_label],
                 );
                 Some(render_content_dialog(
                     "settings-ai-confirm",
-                    "End the no-network guarantee?",
+                    tr("End the no-network guarantee?"),
                     body(msg).text_color(t.text_primary).into_any_element(),
-                    "Turn on and end guarantee",
-                    "Cancel",
+                    tr("Turn on and end guarantee"),
+                    tr("Cancel"),
                     true,
                     false,
                     t,
@@ -1750,11 +1833,11 @@ impl SettingsShellView {
                     .gap(px(8.0))
                     .child(
                         // U17: no "switch back to Windows Hello" on a PC without Hello.
-                        body(password_dialog_text(self.agent.password_status().hello_available))
+                        body(tr(password_dialog_text(self.agent.password_status().hello_available)))
                             .text_color(t.text_primary),
                     )
                     .when(is_change, |col| {
-                        col.child(caption("Current password").text_color(t.text_secondary))
+                        col.child(caption(tr("Current password")).text_color(t.text_secondary))
                             .child(render_fluent_text_box(
                                 "pw-dlg-cur",
                                 &self.pw_current_input,
@@ -1765,7 +1848,7 @@ impl SettingsShellView {
                                 cx,
                             ))
                     })
-                    .child(caption("New password").text_color(t.text_secondary))
+                    .child(caption(tr("New password")).text_color(t.text_secondary))
                     .child(render_fluent_text_box(
                         "pw-dlg-new",
                         &self.pw_new_input,
@@ -1775,7 +1858,7 @@ impl SettingsShellView {
                         window,
                         cx,
                     ))
-                    .child(caption("New password again").text_color(t.text_secondary))
+                    .child(caption(tr("New password again")).text_color(t.text_secondary))
                     .child(render_fluent_text_box(
                         "pw-dlg-again",
                         &self.pw_again_input,
@@ -1793,13 +1876,13 @@ impl SettingsShellView {
                 Some(render_content_dialog_async(
                     "settings-pw-set-dlg",
                     if is_change {
-                        "Change password"
+                        tr("Change password")
                     } else {
-                        "Set password"
+                        tr("Set password")
                     },
                     body_el,
-                    "Save",
-                    "Cancel",
+                    tr("Save"),
+                    tr("Cancel"),
                     false,
                     false,
                     t,
@@ -1819,7 +1902,7 @@ impl SettingsShellView {
                         if next != again {
                             this.dialog = Some(SettingsDialog::PasswordSet {
                                 is_change,
-                                error: Some("The new passwords do not match.".to_string()),
+                                error: Some(tr("The new passwords do not match.").to_string()),
                             });
                             cx.notify();
                             return;
@@ -1827,7 +1910,7 @@ impl SettingsShellView {
                         if next.len() < 6 {
                             this.dialog = Some(SettingsDialog::PasswordSet {
                                 is_change,
-                                error: Some("The password must be 6 to 256 characters.".to_string()),
+                                error: Some(tr("The password must be 6 to 256 characters.").to_string()),
                             });
                             cx.notify();
                             return;
@@ -1862,7 +1945,7 @@ impl SettingsShellView {
                     .gap(px(8.0))
                     .min_w(px(320.0))
                     .child(
-                        body("Your encryption key is protected by a passphrase. Enter the passphrase to change key protection.")
+                        body(tr("Your encryption key is protected by a passphrase. Enter the passphrase to change key protection."))
                             .text_color(t.text_primary),
                     )
                     .child(render_fluent_text_box(
@@ -1881,10 +1964,10 @@ impl SettingsShellView {
 
                 Some(render_content_dialog_async(
                     "settings-passphrase-dlg",
-                    "Enter data-key passphrase",
+                    tr("Enter data-key passphrase"),
                     body_el,
-                    "Continue",
-                    "Cancel",
+                    tr("Continue"),
+                    tr("Cancel"),
                     true,
                     false,
                     t,
@@ -1930,8 +2013,8 @@ impl SettingsShellView {
                 let body_el = v_flex()
                     .min_w(px(320.0))
                     .gap(px(8.0))
-                    .child(body(RESCUE_TEXT).text_color(t.text_primary))
-                    .child(caption("New passphrase").text_color(t.text_secondary))
+                    .child(body(tr(RESCUE_TEXT)).text_color(t.text_primary))
+                    .child(caption(tr("New passphrase")).text_color(t.text_secondary))
                     .child(render_fluent_text_box(
                         "rescue-dlg-new",
                         &self.pw_new_input,
@@ -1941,7 +2024,7 @@ impl SettingsShellView {
                         window,
                         cx,
                     ))
-                    .child(caption("New passphrase again").text_color(t.text_secondary))
+                    .child(caption(tr("New passphrase again")).text_color(t.text_secondary))
                     .child(render_fluent_text_box(
                         "rescue-dlg-again",
                         &self.pw_again_input,
@@ -1957,10 +2040,10 @@ impl SettingsShellView {
                     .into_any_element();
                 Some(render_content_dialog_async(
                     "settings-rescue-dlg",
-                    "Protect with a passphrase",
+                    tr("Protect with a passphrase"),
                     body_el,
-                    "Protect",
-                    "Cancel",
+                    tr("Protect"),
+                    tr("Cancel"),
                     false,
                     self.agent_busy,
                     t,
@@ -1968,9 +2051,9 @@ impl SettingsShellView {
                         let next = this.pw_new_input.read(cx).value().to_string();
                         let again = this.pw_again_input.read(cx).value().to_string();
                         let err = if next != again {
-                            Some("The passphrases do not match.")
+                            Some(tr("The passphrases do not match."))
                         } else if next.chars().count() < 8 {
-                            Some("A new passphrase must be 8 to 1024 characters.")
+                            Some(tr("A new passphrase must be 8 to 1024 characters."))
                         } else {
                             None
                         };
@@ -1992,7 +2075,7 @@ impl SettingsShellView {
                                     this.dialog = None;
                                     this.save_bar = Some((
                                         InfoBarSeverity::Success,
-                                        "Your data key is now protected by the passphrase.".to_string(),
+                                        tr("Your data key is now protected by the passphrase.").to_string(),
                                     ));
                                     this.reload_from_agent(window, cx);
                                 }
@@ -2024,7 +2107,7 @@ impl SettingsShellView {
                 let body_el = v_flex()
                     .min_w(px(360.0))
                     .gap(px(12.0))
-                    .child(body(RECOVERY_SHOW_TEXT).text_color(t.text_primary))
+                    .child(body(tr(RECOVERY_SHOW_TEXT)).text_color(t.text_primary))
                     .child(
                         div()
                             .px(px(12.0))
@@ -2035,7 +2118,7 @@ impl SettingsShellView {
                     )
                     .child(
                         FluentButton::new("settings-recovery-copy")
-                            .label("Copy")
+                            .label(tr("Copy"))
                             .on_click(move |_, _, _cx: &mut App| {
                                 // Sweep 10 M6: never into clipboard history or the cloud clipboard.
                                 let _ = crate::platform::clipboard::copy_text_excluded(&copy);
@@ -2044,10 +2127,10 @@ impl SettingsShellView {
                     .into_any_element();
                 Some(render_content_dialog(
                     "settings-recovery-show-dlg",
-                    "Your recovery code",
+                    tr("Your recovery code"),
                     body_el,
-                    "Done",
-                    "Close",
+                    tr("Done"),
+                    tr("Close"),
                     false,
                     false,
                     t,
@@ -2066,7 +2149,7 @@ impl SettingsShellView {
                     .min_w(px(320.0))
                     .gap(px(8.0))
                     .child(
-                        body("Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.")
+                        body(tr("Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC."))
                             .text_color(t.text_primary),
                     )
                     .when_some(error.clone(), |col, e| {
@@ -2075,10 +2158,10 @@ impl SettingsShellView {
                     .into_any_element();
                 Some(render_content_dialog_async(
                     "settings-recovery-remove-dlg",
-                    "Remove recovery code",
+                    tr("Remove recovery code"),
                     body_el,
-                    "Remove",
-                    "Cancel",
+                    tr("Remove"),
+                    tr("Cancel"),
                     true,
                     self.agent_busy,
                     t,
@@ -2114,10 +2197,10 @@ impl SettingsShellView {
                     .min_w(px(320.0))
                     .gap(px(8.0))
                     .child(
-                        body(remove_password_text(self.pw_status.hello_available))
+                        body(tr(remove_password_text(self.pw_status.hello_available)))
                             .text_color(t.text_primary),
                     )
-                    .child(caption("Current password").text_color(t.text_secondary))
+                    .child(caption(tr("Current password")).text_color(t.text_secondary))
                     .child(render_fluent_text_box(
                         "pw-rem-cur",
                         &self.pw_current_input,
@@ -2134,10 +2217,10 @@ impl SettingsShellView {
 
                 Some(render_content_dialog_async(
                     "settings-pw-rem-dlg",
-                    "Remove password",
+                    tr("Remove password"),
                     body_el,
-                    "Remove password",
-                    "Cancel",
+                    tr("Remove password"),
+                    tr("Cancel"),
                     true,
                     false,
                     t,
@@ -2230,7 +2313,7 @@ impl SettingsShellView {
                     FluentInfoBar::new(
                         "settings-ai-guarantee-off",
                         InfoBarSeverity::Warning,
-                        "No-network guarantee off: cloud describe is on.",
+                        tr("No-network guarantee off: cloud describe is on."),
                         "",
                     )
                     .closable(false)
@@ -2242,8 +2325,8 @@ impl SettingsShellView {
                 FluentInfoBar::new(
                     "settings-ai-note",
                     InfoBarSeverity::Informational,
-                    "Sends a screenshot off this PC",
-                    "This is the only BetterRecall feature that connects to the internet. Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply.",
+                    tr("Sends a screenshot off this PC"),
+                    tr("This is the only BetterRecall feature that connects to the internet. Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply."),
                 )
                 .closable(false)
                 .available_width(settings_bar_w)
@@ -2256,8 +2339,8 @@ impl SettingsShellView {
                 FluentInfoBar::new(
                     "settings-sec-note",
                     InfoBarSeverity::Informational,
-                    "What the lock protects",
-                    "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.",
+                    tr("What the lock protects"),
+                    tr("The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in."),
                 )
                 .closable(false)
                 .available_width(settings_bar_w)
@@ -2284,7 +2367,7 @@ impl SettingsShellView {
                                 key_id("set-warn", d.key),
                                 InfoBarSeverity::Warning,
                                 "",
-                                warn,
+                                tr(warn),
                             )
                             .closable(false)
                             .available_width(settings_bar_w),
@@ -2305,6 +2388,9 @@ impl SettingsShellView {
         if group == "ai" {
             cards.push(self.render_api_key_card(t, window, cx));
         }
+        if let Some((_, view)) = self.group_extras.iter().find(|(g, _)| *g == group) {
+            cards.push(view.clone().into_any_element());
+        }
 
         let changed = self.editor.changed_keys();
         let pending_count = changed.len();
@@ -2314,13 +2400,22 @@ impl SettingsShellView {
             .clone()
             .filter(|(sev, _)| pending_count == 0 || *sev != InfoBarSeverity::Success);
         let show_footer = pending_count > 0 || save_bar.is_some();
-        let pending_label = if pending_count == 1 {
-            "1 unsaved change".to_string()
-        } else if pending_count > 1 {
-            format!("{pending_count} unsaved changes")
+        let pending_label = if pending_count >= 1 {
+            trn(pending_count as i64, "1 unsaved change", "{0} unsaved changes")
         } else {
             String::new()
         };
+        // The footer takes its height from the scroll area. When it appears while the page is
+        // scrolled to (or near) the end, keep the end in view, so the bar never sits over the last
+        // setting's description until the user scrolls.
+        if show_footer && !self.footer_shown.get() {
+            let max_y = self.group_scroll.max_offset().y;
+            let from_end = max_y + self.group_scroll.offset().y;
+            if from_end <= px(FOOTER_PIN_SLACK) {
+                self.group_scroll.scroll_to_bottom();
+            }
+        }
+        self.footer_shown.set(show_footer);
 
         v_flex()
             .size_full()
@@ -2332,6 +2427,7 @@ impl SettingsShellView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .track_scroll(&self.group_scroll)
                     .overflow_y_scroll()
                     .child(
                         page_column()
@@ -2348,6 +2444,7 @@ impl SettingsShellView {
                         .px(px(24.0))
                         .py(px(8.0))
                         .gap(px(8.0))
+                        .flex_wrap()
                         .items_center()
                         .bg(t.layer_fill_default)
                         .border_t_1()
@@ -2364,7 +2461,7 @@ impl SettingsShellView {
                                     // V13: a locked store gets its way out next to the message.
                                     .when_some(unlock, |bar, f| {
                                         bar.action(
-                                            "Unlock",
+                                            tr("Unlock"),
                                             cx.listener(move |this, _, window, cx| {
                                                 this.save_bar = None;
                                                 this.save_locked = false;
@@ -2381,12 +2478,15 @@ impl SettingsShellView {
                             } else {
                                 body(pending_label)
                                     .text_color(t.text_secondary)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .into_any_element()
                             },
                         ))
                         .child(
                             FluentButton::new("settings-discard-btn")
-                                .label("Discard changes")
+                                .label(tr("Discard changes"))
                                 .disabled(pending_count == 0)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.discard_changes(window, cx);
@@ -2395,7 +2495,7 @@ impl SettingsShellView {
                         .child(
                             FluentButton::new("settings-save-btn")
                                 .accent()
-                                .label("Save")
+                                .label(tr("Save"))
                                 .disabled(pending_count == 0 || self.agent_busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.save_changes(window, cx);
@@ -2414,6 +2514,22 @@ const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
 
+/// Placeholder of a Text/Number/Path/IntList setting box, in the current language.
+fn input_placeholder(d: &SettingDescriptor) -> String {
+    match d.kind {
+        SettingKind::Path => tr("Default location").to_string(),
+        SettingKind::IntList => tr("All monitors").to_string(),
+        SettingKind::Int | SettingKind::Double => {
+            if let (Some(lo), Some(hi)) = (d.min, d.max) {
+                trf("{0} to {1}", &[&format_num(lo), &format_num(hi)])
+            } else {
+                String::new()
+            }
+        }
+        _ => String::new(),
+    }
+}
+
 fn agent_recovery_placeholder() -> RecoveryStatus {
     RecoveryStatus::default()
 }
@@ -2426,6 +2542,7 @@ fn is_passphrase_needed(message: &str) -> bool {
 
 fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
     // U23: `--page settings:osIntegrity` arrives lower-cased; group ids match in any case.
+    let candidate = candidate.map(|g| renamed_group(g).unwrap_or(g));
     if let Some(item) = candidate
         .and_then(|g| SETTINGS_NAV_GROUPS.iter().find(|item| item.id.eq_ignore_ascii_case(g)))
     {
@@ -2440,6 +2557,7 @@ fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
 
 impl Render for SettingsShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_placeholders(window, cx);
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         // Main nav pane is folded to 48px compact rail when Settings is active.
@@ -2488,6 +2606,7 @@ impl Render for SettingsShellView {
                         .bg(crate::motion::clear_of(hover_bg))
                         .relative()
                         .h(px(44.0))
+                        .min_w_0()
                         .px(px(12.0))
                         .gap(px(8.0))
                         .items_center()
@@ -2501,9 +2620,12 @@ impl Render for SettingsShellView {
                         }))
                         .child(glyph_icon(g.glyph, 15.0).text_color(t.text_primary))
                         .child(
-                            body(g.label)
+                            body(tr(g.label))
                                 .text_color(t.text_primary)
-                                .whitespace_nowrap(),
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
                         )
                         .when(is_sel, |tab| {
                             tab.child(
@@ -2536,7 +2658,7 @@ impl Render for SettingsShellView {
                         let weak = cx.entity().downgrade();
                         MenuFlyoutEntry::Item {
                             id: gid,
-                            label: g.label.into(),
+                            label: tr(g.label).into(),
                             glyph: g.glyph,
                             accelerator: None,
                             on_click: Rc::new(move |window, cx| {
@@ -2588,7 +2710,7 @@ impl Render for SettingsShellView {
                                 .border_b_1()
                                 .border_color(t.card_stroke_default)
                                 .child(
-                                    subtitle("Settings")
+                                    subtitle(tr("Settings"))
                                         .text_color(t.text_primary)
                                         .mr(px(8.0))
                                         .whitespace_nowrap(),
@@ -2597,7 +2719,7 @@ impl Render for SettingsShellView {
                                 .when(!overflow_indices.is_empty(), |row| {
                                     row.child(
                                         FluentButton::new("settings-top-overflow")
-                .accessible_name("More options")
+                .accessible_name(tr("More options"))
                                             .subtle()
                                             .size(px(40.0), px(40.0))
                                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -2615,67 +2737,133 @@ impl Render for SettingsShellView {
                 .into_any_element()
         } else {
             // Wide mode (`settings_appearance.png`): 240px left group pane + right content pane
-            // The list's height changes when a banner shows up below the page; scroll again then.
-            let nav_h = f32::from(self.nav_scroll.bounds().size.height);
-            if self.nav_scrolled_to != self.active_group
-                || (nav_h - self.nav_scrolled_h).abs() > 0.5
-            {
-                self.nav_scrolled_h = nav_h;
-                if let Some(i) = SETTINGS_NAV_GROUPS
-                    .iter()
-                    .position(|g| g.id == self.active_group)
-                {
-                    self.nav_scroll.scroll_to_item(i);
+            let mut items: Vec<AnyElement> = Vec::new();
+            let mut active_render_idx: Option<usize> = None;
+            for (section_index, section) in SETTINGS_NAV_SECTIONS.iter().enumerate() {
+                let sec_id = section.id;
+                let is_collapsed = self.collapsed.contains(&sec_id);
+                let has_active = section.groups.iter().any(|&g| g == self.active_group);
+                if is_collapsed && has_active {
+                    active_render_idx = Some(items.len());
                 }
-                self.nav_scrolled_to = self.active_group.clone();
-            }
-            let items: Vec<AnyElement> = SETTINGS_NAV_GROUPS
-                .iter()
-                .enumerate()
-                .map(|(i, g)| {
-                    let is_sel = g.id == self.active_group;
-                    let gid = g.id;
+                items.push(
                     h_flex()
-                        .id(("settings-nav-item", i))
+                        .id(("settings-nav-section", section_index))
                         .bg(crate::motion::clear_of(hover_bg))
                         .relative()
                         .w_full()
-                        .h(px(36.0))
+                        .h(px(32.0))
                         .flex_shrink_0()
                         .px(px(12.0))
-                        .gap(px(14.0))
                         .items_center()
+                        .justify_between()
                         .rounded(px(4.0))
                         .cursor_pointer()
-                        .when(is_sel, |r| r.bg(sel_bg))
+                        .when(section_index > 0, |r| r.mt(px(8.0)))
                         .transitions(crate::motion::brushes)
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_group(gid, window, cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_section(sec_id, cx);
                         }))
-                        .when(is_sel, |r| {
+                        .when(is_collapsed && has_active, |r| {
                             r.child(
                                 div()
                                     .absolute()
                                     .left(px(0.0))
-                                    .top(px(10.0))
+                                    .top(px(8.0))
                                     .w(px(3.0))
                                     .h(px(16.0))
                                     .rounded(px(1.5))
                                     .bg(t.accent_fill_default),
                             )
                         })
-                        .child(glyph_icon(g.glyph, 16.0).text_color(t.text_primary))
                         .child(
-                            body(g.label)
-                                .text_color(t.text_primary)
+                            body_strong(tr(section.label))
+                                .text_color(t.text_secondary)
+                                .min_w_0()
                                 .overflow_hidden()
-                                .whitespace_nowrap(),
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
                         )
-                        .into_any_element()
-                })
-                .collect();
+                        .child(
+                            glyph_icon(if is_collapsed { CHEVRON_DOWN } else { CHEVRON_UP }, 12.0)
+                                .text_color(t.text_secondary),
+                        )
+                        .into_any_element(),
+                );
+                if is_collapsed {
+                    continue;
+                }
+                for &gid in section.groups {
+                    let Some((i, g)) = SETTINGS_NAV_GROUPS
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| item.id == gid)
+                    else {
+                        continue;
+                    };
+                    let is_sel = g.id == self.active_group;
+                    if is_sel {
+                        active_render_idx = Some(items.len());
+                    }
+                    let gid = g.id;
+                    items.push(
+                        h_flex()
+                            .id(("settings-nav-item", i))
+                            .bg(crate::motion::clear_of(hover_bg))
+                            .relative()
+                            .w_full()
+                            .h(px(36.0))
+                            .flex_shrink_0()
+                            .px(px(12.0))
+                            .gap(px(14.0))
+                            .items_center()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .when(is_sel, |r| r.bg(sel_bg))
+                            .transitions(crate::motion::brushes)
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(active_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_group(gid, window, cx);
+                            }))
+                            .when(is_sel, |r| {
+                                r.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(10.0))
+                                        .w(px(3.0))
+                                        .h(px(16.0))
+                                        .rounded(px(1.5))
+                                        .bg(t.accent_fill_default),
+                                )
+                            })
+                            .child(glyph_icon(g.glyph, 16.0).text_color(t.text_primary))
+                            .child(
+                                body(tr(g.label))
+                                    .text_color(t.text_primary)
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+            // The list's height changes when a banner shows up below the page; scroll again then.
+            let nav_h = f32::from(self.nav_scroll.bounds().size.height);
+            if self.nav_scrolled_to != self.active_group
+                || (nav_h - self.nav_scrolled_h).abs() > 0.5
+            {
+                self.nav_scrolled_h = nav_h;
+                if let Some(i) = active_render_idx {
+                    self.nav_scroll.scroll_to_item(i);
+                }
+                self.nav_scrolled_to = self.active_group.clone();
+            }
 
             h_flex()
                 .size_full()
@@ -2687,7 +2875,7 @@ impl Render for SettingsShellView {
                         .h_full()
                         .flex_shrink_0()
                         .child(
-                            subtitle("Settings")
+                            subtitle(tr("Settings"))
                                 .text_color(t.text_primary)
                                 .pl(px(16.0))
                                 .pt(px(12.0))
@@ -2816,8 +3004,18 @@ mod u29_tests {
 fn action_card_header(title_text: &'static str, description: &'static str, t: &FluentTheme) -> Div {
     v_flex()
         .gap(px(2.0))
-        .child(body(title_text).text_color(t.text_primary))
-        .child(caption(description).text_color(t.text_secondary))
+        .child(body(tr(title_text)).text_color(t.text_primary))
+        .child(caption(tr(description)).text_color(t.text_secondary))
+}
+
+/// A choice's label as shown. Language names stay in their own language; only "Same as
+/// Windows" is translated.
+fn choice_label(key: &str, c: &crate::views::settings_schema::SettingChoice) -> &'static str {
+    if key == "ui.language" && c.value != "auto" {
+        c.label
+    } else {
+        tr(c.label)
+    }
 }
 
 /// V13: a Save refused because the store is locked (kind or wire text).
@@ -2828,8 +3026,21 @@ fn is_store_locked(err: &crate::mock::AgentError) -> bool {
 /// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
 /// Recheck W9: without Hello it is never offered, not even while it is the stored value (the
 /// method goes back to Hello when the password is removed); the box then shows Password.
-fn choice_offered(key: &str, value: &str, _current: &str, hello_available: bool) -> bool {
+fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
+    if key == "inference.cpuThreads" {
+        return cpu_threads_offered(value, current, logical_processors());
+    }
     !(key == "security.unlockMethod" && value == "hello" && !hello_available)
+}
+
+/// 0.4.5: CPU thread counts up to this PC's logical processors, plus Auto and the stored value.
+fn cpu_threads_offered(value: &str, current: &str, logical: usize) -> bool {
+    value == current || value.parse::<usize>().is_ok_and(|n| n <= logical)
+}
+
+fn logical_processors() -> usize {
+    static LOGICAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LOGICAL.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
 }
 
 /// The value the box shows: on a PC without Hello the unlock method reads Password (the only
@@ -2936,6 +3147,16 @@ mod password_text_tests {
     use super::{password_dialog_text, resolve_group};
 
     #[test]
+    fn cpu_thread_counts_stop_at_the_logical_processors() {
+        use super::cpu_threads_offered;
+        assert!(cpu_threads_offered("0", "0", 8));
+        assert!(cpu_threads_offered("8", "0", 8));
+        assert!(!cpu_threads_offered("9", "0", 8));
+        // A stored count above this PC's processors stays visible.
+        assert!(cpu_threads_offered("12", "12", 8));
+    }
+
+    #[test]
     fn hello_choice_and_password_warning_follow_the_pc() {
         use super::{choice_offered, setting_warning};
         assert!(!choice_offered("security.unlockMethod", "hello", "password", false));
@@ -3011,6 +3232,7 @@ mod password_text_tests {
     fn group_ids_match_in_any_case() {
         assert_eq!(resolve_group(Some("osintegrity"), "appearance"), "osIntegrity");
         assert_eq!(resolve_group(Some("STORAGE"), "appearance"), "storage");
+        assert_eq!(resolve_group(Some("retention"), "appearance"), "storage");
         assert_eq!(resolve_group(Some("nope"), "security"), "security");
     }
 

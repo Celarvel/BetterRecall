@@ -20,6 +20,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
+use crate::i18n::tr;
 use crate::mock::{
     AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, Settings, effective_unlock_mode,
 };
@@ -30,17 +31,17 @@ pub const MCP_KEY: &str = "mcp.bypassPermissions";
 /// Card text (plan 7.2) for each key.
 pub fn card_text(key: &str) -> &'static str {
     if key == MCP_KEY {
-        "BetterRecall will not ask before sharing your history or running actions. Image tools, pause and settings changes still ask."
+        tr("BetterRecall will not ask before sharing your history or running actions. Image tools, pause and settings changes still ask.")
     } else {
-        "BetterRecall will not ask before sharing your history with the AI in chat. Images still ask."
+        tr("BetterRecall will not ask before sharing your history with the AI in chat. Images still ask.")
     }
 }
 
 fn banner_text(key: &str) -> &'static str {
     if key == MCP_KEY {
-        "MCP clients can read your history and run actions without asking. Image tools, pause and settings changes still ask."
+        tr("MCP clients can read your history and run actions without asking. Image tools, pause and settings changes still ask.")
     } else {
-        "Chat sends captures to the AI without asking. Images still ask."
+        tr("Chat sends captures to the AI without asking. Images still ask.")
     }
 }
 
@@ -64,12 +65,12 @@ pub fn banner(
     FluentInfoBar::new(
         id,
         InfoBarSeverity::Error,
-        "Bypass Permissions is on",
+        tr("Bypass Permissions is on"),
         banner_text(key),
     )
     .closable(false)
     .available_width(width_px)
-    .action("Turn off", on_turn_off)
+    .action(tr("Turn off"), on_turn_off)
 }
 
 /// Page frame: a 2 px red border around the page content while Bypass is on.
@@ -93,6 +94,8 @@ pub struct BypassFlow {
     pub error: Option<String>,
     /// Sweep 11: neither Hello nor a password can confirm; the Hello/password line is hidden.
     pub no_method: bool,
+    /// Language the placeholder was set in; it is set again when the dialog opens in another.
+    last_lang: &'static str,
 }
 
 impl BypassFlow {
@@ -100,7 +103,7 @@ impl BypassFlow {
         let pass_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Unlock password")
+                .placeholder(tr("Unlock password"))
         });
         cx.subscribe_in(&pass_input, window, |_, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -115,6 +118,7 @@ impl BypassFlow {
             busy: false,
             error: None,
             no_method: false,
+            last_lang: crate::i18n::current(),
         }
     }
 
@@ -123,7 +127,7 @@ impl BypassFlow {
         self.busy = false;
         (self.show_pass, self.no_method) = confirm_way(agent);
         // U14: no Hello and no password: say so at once instead of "Windows Hello confirms it is you."
-        self.error = self.no_method.then(|| NO_METHOD_TEXT.to_string());
+        self.error = self.no_method.then(|| tr(NO_METHOD_TEXT).to_string());
     }
 
     /// V11: [`open`](Self::open) works from the cached password state, which can be a step behind
@@ -157,7 +161,14 @@ impl BypassFlow {
     }
 
     /// U7: typing right after the dialog opens goes into the password box.
-    pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
+    /// Runs on every open, so the placeholder follows a language change here too.
+    pub fn focus_first(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        let lang = crate::i18n::current();
+        if self.last_lang != lang {
+            self.last_lang = lang;
+            self.pass_input
+                .update(cx, |i, cx| i.set_placeholder(tr("Unlock password"), window, cx));
+        }
         if self.show_pass {
             self.pass_input.update(cx, |i, cx| i.focus(window, cx));
         }
@@ -195,7 +206,7 @@ impl BypassFlow {
             ],
         ) {
             self.no_method = true;
-            self.error = Some(NO_METHOD_TEXT.to_string());
+            self.error = Some(tr(NO_METHOD_TEXT).to_string());
             return;
         }
         self.error = Some(e.message.clone());
@@ -213,9 +224,9 @@ impl BypassFlow {
     ) -> Option<AnyElement> {
         let key = self.key?;
         let what = if key == MCP_KEY {
-            "MCP clients such as Claude Desktop will read your history and run actions without asking you first."
+            tr("MCP clients such as Claude Desktop will read your history and run actions without asking you first.")
         } else {
-            "The chat will send captures to the AI without showing you the approval card first."
+            tr("The chat will send captures to the AI without showing you the approval card first.")
         };
         let pass_empty = self.pass_input.read(cx).value().is_empty();
         let body_el = v_flex()
@@ -225,18 +236,18 @@ impl BypassFlow {
             .child(body(what).text_color(t.text_primary))
             .child(
                 body(if key == MCP_KEY {
-                    "Still asked: image tools, pause capture and settings changes. Never bypassed: lock, redaction, excluded apps, tool switches and daily limits. Every skipped prompt is written to the audit log."
+                    tr("Still asked: image tools, pause capture and settings changes. Never bypassed: lock, redaction, excluded apps, tool switches and daily limits. Every skipped prompt is written to the audit log.")
                 } else {
-                    "Still asked: images. Never bypassed: lock, redaction, excluded apps, the share level and daily limits. Every skipped approval is written to the audit log."
+                    tr("Still asked: images. Never bypassed: lock, redaction, excluded apps, the share level and daily limits. Every skipped approval is written to the audit log.")
                 })
                 .text_color(t.text_secondary),
             )
             .when(!self.no_method, |d| {
                 d.child(
                     caption(if self.show_pass {
-                        "Enter your unlock password to turn it on."
+                        tr("Enter your unlock password to turn it on.")
                     } else {
-                        "Windows Hello confirms it is you."
+                        tr("Windows Hello confirms it is you.")
                     })
                     .text_color(t.text_secondary),
                 )
@@ -258,10 +269,10 @@ impl BypassFlow {
             .into_any_element();
         Some(render_content_dialog_async(
             id,
-            "Turn on Bypass Permissions?",
+            tr("Turn on Bypass Permissions?"),
             body_el,
-            if self.busy { "Waiting..." } else { "Turn on" },
-            "Cancel",
+            if self.busy { tr("Waiting...") } else { tr("Turn on") },
+            tr("Cancel"),
             true,
             // V11: nothing can confirm without Hello or a password, so Turn on stays disabled.
             self.busy || self.no_method || (self.show_pass && pass_empty),

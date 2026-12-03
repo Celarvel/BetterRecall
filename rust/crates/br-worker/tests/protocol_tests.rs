@@ -418,6 +418,16 @@ fn bench_and_shutdown() {
     );
     assert!(b.ok);
     assert_eq!("CPU", b.bench.expect("bench").chosen);
+    // 0.4.5: the fake engine has no CPU thread benchmark; the op still answers.
+    let (t, _) = h.call(
+        WorkerRequest {
+            op: "benchThreads".into(),
+            ..Default::default()
+        },
+        &[],
+    );
+    assert!(t.ok);
+    assert_eq!(None, t.cpu_threads);
     let (s, _) = h.call(
         WorkerRequest {
             id: 99,

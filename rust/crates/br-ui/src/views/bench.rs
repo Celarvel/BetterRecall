@@ -32,6 +32,7 @@ use crate::views::settings_schema::{
     set_string, set_string_list,
 };
 use crate::views::update_page::SettingsChangedCallback;
+use crate::i18n::{tr, trf};
 
 #[derive(Debug, Clone)]
 struct RecRow {
@@ -100,7 +101,7 @@ impl BenchView {
                         this.recs.clear();
                         this.result_bar = Some((
                             InfoBarSeverity::Informational,
-                            "No benchmark yet. Run one to get recommendations for this PC."
+                            tr("No benchmark yet. Run one to get recommendations for this PC.")
                                 .to_string(),
                         ));
                     }
@@ -144,7 +145,7 @@ impl BenchView {
                         if empty_recs {
                             this.result_bar = Some((
                                 InfoBarSeverity::Informational,
-                                "Your settings already match the recommendations.".to_string(),
+                                tr("Your settings already match the recommendations.").to_string(),
                             ));
                         }
                     }
@@ -206,14 +207,14 @@ impl BenchView {
                         if empty_recs {
                             this.result_bar = Some((
                                 InfoBarSeverity::Informational,
-                                "Your settings already match the recommendations.".to_string(),
+                                tr("Your settings already match the recommendations.").to_string(),
                             ));
                         }
                     }
                     Err(_) if ct.is_cancelled() => {
                         this.result_bar = Some((
                             InfoBarSeverity::Informational,
-                            "Benchmark cancelled.".to_string(),
+                            tr("Benchmark cancelled.").to_string(),
                         ));
                     }
                     Err(e) => {
@@ -262,7 +263,7 @@ impl BenchView {
         if patch.is_empty() {
             self.result_bar = Some((
                 InfoBarSeverity::Informational,
-                "Select at least one recommendation.".to_string(),
+                tr("Select at least one recommendation.").to_string(),
             ));
             cx.notify();
             return;
@@ -272,7 +273,7 @@ impl BenchView {
         if let Some((bad, _)) = patch.iter().find(|(k, v)| !patch_setting(&mut probe, k, v)) {
             let wire = format!("Invalid {bad}.");
             if let Some(row) = self.recs.iter_mut().find(|r| &r.rec.key == bad) {
-                row.error = Some(wire.clone());
+                row.error = Some(trf("Invalid {0}.", &[bad]));
             }
             self.result_bar = Some((InfoBarSeverity::Error, friendly_server_error(Some(&wire))));
             cx.notify();
@@ -298,7 +299,7 @@ impl BenchView {
                         this.recs.retain(|r| !applied_keys.contains(&r.rec.key));
                         this.result_bar = Some((
                             InfoBarSeverity::Success,
-                            format!("Applied {applied} settings."),
+                            trf("Applied {0} settings.", &[&applied]),
                         ));
                         (this.on_settings_changed)(window, cx);
                     }
@@ -306,7 +307,7 @@ impl BenchView {
                         if let Some(key) = agent_invalid_key(&e.message)
                             && let Some(row) = this.recs.iter_mut().find(|r| r.rec.key == key)
                         {
-                            row.error = Some(format!("Invalid {key}."));
+                            row.error = Some(trf("Invalid {0}.", &[&key]));
                         }
                         this.result_bar = Some((
                             InfoBarSeverity::Error,
@@ -335,7 +336,7 @@ impl BenchView {
         if selected_indices.is_empty() {
             self.result_bar = Some((
                 InfoBarSeverity::Informational,
-                "Select at least one recommendation.".to_string(),
+                tr("Select at least one recommendation.").to_string(),
             ));
             cx.notify();
             return;
@@ -388,7 +389,7 @@ impl BenchView {
                         }
                         this.result_bar = Some((
                             InfoBarSeverity::Success,
-                            format!("Applied {applied} settings."),
+                            trf("Applied {0} settings.", &[&applied]),
                         ));
                     }
                     Err(e) => {
@@ -499,8 +500,8 @@ fn format_codec(c: &str) -> String {
 
 fn format_layout(l: &str) -> String {
     match l {
-        "composited" => "All monitors in one video".to_string(),
-        "perMonitor" => "One video per monitor".to_string(),
+        "composited" => tr("All monitors in one video").to_string(),
+        "perMonitor" => tr("One video per monitor").to_string(),
         other => other.to_string(),
     }
 }
@@ -508,17 +509,17 @@ fn format_layout(l: &str) -> String {
 fn display_rec_value(key: &str, raw_json: &str) -> String {
     let trimmed = raw_json.trim_matches('"');
     if trimmed == "true" {
-        return "On".to_string();
+        return tr("On").to_string();
     }
     if trimmed == "false" {
-        return "Off".to_string();
+        return tr("Off").to_string();
     }
     if let Some(d) = find_descriptor(key) {
         if let Some(c) = d.choices.iter().find(|c| c.value == trimmed) {
-            return c.label.to_string();
+            return tr(c.label).to_string();
         }
         if trimmed.eq_ignore_ascii_case("auto") {
-            return "Automatic".to_string();
+            return tr("Automatic").to_string();
         }
     }
     trimmed.to_string()
@@ -545,7 +546,7 @@ fn format_reason(reason: &str, args: &[String]) -> String {
         "R_gpu_fastest" => "{0} is the fastest graphics card here: {1} ms per image.",
         other => other,
     };
-    let mut out = tmpl.to_string();
+    let mut out = tr(tmpl).to_string();
     for (i, arg) in args.iter().enumerate() {
         out = out.replace(&format!("{{{i}}}"), arg);
     }
@@ -560,36 +561,36 @@ impl Render for BenchView {
             let hw = &rep.hardware;
             let mut lines: Vec<AnyElement> = Vec::new();
             lines.push(
-                body(format!("{}, {} cores, {} threads", hw.cpu, hw.cores, hw.threads))
+                body(trf("{0}, {1} cores, {2} threads", &[&hw.cpu, &hw.cores, &hw.threads]))
                     .text_color(t.text_primary)
                     .into_any_element(),
             );
             lines.push(
-                body(format!("{} GB memory", format_one_dec(hw.ram_mb as f64 / 1024.0)))
+                body(trf("{0} GB memory", &[&format_one_dec(hw.ram_mb as f64 / 1024.0)]))
                     .text_color(t.text_primary)
                     .into_any_element(),
             );
             lines.push(
-                body(if hw.has_battery { "Battery" } else { "No battery" })
+                body(if hw.has_battery { tr("Battery") } else { tr("No battery") })
                     .text_color(t.text_primary)
                     .into_any_element(),
             );
             lines.push(
                 body(match &hw.npu {
-                    Some(npu) => format!("NPU: {}", npu.name),
-                    None => "No NPU".to_string(),
+                    Some(npu) => trf("NPU: {0}", &[&npu.name]),
+                    None => tr("No NPU").to_string(),
                 })
                 .text_color(t.text_primary)
                 .into_any_element(),
             );
             for gpu in &hw.gpus {
                 let vram = if gpu.integrated {
-                    "integrated".to_string()
+                    tr("integrated").to_string()
                 } else {
-                    format!("{} GB", format_one_dec(gpu.vram_mb as f64 / 1024.0))
+                    trf("{0} GB", &[&format_one_dec(gpu.vram_mb as f64 / 1024.0)])
                 };
                 let codecs = if gpu.codecs.is_empty() {
-                    "no hardware encoder".to_string()
+                    tr("no hardware encoder").to_string()
                 } else {
                     gpu.codecs
                         .iter()
@@ -605,13 +606,9 @@ impl Render for BenchView {
             }
             for mon in &hw.monitors {
                 lines.push(
-                    body(format!(
-                        "Monitor {}: {} × {} at {} Hz, on {}",
-                        mon.index + 1,
-                        mon.width,
-                        mon.height,
-                        mon.refresh_hz,
-                        mon.adapter
+                    body(trf(
+                        "Monitor {0}: {1} × {2} at {3} Hz, on {4}",
+                        &[&(mon.index + 1), &mon.width, &mon.height, &mon.refresh_hz, &mon.adapter],
                     ))
                     .text_color(t.text_primary)
                     .into_any_element(),
@@ -619,10 +616,9 @@ impl Render for BenchView {
             }
             lines.push(body(hw.os.clone()).text_color(t.text_primary).into_any_element());
             lines.push(
-                caption(format!(
-                    "Measured {}, took {}.",
-                    format_date_time_g(rep.ts),
-                    format_elapsed(rep.took_ms)
+                caption(trf(
+                    "Measured {0}, took {1}.",
+                    &[&format_date_time_g(rep.ts), &format_elapsed(rep.took_ms)],
                 ))
                 .text_color(t.text_secondary)
                 .into_any_element(),
@@ -636,7 +632,7 @@ impl Render for BenchView {
                     v_flex()
                         .w_full()
                         .gap(px(4.0))
-                        .child(body_strong("Hardware").text_color(t.text_primary))
+                        .child(body_strong(tr("Hardware")).text_color(t.text_primary))
                         .child(v_flex().w_full().gap(px(2.0)).children(lines)),
                 )
                 .into_any_element()
@@ -650,7 +646,7 @@ impl Render for BenchView {
                 .enumerate()
                 .map(|(i, row)| {
                     let setting_label = find_descriptor(&row.rec.key)
-                        .map(|d| d.label.to_string())
+                        .map(|d| tr(d.label).to_string())
                         .unwrap_or_else(|| row.rec.key.clone());
                     let cur = display_rec_value(&row.rec.key, &row.rec.current);
                     let prop = display_rec_value(&row.rec.key, &row.rec.value);
@@ -719,7 +715,7 @@ impl Render for BenchView {
                     v_flex()
                         .w_full()
                         .gap(px(8.0))
-                        .child(body_strong("Recommendations").text_color(t.text_primary))
+                        .child(body_strong(tr("Recommendations")).text_color(t.text_primary))
                         .when(has_recs, |col| {
                             col.child(
                                 h_flex()
@@ -733,21 +729,24 @@ impl Render for BenchView {
                                             .min_w_0()
                                             .gap(px(12.0))
                                             .child(
-                                                caption("Setting")
+                                                caption(tr("Setting"))
                                                     .w(gpui::relative(0.63))
                                                     .min_w_0()
+                                                    .truncate()
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                caption("Current")
+                                                caption(tr("Current"))
                                                     .w(gpui::relative(0.165))
                                                     .min_w_0()
+                                                    .truncate()
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                caption("Proposed")
+                                                caption(tr("Proposed"))
                                                     .w(gpui::relative(0.205))
                                                     .min_w_0()
+                                                    .truncate()
                                                     .text_color(t.text_primary),
                                             ),
                                     ),
@@ -759,7 +758,7 @@ impl Render for BenchView {
                                 h_flex().child(
                                     FluentButton::new("bench-apply-btn")
                                         .accent()
-                                        .label("Apply selected")
+                                        .label(tr("Apply selected"))
                                         .disabled(self.running)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.apply_selected(window, cx);
@@ -784,12 +783,12 @@ impl Render for BenchView {
                         h_flex()
                             .w_full()
                             .gap(px(16.0))
-                            .child(caption("Device").w(px(240.0)).text_color(t.text_secondary))
-                            .child(caption("70 tokens").w(px(90.0)).text_color(t.text_secondary))
-                            .child(caption("140 tokens").w(px(90.0)).text_color(t.text_secondary))
-                            .child(caption("280 tokens").w(px(90.0)).text_color(t.text_secondary))
-                            .child(caption("Text").w(px(80.0)).text_color(t.text_secondary))
-                            .child(caption("Match").w(px(80.0)).text_color(t.text_secondary))
+                            .child(caption(tr("Device")).w(px(240.0)).truncate().text_color(t.text_secondary))
+                            .child(caption(tr("70 tokens")).w(px(90.0)).truncate().text_color(t.text_secondary))
+                            .child(caption(tr("140 tokens")).w(px(90.0)).truncate().text_color(t.text_secondary))
+                            .child(caption(tr("280 tokens")).w(px(90.0)).truncate().text_color(t.text_secondary))
+                            .child(caption(tr("Text")).w(px(80.0)).truncate().text_color(t.text_secondary))
+                            .child(caption(tr("Match")).w(px(80.0)).truncate().text_color(t.text_secondary))
                             .into_any_element(),
                     );
                     for dev in &inf.devices {
@@ -799,7 +798,7 @@ impl Render for BenchView {
                                 .find(|x| x.device == dev.device && x.image_tokens == tok)
                                 .map(|x| x.image_ms)
                                 .or_else(|| (tok == set_tokens && dev.image_ms > 0.0).then_some(dev.image_ms))
-                                .map(|ms| format!("{} ms", format_one_dec(ms)))
+                                .map(|ms| trf("{0} ms", &[&format_one_dec(ms)]))
                                 .unwrap_or_else(|| "—".to_string())
                         };
                         // Two GPUs both read "GPU (DirectML)": name the adapter.
@@ -825,7 +824,7 @@ impl Render for BenchView {
                                 .child(body(tok_ms(140)).w(px(90.0)).text_color(t.text_primary))
                                 .child(body(tok_ms(280)).w(px(90.0)).text_color(t.text_primary))
                                 .child(
-                                    body(format!("{} ms", format_one_dec(dev.text_ms)))
+                                    body(trf("{0} ms", &[&format_one_dec(dev.text_ms)]))
                                         .w(px(80.0))
                                         .text_color(t.text_primary),
                                 )
@@ -852,18 +851,20 @@ impl Render for BenchView {
                 let mut cap_lines: Vec<AnyElement> = Vec::new();
                 if let Some(cap) = &rep.capture {
                     cap_lines.push(
-                        body(format!(
-                            "Capture tick {} ms, keyframe encode {} ms, cross-adapter copy {} ms",
-                            format_one_dec(cap.tick_ms),
-                            format_one_dec(cap.keyframe_encode_ms),
-                            format_one_dec(cap.cross_adapter_ms),
+                        body(trf(
+                            "Capture tick {0} ms, keyframe encode {1} ms, cross-adapter copy {2} ms",
+                            &[
+                                &format_one_dec(cap.tick_ms),
+                                &format_one_dec(cap.keyframe_encode_ms),
+                                &format_one_dec(cap.cross_adapter_ms),
+                            ],
                         ))
                         .text_color(t.text_primary)
                         .into_any_element(),
                     );
                     if let Some(enc) = &cap.keyframe_encoder {
                         cap_lines.push(
-                            body(format!("Keyframe encoder: {enc}"))
+                            body(trf("Keyframe encoder: {0}", &[enc]))
                                 .text_color(t.text_primary)
                                 .into_any_element(),
                         );
@@ -871,11 +872,13 @@ impl Render for BenchView {
                 }
                 if let Some(search) = &rep.search {
                     cap_lines.push(
-                        body(format!(
-                            "Search over {} rows: vector {} ms, hybrid {} ms",
-                            format_int_commas(search.rows),
-                            format_one_dec(search.vector_ms),
-                            format_one_dec(search.hybrid_ms),
+                        body(trf(
+                            "Search over {0} rows: vector {1} ms, hybrid {2} ms",
+                            &[
+                                &format_int_commas(search.rows),
+                                &format_one_dec(search.vector_ms),
+                                &format_one_dec(search.hybrid_ms),
+                            ],
                         ))
                         .text_color(t.text_primary)
                         .into_any_element(),
@@ -947,7 +950,7 @@ impl Render for BenchView {
                             )
                             .child(
                                 body(if e.ok {
-                                    "OK".to_string()
+                                    tr("OK").to_string()
                                 } else {
                                     e.error.clone().unwrap_or_default()
                                 })
@@ -972,11 +975,11 @@ impl Render for BenchView {
                     .gap(px(10.0))
                     .border_t_1()
                     .border_color(t.card_stroke_default)
-                    .child(body_strong("Inference").text_color(t.text_primary))
+                    .child(body_strong(tr("Inference")).text_color(t.text_primary))
                     .child(v_flex().w_full().gap(px(4.0)).children(inf_rows))
-                    .child(body_strong("Capture and search").text_color(t.text_primary))
+                    .child(body_strong(tr("Capture and search")).text_color(t.text_primary))
                     .child(v_flex().w_full().gap(px(2.0)).children(cap_lines))
-                    .child(body_strong("Video encoders").text_color(t.text_primary))
+                    .child(body_strong(tr("Video encoders")).text_color(t.text_primary))
                     .child(
                         h_flex()
                             .w_full()
@@ -985,16 +988,16 @@ impl Render for BenchView {
                             .gap(px(10.0))
                             .rounded(px(4.0))
                             .bg(t.subtle_fill_secondary)
-                            .child(caption("Adapter").w(px(170.0)).text_color(t.text_primary))
-                            .child(caption("Codec").w(px(50.0)).text_color(t.text_primary))
+                            .child(caption(tr("Adapter")).w(px(170.0)).truncate().text_color(t.text_primary))
+                            .child(caption(tr("Codec")).w(px(50.0)).truncate().text_color(t.text_primary))
                             .child(caption("API").w(px(40.0)).text_color(t.text_primary))
-                            .child(caption("Layout").w(px(170.0)).text_color(t.text_primary))
-                            .child(caption("Size").w(px(90.0)).text_color(t.text_primary))
+                            .child(caption(tr("Layout")).w(px(170.0)).truncate().text_color(t.text_primary))
+                            .child(caption(tr("Size")).w(px(90.0)).truncate().text_color(t.text_primary))
                             .child(caption("fps").w(px(35.0)).text_color(t.text_primary))
-                            .child(caption("P95 ms").w(px(55.0)).text_color(t.text_primary))
-                            .child(caption("CPU %").w(px(45.0)).text_color(t.text_primary))
-                            .child(caption("MB").w(px(40.0)).text_color(t.text_primary))
-                            .child(caption("Result").flex_1().min_w(px(100.0)).text_color(t.text_primary)),
+                            .child(caption(tr("P95 ms")).w(px(55.0)).truncate().text_color(t.text_primary))
+                            .child(caption(tr("CPU %")).w(px(45.0)).truncate().text_color(t.text_primary))
+                            .child(caption(tr("MB")).w(px(40.0)).truncate().text_color(t.text_primary))
+                            .child(caption(tr("Result")).flex_1().min_w(px(100.0)).truncate().text_color(t.text_primary)),
                     )
                     .child(
                         div()
@@ -1027,7 +1030,7 @@ impl Render for BenchView {
                                     this.raw_expanded = !this.raw_expanded;
                                     cx.notify();
                                 }))
-                                .child(body("Raw results").text_color(t.text_primary))
+                                .child(body(tr("Raw results")).text_color(t.text_primary))
                                 .child(
                                     glyph_icon(
                                         if expanded { CHEVRON_UP } else { CHEVRON_DOWN },
@@ -1054,20 +1057,20 @@ impl Render for BenchView {
                 page_column()
                     .gap(px(12.0))
                     .child(
-                        title("Benchmark")
+                        title(tr("Benchmark"))
                             .text_color(t.text_primary)
                             .min_h(px(38.0))
                             .mb(px(12.0)),
                     )
                     .child(
-                        body("Measures this PC's graphics adapters, AI devices and capture, then proposes settings. Nothing changes until you apply.")
+                        body(tr("Measures this PC's graphics adapters, AI devices and capture, then proposes settings. Nothing changes until you apply."))
                             .w_full()
                             .min_w_0()
                             .mt(px(-8.0))
                             .text_color(t.text_secondary),
                     )
                     .child(
-                        caption("A run may switch the search model. Your history is then indexed again in the background, which can take a while.")
+                        caption(tr("A run may switch the search model. Your history is then indexed again in the background, which can take a while."))
                             .w_full()
                             .min_w_0()
                             .text_color(t.text_secondary),
@@ -1079,7 +1082,7 @@ impl Render for BenchView {
                             .child(
                                 FluentButton::new("bench-run-btn")
                                     .accent()
-                                    .label("Run benchmark")
+                                    .label(tr("Run benchmark"))
                                     .disabled(self.running)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.run_benchmark(cx);
@@ -1092,16 +1095,16 @@ impl Render for BenchView {
                                     .unwrap_or(0);
                                 row.child(
                                     FluentButton::new("bench-cancel-btn")
-                                        .label("Cancel")
+                                        .label(tr("Cancel"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_run(cx);
                                         })),
                                 )
                                 .child(FluentProgressRing::new("bench-busy").size(20.0))
                                 .child(
-                                    body(format!(
-                                        "Running\u{2026} {} elapsed. This can take a few minutes.",
-                                        format_elapsed(elapsed_ms)
+                                    body(trf(
+                                        "Running\u{2026} {0} elapsed. This can take a few minutes.",
+                                        &[&format_elapsed(elapsed_ms)],
                                     ))
                                     .flex_1()
                                     .min_w_0()

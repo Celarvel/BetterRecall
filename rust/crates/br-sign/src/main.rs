@@ -22,14 +22,16 @@ use std::time::SystemTime;
 
 use br_installer::{SETUP_EXE, SETUP_JSON, SetupManifest, append_payload};
 use br_integrity::{
-    INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest,
-    build_manifest, check_dir, is_trust_file_name, load_trust_dir, sign_manifest,
-    sign_update_manifest,
+    INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_PQ_SIG_JSON, UPDATE_SIG_JSON,
+    UpdateManifest, build_manifest, check_dir, is_trust_file_name, load_trust_dir,
 };
 use br_trust::{
     KeyEntry, KeyStatus, RELEASE_THRESHOLD_V1, ReleasePolicy, RevokeReason, Role, RootSet, SigFile,
-    TRUST_FORMAT, TrustFile, add_signature, keyid, sign_bytes, verify_chain,
+    TRUST_FORMAT, TRUST_FORMAT_PQ, TrustFile, add_signature, keyid, sign_bytes, sign_bytes_hybrid,
+    verify_chain,
 };
+
+mod pq_keys;
 use p256::ecdsa::SigningKey;
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use rand_core::OsRng;
@@ -50,6 +52,7 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     match cmd {
         "keygen" => cmd_keygen(&args[1..]),
+        "pq-keygen" => cmd_pq_keygen(&args[1..]),
         "manifest" => cmd_manifest(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "pack" => cmd_pack(&args[1..]),
@@ -66,12 +69,13 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn usage() -> &'static str {
     "Usage:\n  \
-     br-sign keygen [--role root|release] [--encrypt] --private <path> --public <path>\n  \
+     br-sign keygen [--role root|release] [--encrypt] [--pq] --private <path> --public <path>\n  \
+     br-sign pq-keygen [--encrypt] --private <path> --public <path>   (adds the ML-DSA-65 half <path>.mldsa65)\n  \
      br-sign manifest <layout dir> --key <private.pem> --trust <trust dir> --version <v>\n  \
      br-sign verify <layout dir> --trust <trust dir>\n  \
      br-sign pack --stub <br-installer.exe> --layout <dir> [--trust <trust dir>] --version <v> --out <file>\n  \
-     br-sign update --installer <path> --version <v> --key <private.pem> --trust <trust dir> --out <dir>\n  \
-     br-sign trust init --root <pub.pem>... --threshold <n> --release <pub.pem> --owner \"<name (@handle)>\" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>\n  \
+     br-sign update --installer <path> --version <v> --key <private.pem> --trust <trust dir> [--classic-trust <dir>] --out <dir>\n  \
+     br-sign trust init [--pq] --root <pub.pem>... --threshold <n> --release <pub.pem> --owner \"<name (@handle)>\" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>\n  \
      br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner \"...\" [--channels dev|dev,stable]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old keyid> <new pub.pem>] [--expires <RFC3339>] --out <dir>\n  \
      br-sign trust sign --key <priv.pem> <trust-N.json>\n  \
      br-sign trust verify <dir>
@@ -114,11 +118,13 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
     let mut public_path: Option<PathBuf> = None;
     let mut role = Role::Release;
     let mut encrypt = false;
+    let mut pq = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--encrypt" => encrypt = true,
+            "--pq" => pq = true,
             "--private" if i + 1 < args.len() => {
                 i += 1;
                 private_path = Some(PathBuf::from(&args[i]));
@@ -183,11 +189,114 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("encoding public key PEM: {e}"))?;
     let fp = keyid(&pub_pem).map_err(|e| format!("computing key fingerprint: {e}"))?;
 
+    for p in [pq_keys::pq_path(&priv_p), pq_keys::pq_path(&pub_p)] {
+        if pq && p.exists() {
+            return Err(format!("refusing to overwrite existing ML-DSA key '{}'", p.display()));
+        }
+    }
     write_new_file(&priv_p, priv_pem.as_bytes())?;
     write_new_file(&pub_p, pub_pem.as_bytes())?;
+    if pq {
+        pq_keys::generate(&priv_p, &pub_p, passphrase.as_ref().map(|p| p.as_str()))?;
+    }
 
     println!("{fp}");
     Ok(())
+}
+
+/// 0.4.5: adds an ML-DSA-65 half to an existing P-256 key pair (`<path>.mldsa65` next to both
+/// files). The P-256 key must exist, so a half always has the key it pairs with.
+fn cmd_pq_keygen(args: &[String]) -> Result<(), String> {
+    let mut private_path: Option<PathBuf> = None;
+    let mut public_path: Option<PathBuf> = None;
+    let mut encrypt = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--encrypt" => encrypt = true,
+            "--private" if i + 1 < args.len() => {
+                i += 1;
+                private_path = Some(PathBuf::from(&args[i]));
+            }
+            "--public" if i + 1 < args.len() => {
+                i += 1;
+                public_path = Some(PathBuf::from(&args[i]));
+            }
+            other => return Err(format!("unexpected argument '{other}'")),
+        }
+        i += 1;
+    }
+    let priv_p = private_path.ok_or("pq-keygen requires --private <path>")?;
+    let pub_p = public_path.ok_or("pq-keygen requires --public <path>")?;
+    // The P-256 private key must open with the passphrase the half will use.
+    let pem = read_private_pem(&priv_p)?;
+    let sk = SigningKey::from_pkcs8_pem(pem.trim())
+        .map_err(|e| format!("invalid private key PEM: {e}"))?;
+    let pub_pem = read_pub_pem(&pub_p)?;
+    let paired = sk
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .map_err(|e| format!("encoding public key PEM: {e}"))?;
+    if keyid(&paired).ok() != keyid(&pub_pem).ok() {
+        return Err(format!(
+            "'{}' is not the public key of '{}'",
+            pub_p.display(),
+            priv_p.display()
+        ));
+    }
+    let passphrase = if encrypt { Some(passphrase_from_env(true)?) } else { None };
+    pq_keys::generate(&priv_p, &pub_p, passphrase.as_ref().map(|p| p.as_str()))?;
+    println!("{}", keyid(&pub_pem).map_err(|e| format!("computing key fingerprint: {e}"))?);
+    Ok(())
+}
+
+/// ML-DSA seed of `key_path`'s half, opened with the passphrase from the environment.
+fn pq_seed(key_path: &Path) -> Result<Option<p256::elliptic_curve::zeroize::Zeroizing<[u8; 32]>>, String> {
+    let pw = std::env::var(PASSPHRASE_ENV).ok().map(p256::elliptic_curve::zeroize::Zeroizing::new);
+    pq_keys::read_seed(key_path, pw.as_ref().map(|p| p.as_str()))
+}
+
+/// Signature entry over `bytes`: hybrid when `pq` (the key's ML-DSA half must exist), else P-256.
+fn sign_entry(bytes: &[u8], priv_pem: &str, key_path: &Path, pq: bool) -> Result<br_trust::SigEntry, String> {
+    if !pq {
+        return sign_bytes(bytes, priv_pem).map_err(|e| format!("signing: {e}"));
+    }
+    let seed = pq_seed(key_path)?.ok_or_else(|| {
+        format!(
+            "'{}' has no ML-DSA-65 half ({}); run br-sign pq-keygen first",
+            key_path.display(),
+            pq_keys::pq_path(key_path).display()
+        )
+    })?;
+    sign_bytes_hybrid(bytes, priv_pem, &seed).map_err(|e| format!("signing: {e}"))
+}
+
+/// Canonical one-entry `SigFile` bytes for a release file (`integrity.json`, `update.json`).
+fn release_sig_bytes(bytes: &[u8], priv_pem: &str, key_path: &Path, pq: bool) -> Result<Vec<u8>, String> {
+    let mut sig = SigFile::default();
+    add_signature(&mut sig, sign_entry(bytes, priv_pem, key_path, pq)?);
+    sig.to_canonical_bytes().map_err(|e| format!("serializing signature: {e}"))
+}
+
+/// True when the newest trust file in `dir` is a hybrid (format 2) one.
+fn trust_dir_is_pq(dir: &Path) -> Result<bool, String> {
+    load_trust_dir(dir, SystemTime::now())
+        .map(|t| t.trust.format == TRUST_FORMAT_PQ)
+        .map_err(|e| format!("verifying trust dir '{}': {e}", dir.display()))
+}
+
+/// ML-DSA-65 public half of public key file `p`; required when `pq`.
+fn pq_public_for(p: &Path, pq: bool) -> Result<Option<String>, String> {
+    if !pq {
+        return Ok(None);
+    }
+    pq_keys::read_public(p)?.map(Some).ok_or_else(|| {
+        format!(
+            "'{}' has no ML-DSA-65 half ({}); run br-sign pq-keygen first",
+            p.display(),
+            pq_keys::pq_path(p).display()
+        )
+    })
 }
 
 fn cmd_trust(args: &[String]) -> Result<(), String> {
@@ -218,10 +327,12 @@ fn cmd_trust_init(args: &[String]) -> Result<(), String> {
     let mut channels: Option<Vec<String>> = None;
     let mut expires: Option<String> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut pq = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--pq" => pq = true,
             "--root" if i + 1 < args.len() => {
                 i += 1;
                 root_paths.push(PathBuf::from(&args[i]));
@@ -276,7 +387,9 @@ fn cmd_trust_init(args: &[String]) -> Result<(), String> {
             return Err(format!("duplicate root key '{}'", rp.display()));
         }
         root_ids.push(id.clone());
-        keys.insert(id, root_key_entry(pem));
+        let mut entry = root_key_entry(pem);
+        entry.mldsa65 = pq_public_for(rp, pq)?;
+        keys.insert(id, entry);
     }
 
     let rel_pem = read_pub_pem(&rel_p)?;
@@ -298,11 +411,12 @@ fn cmd_trust_init(args: &[String]) -> Result<(), String> {
             owner: Some(owner),
             added: Some(1),
             channels,
+            mldsa65: pq_public_for(&rel_p, pq)?,
         },
     );
 
     let trust = TrustFile {
-        format: TRUST_FORMAT,
+        format: if pq { TRUST_FORMAT_PQ } else { TRUST_FORMAT },
         version: 1,
         expires,
         root: RootSet {
@@ -478,7 +592,9 @@ fn cmd_trust_next(args: &[String]) -> Result<(), String> {
         }
         next.root.keys[pos] = new_id.clone();
         next.keys.remove(&old_id);
-        next.keys.insert(new_id, root_key_entry(new_pem));
+        let mut entry = root_key_entry(new_pem);
+        entry.mldsa65 = pq_public_for(&new_pub_p, prev.format == TRUST_FORMAT_PQ)?;
+        next.keys.insert(new_id, entry);
     }
 
     for add in adds {
@@ -504,6 +620,7 @@ fn cmd_trust_next(args: &[String]) -> Result<(), String> {
                 owner: Some(owner),
                 added: Some(next.version),
                 channels: add.channels,
+                mldsa65: pq_public_for(&add.pub_path, prev.format == TRUST_FORMAT_PQ)?,
             },
         );
     }
@@ -577,7 +694,7 @@ fn cmd_trust_sign(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("validating '{}': {e}", trust_p.display()))?;
     let priv_pem = read_private_pem(&key_p)?;
 
-    let entry = sign_bytes(&trust_bytes, &priv_pem)
+    let entry = sign_entry(&trust_bytes, &priv_pem, &key_p, trust.format == TRUST_FORMAT_PQ)
         .map_err(|e| format!("signing '{}': {e}", trust_p.display()))?;
     let signer_id = entry.keyid.clone();
 
@@ -725,6 +842,7 @@ fn root_key_entry(public: String) -> KeyEntry {
         owner: None,
         added: None,
         channels: None,
+        mldsa65: None,
     }
 }
 
@@ -826,6 +944,25 @@ fn cmd_key_check(args: &[String]) -> Result<(), String> {
     match trust {
         Some(dir) => {
             let (id, owner) = require_active_release_key(&pem, &dir, version.as_deref())?;
+            if trust_dir_is_pq(&dir)? {
+                // A hybrid chain also needs the key's ML-DSA half, and it must be the one listed.
+                let seed = pq_seed(&key)?.ok_or_else(|| {
+                    format!(
+                        "'{}' has no ML-DSA-65 half ({}); run br-sign pq-keygen first",
+                        key.display(),
+                        pq_keys::pq_path(&key).display()
+                    )
+                })?;
+                let listed = load_trust_dir(&dir, SystemTime::now())
+                    .ok()
+                    .and_then(|t| t.trust.keys.get(&id).and_then(|k| k.mldsa65.clone()));
+                if listed.as_deref() != Some(br_trust::pq::public_from_seed(&seed).as_str()) {
+                    return Err(format!(
+                        "the ML-DSA-65 half of '{}' is not the one the trust file lists",
+                        key.display()
+                    ));
+                }
+            }
             println!("ok: {id} active owner=\"{owner}\"");
         }
         None => {
@@ -966,7 +1103,7 @@ fn cmd_manifest(args: &[String]) -> Result<(), String> {
     let manifest_bytes = manifest
         .to_bytes()
         .map_err(|e| format!("serializing manifest: {e}"))?;
-    let sig = sign_manifest(&manifest_bytes, &priv_pem)
+    let sig = release_sig_bytes(&manifest_bytes, &priv_pem, &key_p, trust_dir_is_pq(&trust_p)?)
         .map_err(|e| format!("signing manifest: {e}"))?;
 
     let json_path = dir.join(INTEGRITY_JSON);
@@ -1187,11 +1324,16 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let mut version: Option<String> = None;
     let mut key_path: Option<PathBuf> = None;
     let mut trust_dir: Option<PathBuf> = None;
+    let mut classic_trust: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--classic-trust" if i + 1 < args.len() => {
+                i += 1;
+                classic_trust = Some(PathBuf::from(&args[i]));
+            }
             "--installer" if i + 1 < args.len() => {
                 i += 1;
                 installer_path = Some(PathBuf::from(&args[i]));
@@ -1228,14 +1370,34 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
 
     let manifest = UpdateManifest::from_installer(&inst, &ver)
         .map_err(|e| format!("building update manifest: {e}"))?;
-    let (bytes, sig) = sign_update_manifest(&manifest, &priv_pem)
-        .map_err(|e| format!("signing update manifest: {e}"))?;
+    let bytes = manifest.to_bytes().map_err(|e| format!("serializing update manifest: {e}"))?;
+    let pq = trust_dir_is_pq(&trust_p)?;
+    // 0.4.5: a hybrid --trust writes update.pq.sig.json; update.sig.json (P-256 only) is what
+    // 0.4.4 and older read, so it comes from --classic-trust when the main trust is hybrid.
+    let mut sigs: Vec<(&str, Vec<u8>)> = Vec::new();
+    if pq {
+        sigs.push((UPDATE_PQ_SIG_JSON, release_sig_bytes(&bytes, &priv_pem, &key_p, true)?));
+        if let Some(classic) = &classic_trust {
+            if trust_dir_is_pq(classic)? {
+                return Err("--classic-trust must hold the classical (format 1) chain".to_string());
+            }
+            require_active_release_key(&priv_pem, classic, Some(ver.as_str()))?;
+            sigs.push((UPDATE_SIG_JSON, release_sig_bytes(&bytes, &priv_pem, &key_p, false)?));
+        }
+    } else {
+        sigs.push((UPDATE_SIG_JSON, release_sig_bytes(&bytes, &priv_pem, &key_p, false)?));
+    }
 
     fs::create_dir_all(&out).map_err(|e| format!("creating '{}': {e}", out.display()))?;
     let json_path = out.join(UPDATE_JSON);
-    let sig_path = out.join(UPDATE_SIG_JSON);
     fs::write(&json_path, &bytes).map_err(|e| format!("writing '{}': {e}", json_path.display()))?;
-    fs::write(&sig_path, &sig).map_err(|e| format!("writing '{}': {e}", sig_path.display()))?;
+    let mut written = Vec::new();
+    for (name, sig) in &sigs {
+        let p = out.join(name);
+        fs::write(&p, sig).map_err(|e| format!("writing '{}': {e}", p.display()))?;
+        written.push(p.display().to_string());
+    }
+    let sig_path = written.join(", ");
 
     println!(
         "signed update {} ({}, {} bytes, signer \"{}\") -> {}, {}",
@@ -1244,7 +1406,7 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
         manifest.size,
         owner,
         json_path.display(),
-        sig_path.display()
+        sig_path
     );
     Ok(())
 }

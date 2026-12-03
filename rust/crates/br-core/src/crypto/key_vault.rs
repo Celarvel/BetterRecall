@@ -18,7 +18,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::crypto::{CryptoError, HelloInterop, HelloVerifyResult, SecureKey, UnlockPassword};
+use crate::crypto::{
+    CryptoError, HelloInterop, HelloVerifyResult, SecureKey, UnlockPassword, tpm_seal,
+};
 use crate::log::Log;
 use crate::win32;
 
@@ -33,9 +35,22 @@ pub trait TpmProvider: Send + Sync {
     fn encrypt(&self, name: &str, plain: &[u8]) -> Result<Vec<u8>, i32>;
     fn decrypt(&self, name: &str, wrapped: &[u8]) -> Result<Vec<u8>, i32>;
     fn delete_key(&self, name: &str) -> Result<(), i32>;
+    /// 0.4.5: true when the data key can be sealed in the TPM (TBS opens, storage key answers).
+    fn seal_available(&self) -> bool {
+        false
+    }
+    /// 0.4.5: seals `plain` as a TPM 2.0 sealed data object; returns the blob for the key file.
+    fn seal(&self, _plain: &[u8]) -> Result<Vec<u8>, i32> {
+        Err(win32::NTE_BAD_KEYSET)
+    }
+    /// 0.4.5: loads and unseals a blob from [`Self::seal`].
+    fn unseal(&self, _blob: &[u8]) -> Result<Vec<u8>, i32> {
+        Err(win32::NTE_BAD_KEYSET)
+    }
 }
 
-/// Real Windows Platform Crypto Provider TPM implementation.
+/// Real Windows TPM implementation: Platform Crypto Provider RSA key (mode 1, before 0.4.5) and
+/// TBS sealed data object (mode 4).
 pub struct Win32TpmProvider;
 
 impl TpmProvider for Win32TpmProvider {
@@ -53,6 +68,15 @@ impl TpmProvider for Win32TpmProvider {
     }
     fn delete_key(&self, name: &str) -> Result<(), i32> {
         win32::tpm_delete_key(name)
+    }
+    fn seal_available(&self) -> bool {
+        tpm_seal::tbs::available()
+    }
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, i32> {
+        tpm_seal::tbs::seal(plain)
+    }
+    fn unseal(&self, blob: &[u8]) -> Result<Vec<u8>, i32> {
+        tpm_seal::tbs::unseal(blob)
     }
 }
 
@@ -122,9 +146,11 @@ impl HelloProvider for FixedHelloProvider {
 }
 
 /// Random 256-bit data key, wrapped in `keys\datakey.bin` by one of three modes:
-/// `tpm` (RSA-2048, non-exportable, Microsoft Platform Crypto Provider, OAEP-SHA1),
+/// `tpm` (0.4.5: TPM 2.0 sealed data object under the Windows storage key, file mode byte 4;
+/// before: RSA-2048, non-exportable, Microsoft Platform Crypto Provider, OAEP-SHA1, mode byte 1,
+/// resealed at the next load),
 /// `passphrase` (Argon2id 64 MiB, 3 passes, 4 lanes, AES-256-GCM wrap), or `dpapi` (CurrentUser).
-/// File layout: `"BRK1"`, mode byte (`1`/`2`/`3`), mode payload.
+/// File layout: `"BRK1"`, mode byte (`1`/`2`/`3`/`4`), mode payload.
 pub struct KeyVault {
     key_file: PathBuf,
     recovery_file: PathBuf,
@@ -199,6 +225,8 @@ impl KeyVault {
         "This BetterRecall data belongs to another Windows account.";
 
     const MAGIC: [u8; 4] = *b"BRK1";
+    /// 0.4.5: key file mode byte of a TPM sealed data key (mode name stays `tpm`).
+    const SEALED_BYTE: u8 = 4;
     const RECOVERY_MAGIC: [u8; 4] = *b"BRR1";
     const RECOVERY_FILE_LEN: usize = 4 + 12 + 16 + 12 + 32 + 16 + 4 + 8;
     const THROTTLE_MAGIC: [u8; 4] = *b"BRT1";
@@ -1008,6 +1036,7 @@ impl KeyVault {
                 self.set_loaded_locked(&mut st, loaded, mode);
                 self.ensure_owner_sid_written();
                 Log::info(&format!("data key loaded, protection {mode}"));
+                self.reseal_rsa_file_locked(&st);
                 if mode == Self::MODE_TPM
                     && let Some(old_name) = Self::tpm_name_in_file(&bytes)
                     && old_name != self.tpm_key_name
@@ -1264,6 +1293,7 @@ impl KeyVault {
     pub fn payload_valid(file: &[u8], mode: &str) -> bool {
         let p = &file[file.len().min(5)..];
         match mode {
+            Self::MODE_TPM if file.get(4) == Some(&Self::SEALED_BYTE) => tpm_seal::blob_valid(p),
             Self::MODE_TPM => {
                 if p.len() < 2 {
                     return false;
@@ -1433,6 +1463,9 @@ impl KeyVault {
             _ => {}
         }
         let tpm = self.tpm_provider();
+        if tpm.seal_available() {
+            return (Self::MODE_TPM, false);
+        }
         if !probe {
             return if tpm.provider_available() {
                 (Self::MODE_TPM, false)
@@ -1459,8 +1492,17 @@ impl KeyVault {
         passphrase: Option<&str>,
     ) -> Result<(), CryptoError> {
         let (mem_kib, passes, lanes) = self.argon_params();
+        let mut mode_byte = match mode {
+            Self::MODE_TPM => 1,
+            Self::MODE_PASSPHRASE => 2,
+            _ => 3,
+        };
         let payload = match mode {
-            Self::MODE_TPM => self.wrap_tpm(key)?,
+            Self::MODE_TPM => {
+                let (byte, payload) = self.wrap_tpm(key)?;
+                mode_byte = byte;
+                payload
+            }
             Self::MODE_DPAPI => {
                 let dpapi = self.dpapi_provider();
                 key.use_key(|k| dpapi_wrap(dpapi.as_ref(), k))??
@@ -1475,11 +1517,7 @@ impl KeyVault {
         };
         let mut file = Vec::with_capacity(5 + payload.len());
         file.extend_from_slice(&Self::MAGIC);
-        file.push(match mode {
-            Self::MODE_TPM => 1,
-            Self::MODE_PASSPHRASE => 2,
-            _ => 3,
-        });
+        file.push(mode_byte);
         file.extend_from_slice(&payload);
 
         if let Some(parent) = self.key_file.parent() {
@@ -1503,8 +1541,19 @@ impl KeyVault {
         Ok(())
     }
 
-    fn wrap_tpm(&self, key: &SecureKey) -> Result<Vec<u8>, CryptoError> {
+    /// Returns `(mode byte, payload)`: a verified TPM sealed blob (byte 4) when the TPM can
+    /// seal, else the RSA PCP wrap (byte 1) as before 0.4.5.
+    fn wrap_tpm(&self, key: &SecureKey) -> Result<(u8, Vec<u8>), CryptoError> {
         let tpm = self.tpm_provider();
+        if tpm.seal_available() {
+            match key.use_key(|k| seal_verified(tpm.as_ref(), k))? {
+                Ok(blob) => return Ok((Self::SEALED_BYTE, blob)),
+                Err(hr) => Log::warn(&format!(
+                    "TPM seal failed (0x{:08X}), RSA key wrap used",
+                    hr as u32
+                )),
+            }
+        }
         let wrapped = key
             .use_key(|k| tpm.encrypt(&self.tpm_key_name, k))?
             .map_err(|hr| {
@@ -1516,8 +1565,48 @@ impl KeyVault {
         payload.extend_from_slice(name);
         payload.extend_from_slice(&(wrapped.len() as i32).to_le_bytes());
         payload.extend_from_slice(&wrapped);
-        Ok(payload)
+        Ok((1, payload))
     }
+
+    /// 0.4.5: a loaded RSA-wrapped (mode byte 1) key file is resealed in the TPM, and the RSA
+    /// key is deleted only after the new file is in place. Any failure keeps the old file.
+    fn reseal_rsa_file_locked(&self, st: &VaultState) {
+        if st.file_mode != Some(Self::MODE_TPM) {
+            return;
+        }
+        let Some(ref key) = st.key else {
+            return;
+        };
+        let Ok(bytes) = fs::read(&self.key_file) else {
+            return;
+        };
+        if bytes.get(4) != Some(&1) || !self.tpm_provider().seal_available() {
+            return;
+        }
+        match self.write_wrapped(key, Self::MODE_TPM, None) {
+            Ok(()) => {
+                let sealed = fs::read(&self.key_file)
+                    .map(|b| b.get(4) == Some(&Self::SEALED_BYTE))
+                    .unwrap_or(false);
+                if sealed {
+                    self.delete_own_tpm_key();
+                    Log::info("data key resealed in the TPM (RSA key wrap removed)");
+                }
+            }
+            Err(e) => Log::warn(&format!("TPM reseal failed, RSA key wrap kept: {e}")),
+        }
+    }
+}
+
+/// Seals `k` and unseals the blob again before it is used: a blob is only written when the
+/// TPM has shown it gives the same key back.
+fn seal_verified(tpm: &dyn TpmProvider, k: &[u8]) -> Result<Vec<u8>, i32> {
+    let blob = tpm.seal(k)?;
+    let back = Zeroizing::new(tpm.unseal(&blob)?);
+    if back.as_slice() != k {
+        return Err(tpm_seal::E_UNEXPECTED);
+    }
+    Ok(blob)
 }
 
 fn handle_tpm_transient(st: &mut VaultState, hr: i32) -> CryptoError {
@@ -1762,7 +1851,7 @@ fn read_file_mode(key_file: &Path) -> Result<Option<&'static str>, ModeReadError
         return Err(ModeReadError::Damaged("Bad key file."));
     }
     let mode = match file[4] {
-        1 => KeyVault::MODE_TPM,
+        1 | KeyVault::SEALED_BYTE => KeyVault::MODE_TPM,
         2 => KeyVault::MODE_PASSPHRASE,
         3 => KeyVault::MODE_DPAPI,
         _ => return Err(ModeReadError::Damaged("Bad key file mode.")),
@@ -1839,6 +1928,16 @@ fn unwrap_tpm(
 ) -> Result<SecureKey, UnwrapTpmErr> {
     if !KeyVault::payload_valid(file, KeyVault::MODE_TPM) {
         return Err(UnwrapTpmErr::Damaged("The key file is damaged.".to_string()));
+    }
+    if file[4] == KeyVault::SEALED_BYTE {
+        let plain = tpm.unseal(&file[5..]).map_err(|hr| {
+            if win32::tpm_transient(hr) {
+                UnwrapTpmErr::Transient(hr)
+            } else {
+                UnwrapTpmErr::Permanent(hr)
+            }
+        })?;
+        return checked_32(plain, iso).map_err(|e| UnwrapTpmErr::Damaged(e.to_string()));
     }
     let p = &file[5..];
     let name_len = u16::from_le_bytes([p[0], p[1]]) as usize;

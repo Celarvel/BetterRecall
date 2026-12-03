@@ -842,8 +842,9 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     assert!(!models.join("siglip2-base").exists());
     assert!(!models.join("clip-vit").exists());
     assert!(!models.join("ocr").join("rec-v3.onnx").exists());
-    assert!(!models.join("ocr").join("rec-th.onnx").exists());
-    assert!(!models.join("ocr").join("dict-th.txt").exists());
+    // 0.4.5 (D1): OCR scripts nobody loaded yet stay installed.
+    assert!(models.join("ocr").join("rec-th.onnx").is_file());
+    assert!(models.join("ocr").join("dict-th.txt").is_file());
     assert!(
         !models
             .join("nsfw-classifier")
@@ -861,7 +862,7 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     }
     let sel = br_fetch::Selection::load(&models);
     assert!(!sel.wants_component("siglip2-base"));
-    assert!(sel.exclude_files["ocr"].contains("rec-th.onnx"));
+    assert!(!sel.exclude_files.contains_key("ocr"));
     host.shutdown();
 }
 

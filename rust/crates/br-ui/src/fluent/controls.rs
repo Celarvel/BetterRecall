@@ -23,7 +23,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::motion;
 
 use super::icons::{
-    CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP_DOWN,
+    ACCEPT, CALENDAR, CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP_DOWN,
     DISMISS, STATUS_CIRCLE_CHECKMARK, STATUS_CIRCLE_ERROR_X, STATUS_CIRCLE_EXCLAMATION, STATUS_CIRCLE_INFO,
     STATUS_CIRCLE_OUTER, glyph_icon,
 };
@@ -399,7 +399,8 @@ impl RenderOnce for FluentButton {
         if let Some(child) = self.child {
             base.child(child)
         } else if let Some(label) = self.label {
-            base.child(label)
+            // 0.4.5: translated labels ellipsize instead of growing the button past its row.
+            base.child(div().min_w_0().truncate().child(label))
         } else {
             base
         }
@@ -895,6 +896,7 @@ fn measure_text_px(text: &SharedString, weight: FontWeight, window: &Window) -> 
     let font = Font {
         family: SharedString::new_static(FONT_TEXT),
         weight,
+        fallbacks: Some(crate::i18n::font_fallbacks()),
         ..Default::default()
     };
     let run = TextRun {
@@ -1042,7 +1044,7 @@ impl RenderOnce for FluentInfoBar {
                 )
                 .when(self.closable, |d| {
                     let mut close_btn = FluentButton::new((self.id.clone(), "close"))
-                        .accessible_name("Close")
+                        .accessible_name(crate::i18n::tr("Close"))
                         .subtle()
                         .size(px(28.0), px(28.0))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -1137,7 +1139,7 @@ impl RenderOnce for FluentInfoBar {
             .when(self.closable, |d| {
                 let on_close = self.on_close;
                 let mut close_btn = FluentButton::new((self.id.clone(), "close"))
-                .accessible_name("Close")
+                .accessible_name(crate::i18n::tr("Close"))
                     .subtle()
                     .size(px(38.0), px(38.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -2116,8 +2118,8 @@ fn render_content_dialog_with(
                         .border_color(t.card_stroke_default)
                         .p(px(24.0))
                         .gap(px(8.0))
-                        .child(div().flex_1().child(primary_btn))
-                        .child(div().flex_1().child(close_btn)),
+                        .child(div().flex_1().min_w_0().child(primary_btn))
+                        .child(div().flex_1().min_w_0().child(close_btn)),
                 ),
             (id_prefix, 8usize),
             16.0,
@@ -2542,6 +2544,7 @@ impl RenderOnce for FluentSlider {
 pub struct FluentCalendarDatePicker {
     id: ElementId,
     label: SharedString,
+    width: Option<Pixels>,
     open: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
@@ -2552,10 +2555,16 @@ impl FluentCalendarDatePicker {
         Self {
             id: id.into(),
             label: label.into(),
+            width: None,
             open: false,
             disabled: false,
             on_click: None,
         }
+    }
+
+    pub fn w(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
+        self
     }
 
     pub fn open(mut self, open: bool) -> Self {
@@ -2595,6 +2604,7 @@ impl RenderOnce for FluentCalendarDatePicker {
             .aria_label(self.label.clone())
             .h(px(32.0))
             .min_w(px(111.0))
+            .when_some(self.width, |d, w| d.w(w))
             .pl(px(11.0))
             .pr(px(10.0))
             .gap(px(10.0))
@@ -2673,19 +2683,11 @@ fn calendar_popup_div(
     on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
 ) -> Div {
-    const MONTHS: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December",
-    ];
-    const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+    let weekdays = crate::i18n::weekday_short_names();
 
-    let month_label = format!(
-        "{} {}",
-        MONTHS[(view_month.saturating_sub(1) as usize).min(11)],
-        view_year
-    );
     let first_of_month =
         NaiveDate::from_ymd_opt(view_year, view_month, 1).unwrap_or(today);
+    let month_label = crate::i18n::month_year(first_of_month);
     let leading = first_of_month.weekday().num_days_from_sunday() as i64;
     let grid_start = first_of_month - chrono::Duration::days(leading);
     let can_next = view_year < today.year()
@@ -2800,17 +2802,377 @@ fn calendar_popup_div(
         .child(
             h_flex()
                 .gap(px(2.0))
-                .children(WEEKDAYS.iter().map(|wd| {
+                .children(weekdays.into_iter().map(|wd| {
                     div()
                         .w(px(36.0))
                         .h(px(24.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(caption(*wd).text_color(t.text_secondary))
+                        .overflow_hidden()
+                        .child(caption(wd).text_color(t.text_secondary))
                 })),
         )
         .child(v_flex().gap(px(2.0)).children(rows))
+}
+
+// ---------------- FluentTimePicker (WinUI 3 TimePicker) ----------------
+
+/// Hour label and optional AM/PM suffix for a 24-hour value `hour` (0..=23).
+/// 24-hour: `"00"`..`"23"` with `None`; 12-hour: `"12"` AM for 0, `"1"` PM for 13, etc.
+pub(crate) fn format_time_picker_hour(hour: u32, use_12h: bool) -> (String, Option<&'static str>) {
+    let h = hour % 24;
+    if use_12h {
+        let h12 = match h % 12 {
+            0 => 12,
+            v => v,
+        };
+        let mer = if h >= 12 { "PM" } else { "AM" };
+        (h12.to_string(), Some(mer))
+    } else {
+        (format!("{h:02}"), None)
+    }
+}
+
+/// 0-based row index of `hour` (0..=23) in the TimePicker hour column (`0..24` or `1..=12`).
+pub(crate) fn time_picker_hour_index(hour: u32, use_12h: bool) -> usize {
+    let h = hour % 24;
+    if use_12h {
+        let h12 = match h % 12 {
+            0 => 12,
+            v => v,
+        };
+        (h12 - 1) as usize
+    } else {
+        h as usize
+    }
+}
+
+fn hour_12_to_24(h12: u32, is_pm: bool) -> u32 {
+    match (h12 % 12, is_pm) {
+        (v, false) => v,
+        (v, true) => v + 12,
+    }
+}
+
+/// WinUI 3 `TimePicker` trigger button (`242×32`):
+/// two equal columns (hour | minute) in 24-hour Regional Format, or three (hour | minute | AM/PM)
+/// in 12-hour Regional Format, separated by 1 px dividers.
+#[derive(IntoElement)]
+pub struct FluentTimePicker {
+    id: ElementId,
+    hour: u32,
+    minute: u32,
+    open: bool,
+    disabled: bool,
+    aria_label: Option<SharedString>,
+    on_click: Option<ClickHandler>,
+}
+
+impl FluentTimePicker {
+    pub fn new(id: impl Into<ElementId>, hour: u32, minute: u32) -> Self {
+        Self {
+            id: id.into(),
+            hour: hour % 24,
+            minute: minute % 60,
+            open: false,
+            disabled: false,
+            aria_label: None,
+            on_click: None,
+        }
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for FluentTimePicker {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-time-focus");
+
+        let shadows = focus_visual_shadows(&t);
+        let bg = if self.disabled {
+            t.control_fill_disabled
+        } else if self.open {
+            t.control_fill_tertiary
+        } else {
+            t.control_fill_default
+        };
+        let bg_hover = t.control_fill_secondary;
+        let bg_active = t.control_fill_tertiary;
+        let bd = t.control_elevation_bottom;
+        let bd_hover = t.control_elevation_top;
+        let on_click_mouse = self.on_click.clone();
+        let on_click_key = self.on_click;
+
+        let use_12h = crate::i18n::uses_12_hour_clock();
+        let (hour_text, mer) = format_time_picker_hour(self.hour, use_12h);
+        let min_text = format!("{:02}", self.minute);
+        let a11y_label = self
+            .aria_label
+            .unwrap_or_else(|| crate::i18n::short_time(self.hour, self.minute).into());
+
+        let mut base = h_flex()
+            .id(self.id)
+            .role(Role::TimeInput)
+            .aria_label(a11y_label)
+            .w(px(242.0))
+            .h(px(32.0))
+            .items_center()
+            .rounded(px(4.0))
+            .border_1()
+            .overflow_hidden()
+            .bg(bg)
+            .border_color(bd)
+            .text_color(if self.disabled {
+                t.text_disabled
+            } else {
+                t.text_primary
+            });
+
+        base = apply_type_style(base, TypeStyle::Body);
+
+        if !self.disabled {
+            base = base
+                .cursor_pointer()
+                .track_focus(&focus_handle)
+                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .transitions(motion::brushes)
+                .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
+                .active(move |s| s.bg(bg_active))
+                .when_some(on_click_mouse, |d, cb| {
+                    d.on_click(move |ev, window, cx| {
+                        if !ev.is_keyboard() {
+                            cb(ev, window, cx);
+                        }
+                    })
+                })
+                .when_some(on_click_key, |d, cb| {
+                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
+                            cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                });
+        }
+
+        let cell = |text: String| {
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(text)
+        };
+        let divider = || div().w(px(1.0)).h_full().bg(t.control_stroke_default);
+
+        base.child(cell(hour_text))
+            .child(divider())
+            .child(cell(min_text))
+            .when_some(mer, |row, m| row.child(divider()).child(cell(m.to_string())))
+    }
+}
+
+/// WinUI 3 `TimePickerFlyout`: scrollable hour / minute (and AM/PM in 12-hour format) columns
+/// above Accept / Dismiss footer buttons.
+#[allow(clippy::too_many_arguments)]
+pub fn render_time_picker_popup(
+    id: &'static str,
+    hour: u32,
+    minute: u32,
+    hour_scroll: &gpui::ScrollHandle,
+    minute_scroll: &gpui::ScrollHandle,
+    t: &FluentTheme,
+    on_change: impl Fn(u32, u32, &mut Window, &mut App) + 'static,
+    on_accept: impl Fn(&mut Window, &mut App) + 'static,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let cur_h = hour % 24;
+    let cur_m = minute % 60;
+    let use_12h = crate::i18n::uses_12_hour_clock();
+    let cur_is_pm = cur_h >= 12;
+    let cur_h12 = match cur_h % 12 {
+        0 => 12,
+        v => v,
+    };
+
+    let on_change = Rc::new(on_change);
+    let hover_bg = t.subtle_fill_secondary;
+    let active_bg = t.subtle_fill_tertiary;
+    let accent_bg = t.accent_fill_default;
+    let accent_fg = t.text_on_accent_primary;
+    let primary_fg = t.text_primary;
+
+    let make_row = |row_id: usize, label: String, selected: bool, next_h: u32, next_m: u32| {
+        let cb = on_change.clone();
+        let inner = div()
+            .id((id, row_id))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .bg(if selected { accent_bg } else { motion::clear_of(hover_bg) })
+            .when(!selected, |d| {
+                d.transitions(motion::brushes)
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(active_bg))
+            })
+            .on_click(move |_, window, cx| {
+                cb(next_h, next_m, window, cx);
+                cx.stop_propagation();
+            })
+            .child(body(label).text_color(if selected { accent_fg } else { primary_fg }));
+
+        div()
+            .w_full()
+            .h(px(40.0))
+            .flex_shrink_0()
+            .p(px(4.0))
+            .child(inner)
+            .into_any_element()
+    };
+
+    let hour_rows: Vec<AnyElement> = if use_12h {
+        (1u32..=12)
+            .map(|h12| {
+                make_row(
+                    h12 as usize,
+                    h12.to_string(),
+                    h12 == cur_h12,
+                    hour_12_to_24(h12, cur_is_pm),
+                    cur_m,
+                )
+            })
+            .collect()
+    } else {
+        (0u32..24)
+            .map(|h| make_row(h as usize, format!("{h:02}"), h == cur_h, h, cur_m))
+            .collect()
+    };
+
+    let min_rows: Vec<AnyElement> = (0u32..60)
+        .map(|m| make_row(100 + m as usize, format!("{m:02}"), m == cur_m, cur_h, m))
+        .collect();
+
+    let mer_rows: Vec<AnyElement> = if use_12h {
+        [(false, "AM"), (true, "PM")]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (is_pm, label))| {
+                make_row(
+                    200 + i,
+                    label.to_string(),
+                    is_pm == cur_is_pm,
+                    hour_12_to_24(cur_h12, is_pm),
+                    cur_m,
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let popup = v_flex()
+        .w(px(242.0))
+        .bg(t.solid_bg_tertiary)
+        .border_1()
+        .border_color(t.surface_stroke_flyout)
+        .rounded(px(8.0))
+        .shadow(flyout_shadows(t))
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .h(px(280.0))
+                .child(
+                    div()
+                        .id((id, 1000usize))
+                        .flex_1()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .track_scroll(hour_scroll)
+                        .flex()
+                        .flex_col()
+                        .children(hour_rows),
+                )
+                .child(div().w(px(1.0)).h_full().bg(t.control_stroke_default))
+                .child(
+                    div()
+                        .id((id, 1001usize))
+                        .flex_1()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .track_scroll(minute_scroll)
+                        .flex()
+                        .flex_col()
+                        .children(min_rows),
+                )
+                .when(use_12h, |row| {
+                    row.child(div().w(px(1.0)).h_full().bg(t.control_stroke_default))
+                        .child(
+                            div()
+                                .id((id, 1002usize))
+                                .flex_1()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .children(mer_rows),
+                        )
+                }),
+        )
+        .child(div().w_full().h(px(1.0)).bg(t.control_stroke_default))
+        .child(
+            h_flex()
+                .w_full()
+                .h(px(40.0))
+                .child(
+                    FluentButton::new((id, 2000usize))
+                        .subtle()
+                        .accessible_name(crate::i18n::tr("Accept"))
+                        .size(px(120.0), px(40.0))
+                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                        .content(glyph_icon(ACCEPT, 14.0).text_color(t.text_primary))
+                        .on_click(move |_, window, cx| {
+                            on_accept(window, cx);
+                            cx.stop_propagation();
+                        }),
+                )
+                .child(
+                    FluentButton::new((id, 2001usize))
+                        .subtle()
+                        .accessible_name(crate::i18n::tr("Dismiss"))
+                        .size(px(120.0), px(40.0))
+                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                        .content(glyph_icon(DISMISS, 14.0).text_color(t.text_primary))
+                        .on_click(move |_, window, cx| {
+                            on_dismiss(window, cx);
+                            cx.stop_propagation();
+                        }),
+                ),
+        );
+
+    motion::enter(popup, (id, usize::MAX), -6.0, motion::FAST).into_any_element()
 }
 
 // ---------------- FluentProgressBar (WinUI 3 ProgressBar) ----------------
@@ -2943,7 +3305,7 @@ pub fn render_fluent_text_box(
         .disabled(disabled)
         .py(px(0.0))
         .px(px(0.0))
-        .font_family(SharedString::new_static(FONT_TEXT))
+        .font(crate::i18n::ui_font())
         .text_size(px(14.0))
         .line_height(px(20.0))
         .text_color(if disabled {
@@ -3024,7 +3386,7 @@ pub fn render_fluent_number_box(
         .disabled(disabled)
         .py(px(0.0))
         .px(px(0.0))
-        .font_family(SharedString::new_static(FONT_TEXT))
+        .font(crate::i18n::ui_font())
         .text_size(px(14.0))
         .line_height(px(20.0))
         .text_color(if disabled {
@@ -3274,7 +3636,7 @@ impl RenderOnce for FluentCheckBox {
 
 #[cfg(test)]
 mod tests {
-    use super::combo_width_for;
+    use super::{combo_width_for, format_time_picker_hour, hour_12_to_24, time_picker_hour_index};
 
     #[test]
     fn combo_width_follows_the_widest_choice_not_the_value_v17() {
@@ -3282,5 +3644,25 @@ mod tests {
         assert_eq!(combo_width_for([130.4, 30.0, 32.0], 160.0), 181.0);
         assert_eq!(combo_width_for([30.0, 32.0], 160.0), 160.0);
         assert_eq!(combo_width_for([], 160.0), 160.0);
+    }
+
+    #[test]
+    fn time_picker_hour_labels_follow_12h_and_24h_rules() {
+        assert_eq!(format_time_picker_hour(0, true), ("12".to_string(), Some("AM")));
+        assert_eq!(format_time_picker_hour(1, true), ("1".to_string(), Some("AM")));
+        assert_eq!(format_time_picker_hour(12, true), ("12".to_string(), Some("PM")));
+        assert_eq!(format_time_picker_hour(13, true), ("1".to_string(), Some("PM")));
+        assert_eq!(format_time_picker_hour(23, true), ("11".to_string(), Some("PM")));
+
+        for h in 0..24 {
+            assert_eq!(format_time_picker_hour(h, false), (format!("{h:02}"), None));
+            assert_eq!(time_picker_hour_index(h, false), h as usize);
+        }
+        assert_eq!(time_picker_hour_index(0, true), 11);
+        assert_eq!(time_picker_hour_index(13, true), 0);
+        assert_eq!(hour_12_to_24(12, false), 0);
+        assert_eq!(hour_12_to_24(12, true), 12);
+        assert_eq!(hour_12_to_24(1, true), 13);
+        assert_eq!(hour_12_to_24(11, true), 23);
     }
 }

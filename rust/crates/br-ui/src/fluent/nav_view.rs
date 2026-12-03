@@ -176,7 +176,7 @@ fn render_toggle_button(
         .id(id)
         .bg(motion::clear_of(hover_bg))
         .role(gpui::Role::Button)
-        .aria_label("Open Navigation")
+        .aria_label(crate::i18n::tr("Open Navigation"))
         .w(px(40.0))
         .h(px(36.0))
         .rounded(px(4.0))
@@ -321,6 +321,7 @@ fn render_nav_item(
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .text_ellipsis()
                     .pr(px(12.0)),
             )
         })

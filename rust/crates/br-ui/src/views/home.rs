@@ -24,6 +24,7 @@ use crate::fluent::icons::{
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentErrorKind, device_display_text, format_bytes, format_int_commas,
     format_short_date, friendly_error_text, is_user_paused, pause_button_label,
@@ -53,7 +54,7 @@ const FEATURES: [(&str, &str, &str, &str); 8] = [
     ("replay.enabled", VIDEO, "Instant replay", "replay"),
     ("audio.system", VOLUME, "Transcribe system audio", "audio"),
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
-    ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "privacy"),
+    ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "nsfw"),
     ("ipc.enabled", CODE_PROMPT, "Allow scripts (IPC)", "ipc"),
     // U2: the MCP row's chevron opens the MCP page (tools, approvals), not Settings > IPC.
     ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_TARGET),
@@ -73,9 +74,9 @@ fn feature_target(group: &str) -> (Page, Option<String>) {
 
 fn feature_target_name(group: &str) -> String {
     if group == MCP_TARGET {
-        "Open MCP".to_string()
+        tr("Open MCP").to_string()
     } else {
-        format!("Open {} settings", crate::views::settings_schema::group_label(group))
+        trf("Open {0} settings", &[&tr(crate::views::settings_schema::group_label(group))])
     }
 }
 
@@ -138,11 +139,11 @@ pub fn render_home_page(
     let state_line = if is_offline {
         friendly_error_text(conn, None)
     } else if is_connecting {
-        "Connecting to BetterRecall…".to_string()
+        tr("Connecting to BetterRecall…").to_string()
     } else {
         let mut s = status_state_parts(&st, now).join("  ·  ");
         if settings.ai.enabled {
-            s.push_str("  ·  No-network guarantee off: cloud describe is on.");
+            s.push_str(tr("  ·  No-network guarantee off: cloud describe is on."));
         }
         s
     };
@@ -182,11 +183,7 @@ pub fn render_home_page(
     stats.push(("Search runs on", device_display_text(&st.device).to_string()));
     stats.push((
         "Kept for",
-        if st.retention_days == 1 {
-            "1 day".to_string()
-        } else {
-            format!("{} days", st.retention_days)
-        },
+        trn(i64::from(st.retention_days), "1 day", "{0} days"),
     ));
 
     // ---- Status Card (Padding="20,16", RowSpacing=16, ColumnSpacing=16) ----
@@ -282,7 +279,7 @@ pub fn render_home_page(
                                         .disabled(
                                             is_offline || is_connecting || (call_busy && !is_locked),
                                         )
-                                        .label(if is_locked { "Unlock" } else { "Lock" })
+                                        .label(if is_locked { tr("Unlock") } else { tr("Lock") })
                                         .on_click(move |_, window, cx| {
                                             if is_locked {
                                                 show_unlock(window, cx);
@@ -307,7 +304,13 @@ pub fn render_home_page(
                                     .w(px(STAT_W))
                                     .min_h(px(48.0))
                                     .gap(px(2.0))
-                                    .child(caption(label).text_color(t.text_secondary))
+                                    .child(
+                                        caption(tr(label))
+                                            .text_color(t.text_secondary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis(),
+                                    )
                                     .child(
                                         body_strong(value)
                                             .text_color(t.text_primary)
@@ -331,7 +334,7 @@ pub fn render_home_page(
             v_flex()
                 .w_full()
                 .gap(px(8.0))
-                .child(body_strong("Quick access").text_color(t.text_primary))
+                .child(body_strong(tr("Quick access")).text_color(t.text_primary))
                 .child(
                     // 4 tiles per row in wide (4*116 + 3*8 = 488px <= 495.5px) and 5 in narrow
                     // (5*116 + 4*8 = 612px <= 669px), plus 8px bottom pad to match WinUI
@@ -349,7 +352,7 @@ pub fn render_home_page(
                             let launch = callbacks.on_show_launcher.clone();
                             let target = *target;
                             FluentButton::new(("home-tile", idx))
-                                .accessible_name(*label)
+                                .accessible_name(tr(label))
                                 .subtle()
                                 .size(px(116.0), px(84.0))
                                 .padding(px(4.0), px(4.0), px(4.0), px(4.0))
@@ -363,11 +366,12 @@ pub fn render_home_page(
                                                 .text_color(t.accent_text_primary),
                                         )
                                         .child(
-                                            body(*label)
+                                            body(tr(label))
                                                 .text_color(t.text_primary)
                                                 .max_w(px(108.0))
                                                 .overflow_hidden()
-                                                .whitespace_nowrap(),
+                                                .whitespace_nowrap()
+                                                .text_ellipsis(),
                                         ),
                                 )
                                 .on_click(move |_, window, cx| match target {
@@ -406,9 +410,9 @@ pub fn render_home_page(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .child(body_strong("Shortcuts").text_color(t.text_primary))
+                        .child(body_strong(tr("Shortcuts")).text_color(t.text_primary))
                         .child(
-                            FluentHyperlinkButton::new("home-edit-shortcuts", "Change")
+                            FluentHyperlinkButton::new("home-edit-shortcuts", tr("Change"))
                                 .padding(px(2.0), px(8.0), px(2.0), px(8.0))
                                 .on_click(move |_, window, cx| {
                                     nav_shortcuts(Page::Shortcuts, None, window, cx);
@@ -420,7 +424,7 @@ pub fn render_home_page(
                         let chips = if keys.is_empty() {
                             h_flex()
                                 .items_center()
-                                .child(body("Not set").text_color(t.text_secondary))
+                                .child(body(tr("Not set")).text_color(t.text_secondary))
                         } else {
                             h_flex().items_center().gap(px(4.0)).children(
                                 keys.split('+').map(|part| fluent_keycap(part.to_string(), &t)),
@@ -433,12 +437,13 @@ pub fn render_home_page(
                             .justify_between()
                             .gap(px(8.0))
                             .child(
-                                body(label)
+                                body(tr(label))
                                     .text_color(t.text_primary)
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .whitespace_nowrap(),
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
                             )
                             .child(chips)
                     }),
@@ -456,7 +461,7 @@ pub fn render_home_page(
                 .w_full()
                 .gap(px(4.0))
                 .child(
-                    body_strong("Features")
+                    body_strong(tr("Features"))
                         .text_color(t.text_primary)
                         .mb(px(4.0)),
                 )
@@ -483,10 +488,11 @@ pub fn render_home_page(
                                     .flex_1()
                                     .min_w_0()
                                     .child(
-                                        body(*label)
+                                        body(tr(label))
                                             .text_color(t.text_primary)
                                             .overflow_hidden()
-                                            .whitespace_nowrap(),
+                                            .whitespace_nowrap()
+                                            .text_ellipsis(),
                                     )
                                     .children(gated.clone().map(|r| {
                                         caption(r)
@@ -499,7 +505,7 @@ pub fn render_home_page(
                                 FluentToggleSwitch::new(("home-feat-sw", idx), checked)
                                     // Sweep 2 D31 (recheck): off while the agent is not reachable.
                                     .disabled(gated.is_some() || is_offline || is_connecting)
-                                    .accessible_name(*label)
+                                    .accessible_name(tr(label))
                                     .on_toggle(
                                     move |next, window, cx| {
                                         // HomePage.Feature_Toggled: turning on a key with a WarningKey asks first;
@@ -568,13 +574,13 @@ pub fn render_home_page(
             let vp = window.viewport_size();
             let dialog = render_content_dialog(
                 "home-warn-dlg",
-                d.label,
-                body(warning)
+                tr(d.label),
+                body(tr(warning))
                     .w_full()
                     .text_color(t.text_primary)
                     .into_any_element(),
-                "Turn on",
-                "Cancel",
+                tr("Turn on"),
+                tr("Cancel"),
                 false,
                 false,
                 &t,
@@ -603,7 +609,7 @@ pub fn render_home_page(
             page_column()
                 .gap(px(16.0))
                 .child(
-                    title("Home")
+                    title(tr("Home"))
                         .text_color(t.text_primary)
                         .min_h(px(38.0))
                         .mb(px(12.0)),
@@ -650,12 +656,12 @@ pub fn home_banners(
             FluentInfoBar::new(
                 "home-needed-bar",
                 InfoBarSeverity::Informational,
-                NEEDED_MODELS_TITLE,
-                format!("{text}. Download them in Settings > Models."),
+                tr(NEEDED_MODELS_TITLE),
+                trf("{0}. Download them in Settings > Models.", &[&text]),
             )
             .closable(false)
             .available_width(bar_w)
-            .action("Open Models", move |_, window, cx| {
+            .action(tr("Open Models"), move |_, window, cx| {
                 nav(Page::Settings, Some("models".to_string()), window, cx)
             })
             .into_any_element(),
@@ -667,12 +673,12 @@ pub fn home_banners(
             FluentInfoBar::new(
                 "home-models-bar",
                 InfoBarSeverity::Warning,
-                crate::mock::SEARCH_MODELS_MISSING_TITLE,
-                crate::mock::SEARCH_MODELS_MISSING_TEXT,
+                tr(crate::mock::SEARCH_MODELS_MISSING_TITLE),
+                tr(crate::mock::SEARCH_MODELS_MISSING_TEXT),
             )
             .closable(false)
             .available_width(bar_w)
-            .action("Open Models", move |_, window, cx| {
+            .action(tr("Open Models"), move |_, window, cx| {
                 on_navigate(Page::Settings, Some("models".to_string()), window, cx)
             })
             .into_any_element(),

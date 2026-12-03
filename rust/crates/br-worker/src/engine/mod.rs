@@ -6,7 +6,7 @@ pub mod real;
 
 use std::path::Path;
 
-use br_contracts::{BenchResult, OcrResult, TranscribeResult, WorkerHello};
+use br_contracts::{BenchResult, CpuThreadsBench, OcrResult, TranscribeResult, WorkerHello};
 
 use crate::hosting::WorkerSettings;
 use crate::protocol::WorkerError;
@@ -67,6 +67,13 @@ pub trait IWorkerEngine: Sync {
     ) -> Result<TranscribeResult, WorkerError>;
 
     fn bench(&self) -> Result<BenchResult, WorkerError>;
+
+    /// 0.4.5 `benchThreads`: times CPU embedding at a few thread counts on a CPU without
+    /// efficiency cores and stores Auto's pick. `None` where it does not apply (hybrid CPU, fake
+    /// engine, nothing timed).
+    fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
+        Ok(None)
+    }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError>;
 

@@ -8,24 +8,28 @@
 //! Defaults are never changed unless the user changes them; nothing that sends data off the PC
 //! is switched on here.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas,
+    div, point, px,
 };
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentHyperlinkButton, FluentToggleSwitch, fluent_card,
-    focus_visual_shadows, render_fluent_text_box,
+    FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
+    fluent_card, focus_visual_shadows, render_dropdown_popup, render_fluent_text_box,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, Settings};
 
 /// What a card's control does.
@@ -98,34 +102,33 @@ pub struct OnboardingPage {
 
 fn monitors_text(s: &Settings) -> String {
     if s.capture.monitors.is_empty() {
-        "All monitors".to_string()
+        tr("All monitors").to_string()
     } else {
-        format!("{} selected monitors", s.capture.monitors.len())
+        trf("{0} selected monitors", &[&s.capture.monitors.len()])
     }
 }
 
 fn language_text(s: &Settings) -> String {
     if s.audio.language.is_empty() || s.audio.language == "auto" {
-        "Detect the language".to_string()
+        tr("Detect the language").to_string()
     } else {
         s.audio.language.clone()
     }
 }
 
 fn excluded_text(s: &Settings) -> String {
-    format!(
-        "{} apps, {} window titles",
-        s.privacy.deny_processes.len(),
-        s.privacy.deny_title_patterns.len()
+    trf(
+        "{0} apps, {1} window titles",
+        &[&s.privacy.deny_processes.len(), &s.privacy.deny_title_patterns.len()],
     )
 }
 
 fn key_protection_text(s: &Settings) -> String {
     match s.security.key_protection.as_str() {
-        "passphrase" => "Passphrase".to_string(),
-        "dpapi" => "Windows account".to_string(),
+        "passphrase" => tr("Passphrase").to_string(),
+        "dpapi" => tr("Windows account").to_string(),
         "tpm" => "TPM".to_string(),
-        _ => "Automatic".to_string(),
+        _ => tr("Automatic").to_string(),
     }
 }
 
@@ -255,14 +258,14 @@ pub const PAGES: &[OnboardingPage] = &[
                     ("privacy.redactNames", "Names"),
                     ("privacy.redactAddresses", "Addresses"),
                 ]),
-                "privacy",
+                "redaction",
             ),
             card(
                 "NSFW filter",
                 "Explicit images are not kept.",
                 "Checked on this PC.",
                 Ctl::Toggle("privacy.nsfwFilter"),
-                "privacy",
+                "nsfw",
             ),
         ],
     },
@@ -337,7 +340,7 @@ pub const PAGES: &[OnboardingPage] = &[
                 "Search and Ask on this PC",
                 "Finds captures by their text and by what they look like.",
                 "Runs on this PC's NPU, GPU or CPU.",
-                Ctl::Info(|_| "Always on".to_string()),
+                Ctl::Info(|_| tr("Always on").to_string()),
                 "inference",
             ),
             card(
@@ -346,9 +349,9 @@ pub const PAGES: &[OnboardingPage] = &[
                 "Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
                 Ctl::Info(|s| {
                     if s.ai.enabled {
-                        "On".to_string()
+                        tr("On").to_string()
                     } else {
-                        "Off".to_string()
+                        tr("Off").to_string()
                     }
                 }),
                 "ai",
@@ -408,7 +411,7 @@ pub const PAGES: &[OnboardingPage] = &[
                 "Animations",
                 "Follows Windows Settings > Accessibility > Animation effects.",
                 "Turn animations off there for Limited Motion.",
-                Ctl::Info(|_| "Follows Windows".to_string()),
+                Ctl::Info(|_| tr("Follows Windows").to_string()),
                 "appearance",
             ),
         ],
@@ -457,9 +460,9 @@ pub const WHATS_NEW: &[WhatsNew] = &[
             "New tools that send images or change things are off.",
             Ctl::Info(|s| {
                 if s.mcp.enabled {
-                    "MCP server on".to_string()
+                    tr("MCP server on").to_string()
                 } else {
-                    "MCP server off".to_string()
+                    tr("MCP server off").to_string()
                 }
             }),
             "ipc",
@@ -536,9 +539,15 @@ pub struct OnboardingView {
     /// New unlock password and confirmation, made on first render (a PC with no Windows Hello
     /// and no password sets one on the security page).
     pw_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    /// Language the password placeholders were set in; they are set again when it changes.
+    pw_lang: &'static str,
     pw_busy: bool,
     /// `(ok, text)` after Set password.
     pw_msg: Option<(bool, String)>,
+    /// 0.4.5: the Language box on the first page is open.
+    lang_open: bool,
+    /// Where the Language box was painted, so its list opens under it.
+    lang_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl EventEmitter<OnboardingEvent> for OnboardingView {}
@@ -554,8 +563,11 @@ impl OnboardingView {
             error: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             pw_inputs: None,
+            pw_lang: crate::i18n::current(),
             pw_busy: false,
             pw_msg: None,
+            lang_open: false,
+            lang_bounds: Rc::new(Cell::new(None)),
         }
     }
 
@@ -563,18 +575,26 @@ impl OnboardingView {
     /// a lock, so the unlock card asks for it here (agent `password setup`).
     fn render_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = FluentTheme::of(cx);
+        let lang = crate::i18n::current();
+        if self.pw_lang != lang {
+            self.pw_lang = lang;
+            if let Some((a, b)) = &self.pw_inputs {
+                a.update(cx, |i, cx| i.set_placeholder(tr("New password"), window, cx));
+                b.update(cx, |i, cx| i.set_placeholder(tr("Confirm password"), window, cx));
+            }
+        }
         let (new_in, confirm_in) = self
             .pw_inputs
             .get_or_insert_with(|| {
                 let a = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(true)
-                        .placeholder("New password")
+                        .placeholder(tr("New password"))
                 });
                 let b = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(true)
-                        .placeholder("Confirm password")
+                        .placeholder(tr("Confirm password"))
                 });
                 (a, b)
             })
@@ -583,7 +603,7 @@ impl OnboardingView {
             .w_full()
             .gap(px(8.0))
             .child(
-                caption("Set an unlock password. You type it to open your history after a lock.")
+                caption(tr("Set an unlock password. You type it to open your history after a lock."))
                     .text_color(t.text_secondary),
             )
             .child(
@@ -616,13 +636,13 @@ impl OnboardingView {
                     .items_center()
                     .child(
                         FluentButton::new("onb-pw-set")
-                            .label("Set password")
+                            .label(tr("Set password"))
                             .disabled(self.pw_busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.submit_password(window, cx);
                             })),
                     )
-                    .child(caption("6 to 256 characters.").text_color(t.text_secondary)),
+                    .child(caption(tr("6 to 256 characters.")).text_color(t.text_secondary)),
             )
             .into_any_element()
     }
@@ -645,7 +665,7 @@ impl OnboardingView {
             None
         };
         if let Some(p) = problem {
-            self.pw_msg = Some((false, p.to_string()));
+            self.pw_msg = Some((false, tr(p).to_string()));
             cx.notify();
             return;
         }
@@ -664,7 +684,7 @@ impl OnboardingView {
                         this.settings = this.agent.settings();
                         this.pw_msg = Some((
                             true,
-                            "Password set. It now unlocks your history.".to_string(),
+                            tr("Password set. It now unlocks your history.").to_string(),
                         ));
                         for inp in [&new_in, &confirm_in] {
                             inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
@@ -696,14 +716,14 @@ impl OnboardingView {
             self.agent.connection_state(),
             AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
         ) {
-            return Some("BetterRecall is not running, so these options cannot be saved now. Skip, and change them later in Settings.".to_string());
+            return Some(tr("BetterRecall is not running, so these options cannot be saved now. Skip, and change them later in Settings.").to_string());
         }
         self.agent
             .status()
             .warnings
             .iter()
             .any(|w| w == "settings-unreadable")
-            .then(|| "settings.json could not be read, so these options cannot be saved now. Skip, and fix it in Settings.".to_string())
+            .then(|| tr("settings.json could not be read, so these options cannot be saved now. Skip, and fix it in Settings.").to_string())
     }
 
     fn write(&mut self, w: Write, cx: &mut Context<Self>) {
@@ -724,7 +744,13 @@ impl OnboardingView {
                         this.settings = s;
                         this.error = None;
                     }
-                    Err(e) => this.error = Some(e.message),
+                    Err(e) => {
+                        this.error = Some(e.message);
+                        if matches!(w, Write::Str("ui.language", _)) {
+                            this.settings = this.agent.settings();
+                            crate::i18n::apply_language_setting(&this.settings.ui.language, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -755,6 +781,7 @@ impl OnboardingView {
         }
         self.page = next;
         self.error = None;
+        self.lang_open = false;
         cx.notify();
     }
 
@@ -797,10 +824,10 @@ impl OnboardingView {
             v_flex()
                 .items_end()
                 .gap(px(4.0))
-                .child(caption(format!("Needs the {name} model")).text_color(t.text_secondary))
+                .child(caption(trf("Needs the {0} model", &[&name])).text_color(t.text_secondary))
                 .child(
                     FluentButton::new(("onb-download", idx))
-                        .label("Download")
+                        .label(tr("Download"))
                         .on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.done(Page::Settings, Some("models".to_string()), cx)
@@ -813,9 +840,9 @@ impl OnboardingView {
                 Ctl::Toggle(key) => {
                     let on = s.get_bool(key).unwrap_or(false);
                     FluentToggleSwitch::new(("onb-toggle", idx), on)
-                        .accessible_name(c.title)
+                        .accessible_name(tr(c.title))
                         .disabled(blocked)
-                        .on_off_content("On", "Off")
+                        .on_off_content(tr("On"), tr("Off"))
                         .on_toggle(move |next, _, cx| {
                             let _ =
                                 weak.update(cx, |this, cx| this.write(Write::Bool(key, next), cx));
@@ -829,7 +856,7 @@ impl OnboardingView {
                         .children(options.iter().enumerate().map(|(i, (value, label))| {
                             let weak = weak.clone();
                             let disabled = blocked || (hello_missing && *value == "hello");
-                            Radio::new(("onb-chip", idx * 16 + i), label, cur == *value, disabled)
+                            Radio::new(("onb-chip", idx * 16 + i), tr(label), cur == *value, disabled)
                                 .on_select(move |_, cx| {
                                     let _ = weak.update(cx, |this, cx| {
                                         this.write(Write::Str(key, value), cx)
@@ -844,7 +871,7 @@ impl OnboardingView {
                         .children(options.iter().enumerate().map(|(i, (value, label))| {
                             let weak = weak.clone();
                             let value = *value;
-                            Radio::new(("onb-int", idx * 16 + i), label, cur == value, blocked)
+                            Radio::new(("onb-int", idx * 16 + i), tr(label), cur == value, blocked)
                                 .on_select(move |_, cx| {
                                     let _ = weak.update(cx, |this, cx| {
                                         this.write(Write::Int(key, value), cx)
@@ -864,7 +891,7 @@ impl OnboardingView {
                             ("onb-check", idx * 16 + i),
                             !key_gated && s.get_bool(key).unwrap_or(false),
                         )
-                        .label(*label)
+                        .label(tr(label))
                         .disabled(key_gated)
                         .on_toggle(move |next, _, cx| {
                             if blocked || key_gated {
@@ -892,23 +919,23 @@ impl OnboardingView {
             .child(
                 h_flex()
                     .gap(px(8.0))
-                    .child(body_strong(c.title).text_color(t.text_primary))
+                    .child(body_strong(tr(c.title)).text_color(t.text_primary))
                     .when(c.recommended, |d| {
-                        d.child(caption("Recommended").text_color(t.accent_text_primary))
+                        d.child(caption(tr("Recommended")).text_color(t.accent_text_primary))
                     }),
             )
             .child(
-                caption(adapted_text(c.what, lite, hello_available)).text_color(t.text_secondary),
+                caption(tr(adapted_text(c.what, lite, hello_available))).text_color(t.text_secondary),
             )
             .when(!c.note.is_empty(), |d| {
                 d.child(
-                    caption(adapted_text(c.note, lite, hello_available))
+                    caption(tr(adapted_text(c.note, lite, hello_available)))
                         .text_color(t.text_secondary),
                 )
             })
             .when(hello_missing, |d| {
                 d.child(
-                    caption("Windows Hello is not set up on this PC.").text_color(t.text_secondary),
+                    caption(tr("Windows Hello is not set up on this PC.")).text_color(t.text_secondary),
                 )
             })
             .when_some(extra, |d, e| d.child(e))
@@ -916,7 +943,7 @@ impl OnboardingView {
             // under text of varying width.
             .child(
                 h_flex().child(
-                    FluentHyperlinkButton::new(("onb-more", idx), "More in Settings")
+                    FluentHyperlinkButton::new(("onb-more", idx), tr("More in Settings"))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                         .on_click(move |_, _, cx| {
                             let _ = link_weak.update(cx, |this, cx| {
@@ -948,7 +975,7 @@ impl OnboardingView {
 
     fn render_summary(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.settings;
-        let on = |b: bool| if b { "On" } else { "Off" };
+        let on = |b: bool| if b { tr("On") } else { tr("Off") };
         // Recheck W2: in Lite (or on an old Windows) a feature that cannot run says why, as on its
         // own page, instead of its stored On.
         let gate = |key: &str, v: String| crate::views::edition::key_reason(key, s).unwrap_or(v);
@@ -985,10 +1012,10 @@ impl OnboardingView {
             h_flex()
                 .w_full()
                 .justify_between()
-                .child(body(a.to_string()).text_color(t.text_primary))
+                .child(body(tr(a).to_string()).text_color(t.text_primary))
                 .child(
                     body(if b.is_empty() {
-                        "Not set".to_string()
+                        tr("Not set").to_string()
                     } else {
                         b
                     })
@@ -1003,7 +1030,7 @@ impl OnboardingView {
                 fluent_card(t).px(px(16.0)).py(px(12.0)).child(
                     v_flex()
                         .gap(px(6.0))
-                        .child(body_strong("What is on").text_color(t.text_primary))
+                        .child(body_strong(tr("What is on")).text_color(t.text_primary))
                         .children(rows.into_iter().map(|(a, b)| line(a, b))),
                 ),
             )
@@ -1011,7 +1038,7 @@ impl OnboardingView {
                 fluent_card(t).px(px(16.0)).py(px(12.0)).child(
                     v_flex()
                         .gap(px(6.0))
-                        .child(body_strong("Keys").text_color(t.text_primary))
+                        .child(body_strong(tr("Keys")).text_color(t.text_primary))
                         .children(keys.into_iter().map(|(a, b)| line(a, b))),
                 ),
             )
@@ -1019,17 +1046,18 @@ impl OnboardingView {
                 fluent_card(t).px(px(16.0)).py(px(12.0)).child(
                     v_flex()
                         .gap(px(8.0))
-                        .child(body_strong("Tune BetterRecall for this PC?").text_color(t.text_primary))
+                        .child(body_strong(tr("Tune BetterRecall for this PC?")).text_color(t.text_primary))
                         .child(
-                            body("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.")
+                            body(tr("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply."))
                                 .text_color(t.text_secondary),
                         )
                         .child(
                             h_flex()
+                                .flex_wrap()
                                 .gap(px(8.0))
                                 .child(
                                     FluentButton::new("onb-bench")
-                                        .label("Run benchmark")
+                                        .label(tr("Run benchmark"))
                                         .on_click(move |_, _, cx| {
                                             let _ = weak.update(cx, |this, cx| {
                                                 this.done(Page::Bench, Some("run".to_string()), cx)
@@ -1037,7 +1065,7 @@ impl OnboardingView {
                                         }),
                                 )
                                 .child(
-                                    FluentHyperlinkButton::new("onb-guide", "Open the user guide")
+                                    FluentHyperlinkButton::new("onb-guide", tr("Open the user guide"))
                                         .on_click(move |_, _, cx| {
                                             let _ = weak2.update(cx, |this, cx| {
                                                 this.done(Page::Help, None, cx)
@@ -1049,6 +1077,121 @@ impl OnboardingView {
             )
             .into_any_element()
     }
+
+    /// 0.4.5: "Language" and its box, beside the first page's title. A pick applies at once
+    /// (the page redraws in it) and is saved like every other onboarding choice.
+    fn render_language_row(&self, disabled: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let cur = self.settings.ui.language.as_str();
+        let choices = language_choices();
+        let cur_label = choices
+            .iter()
+            .find(|(v, _)| *v == cur)
+            .map(|(_, l)| l.clone())
+            .unwrap_or_else(|| choices[0].1.clone());
+        let bounds = self.lang_bounds.clone();
+        h_flex()
+            .flex_none()
+            .gap(px(8.0))
+            .items_center()
+            .child(body(tr("Language")).text_color(t.text_primary))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new("onb-language", cur_label)
+                            .min_w(px(140.0))
+                            .fit_choices(choices.into_iter().map(|(_, l)| l).collect())
+                            .disabled(disabled)
+                            .open(self.lang_open)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.lang_open = !this.lang_open;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The open Language list, under its box; a click outside closes it.
+    fn render_language_popup(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.lang_open {
+            return None;
+        }
+        let choices = language_choices();
+        let selected = choices
+            .iter()
+            .position(|(v, _)| *v == self.settings.ui.language)
+            .unwrap_or(0);
+        let codes: Vec<&'static str> = choices.iter().map(|(v, _)| *v).collect();
+        let labels: Vec<SharedString> = choices.into_iter().map(|(_, l)| l).collect();
+        let anchor = self.lang_bounds.get();
+        let weak = cx.entity().downgrade();
+        let popup = render_dropdown_popup(
+            "onb-language-popup",
+            &labels,
+            selected,
+            None,
+            anchor.map_or(140.0, |b| f32::from(b.size.width)),
+            t,
+            move |idx, _window, cx| {
+                let Some(value) = codes.get(idx).copied() else {
+                    return;
+                };
+                crate::i18n::apply_language_setting(value, cx);
+                let _ = weak.update(cx, |this, cx| {
+                    this.lang_open = false;
+                    if this.settings.ui.language != value {
+                        this.settings.ui.language = value.to_string();
+                        this.write(Write::Str("ui.language", value), cx);
+                    }
+                    cx.notify();
+                });
+            },
+        );
+        let backdrop = div()
+            .id("onb-language-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.lang_open = false;
+                    cx.notify();
+                }),
+            );
+        Some(match anchor {
+            Some(b) => backdrop
+                .child(
+                    anchored()
+                        .position(point(b.left(), b.bottom()))
+                        .offset(point(px(0.0), px(4.0)))
+                        .child(popup),
+                )
+                .into_any_element(),
+            None => backdrop
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(popup)
+                .into_any_element(),
+        })
+    }
+}
+
+/// `ui.language` choices: "Same as Windows", then each language in its own name (never translated).
+fn language_choices() -> Vec<(&'static str, SharedString)> {
+    std::iter::once(("auto", SharedString::new_static(tr("Same as Windows"))))
+        .chain(
+            crate::i18n::LANGUAGES
+                .iter()
+                .map(|(code, name)| (*code, SharedString::new_static(name))),
+        )
+        .collect()
 }
 
 /// Widest a card's value column gets; a longer value or radio row wraps inside it.
@@ -1205,15 +1348,15 @@ impl Render for OnboardingView {
                 .copied()
                 .collect();
             (
-                "What's new".to_string(),
-                "Options added since your last version.".to_string(),
+                tr("What's new").to_string(),
+                tr("Options added since your last version.").to_string(),
                 list,
             )
         } else if on_summary {
-            ("You're set".to_string(), String::new(), Vec::new())
+            (tr("You're set").to_string(), String::new(), Vec::new())
         } else {
             let p = &PAGES[self.page];
-            (p.title.to_string(), p.intro.to_string(), p.cards.to_vec())
+            (tr(p.title).to_string(), tr(p.intro).to_string(), p.cards.to_vec())
         };
         // No Windows Hello and no password: the unlock card carries the set-password form.
         let pw_status = self.agent.password_status();
@@ -1258,7 +1401,7 @@ impl Render for OnboardingView {
         let step_text = if whats_new {
             String::new()
         } else {
-            format!("Step {} of {}", self.page + 1, TOTAL_PAGES)
+            trf("Step {0} of {1}", &[&(self.page + 1), &TOTAL_PAGES])
         };
         let dots = (!whats_new).then(|| {
             h_flex().gap(px(6.0)).children((0..TOTAL_PAGES).map(|i| {
@@ -1274,13 +1417,26 @@ impl Render for OnboardingView {
             }))
         });
 
-        let next_label = if self.page == last { "Finish" } else { "Next" };
+        let next_label = if self.page == last { tr("Finish") } else { tr("Next") };
+        // 0.4.5: the language picker sits beside the first page's title (no extra height).
+        let show_lang = !whats_new && !on_summary && self.page == 0;
+        let lang_row = show_lang.then(|| self.render_language_row(blocked.is_some(), &t, cx));
+        let lang_popup = if show_lang {
+            self.render_language_popup(&t, cx)
+        } else {
+            None
+        };
         v_flex()
             .id("onboarding-root")
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
+                if ev.keystroke.key == "escape" && this.lang_open {
+                    this.lang_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if ev.keystroke.key == "escape" {
                     this.done(Page::Home, None, cx);
                     cx.stop_propagation();
                 }
@@ -1308,7 +1464,22 @@ impl Render for OnboardingView {
                                     .child(caption(step_text).text_color(t.text_secondary))
                                     .children(dots),
                             )
-                            .child(title(heading).text_color(t.text_primary).min_h(px(38.0)))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(16.0))
+                                    .child(
+                                        title(heading)
+                                            .text_color(t.text_primary)
+                                            .min_h(px(38.0))
+                                            .flex_1()
+                                            .min_w_0(),
+                                    )
+                                    .children(lang_row),
+                            )
                             .when(!intro.is_empty(), |d| {
                                 d.child(body(intro).text_color(t.text_secondary))
                             })
@@ -1332,8 +1503,8 @@ impl Render for OnboardingView {
                     .justify_between()
                     .child(
                         FluentButton::new("onb-skip")
-                            .label("Skip")
-                            .accessible_name("Skip the rest and keep the defaults")
+                            .label(tr("Skip"))
+                            .accessible_name(tr("Skip the rest and keep the defaults"))
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.done(Page::Home, None, cx)),
                             ),
@@ -1346,7 +1517,7 @@ impl Render for OnboardingView {
                                 .when(!whats_new, |d| {
                                     d.child(
                                         FluentButton::new("onb-back")
-                                            .label("Back")
+                                            .label(tr("Back"))
                                             .disabled(self.page == 0)
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| this.go(-1, cx)),
@@ -1362,6 +1533,7 @@ impl Render for OnboardingView {
                         )
                     }),
             )
+            .when_some(lang_popup, |d, p| d.child(p))
     }
 }
 

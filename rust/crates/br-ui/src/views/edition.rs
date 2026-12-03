@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use br_contracts::edition::{Availability, Edition, Feature, availability};
 
+use crate::i18n::{tr, trf};
 use crate::mock::Settings;
 
 /// `--mock-build <n>`: pretend to run on that Windows build (screenshots of the red banners).
@@ -58,13 +59,22 @@ pub fn group_feature(group: &str) -> Option<Feature> {
         "replay" => Some(Feature::InstantReplay),
         "audio" => Some(Feature::Audio),
         "capture" => Some(Feature::ScreenCapture),
+        "nsfw" => Some(Feature::NsfwFilter),
         _ => None,
     }
 }
 
 /// Why a setting is greyed, or `None` when the edition and OS allow it.
 pub fn key_reason(key: &str, s: &Settings) -> Option<String> {
-    key_feature(key).and_then(|f| feature(f, s).reason())
+    key_feature(key).and_then(|f| reason_text(feature(f, s)))
+}
+
+/// `Availability::reason` with the Lite text translated (the OS-floor text comes from br-contracts).
+fn reason_text(a: Availability) -> Option<String> {
+    match a {
+        Availability::NotInLite => Some(tr("Not in BetterRecall Lite").to_string()),
+        _ => a.reason(),
+    }
 }
 
 /// Banner text for a group the edition or OS turns off: (red?, title, message).
@@ -74,15 +84,15 @@ pub fn group_banner(group: &str, s: &Settings) -> Option<(bool, String, String)>
         Availability::On => None,
         Availability::NotInLite => Some((
             false,
-            "Not in BetterRecall Lite".to_string(),
-            format!(
-                "{} is part of the full edition. Switch to it on the Models page; your history and settings stay.",
-                f.label()
+            tr("Not in BetterRecall Lite").to_string(),
+            trf(
+                "{0} is part of the full edition. Switch to it on the Models page; your history and settings stay.",
+                &[&tr(f.label())],
             ),
         )),
         a @ Availability::OsTooOld { .. } => Some((
             true,
-            format!("{} doesn't work on this Windows version", f.label()),
+            trf("{0} doesn't work on this Windows version", &[&tr(f.label())]),
             a.reason().unwrap_or_default(),
         )),
     }
@@ -109,6 +119,7 @@ mod tests {
         assert!(key_reason("capture.intervalMs", &s).is_none());
         let (red, title, _) = group_banner("replay", &s).unwrap();
         assert!(!red && title.contains("Lite"));
+        assert!(group_banner("nsfw", &s).is_some());
         assert!(group_banner("security", &s).is_none());
         s.inference.edition = "full".to_string();
         assert!(key_reason("replay.seconds", &s).is_none());

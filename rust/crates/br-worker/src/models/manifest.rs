@@ -461,6 +461,9 @@ pub struct OcrRecSpec {
     pub height: i32,
     pub languages: Vec<String>,
     pub classes: i32,
+    /// 0.4.5: this recogniser's dictionary holds every character of `main` and more (the
+    /// Vietnamese one), so when its files are present it reads first and `main` is not loaded.
+    pub replaces_main: bool,
 }
 
 impl Default for OcrRecSpec {
@@ -473,6 +476,7 @@ impl Default for OcrRecSpec {
             height: 48,
             languages: Vec::new(),
             classes: 0,
+            replaces_main: false,
         }
     }
 }

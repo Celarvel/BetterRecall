@@ -31,6 +31,31 @@ pub struct CtcResult {
 /// with synthetic tensors.
 pub struct OcrMath;
 
+/// 0.4.5: how the first recogniser's read of a box looks, which decides how hard the others try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weakness {
+    /// Good read: no other recogniser runs.
+    None,
+    /// Low confidence or no letters: only the recognisers that won recently retry it.
+    Weak,
+    /// Signs of a script the first recogniser does not read (letters from another script, too
+    /// few characters for the box, Latin look-alikes, very low confidence, or nothing read from a
+    /// wide box): every recogniser may be tried on it.
+    Foreign,
+}
+
+/// 0.4.5: Unicode ranges per script recogniser name (as in the OCR manifest).
+const SCRIPT_RANGES: &[(&str, &[(u32, u32)])] = &[
+    ("el", &[(0x0370, 0x03FF), (0x1F00, 0x1FFF)]),
+    ("cyrillic", &[(0x0400, 0x052F), (0x1C80, 0x1C8F), (0x2DE0, 0x2DFF), (0xA640, 0xA69F)]),
+    ("arabic", &[(0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)]),
+    ("devanagari", &[(0x0900, 0x097F), (0xA8E0, 0xA8FF)]),
+    ("ta", &[(0x0B80, 0x0BFF)]),
+    ("te", &[(0x0C00, 0x0C7F)]),
+    ("th", &[(0x0E00, 0x0E7F)]),
+    ("korean", &[(0x1100, 0x11FF), (0x3130, 0x318F), (0xA960, 0xA97F), (0xAC00, 0xD7AF), (0xD7B0, 0xD7FF)]),
+];
+
 impl OcrMath {
     pub const DEFAULT_MAX_BOXES: usize = 3000;
     pub const REC_BUCKETS: [i32; 7] = [256, 512, 768, 1024, 1536, 2048, 3200];
@@ -324,13 +349,199 @@ impl OcrMath {
         t
     }
 
-    /// Recognisers to run for `ocr.languages`: first ("main") always, plus each other matching a base code.
+    /// 0.4.5: a box at least this many times wider than tall is judged by its character count.
+    pub const COVERAGE_MIN_RATIO: f32 = 2.5;
+    /// 0.4.5: fewest non-space characters per unit of width/height a correct read has (measured
+    /// on rendered lines in 9 scripts: correct reads never go under 1.2; main on Russian keeps
+    /// only punctuation, main on Korean one Han character).
+    pub const COVERAGE_MIN_CHARS: f32 = 0.6;
+    /// 0.4.5: below this confidence a read is weak (only recent winners retry it).
+    pub const WEAK_BELOW: f32 = 0.85;
+    /// 0.4.5: below this confidence a read of a box at least twice as wide as tall looks like
+    /// another script (main reads Thai, Tamil, Telugu, Devanagari as Latin or Han garbage at 0.3-0.7).
+    pub const FOREIGN_BELOW: f32 = 0.75;
+    /// 0.4.5: a box with nothing read (or no letters) counts only from this width/height up.
+    pub const EMPTY_MIN_RATIO: f32 = 1.5;
+
+    /// 0.4.5: false when `text` has too few non-space characters for a `w` x `h` box: the
+    /// recogniser dropped letters its dictionary lacks (main on Cyrillic keeps only the
+    /// punctuation, at high confidence). Short boxes are not judged. Pure.
+    pub fn coverage_ok(text: &str, w: i32, h: i32) -> bool {
+        if w <= 0 || h <= 0 {
+            return true;
+        }
+        let ratio = w as f32 / h as f32;
+        if ratio < Self::COVERAGE_MIN_RATIO {
+            return true;
+        }
+        text.chars().filter(|c| !c.is_whitespace()).count() as f32 >= ratio * Self::COVERAGE_MIN_CHARS
+    }
+
+    /// True when `text` holds at least one letter (any script). Pure.
+    pub fn has_letters(text: &str) -> bool {
+        text.chars().any(char::is_alphabetic)
+    }
+
+    fn script_of(c: char) -> Option<&'static str> {
+        let u = c as u32;
+        SCRIPT_RANGES
+            .iter()
+            .find(|(_, ranges)| ranges.iter().any(|&(a, b)| (a..=b).contains(&u)))
+            .map(|(name, _)| *name)
+    }
+
+    /// 0.4.5: the script recogniser `text` points to, from the first character of a script the
+    /// main recogniser does not cover. Pure.
+    pub fn script_hint(text: &str) -> Option<&'static str> {
+        text.chars().find_map(Self::script_of)
+    }
+
+    /// 0.4.5: true when a read from the recogniser `name` is in that recogniser's own script: at
+    /// least 60% of its letters (and at least one). A script recogniser reading Latin, digits or
+    /// another script is not trusted over the first recogniser. Names without a known script
+    /// (the first recogniser, future ones) always pass. Pure.
+    pub fn in_own_script(text: &str, name: &str) -> bool {
+        if !SCRIPT_RANGES.iter().any(|(n, _)| *n == name) {
+            return true;
+        }
+        // Sweep: Latin and Han letters are neutral ("Настройки Windows", Korean with Hanja),
+        // but the own script must still be a good share of the whole line.
+        let (mut letters, mut other, mut own) = (0usize, 0usize, 0usize);
+        for c in text.chars().filter(|c| c.is_alphabetic()) {
+            letters += 1;
+            if Self::script_of(c) == Some(name) {
+                own += 1;
+            } else if !Self::is_latin_or_han(c) {
+                other += 1;
+            }
+        }
+        own > 0 && own * 10 >= (own + other) * 6 && own * 10 >= letters * 3
+    }
+
+    fn is_latin_or_han(c: char) -> bool {
+        matches!(c as u32, 0x0041..=0x024F | 0x1E00..=0x1EFF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+    }
+
+    /// 0.4.5: true when a word looks like Cyrillic read as Latin look-alikes ("MockBa",
+    /// "Poccnn"): only look-alike letters, and an upper-case look-alike capital right after a
+    /// lower-case letter. Real camel case ("JavaScript", "iPhone", "McDonald's") uses letters
+    /// outside the set. A false alarm only costs a retry: the first recogniser keeps the box
+    /// unless a script recogniser reads it in its own script with a better score. Pure.
+    pub fn lookalike_suspect(text: &str) -> bool {
+        const ALL: &str = "aceopxykntmhrbuBHKMTAEOPCX";
+        const CAPS: &str = "BHKMTAEOPCX";
+        let words: Vec<Vec<char>> = text
+            .split(|c: char| !c.is_alphabetic())
+            .map(|w| w.chars().collect::<Vec<char>>())
+            .filter(|w| w.len() >= 2)
+            .collect();
+        let only_lookalike = |w: &Vec<char>| w.iter().all(|c| ALL.contains(*c));
+        let camel = words.iter().any(|w| {
+            w.len() >= 3 && only_lookalike(w) && w.windows(2).any(|p| p[0].is_lowercase() && CAPS.contains(p[1]))
+        });
+        // Sweep: the whole line must look like it ("eBay sale today" is English).
+        camel && words.iter().filter(|w| only_lookalike(w)).count() * 10 >= words.len() * 7
+    }
+
+    /// 0.4.5: how weak the first recogniser's read (`text`, `confidence`, or none) of a `w` x `h`
+    /// box is. Pure.
+    pub fn weakness(read: Option<(&str, f32)>, w: i32, h: i32) -> Weakness {
+        let ratio = if h > 0 { w as f32 / h as f32 } else { 0.0 };
+        let (text, conf) = match read {
+            Some((t, c)) if !t.trim().is_empty() => (t, c),
+            _ => {
+                return if ratio >= Self::EMPTY_MIN_RATIO { Weakness::Foreign } else { Weakness::None };
+            }
+        };
+        if Self::script_hint(text).is_some() || Self::lookalike_suspect(text) || !Self::coverage_ok(text, w, h) {
+            return Weakness::Foreign;
+        }
+        let letters = Self::has_letters(text);
+        if letters && conf < Self::FOREIGN_BELOW && ratio >= 2.0 {
+            return Weakness::Foreign;
+        }
+        // Sweep: a confident read of digits with enough characters ("2026-12-03", "300") is
+        // left alone; recent script winners must not re-read numbers as letters.
+        if conf < Self::WEAK_BELOW {
+            return Weakness::Weak;
+        }
+        Weakness::None
+    }
+
+    /// 0.4.5: score of the first recogniser's read: `bonus` added when it is clean (letters, enough
+    /// characters, no foreign-script or look-alike signs), halved when it lacks letters or
+    /// characters, -1 for no read. Pure.
+    pub fn main_score(read: Option<(&str, f32)>, w: i32, h: i32, bonus: f32) -> f32 {
+        let Some((text, conf)) = read else {
+            return -1.0;
+        };
+        // Sweep: digits count like letters (a correct "2026" must not lose half its score).
+        let full = (Self::has_letters(text) || text.chars().any(|c| c.is_ascii_digit())) && Self::coverage_ok(text, w, h);
+        if !full {
+            conf * 0.5
+        } else if Self::script_hint(text).is_none() && !Self::lookalike_suspect(text) {
+            conf + bonus
+        } else {
+            conf
+        }
+    }
+
+    /// 0.4.5: score of another recogniser's read, or None when it is not in that recogniser's
+    /// script. Halved when it has too few characters for the box. Pure.
+    pub fn alt_score(text: &str, conf: f32, name: &str, w: i32, h: i32) -> Option<f32> {
+        if text.trim().is_empty() || !Self::in_own_script(text, name) {
+            return None;
+        }
+        Some(if Self::coverage_ok(text, w, h) { conf } else { conf * 0.5 })
+    }
+
+    /// 0.4.5: the order the other recognisers retry a weak box in (indexes into `names`, which
+    /// holds the recognisers after the first): the one `hint` names, then recent winners (most
+    /// recent first), then the rest in manifest order rotated by `offset`; at most `cap`. The
+    /// last slot always goes to the rotation (sweep: three recent winners must not shut out a
+    /// script nobody hinted, such as Cyrillic, which main reads as punctuation). Pure.
+    pub fn retry_order(
+        names: &[String],
+        hint: Option<&str>,
+        recent: &[usize],
+        offset: usize,
+        cap: usize,
+    ) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        if let Some(h) = hint
+            && let Some(i) = names.iter().position(|n| n == h)
+        {
+            out.push(i);
+        }
+        for &i in recent {
+            if out.len() + 1 >= cap {
+                break;
+            }
+            if i < names.len() && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        let n = names.len();
+        for k in 0..n {
+            let i = (offset + k) % n;
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        out.truncate(cap);
+        out
+    }
+
+    /// 0.4.5: every recogniser present, in reading order: the one with `replacesMain` (or else
+    /// the first, "main") first, then those matching a base code of `languages`, then the rest.
+    /// With `replacesMain` present, the first entry ("main") is left out.
     pub fn pick_recognisers(all: &[OcrRecSpec], languages: &[String]) -> Vec<OcrRecSpec> {
         let mut picked = Vec::new();
         if all.is_empty() {
             return picked;
         }
-        picked.push(all[0].clone());
+        let first = all.iter().position(|r| r.replaces_main).unwrap_or(0);
+        picked.push(all[first].clone());
         let codes: HashSet<String> = languages
             .iter()
             .filter_map(|l| {
@@ -343,8 +554,19 @@ impl OcrMath {
                 }
             })
             .collect();
-        for r in &all[1..] {
+        let rest: Vec<&OcrRecSpec> = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != first && *i != 0)
+            .map(|(_, r)| r)
+            .collect();
+        for r in &rest {
             if r.languages.iter().any(|lang| codes.contains(lang)) {
+                picked.push((*r).clone());
+            }
+        }
+        for r in rest {
+            if !picked.iter().any(|p| p.name == r.name) {
                 picked.push(r.clone());
             }
         }

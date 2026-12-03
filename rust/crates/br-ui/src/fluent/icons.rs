@@ -13,6 +13,7 @@ pub const CHROME_MINIMIZE: &str = "\u{E921}";
 pub const CHROME_MAXIMIZE: &str = "\u{E922}";
 pub const CHROME_RESTORE: &str = "\u{E923}";
 pub const CHROME_CLOSE: &str = "\u{E8BB}";
+pub const ACCEPT: &str = "\u{E8FB}";
 pub const DISMISS: &str = "\u{E711}";
 
 // MainWindow NavigationView items
@@ -35,6 +36,8 @@ pub const PHOTO: &str = "\u{EB9F}"; // keyframes.enabled
 pub const VOLUME: &str = "\u{E767}"; // audio.system
 pub const MICROPHONE: &str = "\u{E720}"; // audio.mic
 pub const SHIELD: &str = "\u{EA18}"; // privacy.nsfwFilter
+pub const HIDE: &str = "\u{ED1A}"; // Settings > Redaction
+pub const FILTER: &str = "\u{E71C}"; // Settings > Explicit images
 pub const CODE_PROMPT: &str = "\u{E943}"; // ipc.enabled
 pub const ROBOT: &str = "\u{E99A}"; // mcp.enabled
 pub const CHEVRON_LEFT: &str = "\u{E76B}";
@@ -60,7 +63,6 @@ pub const STOPWATCH: &str = "\u{E916}"; // governance
 pub const LOCK: &str = "\u{E72E}"; // security
 pub const LINK: &str = "\u{E71B}"; // ipc
 pub const STORAGE: &str = "\u{EDA2}"; // storage
-pub const CLOCK: &str = "\u{E823}"; // retention
 pub const DOCUMENT: &str = "\u{E8A5}"; // log
 pub const CLOUD: &str = "\u{E753}"; // ai
 pub const DOWNLOAD: &str = "\u{E896}"; // models

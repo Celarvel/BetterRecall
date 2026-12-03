@@ -3,12 +3,15 @@
 r"""Build and pack the BetterRecall per-user offline installer (R6/R8/R9).
 
 Usage:
-  python Scripts/build_installer.py [--trust DIR --key private.pem] [--sign] [--sign-no-timestamp] [--payload-version V] [--out DIR] [--skip-build]
+  python Scripts/build_installer.py [--trust DIR --key private.pem [--classic-trust DIR]] [--sign] [--sign-no-timestamp] [--payload-version V] [--out DIR] [--skip-build]
   python Scripts/build_installer.py --self-test
 
 Without --trust and --key, builds an unsigned dev installer (no integrity.json, no update.json).
 With --trust and --key, embeds trust-1.json + trust-1.sig.json via BR_TRUST_ROOT, signs the layout
 and update manifest with --key, and ships the trust chain in the installer payload.
+0.4.5: a hybrid trust chain (format 2, ECDSA P-256 + ML-DSA-65) also needs --classic-trust, the
+classical chain: br-sign update then writes update.pq.sig.json (hybrid) and update.sig.json
+(P-256 only, which 0.4.4 and older still read).
 With --sign, Authenticode-signs BetterRecall's own binaries in the layout and the packed installer
 using signtool.exe and certificate settings from the environment (BR_SIGN_THUMBPRINT or
 BR_SIGN_DLIB + BR_SIGN_METADATA).
@@ -216,6 +219,12 @@ KEYED_LAYOUT_EXES = (
 )
 
 
+def trust_format(trust_dir: Path) -> int:
+    """`format` of trust_dir/trust-1.json: 1 classical, 2 hybrid (0.4.5)."""
+    import json
+    return int(json.loads((trust_dir / "trust-1.json").read_text(encoding="utf-8")).get("format", 1))
+
+
 def embeds_trust(data: bytes, trust_v1_bytes: bytes) -> bool:
     """True when the exact trust-1.json bytes occur in `data` (br-integrity embeds them verbatim)."""
     return bool(trust_v1_bytes) and trust_v1_bytes in data
@@ -420,6 +429,15 @@ def _self_test() -> None:
     assert not embeds_trust(b"MZ..no-trust..", trust_v1)
     assert not embeds_trust(b"anything", b"")
     assert _without_passphrase({"PATH": "x", "br_sign_passphrase": "p"}) == {"PATH": "x"}
+
+    # 7. 0.4.5: trust format detection.
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=os.environ.get("BR_TEST_TMP") or None) as td:
+        d = Path(td)
+        (d / "trust-1.json").write_text('{"format":2,"version":1}', encoding="utf-8")
+        assert trust_format(d) == 2
+        (d / "trust-1.json").write_text('{"version":1}', encoding="utf-8")
+        assert trust_format(d) == 1
     print("build_installer self-test ok")
 
 
@@ -436,6 +454,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Build and pack the BetterRecall offline installer.")
     ap.add_argument("--trust", default="", help="trust chain folder holding trust-1.json and trust-1.sig.json (requires --key)")
     ap.add_argument("--key", default="", help="ECDSA P-256 release private key PEM (requires --trust)")
+    ap.add_argument("--classic-trust", default="",
+                    help="classical trust chain folder; required when --trust is a hybrid (format 2) chain")
     ap.add_argument("--sign", action="store_true", help="Authenticode-sign binaries and packed installer via signtool")
     ap.add_argument(
         "--sign-no-timestamp",
@@ -466,6 +486,18 @@ def main() -> None:
             )
         if not key_path.is_file():
             raise SystemExit(f"build_installer: --key not found: {key_path}")
+    classic_dir = Path(a.classic_trust).resolve() if a.classic_trust else None
+    if signed and trust_dir is not None:
+        hybrid = trust_format(trust_dir) >= 2
+        if hybrid and classic_dir is None:
+            raise SystemExit("build_installer: --trust is a hybrid chain; pass --classic-trust (the "
+                             "classical chain) so 0.4.4 and older still get a signature they read")
+        if not hybrid and classic_dir is not None:
+            raise SystemExit("build_installer: --classic-trust only goes with a hybrid --trust chain")
+        if classic_dir is not None and trust_format(classic_dir) != 1:
+            raise SystemExit(f"build_installer: --classic-trust is not a classical chain: {classic_dir}")
+    elif classic_dir is not None:
+        raise SystemExit("build_installer: --classic-trust needs --trust and --key")
     else:
         print("build_installer: building UNSIGNED dev installer (no --trust/--key supplied)", flush=True)
 
@@ -657,6 +689,7 @@ def main() -> None:
                 str(key_path),
                 "--trust",
                 str(trust_dir),
+                *(["--classic-trust", str(classic_dir)] if classic_dir is not None else []),
                 "--out",
                 str(out_dir),
             ],

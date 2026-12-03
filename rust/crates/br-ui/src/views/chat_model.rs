@@ -8,6 +8,7 @@ use br_contracts::{ChatApprovalItem, ChatEvent, RemovedEvent};
 use chrono::{DateTime, Utc};
 
 use crate::agent::convert::{to_ui_ai_usage, to_ui_chat_source};
+use crate::i18n::{tr, trf};
 use crate::mock::{AiUsage, ChatDetail, ChatMessage, format_short_time};
 
 /// One capture on the approval card; `include` is its check box.
@@ -276,20 +277,20 @@ impl ChatModel {
             _ => "Chat error",
         };
         let mut msg = match code.as_str() {
-            "locked" => "Unlock BetterRecall, then ask again.".to_string(),
-            "stopped" => "The answer was stopped because BetterRecall was locked, captures it quoted were deleted, or AI was turned off.".to_string(),
+            "locked" => tr("Unlock BetterRecall, then ask again.").to_string(),
+            "stopped" => tr("The answer was stopped because BetterRecall was locked, captures it quoted were deleted, or AI was turned off.").to_string(),
             _ => text.to_string(),
         };
         if let Some(r) = self.retry_at {
-            msg.push_str(&format!(" Try again after {}", format_short_time(r)));
+            msg.push_str(&trf(" Try again after {0}", &[&format_short_time(r)]));
         }
-        Some((title.to_string(), msg))
+        Some((tr(title).to_string(), msg))
     }
 }
 
 /// Status line under an answer while the agent searches.
 pub fn status_text(query: &str) -> String {
-    if query.is_empty() { String::new() } else { format!("Searching your history for \"{query}\"") }
+    if query.is_empty() { String::new() } else { trf("Searching your history for \"{0}\"", &[&query]) }
 }
 
 #[cfg(test)]

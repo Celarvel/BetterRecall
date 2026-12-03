@@ -5,6 +5,7 @@ pub mod blob_cipher;
 pub mod hello_interop;
 pub mod key_vault;
 pub mod secure_key;
+pub mod tpm_seal;
 pub mod unlock_password;
 
 use std::io;

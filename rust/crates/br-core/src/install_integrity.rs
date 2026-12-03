@@ -256,6 +256,7 @@ mod tests {
                     owner: None,
                     added: None,
                     channels: None,
+                    mldsa65: None,
                 },
             );
         }
@@ -272,6 +273,7 @@ mod tests {
                 owner: Some("Test Maintainer (@test)".to_string()),
                 added: Some(1),
                 channels: None,
+                mldsa65: None,
             },
         );
         let tf = TrustFile {

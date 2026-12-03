@@ -12,10 +12,14 @@ Vault layout (default %OneDrive%\BetterRecall\release-keys):
   root-2\...       root-3\...
   release\release-1.pem  release-1.pub the key that signs installers and updates
   trust\trust-1.json  trust-1.sig.json public; upload to the GitHub release tagged "trust"
+  *.mldsa65                             0.4.5: ML-DSA-65 half next to every key file (same passphrase)
+  trust-pq\trust-1.json ...             0.4.5: hybrid chain (ECDSA P-256 + ML-DSA-65), embedded in builds
+  publish\trust-pq-1.json ...           copies named as the GitHub "trust" release needs them
   vault.json                            keyids, owner, dates (no secrets)
 
 Usage:
   python Scripts/release_keys.py ceremony --owner "Name (@handle)" [--vault DIR] [--br-sign EXE]
+  python Scripts/release_keys.py ceremony --pq [--vault DIR] [--br-sign EXE]
   python Scripts/release_keys.py sign [--vault DIR] [--rebuild | --resign] [--br-sign EXE] [-- <extra build_installer.py args>]
 
 `sign` checks the passphrase first (br-sign key-check; asks again on a typo), then rebuilds only
@@ -25,6 +29,11 @@ inputs (rust, src, assets, version, trust-1.json) it re-signs the existing layou
 forces re-signing. Keep the same CARGO_TARGET_DIR between releases so a rebuild only compiles
 what changed.
   python Scripts/release_keys.py status [--vault DIR] [--br-sign EXE]
+
+`ceremony --pq` (0.4.5) adds the ML-DSA-65 halves to an existing vault and signs the hybrid chain
+trust-pq with two roots, so all three root private keys must be in the vault for it. A new vault
+gets both chains at once. With trust-pq present, `sign` embeds the hybrid chain and still signs
+update.sig.json with the classical chain for 0.4.4 and older.
 
 The root keys only need to come out again to sign a new trust file (renewal every 9 months,
 rotation, revocation); see rust\crates\br-sign\README.md. Moving root-2 and root-3 to separate
@@ -151,7 +160,65 @@ def ceremony(a: argparse.Namespace) -> None:
     (vault / "vault.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     print(f"\nDone. trust-1 expires {expires}; sign trust-2 by {info['trust']['renewBy']}.")
     print(f"Upload {t1} and {trust / 'trust-1.sig.json'} to the GitHub release tagged 'trust'.")
+    add_pq(vault, br_sign, pw, info)
     print("Keep the passphrase somewhere safe outside OneDrive; without it the keys are useless.")
+
+
+def half(p: Path) -> Path:
+    """ML-DSA-65 half of key file `p` (br-sign appends .mldsa65 to the full name)."""
+    return p.with_name(p.name + ".mldsa65")
+
+
+def add_pq(vault: Path, br_sign: Path, pw: str, info: dict) -> None:
+    """0.4.5: ML-DSA-65 halves for the three roots and the release key, then trust-pq signed by
+    root-1 and root-2. Halves already made (a rerun after a failure) are kept."""
+    rel_priv = vault / info["release"][-1]["file"]
+    keys = [(vault / f"root-{i}" / "root.pem", vault / f"root-{i}" / "root.pub") for i in (1, 2, 3)]
+    keys.append((rel_priv, rel_priv.with_suffix(".pub")))
+    missing = [str(p) for pair in keys for p in pair if not p.is_file()]
+    if missing:
+        raise SystemExit("put these key files back in the vault first (offline copies):\n  "
+                         + "\n  ".join(missing))
+    trust = vault / "trust-pq"
+    if (trust / "trust-1.json").exists():
+        raise SystemExit(f"{trust} already holds a hybrid chain")
+    for priv, pub in keys:
+        if half(priv).is_file() and half(pub).is_file():
+            print(f"kept      {half(priv).name} ({priv.parent.name})")
+            continue
+        run([str(br_sign), "pq-keygen", "--encrypt", "--private", str(priv), "--public", str(pub)], pw)
+        print(f"ML-DSA-65 {half(priv).name} ({priv.parent.name})")
+    expires = months_from_now(TRUST_MONTHS)
+    run([str(br_sign), "trust", "init", "--pq",
+         "--root", str(vault / "root-1" / "root.pub"),
+         "--root", str(vault / "root-2" / "root.pub"),
+         "--root", str(vault / "root-3" / "root.pub"),
+         "--threshold", "2", "--release", str(keys[3][1]),
+         "--owner", info["owner"], "--channels", "dev,stable", "--expires", expires, "--out", str(trust)])
+    t1 = trust / "trust-1.json"
+    for i in (1, 2):
+        run([str(br_sign), "trust", "sign", "--key", str(vault / f"root-{i}" / "root.pem"), str(t1)], pw)
+    run([str(br_sign), "trust", "verify", str(trust)])
+    publish = vault / "publish"
+    publish.mkdir(exist_ok=True)
+    for src, dst in (("trust-1.json", "trust-pq-1.json"), ("trust-1.sig.json", "trust-pq-1.sig.json")):
+        (publish / dst).write_bytes((trust / src).read_bytes())
+    info["trustPq"] = {"version": 1, "expires": expires, "renewBy": months_from_now(9)}
+    (vault / "vault.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    print(f"\nHybrid chain trust-pq-1 expires {expires}; sign trust-pq-2 by {info['trustPq']['renewBy']}.")
+    print(f"Upload {publish / 'trust-pq-1.json'} and {publish / 'trust-pq-1.sig.json'} to the GitHub "
+          "release tagged 'trust' (next to trust-1.json; keep those).")
+
+
+def ceremony_pq(a: argparse.Namespace) -> None:
+    vault = Path(a.vault) if a.vault else default_vault()
+    if not (vault / "vault.json").is_file():
+        raise SystemExit(f"{vault} has no vault.json; run ceremony without --pq for a new vault")
+    info = json.loads((vault / "vault.json").read_text(encoding="utf-8"))
+    br_sign = find_br_sign(a.br_sign)
+    print(f"Vault: {vault}\nbr-sign: {br_sign}")
+    # The existing passphrase: br-sign pq-keygen refuses it unless it opens the P-256 key.
+    add_pq(vault, br_sign, ask_passphrase(confirm=False), info)
 
 
 def out_dir_of(extra: list[str]) -> Path:
@@ -194,6 +261,11 @@ def sign(a: argparse.Namespace, extra: list[str]) -> None:
     trust = vault / "trust"
     if not key.is_file() or not (trust / "trust-1.json").is_file():
         raise SystemExit(f"{vault} has no release key or trust chain; run ceremony first")
+    # 0.4.5: builds embed the hybrid chain once it exists; the classical one still signs
+    # update.sig.json for 0.4.4 and older.
+    classic: Path | None = None
+    if (vault / "trust-pq" / "trust-1.json").is_file():
+        classic, trust = trust, vault / "trust-pq"
     try:
         br_sign: Path | None = find_br_sign(a.br_sign)
     except SystemExit as e:
@@ -229,7 +301,8 @@ def sign(a: argparse.Namespace, extra: list[str]) -> None:
     if reason:
         print(reason)
     cmd = [sys.executable, str(ROOT / "Scripts" / "build_installer.py"),
-           "--trust", str(trust), "--key", str(key), *extra]
+           "--trust", str(trust), "--key", str(key),
+           *(["--classic-trust", str(classic)] if classic else []), *extra]
     print("Signed build:", " ".join(cmd))
     run(cmd, pw)
 
@@ -242,11 +315,17 @@ def status(a: argparse.Namespace) -> None:
     if len(present) >= 2:
         print(f"note: {len(present)} root private keys are in this one folder; two of them can sign "
               "a trust file, so move root-2 and root-3 to separate offline copies.")
-    renew = dt.datetime.strptime(info["trust"]["renewBy"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    if dt.datetime.now(dt.timezone.utc) >= renew:
-        print("note: time to sign the next trust file (see br-sign README, Trust renewal).")
-    if a.br_sign or (vault / "trust").is_dir():
-        run([str(find_br_sign(a.br_sign)), "trust", "verify", str(vault / "trust")])
+    for name, chain in (("trust", "trust"), ("trustPq", "trust-pq")):
+        if name not in info:
+            continue
+        renew = dt.datetime.strptime(info[name]["renewBy"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+        if dt.datetime.now(dt.timezone.utc) >= renew:
+            print(f"note: time to sign the next {chain} file (see br-sign README, Trust renewal).")
+    if "trustPq" not in info:
+        print("note: no hybrid chain yet; run `ceremony --pq` before signing 0.4.5 or later.")
+    for chain in ("trust", "trust-pq"):
+        if (vault / chain).is_dir():
+            run([str(find_br_sign(a.br_sign)), "trust", "verify", str(vault / chain)])
 
 
 def main() -> None:
@@ -258,7 +337,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("ceremony")
-    c.add_argument("--owner", required=True, help='"Name (@github-handle)"')
+    c.add_argument("--owner", help='"Name (@github-handle)"; required for a new vault')
+    c.add_argument("--pq", action="store_true",
+                   help="add ML-DSA-65 halves and the hybrid chain trust-pq to an existing vault")
     s = sub.add_parser("sign")
     st = sub.add_parser("status")
     for p in (c, s, st):
@@ -269,7 +350,11 @@ def main() -> None:
     mode.add_argument("--rebuild", action="store_true", help="always run the full build")
     mode.add_argument("--resign", action="store_true", help="re-sign the existing layout, no build")
     a = ap.parse_args(argv)
-    if a.cmd == "ceremony":
+    if a.cmd == "ceremony" and a.pq:
+        ceremony_pq(a)
+    elif a.cmd == "ceremony":
+        if not a.owner:
+            ap.error("ceremony needs --owner for a new vault")
         ceremony(a)
     elif a.cmd == "sign":
         sign(a, extra)

@@ -228,6 +228,18 @@ fn agent_settings_input_wins_over_settings_json_and_fails_closed() {
     assert_eq!("auto", s.device);
     assert_eq!(140, s.image_tokens);
     assert!(WorkerSettings::try_from_json("not json", dir.path()).is_err());
+    // 0.4.5 `inference.cpuThreads`: 0 (Auto) by default; out of range is Auto.
+    assert_eq!(0, s.cpu_threads);
+    let t = |v: &str| {
+        WorkerSettings::try_from_json(&format!(r#"{{"inference":{{"cpuThreads":{v}}}}}"#), dir.path())
+            .expect("try_from_json")
+            .cpu_threads
+    };
+    assert_eq!(6, t("6"));
+    assert_eq!(64, t("64"));
+    assert_eq!(0, t("65"));
+    assert_eq!(0, t("-3"));
+    assert_eq!(0, t("\"x\""));
     assert!(WorkerSettings::try_from_json("[1,2]", dir.path()).is_err());
 
     let read = |b: &[u8]| -> Result<String, String> {
@@ -380,4 +392,20 @@ fn c8_static_log_facade_writes_and_prunes_beyond_14_files() {
         .iter()
         .any(|p| fs::read_to_string(p).unwrap_or_default().contains("static-probe"));
     assert!(wrote_probe, "today's worker-*.log must contain 'static-probe'");
+}
+
+// 0.4.5: the CPU thread benchmark is kept in `cache\cpu-threads.json` for the next worker start.
+#[test]
+fn cpu_threads_bench_round_trips_through_the_cache() {
+    use br_worker::hosting::cpu_topology::{read_bench, write_bench};
+    let dir = ScopedDir::new("cpu-threads");
+    assert_eq!(None, read_bench(dir.path()));
+    let b = br_contracts::CpuThreadsBench::from_runs(&[(2, 90.0), (4, 60.0), (8, 58.0)], 16)
+        .expect("bench");
+    write_bench(dir.path(), &b).expect("write");
+    let back = read_bench(dir.path()).expect("read");
+    assert_eq!(b, back);
+    assert_eq!(Some(4), back.recommended_for(16));
+    fs::write(DataPaths::cpu_threads_cache(dir.path()), "{not json").unwrap();
+    assert_eq!(None, read_bench(dir.path()));
 }

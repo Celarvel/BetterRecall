@@ -7,14 +7,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchDevice, BenchResult, DataPaths, LaptopMode, OcrEntity, OcrLine, OcrResult, PowerState,
+    BenchDevice, BenchResult, CpuThreadsBench, DataPaths, LaptopMode, OcrEntity, OcrLine, OcrResult, PowerState,
     TokenBench, TranscribeResult, WorkerHello,
 };
 use chrono::{SecondsFormat, Utc};
 
 use crate::audio::{SileroVad, WhisperGenAi};
 use crate::engine::{EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
-use crate::hosting::{FullSpeed, Log, PowerWatch, WorkerSettings};
+use crate::hosting::{CpuTopology, FullSpeed, Log, PowerWatch, WorkerSettings};
 use crate::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
 };
@@ -27,7 +27,7 @@ use crate::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
 use crate::models::catalog::ModelCatalog;
 use crate::models::embedder::Embedder;
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
-use crate::models::manifest::ModelManifest;
+use crate::models::manifest::{ModelManifest, OcrRecSpec};
 use crate::models::ner::{NerGate, PiiNer};
 use crate::models::nsfw_gate::{NsfwCandidate, NsfwGate};
 use crate::models::ocr::windows_ocr::user_profile_languages;
@@ -156,6 +156,9 @@ struct RealState {
     preload_started: bool,
     /// Windows OCR has no language pack for the OCR languages: it cannot stand in for PaddleOCR.
     win_ocr_missing: bool,
+    /// 0.4.5: an OCR language Windows OCR cannot read but PaddleOCR can (Vietnamese): the
+    /// laptop mode then keeps PaddleOCR. `None` until first asked.
+    win_ocr_lacks: Option<bool>,
     stand_in_logged: bool,
     /// `inference.laptopMode` and the power state (0.4.4).
     power: Arc<PowerWatch>,
@@ -284,6 +287,22 @@ impl RealEngine {
         } else {
             OcrRoute::WindowsStandIn
         }
+    }
+
+    /// 0.4.5: the first of `codes` Windows OCR cannot read (`supports`) whose base language a
+    /// PaddleOCR recogniser lists in `paddle`. Pure apart from `supports`.
+    pub fn windows_lacks_language(
+        codes: &[String],
+        paddle: &[String],
+        supports: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        codes
+            .iter()
+            .find(|c| {
+                let base = c.split('-').next().unwrap_or("").to_ascii_lowercase();
+                !base.is_empty() && paddle.contains(&base) && !supports(c)
+            })
+            .cloned()
     }
 
     /// Snapshot of accelerators marked failed in this process (for tests).
@@ -421,6 +440,7 @@ impl RealState {
             preload: Preload::default(),
             preload_started: false,
             win_ocr_missing: false,
+            win_ocr_lacks: None,
             stand_in_logged: false,
             power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
             paddle_deferred: false,
@@ -593,7 +613,30 @@ impl RealState {
             return false;
         }
         let plan = self.power.plan();
-        plan.windows_ocr || (plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu()))
+        let wants =
+            plan.windows_ocr || (plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu()));
+        wants && !self.windows_ocr_lacks_language()
+    }
+
+    /// 0.4.5: true when an OCR language has no Windows OCR pack here but a PaddleOCR
+    /// recogniser reads it; asked once per settings.
+    fn windows_ocr_lacks_language(&mut self) -> bool {
+        if let Some(v) = self.win_ocr_lacks {
+            return v;
+        }
+        let codes = self.ocr_language_codes();
+        let paddle: Vec<String> = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)
+            .and_then(|m| m.ocr.clone())
+            .map(|o| o.rec.iter().flat_map(|r| r.languages.clone()).collect())
+            .unwrap_or_default();
+        let lacks = RealEngine::windows_lacks_language(&codes, &paddle, WindowsOcr::supports);
+        if let Some(code) = lacks.as_ref() {
+            Log::info(&format!(
+                "ocr: Windows OCR has no {code} pack here; PaddleOCR keeps reading in laptop mode"
+            ));
+        }
+        self.win_ocr_lacks = Some(lacks.is_some());
+        lacks.is_some()
     }
 
     fn main_backend(&mut self) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
@@ -850,6 +893,101 @@ impl RealState {
             .filter(|d| !self.failed_devices.contains(&d.id))
             .cloned()
             .collect()
+    }
+
+    /// 0.4.5 `benchThreads`: on a CPU without efficiency cores, times CPU embedding (image, or
+    /// text for a text-only model) with the embedder in use at each
+    /// [`CpuThreadsBench::candidates`] count, stores [`CpuThreadsBench::recommend`]'s pick for the
+    /// next worker start and, under Auto, uses it for sessions created from now on.
+    fn bench_threads(&mut self) -> Result<Option<CpuThreadsBench>, WorkerError> {
+        let cpu = *CpuTopology::current();
+        if cpu.hybrid() {
+            Log::info("cpu threads bench: hybrid CPU, Auto uses the efficiency cores");
+            return Ok(None);
+        }
+        let counts = CpuThreadsBench::candidates(cpu.logical);
+        if counts.is_empty() {
+            return Ok(None);
+        }
+        let (primary, fallback, _key) = self.models()?;
+        let use_fallback = self
+            .choice
+            .as_ref()
+            .is_some_and(|c| c.model == ModelCatalog::SIGLIP);
+        let Some(m) = (if use_fallback {
+            fallback.or(primary)
+        } else {
+            primary.or(fallback)
+        }) else {
+            return Ok(None);
+        };
+        let text_only = m.is_text_only();
+        // As `embedder_backend` picks for the CPU: ONNX Runtime for a text-only graph, else main.
+        let backend = if text_only {
+            self.cpu_ort_backend()?
+        } else {
+            self.main_backend()?
+        };
+        let Some(dev) = backend
+            .devices()
+            .iter()
+            .find(|d| d.kind == DeviceKind::Cpu)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let image = RealEngine::bench_image();
+        let before = cpu.session_threads();
+        let mut runs: Vec<(usize, f64)> = Vec::new();
+        for n in counts {
+            CpuTopology::set_session_threads(n);
+            // No compile cache: a cached CPU blob may keep the thread count it was compiled with.
+            let timed = (|| -> Result<f64, WorkerError> {
+                let mut e = Embedder::new(
+                    Arc::clone(&backend),
+                    dev.clone(),
+                    m.clone(),
+                    self.s.image_tokens,
+                    None,
+                    Some(dev.clone()),
+                )?;
+                e.load_all(true, true)?;
+                let (_, ms) = if text_only {
+                    time_fn(|| e.embed_text(BENCH_TEXT, TextKind::Query), 3)?
+                } else {
+                    time_fn(|| e.embed_image(&image, None), 3)?
+                };
+                Ok(ms)
+            })();
+            match timed {
+                Ok(ms) => {
+                    Log::info(&format!("cpu threads bench: {n} threads {ms:.1} ms"));
+                    runs.push((n, ms));
+                }
+                Err(e) => Log::warn(&format!(
+                    "cpu threads bench: {n} threads failed ({})",
+                    e.wire_message()
+                )),
+            }
+        }
+        CpuTopology::set_session_threads(before);
+        let Some(bench) = CpuThreadsBench::from_runs(&runs, cpu.logical) else {
+            return Ok(None);
+        };
+        if let Err(e) = crate::hosting::cpu_topology::write_bench(&self.home, &bench) {
+            Log::warn(&format!("cpu threads bench not stored: {}", e.kind()));
+        }
+        Log::info(&format!(
+            "cpu threads bench: {} logical, recommended {}",
+            bench.logical, bench.recommended
+        ));
+        if self.s.cpu_threads == 0 {
+            let (n, source) =
+                cpu.resolve_threads(self.s.cpu_threads, Some(bench.recommended as usize));
+            CpuTopology::set_session_threads(n);
+            Log::info(&CpuTopology::threads_log_line(n, source));
+        }
+        Ok(Some(bench))
     }
 
     fn select_device(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
@@ -1469,7 +1607,9 @@ impl RealState {
             let plan = self.power.plan();
             let npu_only = match tag {
                 "nsfw" => plan.image_models_npu_only,
-                "ocr" => plan.paddle_npu_only,
+                // 0.4.5 sweep: Paddle reads for a language Windows OCR lacks, so it may not be
+                // held to an NPU this PC may not have.
+                "ocr" => plan.paddle_npu_only && !self.windows_ocr_lacks_language(),
                 _ => false,
             };
             order.retain(|d| {
@@ -1574,17 +1714,42 @@ impl RealState {
             .as_ref()
             .ok_or_else(|| WorkerError::Internal("ocr manifest lacks ocr".into()))?;
         let codes = self.ocr_language_codes();
-        let mut recs = OcrMath::pick_recognisers(&spec.rec, &codes);
-        // 0.4.3: scripts pruned on this PC are skipped and offered for download; the rest read.
-        let absent: Vec<&str> = recs
+        // 0.4.3: files missing on this PC are skipped and offered for download; the rest read.
+        // 0.4.5: every recogniser present takes part (the others load on first use), so text in
+        // a script outside the profile languages is still read.
+        let absent: Vec<&str> = spec
+            .rec
             .iter()
             .flat_map(|r| [r.file.as_str(), r.dict.as_str()])
             .filter(|f| m.is_absent(f))
             .collect();
         if !absent.is_empty() {
             crate::models::needs::need(&m, &absent);
-            recs.retain(|r| !m.is_absent(&r.file) && !m.is_absent(&r.dict));
         }
+        let present: Vec<OcrRecSpec> = spec
+            .rec
+            .iter()
+            .filter(|r| !m.is_absent(&r.file) && !m.is_absent(&r.dict))
+            .cloned()
+            .collect();
+        let main_present = spec.rec.first().is_some_and(|r| present.iter().any(|p| p.name == r.name));
+        let recs = if main_present || present.iter().any(|r| r.replaces_main) {
+            let mut all = present.clone();
+            // Keep main first so pick_recognisers drops it (not a script) for `replacesMain`;
+            // with main's files absent its entry still stands there to be dropped.
+            if let Some(main) = spec.rec.first() {
+                match all.iter().position(|r| r.name == main.name) {
+                    Some(i) => {
+                        let m0 = all.remove(i);
+                        all.insert(0, m0);
+                    }
+                    None => all.insert(0, main.clone()),
+                }
+            }
+            OcrMath::pick_recognisers(&all, &codes)
+        } else {
+            Vec::new()
+        };
         if recs.is_empty() || m.is_absent(&spec.det.file) {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::OCR.to_string(),
@@ -1601,9 +1766,16 @@ impl RealState {
         ));
         let setting = self.s.ocr_device.clone();
         let cands = self.candidates(&setting, "auto", "ocr", &m.hash, true, false)?;
+        // 0.4.5: script recognisers run on the CPU when main gets an NPU or GPU (no per-shape
+        // compiles for recognisers that read a few lines a day).
+        let cpu = cands
+            .iter()
+            .find(|c| c.device.kind == DeviceKind::Cpu)
+            .map(|c| (Arc::clone(&c.backend), c.device.clone(), c.cache_dir.clone()));
         let mut last: Option<String> = None;
         for c in cands {
             let started = Instant::now();
+            let script_cpu = if c.device.kind == DeviceKind::Cpu { None } else { cpu.clone() };
             match PaddleOcr::new(
                 Arc::clone(&c.backend),
                 c.device.clone(),
@@ -1613,16 +1785,20 @@ impl RealState {
                 None,
             )
             .and_then(|mut o| {
+                if let Some((b, d, cache)) = script_cpu {
+                    o.run_scripts_on(b, d, cache.as_deref());
+                }
                 o.warm_up()?;
                 Ok(o)
             }) {
                 Ok(o) => {
                     let label = NsfwDevicePlan::label(&c.device);
-                    let loaded_recs = o.recognisers().join(", ");
+                    let loaded_recs = o.loaded_recognisers().join(", ");
                     Log::info(&format!(
-                        "ocr on {label} ({} {}): [{loaded_recs}], load {} ms",
+                        "ocr on {label} ({} {}): [{loaded_recs}], script recognisers on {}, load {} ms",
                         c.device.ep,
                         c.device.id,
+                        NsfwDevicePlan::label(o.script_device()),
                         started.elapsed().as_millis()
                     ));
                     let used: Vec<&str> = used.iter().map(String::as_str).collect();
@@ -2185,6 +2361,21 @@ impl IWorkerEngine for RealEngine {
         // User's bench chooses afresh; its reply tells the agent the model it chose.
         st.replan_model = None;
         st.select_device(true)
+    }
+
+    fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
+        let st = self.state.lock().expect("real engine lock");
+        // 0.4.5 sweep: every preload builds sessions with the process thread count the bench
+        // changes; wait for all of them (at most a few minutes), else skip the bench.
+        let (mut st, waited) = self
+            .loaded
+            .wait_timeout_while(st, Duration::from_secs(300), |st| st.preload.pending())
+            .expect("real engine lock");
+        if waited.timed_out() {
+            Log::warn("cpu threads bench skipped: models still loading");
+            return Ok(None);
+        }
+        st.bench_threads()
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {

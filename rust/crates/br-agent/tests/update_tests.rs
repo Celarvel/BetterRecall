@@ -2225,3 +2225,72 @@ fn installed_report_for_a_version_that_did_not_arrive_records_a_failure() {
     assert_eq!(st["failedVersion"], "99.0.0");
     assert_eq!(st["failedCount"], 1);
 }
+
+// --- 0.4.5: hybrid (post-quantum) trust root ---
+
+/// A hybrid root reads `trust-pq-N` and `update.pq.sig.json`: a release with only the classical
+/// `update.sig.json` is not offered; with the hybrid asset it is, and trust v2 lands in `trust-pq`.
+#[test]
+fn pq_root_uses_pq_chain_and_pq_update_signature() {
+    let dir = TempDir::new("pq-upd");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new_pq(&[(&a, "Alice (@alice)")], FAR);
+    let root = root_of(&chain);
+    assert!(root.is_pq());
+    chain.next(FAR, |_| {});
+    let server = LocalHttpServer::start(HashMap::new());
+    for v in 2..=2u64 {
+        let (t, s) = chain.files(v);
+        server.set_file(&format!("/releases/download/trust/trust-pq-{v}.json"), t.to_vec());
+        server.set_file(&format!("/releases/download/trust/trust-pq-{v}.sig.json"), s.to_vec());
+    }
+    // Classical-only release (what 0.4.4 reads): not offered to a hybrid build.
+    serve_release(&server, "0.3.0", &a, false);
+    host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(!st.available, "classical signature alone: {st:?}");
+    assert_eq!(st.trust_version, Some(2));
+    let paths = server.request_paths();
+    assert!(paths.iter().any(|p| p.ends_with("/trust/trust-pq-2.json")), "{paths:?}");
+    assert!(!paths.iter().any(|p| p.ends_with("/trust/trust-2.json")), "{paths:?}");
+    let home = dir.path().join("home");
+    assert!(DataPaths::trust_pq_dir(&home).join("trust-2.json").is_file());
+    assert!(!DataPaths::trust_dir(&home).join("trust-2.json").exists());
+
+    // Add the hybrid signature asset next to the classical one.
+    let payload = b"pq-installer".to_vec();
+    let manifest = UpdateManifest {
+        format: br_integrity::MANIFEST_FORMAT,
+        version: "0.3.0".to_string(),
+        installer: "Setup.exe".to_string(),
+        size: payload.len() as u64,
+        sha256: sha256_hex(&payload),
+    };
+    let manifest_bytes = manifest.to_bytes().unwrap();
+    let classic = a.sign_json(&manifest_bytes);
+    let hybrid = a.sign_json_pq(&manifest_bytes);
+    let base = "/releases/download/v0.3.0";
+    server.set_file(&format!("{base}/{UPDATE_JSON}"), manifest_bytes.clone());
+    server.set_file(&format!("{base}/{UPDATE_SIG_JSON}"), classic.clone());
+    server.set_file(&format!("{base}/{}", br_integrity::UPDATE_PQ_SIG_JSON), hybrid.clone());
+    server.set_file(&format!("{base}/Setup.exe"), payload.clone());
+    let asset = |name: &str, len: usize| {
+        serde_json::json!({"name": name, "size": len,
+            "browser_download_url": server.asset_url(&format!("{base}/{name}"))})
+    };
+    let entry = serde_json::json!({
+        "tag_name": "v0.3.0", "draft": false, "prerelease": false,
+        "html_url": format!("{}tag/v0.3.0", server.release_prefix()),
+        "published_at": "2026-11-22T10:00:00Z",
+        "assets": [asset(UPDATE_JSON, manifest_bytes.len()), asset(UPDATE_SIG_JSON, classic.len()),
+                   asset(br_integrity::UPDATE_PQ_SIG_JSON, hybrid.len()), asset("Setup.exe", payload.len())],
+    });
+    server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(st.available, "hybrid signature: {st:?}");
+    assert_eq!(st.latest_signed_by.as_deref(), Some("Alice (@alice)"));
+    host.update_download(&mut |_| {}, &CancelToken::none()).expect("download ok");
+
+    host.shutdown();
+}

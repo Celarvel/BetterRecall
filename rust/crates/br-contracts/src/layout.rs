@@ -328,6 +328,11 @@ impl DataPaths {
         home.join("cache").join("device.json")
     }
 
+    /// The worker's CPU thread benchmark result (0.4.5), read at worker start for Auto.
+    pub fn cpu_threads_cache(home: &Path) -> PathBuf {
+        home.join("cache").join("cpu-threads.json")
+    }
+
     /// Model files the worker wanted but the models folder leaves out (0.4.3).
     pub fn models_needed(home: &Path) -> PathBuf {
         home.join("cache").join("models-needed.json")
@@ -348,6 +353,11 @@ impl DataPaths {
 
     pub fn trust_dir(home: &Path) -> PathBuf {
         Self::updates_dir(home).join("trust")
+    }
+
+    /// 0.4.5: stored hybrid (post-quantum) trust chain, kept apart from the classical one.
+    pub fn trust_pq_dir(home: &Path) -> PathBuf {
+        Self::updates_dir(home).join("trust-pq")
     }
 
     pub fn logs_dir(home: &Path) -> PathBuf {

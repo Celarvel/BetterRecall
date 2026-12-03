@@ -5,8 +5,9 @@
 //! `Settings.cs`) and `BetterRecall.UI.Logic` (`ViewModels.cs`).
 
 #![allow(dead_code)]
-
-use chrono::{DateTime, Datelike, Local, Timelike, Utc};
+
+use crate::i18n::{tr, trf};
+use chrono::{DateTime, Local, Timelike, Utc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaptureKind {
@@ -210,11 +211,11 @@ impl TimeRange {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Any => "Any time",
-            Self::LastHour => "Last hour",
-            Self::Today => "Today",
-            Self::Last7Days => "Last 7 days",
-            Self::Last30Days => "Last 30 days",
+            Self::Any => tr("Any time"),
+            Self::LastHour => tr("Last hour"),
+            Self::Today => tr("Today"),
+            Self::Last7Days => tr("Last 7 days"),
+            Self::Last30Days => tr("Last 30 days"),
         }
     }
 
@@ -255,9 +256,9 @@ impl KindFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "Screen and audio",
-            Self::Screen => "Screen",
-            Self::Audio => "Audio",
+            Self::All => tr("Screen and audio"),
+            Self::Screen => tr("Screen"),
+            Self::Audio => tr("Audio"),
         }
     }
 
@@ -300,10 +301,10 @@ impl ResultGroupKind {
 
     pub fn header(self) -> &'static str {
         match self {
-            Self::Text => "Text matches",
-            Self::Visual => "Visual matches",
-            Self::Audio => "Audio matches",
-            Self::Replay => "Replay matches",
+            Self::Text => tr("Text matches"),
+            Self::Visual => tr("Visual matches"),
+            Self::Audio => tr("Audio matches"),
+            Self::Replay => tr("Replay matches"),
         }
     }
 }
@@ -1125,6 +1126,8 @@ pub struct InferenceSettings {
     pub edition: String,
     /// 0.4.4 `npuElseCpu`, `igpuOnAcOnly` or `npuElseWindowsOcr`.
     pub laptop_mode: String,
+    /// 0.4.5 `inference.cpuThreads`: 0 is Auto.
+    pub cpu_threads: i32,
 }
 
 impl Default for InferenceSettings {
@@ -1138,6 +1141,7 @@ impl Default for InferenceSettings {
             fake: false,
             edition: "full".to_string(),
             laptop_mode: "npuElseCpu".to_string(),
+            cpu_threads: 0,
         }
     }
 }
@@ -1312,7 +1316,7 @@ pub struct LogSettings {
 impl Default for LogSettings {
     fn default() -> Self {
         Self {
-            level: "info".to_string(),
+            level: "error".to_string(),
         }
     }
 }
@@ -1322,6 +1326,8 @@ impl Default for LogSettings {
 pub struct UiSettings {
     pub theme: String,
     pub catppuccin_accent: String,
+    /// UI language: "auto" or a code from `br_contracts::settings::UI_LANGUAGES`.
+    pub language: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
     /// Version whose onboarding or "What's new" was last finished or skipped.
@@ -1330,6 +1336,8 @@ pub struct UiSettings {
     pub donate_shown: String,
     /// "Don't show this again" on the donation prompt.
     pub donate_hidden: bool,
+    /// 0.4.5: collapsed Settings sections, comma-separated section ids.
+    pub settings_collapsed: String,
 }
 
 impl Default for UiSettings {
@@ -1337,11 +1345,13 @@ impl Default for UiSettings {
         Self {
             theme: "system".to_string(),
             catppuccin_accent: "mauve".to_string(),
+            language: "auto".to_string(),
             search_always_on_top: true,
             start_minimized: true,
             onboarded: String::new(),
             donate_shown: String::new(),
             donate_hidden: false,
+            settings_collapsed: String::new(),
         }
     }
 }
@@ -1538,88 +1548,36 @@ pub fn format_bytes(bytes: i64) -> String {
         if (rounded.fract()).abs() < 1e-6 {
             format!("{:.0} {}", rounded, UNITS[i])
         } else {
-            format!("{rounded:.1} {}", UNITS[i])
+            format!("{} {}", crate::i18n::decimal(rounded, 1), UNITS[i])
         }
     }
 }
 
+/// Integer with the Regional Format digit grouping (`12,345` in en-US).
 pub fn format_int_commas(n: i64) -> String {
-    let neg = n < 0;
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(neg));
-    if neg {
-        out.push('-');
-    }
-    for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    crate::i18n::group_int(n)
 }
 
-/// Short en-US date (`M/d/yyyy`, e.g. `11/25/2026`), matching `ToLocalTime().ToString("d")`.
+/// Short date in the Regional Format (en-US `M/d/yyyy`, e.g. `11/25/2026`).
 pub fn format_short_date(ts: DateTime<Utc>) -> String {
-    let local: DateTime<Local> = ts.with_timezone(&Local);
-    format!("{}/{}/{}", local.month(), local.day(), local.year())
+    crate::i18n::local_short_date(ts)
 }
 
-/// Short en-US date (`M/d/yyyy`) from a local `NaiveDate`.
+/// Short date in the Regional Format from a local `NaiveDate`.
 pub fn format_short_naive_date(d: chrono::NaiveDate) -> String {
-    format!("{}/{}/{}", d.month(), d.day(), d.year())
+    crate::i18n::short_date(d)
 }
 
-/// Full en-US date + short time (`dddd, MMMM d, yyyy h:mm tt`, e.g.
-/// `Saturday, November 28, 2026 7:10 PM`), matching .NET `ToLocalTime().ToString("f")`.
+/// Long date + short time in the Regional Format (en-US
+/// `Saturday, November 28, 2026 7:10 PM`), like .NET `ToLocalTime().ToString("f")`.
 pub fn format_full_date_time_f(ts: DateTime<Utc>) -> String {
-    const WEEKDAYS: [&str; 7] = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ];
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let local: DateTime<Local> = ts.with_timezone(&Local);
-    let wd = WEEKDAYS[local.weekday().num_days_from_sunday() as usize];
-    let mo = MONTHS[(local.month().saturating_sub(1) as usize).min(11)];
-    let (is_pm, hour12) = local.hour12();
-    let suffix = if is_pm { "PM" } else { "AM" };
-    format!(
-        "{wd}, {mo} {}, {} {}:{:02} {suffix}",
-        local.day(),
-        local.year(),
-        hour12,
-        local.minute()
-    )
+    crate::i18n::local_full_date_time(ts)
 }
 
-/// Format an hour `0..=23` as en-US short time (`12:00 AM`, `8:00 AM`, `11:00 PM`),
+/// An hour `0..=23` as a short time in the Regional Format (en-US `12:00 AM`, `8:00 AM`),
 /// matching `TimelineViewModel.HourLabel`.
 pub fn format_hour_label(hour: u32) -> String {
-    let h = hour % 24;
-    let is_pm = h >= 12;
-    let h12 = match h % 12 {
-        0 => 12,
-        v => v,
-    };
-    format!("{h12}:00 {}", if is_pm { "PM" } else { "AM" })
+    crate::i18n::short_time(hour % 24, 0)
 }
 
 /// Parse a replay navigation parameter `<id>@<ms>` (matching `ReplayLink.TryParse`).
@@ -1633,35 +1591,32 @@ pub fn parse_replay_link(param: &str) -> Option<(String, i32)> {
     Some((id, ms))
 }
 
-/// Short en-US time (`h:mm AM/PM`, e.g. `8:35 PM`), matching `ToLocalTime().ToString("t")`.
+/// Short time in the Regional Format (en-US `h:mm AM/PM`, e.g. `8:35 PM`).
 pub fn format_short_time(ts: DateTime<Utc>) -> String {
-    let local: DateTime<Local> = ts.with_timezone(&Local);
-    let (is_pm, hour12) = local.hour12();
-    let suffix = if is_pm { "PM" } else { "AM" };
-    format!("{}:{:02} {}", hour12, local.minute(), suffix)
+    crate::i18n::local_short_time(ts)
 }
 
 pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
     match reason.unwrap_or("user") {
-        "battery" => "on battery",
-        "consent" => "waiting for your consent",
-        "denylist" => "private window",
-        "fullscreen" => "full-screen app",
-        "ipc" => "by a script",
-        "mcp" => "by an AI app",
-        "keylocked" => "waiting for passphrase",
-        "storeerror" => "storage could not be opened, retrying",
-        "keylost" => "data key missing, purge all in Danger zone to start over",
-        "lock" => "session locked",
-        "panic" => "after panic, unlock to resume",
-        "storage" => "storage limit",
-        _ => "by you",
+        "battery" => tr("on battery"),
+        "consent" => tr("waiting for your consent"),
+        "denylist" => tr("private window"),
+        "fullscreen" => tr("full-screen app"),
+        "ipc" => tr("by a script"),
+        "mcp" => tr("by an AI app"),
+        "keylocked" => tr("waiting for passphrase"),
+        "storeerror" => tr("storage could not be opened, retrying"),
+        "keylost" => tr("data key missing, purge all in Danger zone to start over"),
+        "lock" => tr("session locked"),
+        "panic" => tr("after panic, unlock to resume"),
+        "storage" => tr("storage limit"),
+        _ => tr("by you"),
     }
 }
 
 pub fn device_display_text(device: &str) -> &str {
     if device.is_empty() || device.eq_ignore_ascii_case("none") {
-        "Not loaded"
+        tr("Not loaded")
     } else {
         device
     }
@@ -1680,9 +1635,9 @@ pub fn is_panic_paused(st: &AgentStatus) -> bool {
 
 pub fn pause_button_label(st: &AgentStatus) -> &'static str {
     if is_user_paused(st) || is_panic_paused(st) {
-        "Resume"
+        tr("Resume")
     } else {
-        "Pause"
+        tr("Pause")
     }
 }
 
@@ -1696,33 +1651,30 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
             && let Some(by) = st.pause_detail.as_deref()
         {
             match st.paused_until.filter(|u| *u > now) {
-                Some(until) => parts.push(format!("{by}, until {}", format_short_time(until))),
+                Some(until) => parts.push(trf("{0}, until {1}", &[&by, &format_short_time(until)])),
                 None => parts.push(by.to_string()),
             }
         } else if let Some(until) = st.paused_until
             && until > now
         {
-            parts.push(format!(
-                "Paused: {reason}, until {}",
-                format_short_time(until)
-            ));
+            parts.push(trf("Paused: {0}, until {1}", &[&reason, &format_short_time(until)]));
         } else {
-            parts.push(format!("Paused: {reason}"));
+            parts.push(trf("Paused: {0}", &[&reason]));
         }
     } else {
         parts.push(if st.capturing {
-            "Capturing".to_string()
+            tr("Capturing").to_string()
         } else {
-            "Not capturing".to_string()
+            tr("Not capturing").to_string()
         });
     }
 
     if st.locked {
-        parts.push("Locked".to_string());
+        parts.push(tr("Locked").to_string());
     } else if let Some(u) = st.unlocked_until {
-        parts.push(format!("Unlocked until {}", format_short_time(u)));
+        parts.push(trf("Unlocked until {0}", &[&format_short_time(u)]));
     } else {
-        parts.push("Unlocked".to_string());
+        parts.push(tr("Unlocked").to_string());
     }
     parts
 }
@@ -1732,24 +1684,23 @@ pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
     let mut parts = Vec::new();
     if window_width >= 700.0 && (st.audio.system || st.audio.mic) {
         parts.push(match (st.audio.system, st.audio.mic) {
-            (true, true) => "System audio and microphone".to_string(),
-            (true, false) => "System audio".to_string(),
-            (false, true) => "Microphone".to_string(),
+            (true, true) => tr("System audio and microphone").to_string(),
+            (true, false) => tr("System audio").to_string(),
+            (false, true) => tr("Microphone").to_string(),
             (false, false) => unreachable!(),
         });
     }
-    parts.push(format!("Device: {}", device_display_text(&st.device)));
+    parts.push(trf("Device: {0}", &[&device_display_text(&st.device)]));
     if st.locked {
         return parts;
     }
     if window_width >= 800.0 && st.queue.pending > 0 {
-        parts.push(format!("{} waiting", st.queue.pending));
+        parts.push(trf("{0} waiting", &[&format_int_commas(i64::from(st.queue.pending))]));
     }
     if window_width >= 1000.0 {
-        parts.push(format!(
-            "{} captures, {}",
-            format_int_commas(st.store.rows),
-            format_bytes(st.store.bytes)
+        parts.push(trf(
+            "{0} captures, {1}",
+            &[&format_int_commas(st.store.rows), &format_bytes(st.store.bytes)],
         ));
     }
     parts
@@ -1771,25 +1722,19 @@ pub fn app_name(app: &str) -> &str {
     }
 }
 
-/// Short en-US date+time (`M/d/yyyy h:mm AM/PM`), matching `ToLocalTime().ToString("g")`.
+/// Short date + short time in the Regional Format, like `ToLocalTime().ToString("g")`.
 pub fn format_date_time_g(ts: DateTime<Utc>) -> String {
-    format!("{} {}", format_short_date(ts), format_short_time(ts))
+    crate::i18n::local_short_date_time(ts)
 }
 
-/// Long-time en-US date+time (`M/d/yyyy h:mm:ss AM/PM`), matching `ToLocalTime().ToString("G")`.
+/// Short date + time with seconds in the Regional Format, like `ToLocalTime().ToString("G")`
+/// (en-US `11/25/2026 8:35:12 PM`).
 pub fn format_date_time_upper_g(ts: DateTime<Utc>) -> String {
     let local = ts.with_timezone(&Local);
-    let (is_pm, h12) = local.hour12();
-    let ampm = if is_pm { "PM" } else { "AM" };
     format!(
-        "{}/{}/{} {}:{:02}:{:02} {}",
-        local.month(),
-        local.day(),
-        local.year(),
-        h12,
-        local.minute(),
-        local.second(),
-        ampm
+        "{} {}",
+        crate::i18n::short_date(local.date_naive()),
+        crate::i18n::long_time(local.hour(), local.minute(), local.second())
     )
 }
 
@@ -1810,13 +1755,13 @@ pub fn format_duration(ms: i32) -> String {
 pub fn format_relative_time(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let secs = (now - ts).num_seconds();
     if secs < 60 {
-        "just now".to_string()
+        tr("just now").to_string()
     } else if secs < 3600 {
-        format!("{}m ago", secs / 60)
+        trf("{0}m ago", &[&(secs / 60)])
     } else if secs < 86_400 {
-        format!("{}h ago", secs / 3600)
+        trf("{0}h ago", &[&(secs / 3600)])
     } else if secs < 30 * 86_400 {
-        format!("{}d ago", secs / 86_400)
+        trf("{0}d ago", &[&(secs / 86_400)])
     } else {
         format_short_date(ts)
     }

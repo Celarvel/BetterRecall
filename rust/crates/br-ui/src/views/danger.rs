@@ -6,26 +6,31 @@
 //! - S8-6: Purge All asks for the unlock password whenever Hello is unavailable and a password
 //!   is set (never falling back to a Hello prompt that cannot succeed).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, deferred,
+    div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
-    render_content_dialog_focused, render_fluent_text_box,
+    FluentButton, FluentCalendarDatePicker, FluentCheckBox, FluentInfoBar, FluentProgressRing,
+    FluentTimePicker, InfoBarSeverity, fluent_card, render_calendar_popup,
+    render_content_dialog_focused, render_fluent_text_box, render_time_picker_popup,
+    time_picker_hour_index,
 };
-use crate::fluent::icons::{CALENDAR, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, title};
+use crate::i18n::{tr, trf};
 use crate::mock::{
     AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, ExportResult, FreshPurge,
     PURGE_CONFIRM_ROUNDS, PurgeScope, effective_unlock_mode, format_date_time_g,
@@ -79,16 +84,11 @@ fn wipe_needs_unlock(e: &AgentError) -> bool {
         || e.message == friendly_server_error(Some(AgentErrors::UNLOCK_REQUIRED))
 }
 
-/// Hour and minute boxes pad the same way: "00:00", never "0:00" (sweep 12 V32).
-fn time_part(n: u32) -> String {
-    format!("{n:02}")
-}
-
 fn wipe_refused_text(password_set: bool) -> &'static str {
     if password_set {
-        "Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Enter your unlock password to delete everything."
+        tr("Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Enter your unlock password to delete everything.")
     } else {
-        "Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Delete everything again to confirm with Windows Hello."
+        tr("Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Delete everything again to confirm with Windows Hello.")
     }
 }
 
@@ -111,11 +111,24 @@ impl DateTimeSelection {
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(Utc::now)
     }
-
-    fn format_date(self) -> String {
-        format!("{}/{}/{}", self.date.month(), self.date.day(), self.date.year())
-    }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PickerSlot {
+    ExportFrom,
+    ExportTo,
+    RangeFrom,
+    RangeTo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PickerKind {
+    Date,
+    Time,
+}
+
+/// Window bounds of each picker trigger at the last paint (its flyout opens under it).
+type PickerBounds = Rc<RefCell<HashMap<(PickerSlot, PickerKind), Bounds<Pixels>>>>;
 
 pub struct DangerZoneView {
     agent: Arc<dyn AgentApi>,
@@ -146,9 +159,22 @@ pub struct DangerZoneView {
     range_to: DateTimeSelection,
     purge_app_input: Entity<InputState>,
 
+    /// Currently open date/time flyout (at most one across the page).
+    open_picker: Option<(PickerSlot, PickerKind)>,
+    cal_year: i32,
+    cal_month: u32,
+    pending_time: (u32, u32),
+    time_hour_scroll: gpui::ScrollHandle,
+    time_min_scroll: gpui::ScrollHandle,
+    picker_bounds: PickerBounds,
+
     all_confirm_open: bool,
     all_phrase_input: Entity<InputState>,
     all_pass_input: Entity<InputState>,
+    /// English text of `all_pass_input`'s placeholder ("Passphrase" or "Unlock password").
+    all_pass_hint: &'static str,
+    /// Language the placeholder was set in; it is set again when it changes.
+    last_lang: &'static str,
 
     dialog: Option<DangerDialog>,
     focus_handle: FocusHandle,
@@ -186,7 +212,7 @@ impl DangerZoneView {
         let all_pass_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Passphrase")
+                .placeholder(tr("Passphrase"))
         });
 
         let sub1 = cx.subscribe_in(&all_phrase_input, window, |_, _, ev: &InputEvent, _, cx| {
@@ -220,9 +246,18 @@ impl DangerZoneView {
             range_from: start,
             range_to: end,
             purge_app_input,
+            open_picker: None,
+            cal_year: today.year(),
+            cal_month: today.month(),
+            pending_time: (0, 0),
+            time_hour_scroll: gpui::ScrollHandle::new(),
+            time_min_scroll: gpui::ScrollHandle::new(),
+            picker_bounds: Rc::new(RefCell::new(HashMap::new())),
             all_confirm_open: false,
             all_phrase_input,
             all_pass_input,
+            all_pass_hint: "Passphrase",
+            last_lang: crate::i18n::current(),
             dialog: None,
             focus_handle,
             dialog_focus: cx.focus_handle(),
@@ -240,6 +275,7 @@ impl DangerZoneView {
 
     pub fn reload(&mut self, wipe_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.result_bar = None;
+        self.open_picker = None;
         self.wipe_refused = false;
         self.wipe_only = wipe_only && self.agent.status().locked;
         if self.wipe_only {
@@ -267,7 +303,7 @@ impl DangerZoneView {
         if from >= to {
             self.result_bar = Some((
                 InfoBarSeverity::Error,
-                "The start must be before the end.".to_string(),
+                tr("The start must be before the end.").to_string(),
             ));
             cx.notify();
             return;
@@ -289,7 +325,7 @@ impl DangerZoneView {
                     Ok((res, _)) if res.count == 0 => {
                         this.result_bar = Some((
                             InfoBarSeverity::Informational,
-                            "Nothing was captured in that range.".to_string(),
+                            tr("Nothing was captured in that range.").to_string(),
                         ));
                     }
                     Ok((res, app)) => {
@@ -318,7 +354,7 @@ impl DangerZoneView {
         if from >= to {
             self.result_bar = Some((
                 InfoBarSeverity::Error,
-                "The start must be before the end.".to_string(),
+                tr("The start must be before the end.").to_string(),
             ));
             cx.notify();
             return;
@@ -332,10 +368,9 @@ impl DangerZoneView {
                 match res {
                     Ok(reply) => {
                         let rows = reply.rows.unwrap_or(0);
-                        let what = format!(
-                            "Delete everything captured from {} to {}?",
-                            format_date_time_g(from),
-                            format_date_time_g(to)
+                        let what = trf(
+                            "Delete everything captured from {0} to {1}?",
+                            &[&format_date_time_g(from), &format_date_time_g(to)],
                         );
                         this.dialog = Some(DangerDialog::PurgeConfirm {
                             what,
@@ -370,7 +405,7 @@ impl DangerZoneView {
                 match res {
                     Ok((reply, app)) => {
                         let rows = reply.rows.unwrap_or(0);
-                        let what = format!("Delete everything captured from {app}?");
+                        let what = trf("Delete everything captured from {0}?", &[&app]);
                         this.dialog = Some(DangerDialog::PurgeConfirm {
                             what,
                             rows,
@@ -395,11 +430,12 @@ impl DangerZoneView {
         self.force_pass = self.agent.is_live()
             && mode == EffectiveUnlockMode::Hello
             && !self.agent.password_status().hello_available;
-        let hint = if mode == EffectiveUnlockMode::Password || self.force_pass {
+        self.all_pass_hint = if mode == EffectiveUnlockMode::Password || self.force_pass {
             "Unlock password"
         } else {
             "Passphrase"
         };
+        let hint = tr(self.all_pass_hint);
         self.all_phrase_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.all_pass_input.update(cx, |i, cx| {
@@ -462,14 +498,14 @@ impl DangerZoneView {
                         this.force_pass = false;
                         this.all_phrase_input
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        let mut msg = format!(
-                            "Everything was deleted ({} captures).",
-                            format_int_commas(res.purged as i64)
+                        let mut msg = trf(
+                            "Everything was deleted ({0} captures).",
+                            &[&format_int_commas(res.purged as i64)],
                         );
                         if res.undeleted > 0 {
-                            msg.push_str(&format!(
-                                " {} replay files could not be deleted yet; they will be removed the next time BetterRecall starts.",
-                                format_int_commas(res.undeleted as i64)
+                            msg.push_str(&trf(
+                                " {0} replay files could not be deleted yet; they will be removed the next time BetterRecall starts.",
+                                &[&format_int_commas(res.undeleted as i64)],
                             ));
                         }
                         this.result_bar = Some((
@@ -494,8 +530,9 @@ impl DangerZoneView {
                             wipe_refused_text(pw_set).to_string(),
                         ));
                         if pw_set {
+                            this.all_pass_hint = "Unlock password";
                             this.all_pass_input.update(cx, |i, cx| {
-                                i.set_placeholder("Unlock password", window, cx);
+                                i.set_placeholder(tr("Unlock password"), window, cx);
                                 i.focus(window, cx);
                             });
                         }
@@ -507,8 +544,9 @@ impl DangerZoneView {
                             // S8-6: Hello could not unlock; keep the confirmation open and ask for
                             // the password (WinUI `ShowPass()`).
                             this.force_pass = true;
+                            this.all_pass_hint = "Unlock password";
                             this.all_pass_input.update(cx, |i, cx| {
-                                i.set_placeholder("Unlock password", window, cx);
+                                i.set_placeholder(tr("Unlock password"), window, cx);
                                 i.focus(window, cx);
                             });
                         }
@@ -577,7 +615,7 @@ impl DangerZoneView {
         self.export_seq += 1;
         let seq = self.export_seq;
         self.export_cancel = Some((seq, source));
-        let msg = "Exporting\u{2026} You can keep using the app.".to_string();
+        let msg = tr("Exporting\u{2026} You can keep using the app.").to_string();
         self.result_action = Some((msg.clone(), DangerResultAction::CancelExport));
         self.result_bar = Some((InfoBarSeverity::Informational, msg));
         cx.notify();
@@ -614,7 +652,7 @@ impl DangerZoneView {
         if cancelled {
             self.result_bar = Some((
                 InfoBarSeverity::Informational,
-                "Export cancelled. No file was kept.".to_string(),
+                tr("Export cancelled. No file was kept.").to_string(),
             ));
             cx.notify();
             return;
@@ -636,9 +674,9 @@ impl DangerZoneView {
             cx.notify();
             return;
         }
-        let msg = format!(
-            "Exported {} captures to {path}. This copy is not encrypted.",
-            format_int_commas(r.count as i64)
+        let msg = trf(
+            "Exported {0} captures to {1}. This copy is not encrypted.",
+            &[&format_int_commas(r.count as i64), &path],
         );
         if Path::new(&path).is_file() {
             self.result_action = Some((msg.clone(), DangerResultAction::ShowInFolder(PathBuf::from(&path))));
@@ -649,6 +687,7 @@ impl DangerZoneView {
 
     /// Page left or window hidden: a running export stops (WinUI Unloaded cancels it).
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+        self.open_picker = None;
         self.cancel_export();
         cx.notify();
     }
@@ -668,7 +707,7 @@ impl DangerZoneView {
                 match res {
                     Ok(()) => {
                         this.result_bar =
-                            Some((InfoBarSeverity::Success, "Panic flush done.".to_string()));
+                            Some((InfoBarSeverity::Success, tr("Panic flush done.").to_string()));
                         (this.on_status_changed)(window, cx);
                     }
                     Err(e) => {
@@ -687,93 +726,249 @@ impl DangerZoneView {
         }
     }
 
-    fn render_date_picker(
+    fn selection(&self, slot: PickerSlot) -> DateTimeSelection {
+        match slot {
+            PickerSlot::ExportFrom => self.export_from,
+            PickerSlot::ExportTo => self.export_to,
+            PickerSlot::RangeFrom => self.range_from,
+            PickerSlot::RangeTo => self.range_to,
+        }
+    }
+
+    fn selection_mut(&mut self, slot: PickerSlot) -> &mut DateTimeSelection {
+        match slot {
+            PickerSlot::ExportFrom => &mut self.export_from,
+            PickerSlot::ExportTo => &mut self.export_to,
+            PickerSlot::RangeFrom => &mut self.range_from,
+            PickerSlot::RangeTo => &mut self.range_to,
+        }
+    }
+
+    fn toggle_date_picker(&mut self, slot: PickerSlot, cx: &mut Context<Self>) {
+        if self.open_picker == Some((slot, PickerKind::Date)) {
+            self.open_picker = None;
+        } else {
+            let d = self.selection(slot).date;
+            self.cal_year = d.year();
+            self.cal_month = d.month();
+            self.open_picker = Some((slot, PickerKind::Date));
+        }
+        cx.notify();
+    }
+
+    fn toggle_time_picker(&mut self, slot: PickerSlot, cx: &mut Context<Self>) {
+        if self.open_picker == Some((slot, PickerKind::Time)) {
+            self.open_picker = None;
+        } else {
+            let sel = self.selection(slot);
+            self.pending_time = (sel.hour, sel.minute);
+            self.time_hour_scroll
+                .scroll_to_item(time_picker_hour_index(sel.hour, crate::i18n::uses_12_hour_clock()));
+            self.time_min_scroll.scroll_to_item((sel.minute % 60) as usize);
+            self.open_picker = Some((slot, PickerKind::Time));
+        }
+        cx.notify();
+    }
+
+    fn picker_bounds_probe(&self, key: (PickerSlot, PickerKind)) -> impl IntoElement {
+        let map = self.picker_bounds.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                map.borrow_mut().insert(key, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn render_date_field(
+        &self,
         id: &'static str,
         header: &'static str,
-        sel: DateTimeSelection,
+        slot: PickerSlot,
         t: &FluentTheme,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover_bg = t.control_fill_secondary;
+        let sel = self.selection(slot);
+        let is_open = self.open_picker == Some((slot, PickerKind::Date));
         v_flex()
             .gap(px(8.0))
-            .child(body(header).text_color(t.text_primary))
+            .child(body(tr(header)).text_color(t.text_primary))
             .child(
-                h_flex()
-                    .id(id)
+                div()
+                    .relative()
                     .w(px(242.0))
-                    .h(px(32.0))
-                    .px(px(12.0))
-                    .items_center()
-                    .justify_between()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(t.control_stroke_default)
-                    .bg(t.control_fill_default)
-                    .cursor_pointer()
-                    .transitions(crate::motion::brushes)
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(on_click)
-                    .child(body(sel.format_date()).text_color(t.text_primary))
-                    .child(glyph_icon(CALENDAR, 14.0).text_color(t.text_secondary)),
+                    .child(
+                        FluentCalendarDatePicker::new(id, crate::i18n::short_date(sel.date))
+                            .w(px(242.0))
+                            .open(is_open)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_date_picker(slot, cx);
+                            })),
+                    )
+                    .child(self.picker_bounds_probe((slot, PickerKind::Date))),
             )
             .into_any_element()
     }
 
-    fn render_time_picker(
+    fn render_time_field(
+        &self,
         id: &'static str,
         header: &'static str,
-        sel: DateTimeSelection,
+        slot: PickerSlot,
         t: &FluentTheme,
-        on_bump_hour: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-        on_bump_min: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover_bg = t.control_fill_secondary;
+        let sel = self.selection(slot);
+        let is_open = self.open_picker == Some((slot, PickerKind::Time));
         v_flex()
             .gap(px(8.0))
-            .child(body(header).text_color(t.text_primary))
+            .child(body(tr(header)).text_color(t.text_primary))
             .child(
-                h_flex()
+                div()
+                    .relative()
                     .w(px(242.0))
-                    .h(px(32.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(t.control_stroke_default)
-                    .bg(t.control_fill_default)
-                    .overflow_hidden()
                     .child(
-                        div()
-                            .id((id, 0usize))
-                            .bg(crate::motion::clear_of(hover_bg))
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .transitions(crate::motion::brushes)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(on_bump_hour)
-                            .child(body(time_part(sel.hour)).text_color(t.text_primary)),
+                        FluentTimePicker::new(id, sel.hour, sel.minute)
+                            .open(is_open)
+                            .aria_label(tr(header))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_time_picker(slot, cx);
+                            })),
                     )
-                    .child(div().w(px(1.0)).h_full().bg(t.control_stroke_default))
-                    .child(
-                        div()
-                            .id((id, 1usize))
-                            .bg(crate::motion::clear_of(hover_bg))
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .transitions(crate::motion::brushes)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(on_bump_min)
-                            .child(body(time_part(sel.minute)).text_color(t.text_primary)),
-                    ),
+                    .child(self.picker_bounds_probe((slot, PickerKind::Time))),
             )
             .into_any_element()
+    }
+
+    fn render_picker_overlay(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, AnyElement)> {
+        let (slot, kind) = self.open_picker?;
+        let popup = match kind {
+            PickerKind::Date => {
+                let today = self.agent.now().with_timezone(&Local).date_naive();
+                let cy = self.cal_year;
+                let cm = self.cal_month;
+                let prev_ym = if cm <= 1 { (cy - 1, 12) } else { (cy, cm - 1) };
+                let next_ym = if cm >= 12 { (cy + 1, 1) } else { (cy, cm + 1) };
+                let weak = cx.entity().downgrade();
+                render_calendar_popup(
+                    "danger-cal-popup",
+                    cy,
+                    cm,
+                    self.selection(slot).date,
+                    today,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.cal_year = prev_ym.0;
+                        this.cal_month = prev_ym.1;
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        this.cal_year = next_ym.0;
+                        this.cal_month = next_ym.1;
+                        cx.notify();
+                    }),
+                    move |picked, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.selection_mut(slot).date = picked;
+                            this.open_picker = None;
+                            cx.notify();
+                        });
+                    },
+                )
+            }
+            PickerKind::Time => {
+                let (ph, pm) = self.pending_time;
+                let weak_change = cx.entity().downgrade();
+                let weak_accept = cx.entity().downgrade();
+                let weak_dismiss = cx.entity().downgrade();
+                render_time_picker_popup(
+                    "danger-time-popup",
+                    ph,
+                    pm,
+                    &self.time_hour_scroll,
+                    &self.time_min_scroll,
+                    t,
+                    move |h, m, _, cx| {
+                        let _ = weak_change.update(cx, |this, cx| {
+                            this.pending_time = (h, m);
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = weak_accept.update(cx, |this, cx| {
+                            let (h, m) = this.pending_time;
+                            let sel = this.selection_mut(slot);
+                            sel.hour = h;
+                            sel.minute = m;
+                            this.open_picker = None;
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = weak_dismiss.update(cx, |this, cx| {
+                            this.open_picker = None;
+                            cx.notify();
+                        });
+                    },
+                )
+            }
+        };
+
+        let vp = window.viewport_size();
+        let backdrop = deferred(
+            anchored()
+                .position(point(px(0.0), px(0.0)))
+                .child(
+                    div()
+                        .id("danger-picker-backdrop")
+                        .w(vp.width)
+                        .h(vp.height)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.open_picker = None;
+                                cx.notify();
+                            }),
+                        ),
+                ),
+        )
+        .priority(10)
+        .into_any_element();
+
+        let flyout = match self.picker_bounds.borrow().get(&(slot, kind)).copied() {
+            Some(b) => deferred(
+                anchored()
+                    .position(point(b.left(), b.bottom() + px(4.0)))
+                    .snap_to_window()
+                    .child(popup),
+            )
+            .priority(11)
+            .into_any_element(),
+            None => deferred(
+                anchored()
+                    .position(point(px(0.0), px(0.0)))
+                    .child(
+                        div()
+                            .w(vp.width)
+                            .h(vp.height)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(popup),
+                    ),
+            )
+            .priority(11)
+            .into_any_element(),
+        };
+
+        Some((backdrop, flyout))
     }
 }
 
@@ -807,7 +1002,7 @@ impl DangerZoneView {
             Ok(n) => {
                 self.result_bar = Some((
                     InfoBarSeverity::Success,
-                    format!("Deleted {} captures.", format_int_commas(n as i64)),
+                    trf("Deleted {0} captures.", &[&format_int_commas(n as i64)]),
                 ));
                 (self.on_status_changed)(window, cx);
             }
@@ -821,6 +1016,13 @@ impl DangerZoneView {
 
 impl Render for DangerZoneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = crate::i18n::current();
+        if self.last_lang != lang {
+            self.last_lang = lang;
+            let hint = tr(self.all_pass_hint);
+            self.all_pass_input
+                .update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+        }
         let t = FluentTheme::of(cx);
         // WinUI `OnLockedChanged`: locking stops a running export.
         if self.export_cancel.is_some() && self.agent.status().locked {
@@ -840,9 +1042,9 @@ impl Render for DangerZoneView {
                 unlock_mode != EffectiveUnlockMode::Hello || self.force_pass
             };
         let pass_header = if unlock_mode == EffectiveUnlockMode::Password || self.force_pass {
-            "Unlock password"
+            tr("Unlock password")
         } else {
-            "Passphrase"
+            tr("Passphrase")
         };
         let phrase_ok = self.phrase_matches(cx);
         let pass_ok = !show_pass_field || !self.all_pass_input.read(cx).value().is_empty();
@@ -865,17 +1067,16 @@ impl Render for DangerZoneView {
                 count,
                 images,
             } => {
-                let msg = format!(
-                    "{} captures ({} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.",
-                    format_int_commas(count as i64),
-                    format_int_commas(images as i64)
+                let msg = trf(
+                    "{0} captures ({1} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.",
+                    &[&format_int_commas(count as i64), &format_int_commas(images as i64)],
                 );
                 render_content_dialog_focused(
                     "danger-export-warn",
-                    "The export is not encrypted",
+                    tr("The export is not encrypted"),
                     body(msg).text_color(t.text_primary).into_any_element(),
-                    "Choose file",
-                    "Cancel",
+                    tr("Choose file"),
+                    tr("Cancel"),
                     false,
                     false,
                     &t,
@@ -903,9 +1104,9 @@ impl Render for DangerZoneView {
                                     Ok(r) => {
                                         this.result_bar = Some((
                                             InfoBarSeverity::Success,
-                                            format!(
-                                                "Exported {} captures to {path}. This copy is not encrypted.",
-                                                format_int_commas(r.count as i64)
+                                            trf(
+                                                "Exported {0} captures to {1}. This copy is not encrypted.",
+                                                &[&format_int_commas(r.count as i64), &path],
                                             ),
                                         ));
                                     }
@@ -927,16 +1128,16 @@ impl Render for DangerZoneView {
                 )
             }
             DangerDialog::PurgeConfirm { what, rows, scope, round } => {
-                let msg = format!(
-                    "{what}\n\n{} captures will be deleted. This cannot be undone.",
-                    format_int_commas(rows as i64)
+                let msg = trf(
+                    "{0}\n\n{1} captures will be deleted. This cannot be undone.",
+                    &[&what, &format_int_commas(rows as i64)],
                 );
                 render_content_dialog_focused(
                     "danger-purge-confirm",
-                    "Delete captures?",
+                    tr("Delete captures?"),
                     body(msg).text_color(t.text_primary).into_any_element(),
-                    "Delete",
-                    "Cancel",
+                    tr("Delete"),
+                    tr("Cancel"),
                     true,
                     false,
                     &t,
@@ -990,16 +1191,24 @@ impl Render for DangerZoneView {
         // (before any key handler), so `trap_tab` catches it: with a dialog open, Tab and
         // Shift+Tab switch between its two buttons; otherwise Root moves focus as usual.
         let tab = cx.entity().downgrade();
+        let picker_overlay = self.render_picker_overlay(&t, window, cx);
+
         let root = div()
             .id("danger-root")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
-                if this.dialog.is_some() && ev.keystroke.key == "escape" {
-                    this.dialog = None;
-                    cx.notify();
-                    cx.stop_propagation();
+                if ev.keystroke.key == "escape" {
+                    if this.dialog.is_some() {
+                        this.dialog = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if this.open_picker.is_some() {
+                        this.open_picker = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
                 }
             }));
         crate::fluent::controls::trap_tab(root, cx, move |_, window, cx| {
@@ -1035,7 +1244,7 @@ impl Render for DangerZoneView {
                             .pb(px(24.0))
                             .gap(px(12.0))
                             .child(
-                                title("Danger zone")
+                                title(tr("Danger zone"))
                                     .text_color(t.text_primary)
                                     .min_h(px(38.0))
                                     .mb(px(12.0)),
@@ -1056,7 +1265,7 @@ impl Render for DangerZoneView {
                                 match action {
                                     Some(DangerResultAction::CancelExport) => {
                                         bar = bar.action(
-                                            "Cancel",
+                                            tr("Cancel"),
                                             cx.listener(|this, _, _, cx| {
                                                 this.cancel_export();
                                                 cx.notify();
@@ -1065,7 +1274,7 @@ impl Render for DangerZoneView {
                                     }
                                     Some(DangerResultAction::ShowInFolder(path)) => {
                                         bar = bar.action(
-                                            "Show in folder",
+                                            tr("Show in folder"),
                                             cx.listener(move |this, _, _, cx| {
                                                 if !this.agent.status().locked {
                                                     cx.reveal_path(&path);
@@ -1095,18 +1304,18 @@ impl Render for DangerZoneView {
                                                     .min_w_0()
                                                     .gap(px(2.0))
                                                     .child(
-                                                        body_strong("Panic flush")
+                                                        body_strong(tr("Panic flush"))
                                                             .text_color(t.text_primary),
                                                     )
                                                     .child(
-                                                        body("Clears the replay buffer, queues and preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes.")
+                                                        body(tr("Clears the replay buffer, queues and preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes."))
                                                             .text_color(t.text_secondary),
                                                     ),
                                             )
                                             .child(
                                                 FluentButton::new("danger-panic-btn")
                                                     .danger()
-                                                    .label("Panic flush now")
+                                                    .label(tr("Panic flush now"))
                                                     .disabled(self.panic_busy)
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.run_panic_flush(window, cx);
@@ -1118,61 +1327,35 @@ impl Render for DangerZoneView {
                             // 2. Export captures
                             .when(!wipe, |col| {
                                 let exp_from = picker_row(
-                                    Self::render_date_picker(
+                                    self.render_date_field(
                                         "exp-from-date",
                                         "From",
-                                        self.export_from,
+                                        PickerSlot::ExportFrom,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(d) = this.export_from.date.pred_opt() {
-                                                this.export_from.date = d;
-                                                cx.notify();
-                                            }
-                                        }),
+                                        cx,
                                     ),
-                                    Self::render_time_picker(
+                                    self.render_time_field(
                                         "exp-from-time",
                                         "From time",
-                                        self.export_from,
+                                        PickerSlot::ExportFrom,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.export_from.hour = (this.export_from.hour + 1) % 24;
-                                            cx.notify();
-                                        }),
-                                        cx.listener(|this, _, _, cx| {
-                                            this.export_from.minute =
-                                                (this.export_from.minute + 15) % 60;
-                                            cx.notify();
-                                        }),
+                                        cx,
                                     ),
                                 );
                                 let exp_to = picker_row(
-                                    Self::render_date_picker(
+                                    self.render_date_field(
                                         "exp-to-date",
                                         "To",
-                                        self.export_to,
+                                        PickerSlot::ExportTo,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(d) = this.export_to.date.succ_opt() {
-                                                this.export_to.date = d;
-                                                cx.notify();
-                                            }
-                                        }),
+                                        cx,
                                     ),
-                                    Self::render_time_picker(
+                                    self.render_time_field(
                                         "exp-to-time",
                                         "To time",
-                                        self.export_to,
+                                        PickerSlot::ExportTo,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.export_to.hour = (this.export_to.hour + 1) % 24;
-                                            cx.notify();
-                                        }),
-                                        cx.listener(|this, _, _, cx| {
-                                            this.export_to.minute =
-                                                (this.export_to.minute + 15) % 60;
-                                            cx.notify();
-                                        }),
+                                        cx,
                                     ),
                                 );
 
@@ -1182,11 +1365,11 @@ impl Render for DangerZoneView {
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong("Export captures")
+                                                body_strong(tr("Export captures"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body("Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text.")
+                                                body(tr("Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .child(exp_from)
@@ -1195,7 +1378,7 @@ impl Render for DangerZoneView {
                                                 v_flex()
                                                     .gap(px(8.0))
                                                     .child(
-                                                        body("Process name (optional)")
+                                                        body(tr("Process name (optional)"))
                                                             .text_color(t.text_primary),
                                                     )
                                                     .child(
@@ -1217,7 +1400,7 @@ impl Render for DangerZoneView {
                                                     "danger-export-jpeg",
                                                     self.export_jpeg,
                                                 )
-                                                .label("Convert images to JPEG")
+                                                .label(tr("Convert images to JPEG"))
                                                 .on_toggle(move |next, _, cx| {
                                                     let _ = weak.update(cx, |this, cx| {
                                                         this.export_jpeg = next;
@@ -1231,7 +1414,7 @@ impl Render for DangerZoneView {
                                                     .items_center()
                                                     .child(
                                                         FluentButton::new("danger-export-btn")
-                                                            .label("Export\u{2026}")
+                                                            .label(tr("Export\u{2026}"))
                                                             .disabled(self.export_cancel.is_some())
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.start_export(cx);
@@ -1250,61 +1433,35 @@ impl Render for DangerZoneView {
                             // 3. Delete a time range
                             .when(!wipe, |col| {
                                 let rng_from = picker_row(
-                                    Self::render_date_picker(
+                                    self.render_date_field(
                                         "rng-from-date",
                                         "From",
-                                        self.range_from,
+                                        PickerSlot::RangeFrom,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(d) = this.range_from.date.pred_opt() {
-                                                this.range_from.date = d;
-                                                cx.notify();
-                                            }
-                                        }),
+                                        cx,
                                     ),
-                                    Self::render_time_picker(
+                                    self.render_time_field(
                                         "rng-from-time",
                                         "From time",
-                                        self.range_from,
+                                        PickerSlot::RangeFrom,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.range_from.hour = (this.range_from.hour + 1) % 24;
-                                            cx.notify();
-                                        }),
-                                        cx.listener(|this, _, _, cx| {
-                                            this.range_from.minute =
-                                                (this.range_from.minute + 15) % 60;
-                                            cx.notify();
-                                        }),
+                                        cx,
                                     ),
                                 );
                                 let rng_to = picker_row(
-                                    Self::render_date_picker(
+                                    self.render_date_field(
                                         "rng-to-date",
                                         "To",
-                                        self.range_to,
+                                        PickerSlot::RangeTo,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(d) = this.range_to.date.succ_opt() {
-                                                this.range_to.date = d;
-                                                cx.notify();
-                                            }
-                                        }),
+                                        cx,
                                     ),
-                                    Self::render_time_picker(
+                                    self.render_time_field(
                                         "rng-to-time",
                                         "To time",
-                                        self.range_to,
+                                        PickerSlot::RangeTo,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.range_to.hour = (this.range_to.hour + 1) % 24;
-                                            cx.notify();
-                                        }),
-                                        cx.listener(|this, _, _, cx| {
-                                            this.range_to.minute =
-                                                (this.range_to.minute + 15) % 60;
-                                            cx.notify();
-                                        }),
+                                        cx,
                                     ),
                                 );
 
@@ -1314,11 +1471,11 @@ impl Render for DangerZoneView {
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong("Delete a time range")
+                                                body_strong(tr("Delete a time range"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body("Deletes captures, transcripts and keyframes between two times. You see how many first.")
+                                                body(tr("Deletes captures, transcripts and keyframes between two times. You see how many first."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .child(rng_from)
@@ -1326,7 +1483,7 @@ impl Render for DangerZoneView {
                                             .child(
                                                 h_flex().child(
                                                     FluentButton::new("danger-range-btn")
-                                                        .label("Delete range\u{2026}")
+                                                        .label(tr("Delete range\u{2026}"))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.start_purge_range(cx);
                                                         })),
@@ -1343,11 +1500,11 @@ impl Render for DangerZoneView {
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong("Delete one app")
+                                                body_strong(tr("Delete one app"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body("Deletes every capture of one app, by process name.")
+                                                body(tr("Deletes every capture of one app, by process name."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .child(
@@ -1358,7 +1515,7 @@ impl Render for DangerZoneView {
                                                         v_flex()
                                                             .gap(px(8.0))
                                                             .child(
-                                                                body("Process name")
+                                                                body(tr("Process name"))
                                                                     .text_color(t.text_primary),
                                                             )
                                                             .child(
@@ -1376,7 +1533,7 @@ impl Render for DangerZoneView {
                                                     )
                                                     .child(
                                                         FluentButton::new("danger-app-btn")
-                                                            .label("Delete app\u{2026}")
+                                                            .label(tr("Delete app\u{2026}"))
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
                                                                     this.start_purge_app(cx);
@@ -1398,18 +1555,18 @@ impl Render for DangerZoneView {
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong("Delete everything")
+                                                body_strong(tr("Delete everything"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered.")
+                                                body(tr("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .when(!self.all_confirm_open, |c| {
                                                 c.child(
                                                     h_flex().child(
                                                         FluentButton::new("danger-all-start")
-                                                            .label("Delete everything\u{2026}")
+                                                            .label(tr("Delete everything\u{2026}"))
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {
                                                                     this.start_all_confirm(
@@ -1425,8 +1582,9 @@ impl Render for DangerZoneView {
                                                     v_flex()
                                                         .gap(px(8.0))
                                                         .child(
-                                                            body(format!(
-                                                                "To confirm, type: {CONFIRM_PHRASE}"
+                                                            body(trf(
+                                                                "To confirm, type: {0}",
+                                                                &[&CONFIRM_PHRASE],
                                                             ))
                                                             .text_color(t.text_primary),
                                                         )
@@ -1476,9 +1634,9 @@ impl Render for DangerZoneView {
                                                                     )
                                                                     .danger()
                                                                     .disabled(!can_purge_all)
-                                                                    .label(
+                                                                    .label(tr(
                                                                         "Unlock and delete everything",
-                                                                    )
+                                                                    ))
                                                                     .on_click(cx.listener(
                                                                         |this, _, window, cx| {
                                                                             this.execute_purge_all(
@@ -1491,7 +1649,7 @@ impl Render for DangerZoneView {
                                                                     FluentButton::new(
                                                                         "danger-all-cancel",
                                                                     )
-                                                                    .label("Cancel")
+                                                                    .label(tr("Cancel"))
                                                                     .on_click(cx.listener(
                                                                         |this, _, window, cx| {
                                                                             this.cancel_all_confirm(
@@ -1507,6 +1665,9 @@ impl Render for DangerZoneView {
                             ),
                     ),
             )
+            .when_some(picker_overlay, |d, (backdrop, flyout)| {
+                d.child(backdrop).child(flyout)
+            })
             .when_some(dialog_overlay, |d, el| {
                 d.child(
                     div()
@@ -1523,13 +1684,6 @@ impl Render for DangerZoneView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hour_and_minute_pad_alike() {
-        assert_eq!("00", time_part(0));
-        assert_eq!("07", time_part(7));
-        assert_eq!("23", time_part(23));
-    }
 
     #[test]
     fn refused_wipe_is_recognised_and_never_asks_for_a_passphrase() {

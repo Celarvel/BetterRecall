@@ -33,7 +33,7 @@ use br_agent::worker::{
 
 use common::{
     FakeWorker, PidWorkerLauncher, SlowWorkerLauncher, TempDir, WrongPidLauncher, cancel_after,
-    resolve_worker_exe, resp_err, until,
+    resolve_worker_exe, resp_err, resp_ok, until,
 };
 
 #[test]
@@ -747,4 +747,41 @@ fn hold_during_a_slow_start_stops_that_worker() {
         bg.join().unwrap();
         sup.dispose();
     }
+}
+
+// 0.4.5: `benchThreads` carries the CPU thread benchmark back; a hybrid CPU answers without one.
+#[test]
+fn bench_threads_returns_the_worker_result() {
+    let launcher = FakeWorker::new();
+    launcher.set_handler(|req, _| {
+        if req.op == "benchThreads" {
+            let mut r = resp_ok(req.id);
+            r.cpu_threads = Some(br_contracts::CpuThreadsBench {
+                logical: 16,
+                runs: vec![br_contracts::CpuThreadsRun { threads: 8, ms: 57.0 }],
+                recommended: 8,
+            });
+            Some((r, Vec::new()))
+        } else {
+            None
+        }
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from(r"Z:
+o-such-dir"), || 120);
+    let client = WorkerClient::new(sup.clone());
+    let ct = cancel_after(Duration::from_secs(30));
+    let b = client.bench_threads(&ct.token()).unwrap().expect("result");
+    assert_eq!((16, 8), (b.logical, b.recommended));
+
+    launcher.set_handler(|req, _| {
+        (req.op == "benchThreads").then(|| (resp_ok(req.id), Vec::new()))
+    });
+    assert_eq!(None, client.bench_threads(&ct.token()).unwrap());
+
+    launcher.set_handler(|req, _| {
+        (req.op == "benchThreads").then(|| (resp_err(req.id, "Device failed."), Vec::new()))
+    });
+    let err = client.bench_threads(&ct.token()).expect_err("expected error");
+    assert!(err.is_reply());
+    sup.dispose();
 }

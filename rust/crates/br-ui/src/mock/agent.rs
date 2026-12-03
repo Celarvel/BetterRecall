@@ -953,6 +953,9 @@ impl AgentApi for MockAgent {
         if !br_contracts::settings::CATPPUCCIN_ACCENTS.contains(&next.ui.catppuccin_accent.as_str()) {
             return Err(AgentError::server("Invalid ui.catppuccinAccent."));
         }
+        if !br_contracts::settings::UI_LANGUAGES.contains(&next.ui.language.as_str()) {
+            return Err(AgentError::server("Invalid ui.language."));
+        }
         if next.ipc.default_results > next.ipc.max_results {
             return Err(AgentError::server("Invalid ipc.defaultResults."));
         }
@@ -1064,8 +1067,10 @@ impl AgentApi for MockAgent {
         match key {
             "ui.theme" => s.ui.theme = value,
             "ui.catppuccinAccent" => s.ui.catppuccin_accent = value,
+            "ui.language" => s.ui.language = value,
             "ui.onboarded" => s.ui.onboarded = value,
             "ui.donateShown" => s.ui.donate_shown = value,
+            "ui.settingsCollapsed" => s.ui.settings_collapsed = value,
             "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
                 s.inference.edition = value
             }

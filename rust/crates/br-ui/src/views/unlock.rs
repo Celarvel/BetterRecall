@@ -21,6 +21,7 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{LOCK, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
+use crate::i18n::tr;
 use crate::mock::{AgentApi, EffectiveUnlockMode, effective_unlock_mode};
 
 pub type UnlockCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -102,6 +103,8 @@ pub struct UnlockPanelView {
     err_field: ErrField,
     busy: bool,
     last_mode: Option<EffectiveUnlockMode>,
+    /// Language the placeholders were set in; they are set again when it changes.
+    last_lang: &'static str,
     on_unlocked: UnlockCallback,
     on_wipe_requested: Option<UnlockCallback>,
     focus_handle: FocusHandle,
@@ -119,7 +122,7 @@ impl UnlockPanelView {
         let pass_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Passphrase")
+                .placeholder(tr("Passphrase"))
         });
         let sub = cx.subscribe_in(&pass_input, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
@@ -129,14 +132,14 @@ impl UnlockPanelView {
         let new_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("New password")
+                .placeholder(tr("New password"))
         });
         let confirm_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Confirm new password")
+                .placeholder(tr("Confirm new password"))
         });
-        let code_input = cx.new(|cx| InputState::new(window, cx).placeholder("Recovery code"));
+        let code_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Recovery code")));
         let sub_confirm = cx.subscribe_in(
             &confirm_input,
             window,
@@ -159,6 +162,7 @@ impl UnlockPanelView {
             err_field: ErrField::Panel,
             busy: false,
             last_mode: None,
+            last_lang: crate::i18n::current(),
             on_unlocked,
             on_wipe_requested,
             focus_handle,
@@ -195,7 +199,7 @@ impl UnlockPanelView {
         let mode = effective_unlock_mode(self.agent.as_ref());
         self.last_mode = Some(mode);
         self.error = None;
-        let hint = secret_hint(mode);
+        let hint = tr(secret_hint(mode));
         self.pass_input.update(cx, |inp, cx| {
             inp.set_value(String::new(), window, cx);
             inp.set_placeholder(hint, window, cx);
@@ -301,14 +305,14 @@ impl UnlockPanelView {
         let confirm = self.confirm_input.read(cx).value().to_string();
         let code = self.code_input.read(cx).value().trim().to_string();
         if let Some(msg) = new_password_problem(&next, &confirm) {
-            self.set_error(msg.to_string(), error_field(msg));
+            self.set_error(tr(msg).to_string(), error_field(msg));
             cx.notify();
             return;
         }
         let hello = self.agent.password_status().hello_available;
         let code = (!setup && !hello).then_some(code);
         if code.as_deref().is_some_and(str::is_empty) {
-            self.set_error("Enter your recovery code.".to_string(), ErrField::Code);
+            self.set_error(tr("Enter your recovery code.").to_string(), ErrField::Code);
             cx.notify();
             return;
         }
@@ -370,11 +374,22 @@ impl Render for UnlockPanelView {
         let pw_status = self.agent.password_status();
         let hello_missing = mode == EffectiveUnlockMode::Hello && !pw_status.hello_available;
 
-        if self.last_mode != Some(mode) {
+        let lang = crate::i18n::current();
+        if self.last_mode != Some(mode) || self.last_lang != lang {
             self.last_mode = Some(mode);
-            let hint = secret_hint(mode);
+            let hint = tr(secret_hint(mode));
             self.pass_input
                 .update(cx, |inp, cx| inp.set_placeholder(hint, window, cx));
+            if self.last_lang != lang {
+                self.last_lang = lang;
+                for (inp, text) in [
+                    (&self.new_input, "New password"),
+                    (&self.confirm_input, "Confirm new password"),
+                    (&self.code_input, "Recovery code"),
+                ] {
+                    inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
+                }
+            }
         }
 
         let body_text = body_line(mode, hello_missing);
@@ -431,12 +446,12 @@ impl Render for UnlockPanelView {
                     .items_center()
                     .child(glyph_icon(LOCK, 40.0).text_color(t.text_primary))
                     .child(
-                        subtitle("BetterRecall is locked")
+                        subtitle(tr("BetterRecall is locked"))
                             .text_color(t.text_primary)
                             .text_center(),
                     )
                     .child(
-                        body(body_text)
+                        body(tr(body_text))
                             .text_color(t.text_secondary)
                             .text_center(),
                     )
@@ -477,16 +492,16 @@ impl Render for UnlockPanelView {
                                     cx,
                                 ))
                                 .when_some(confirm_err, |p, e| p.child(err_line(e)))
-                                .child(caption("6 to 256 characters.").text_color(t.text_secondary))
+                                .child(caption(tr("6 to 256 characters.")).text_color(t.text_secondary))
                                 .child(
                                     FluentButton::new("unlock-new-btn")
                                         .accent()
                                         .disabled(self.busy)
                                         .size(px(392.0), px(32.0))
                                         .label(if setup_mode {
-                                            "Set password and unlock"
+                                            tr("Set password and unlock")
                                         } else {
-                                            "Reset password and unlock"
+                                            tr("Reset password and unlock")
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.submit_new_password(window, cx);
@@ -498,14 +513,14 @@ impl Render for UnlockPanelView {
                         let on_wipe = self.on_wipe_requested.clone();
                         col.when_some(on_wipe, |col, on_wipe| {
                             col.child(
-                                FluentHyperlinkButton::new("unlock-reset-wipe", "Delete everything")
+                                FluentHyperlinkButton::new("unlock-reset-wipe", tr("Delete everything"))
                                     .on_click(move |_, window, cx| on_wipe(window, cx)),
                             )
                         })
                     })
                     .when(reset_mode, |col| {
                         col.child(
-                            FluentHyperlinkButton::new("unlock-reset-back", "Back to unlock")
+                            FluentHyperlinkButton::new("unlock-reset-back", tr("Back to unlock"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.reset_open = false;
                                     this.error = None;
@@ -521,9 +536,9 @@ impl Render for UnlockPanelView {
                                 .disabled(self.busy)
                                 .size(px(392.0), px(32.0))
                                 .label(if hello_missing {
-                                    "Try to unlock"
+                                    tr("Try to unlock")
                                 } else {
-                                    "Unlock with Windows Hello"
+                                    tr("Unlock with Windows Hello")
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_hello(window, cx);
@@ -550,7 +565,7 @@ impl Render for UnlockPanelView {
                                         .accent()
                                         .disabled(self.busy)
                                         .size(px(392.0), px(32.0))
-                                        .label("Unlock")
+                                        .label(tr("Unlock"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.submit_password(window, cx);
                                         })),
@@ -560,7 +575,7 @@ impl Render for UnlockPanelView {
                                         div().w_full().flex().justify_center().child(
                                             FluentHyperlinkButton::new(
                                                 "unlock-forgot-pw-btn",
-                                                "Forgot password?",
+                                                tr("Forgot password?"),
                                             )
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.open_reset(window, cx);
@@ -572,7 +587,7 @@ impl Render for UnlockPanelView {
                                 .when(show_less_secure && pw_status.hello_available, |p| {
                                     p.child(
                                         caption(
-                                            "Unlocking with a password is less secure than Windows Hello: anyone who learns it can open your history on this PC. You can switch back in Settings > Security.",
+                                            tr("Unlocking with a password is less secure than Windows Hello: anyone who learns it can open your history on this PC. You can switch back in Settings > Security."),
                                         )
                                         .text_color(t.text_secondary),
                                     )
@@ -583,7 +598,7 @@ impl Render for UnlockPanelView {
                                         div().w_full().flex().justify_center().child(
                                             FluentHyperlinkButton::new(
                                                 "unlock-forgot-btn",
-                                                "Forgot passphrase? Wipe all data",
+                                                tr("Forgot passphrase? Wipe all data"),
                                             )
                                             .on_click(move |_, window, cx| {
                                                 if let Some(cb) = &on_wipe {

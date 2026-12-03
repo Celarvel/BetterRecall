@@ -81,6 +81,7 @@ keys\ai-key.bin         cloud describe API key, DPAPI CurrentUser (never in sett
 models\                 model files (inference.modelDir overrides)
 cache\compiled\         compiled model blobs, keyed by runtime version, driver version, model hash
 cache\device.json       device benchmark result
+cache\cpu-threads.json  CPU thread benchmark result (0.4.5, uniform CPUs), read by the worker at start for inference.cpuThreads Auto
 exports.pending         while an export runs: the paths of its .partial files (user-chosen export paths, plain text), plus replay files purge all could not delete; Core deletes what it lists at the next start
 logs\                   rolling logs (10 MiB intraday cap, 14 files kept for core and worker; 14 days for agent), never any captured content, title or query text
 ```
@@ -128,6 +129,7 @@ Frame, both directions: `u32 LE headerLen`, header (UTF-8 JSON), `u32 LE payload
 | `transcribe` | `sampleRate` 16000, `channels` 1, `format` `f32`, `source` (`system`, `mic`), `language` (`auto` or a code) | PCM float32 LE | `transcript`: `TranscribeResult` | |
 | `ocr` | `format` `bgra8`, `width`, `height`, `stride`, `entities` (true runs the NER model over the text) | image bytes | `ocr`: `OcrResult` (`lines`: text, box, confidence, `cuts` = x offset of each character edge, optional `entities` with start, length, label `person` or `address`, score; `engine`; `ms`) | |
 | `bench` | | | `bench`: `BenchResult`; `model`, `revision`, `device` | |
+| `benchThreads` | | | `cpuThreads`: `CpuThreadsBench` (`logical`, `runs` of `threads` and `ms`, `recommended`); absent on a hybrid CPU or when nothing was timed (0.4.5) | |
 | `shutdown` | | | | |
 
 `WorkerHello.nsfwDevice` names the device the NSFW gate loaded on (`NPU`, `iGPU`, `GPU (<adapter>)`, `CPU`), null when it is not loaded. With `privacy.nsfwFilter` on, `hello` loads the gate (and the detector when `privacy.nsfwDetector` is on and installed); `hello.missing` lists `nsfw-detector` when its model is absent. A request with `nsfwDetector` set while the detector model is missing fails with `Model not installed: nsfw-detector.` (the gate fails closed).
@@ -415,6 +417,7 @@ Vector search needs no ANN library at v1 sizes: 30 days of 2 s keyframes after d
 | `inference.gpuAdapter` | `auto` | GPU for `inference.device` = `gpu`: part of an OpenVINO GPU name or a DXGI adapter description (case-insensitive, 1-128 characters), or `auto` = the integrated GPU through OpenVINO when there is one, else the first graphics card (section 4) |
 | `inference.modelDir` | empty (`<data>\models`) | path |
 | `inference.imageTokens` | 140 | 70, 140, 280 |
+| `inference.cpuThreads` | 0 | 0.4.5. 0 is Auto; 1 to 64 a fixed thread count for background AI work on the CPU (ONNX Runtime intra-op threads, OpenVINO CPU `INFERENCE_NUM_THREADS`, Whisper on the CPU), capped at the logical processors, on any CPU; on a hybrid CPU a count above the efficiency cores drops OpenVINO `ECORE_ONLY`. Auto: every efficiency core on a hybrid CPU; on a uniform CPU the pick of the last benchmark (`cache\cpu-threads.json`, when it was measured with the same logical processor count), else a quarter of the logical processors, at least 2. Out of range resets to 0. Read when the worker starts (a change restarts it). The worker logs `cpu threads: N (setting\|auto-hybrid\|auto-bench\|auto-default)` after its `cpu:` line |
 | `inference.idleExitS` | 120 | 10 to 3600 |
 | `inference.fake` | false | dev only |
 | `governance.ecoQos` | true | |
@@ -431,6 +434,7 @@ Vector search needs no ANN library at v1 sizes: 30 days of 2 s keyframes after d
 | `hotkeys.lock` | empty | locks the history (same as the `lock` verb) |
 | `ui.theme` | `system` | `system`, `light`, `dark` |
 | `ui.searchAlwaysOnTop` | true | search window topmost while shown |
+| `ui.language` | `auto` | UI language (0.4.5): `auto` (Windows display language), `en`, `ja`, `ko`, `de`, `zh-CN`, `es`, `fr`, `pt-BR`, `vi`, `ru`; dates, times and numbers follow the Windows Regional Format |
 | `ui.startMinimized` | true | agent start shows only the tray icon; off also opens the main window on Home |
 | `ipc.*`, `mcp.enabled` | `research.md` 7.2 | |
 | `ai.enabled` | false | cloud describe (section 6.1) |
@@ -466,6 +470,7 @@ Who measures what:
 |---|---|---|
 | Agent | `HardwareInfo` (CPU, cores, RAM, battery, GPUs with vendor, integrated flag, VRAM, LUID, driver and the hardware codecs each one exposes through oneVPL or Media Foundation, NPU, monitors with size, refresh and adapter); `EncoderBench` for each usable adapter x codec (av1, hevc, h264) x layout (composited, perMonitor) at native size and at 1080p, at 30 and 60 fps (and the highest refresh rate when above 60), 4 s each on live desktop frames; `CaptureBench` (tick, keyframe encode, cross-adapter copy) | `IAgentControl.BenchFullAsync` |
 | Worker | `BenchResult` with `Tokens`: image ms for each passing device at 70, 140 and 280 image tokens, plus text ms. With more than one GPU, the `bench` op also measures every GPU outside the allowed set as its own row (OpenVINO GPUs, then each hardware DXGI adapter without an OpenVINO twin on DirectML); those rows are never chosen, their embedder is freed right after timing, GPU rows carry `Adapter` (the name) and `AdapterAuto`, and `ChosenAdapter` names the chosen GPU. Token budgets stay timed on the chosen device only. One GPU: rows as before | `bench` op |
+| Worker | `CpuThreadsBench` (0.4.5, uniform CPUs only, before the device bench): CPU embedding ms (image, or text for a text-only model; no compile cache) at 2, 4, half and all but one of the logical processors (within 1 to logical, no repeats). Auto's pick is the fewest threads within 10% of the fastest, at most half the logical processors; stored in `cache\cpu-threads.json` and used at once for sessions created after it when `inference.cpuThreads` is Auto. `BenchReport.cpuThreads` | `benchThreads` op |
 | Core | `SearchBench` on the live index (20 random queries, vector and hybrid); then `Recommender` | `bench full` verb |
 
 Recommendation rules (`Recommender` in Core, a pure function of `BenchReport` and current `Settings`, unit-tested with fixed reports for several hardware profiles). Each rule yields a `Recommendation` only when the value differs from the current one.

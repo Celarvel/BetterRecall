@@ -40,6 +40,9 @@ pub const INSTALL_MARKER: &str = ".install";
 pub const UPDATE_JSON: &str = "update.json";
 /// JSON signature envelope (`SigFile`) over `update.json`.
 pub const UPDATE_SIG_JSON: &str = "update.sig.json";
+/// 0.4.5: hybrid (P-256 + ML-DSA-65) signature over `update.json`, a separate release asset
+/// because 0.4.4 and older reject unknown fields in `update.sig.json`.
+pub const UPDATE_PQ_SIG_JSON: &str = "update.pq.sig.json";
 /// Current manifest format version.
 pub const MANIFEST_FORMAT: u32 = 1;
 /// Process exit code used by [`enforce_or_exit`] when an integrity check fails.
@@ -98,6 +101,33 @@ impl TrustRoot {
             trust_bytes,
             sig_bytes,
         })
+    }
+
+    /// 0.4.5: true when this root is a hybrid (format 2) trust file: the build then follows the
+    /// `trust-pq-N` chain and reads `update.pq.sig.json`.
+    pub fn is_pq(&self) -> bool {
+        TrustFile::from_bytes(&self.trust_bytes)
+            .map(|t| t.format == br_trust::TRUST_FORMAT_PQ)
+            .unwrap_or(false)
+    }
+
+    /// Folder of the stored trust chain that belongs to this root.
+    pub fn local_trust_dir(&self, home: &Path) -> PathBuf {
+        if self.is_pq() {
+            DataPaths::trust_pq_dir(home)
+        } else {
+            DataPaths::trust_dir(home)
+        }
+    }
+
+    /// File name stem of this root's chain among the `trust` release assets.
+    pub fn remote_trust_stem(&self) -> &'static str {
+        if self.is_pq() { "trust-pq" } else { "trust" }
+    }
+
+    /// Release asset holding the `update.json` signature this root checks.
+    pub fn update_sig_asset(&self) -> &'static str {
+        if self.is_pq() { UPDATE_PQ_SIG_JSON } else { UPDATE_SIG_JSON }
     }
 
     /// Verifies the embedded version-1 trust document alone at `now`.
@@ -434,7 +464,7 @@ pub fn load_startup_trust(
     home: &Path,
     now: SystemTime,
 ) -> Result<VerifiedTrust, IntegrityError> {
-    let trust_dir = DataPaths::trust_dir(home);
+    let trust_dir = v1.local_trust_dir(home);
     load_trust_from_dir(v1, Some(&trust_dir), now, &mut |ver, reason| {
         append_trust_log(home, ver, reason);
     })

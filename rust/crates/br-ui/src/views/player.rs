@@ -25,6 +25,7 @@ use crate::fluent::icons::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
+use crate::i18n::tr;
 use crate::mock::format_duration;
 use crate::platform;
 use crate::platform::video::{MediaPlayer, PlayerSnapshot};
@@ -499,7 +500,7 @@ impl Render for PlayerView {
                 )
                 .into_any_element()
         } else {
-            body("Opening video stream...")
+            body(tr("Opening video stream..."))
                 .text_color(gpui::white().opacity(0.75))
                 .into_any_element()
         };
@@ -585,7 +586,7 @@ impl Render for PlayerView {
                             .items_center()
                             .child(
                                 FluentButton::new("player-skip-back")
-                .accessible_name("Back 10 seconds")
+                .accessible_name(tr("Back 10 seconds"))
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -603,7 +604,7 @@ impl Render for PlayerView {
                             )
                             .child(
                                 FluentButton::new("player-play-pause")
-                .accessible_name("Play or pause")
+                .accessible_name(tr("Play or pause"))
                                     .subtle()
                                     .size(px(40.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -625,7 +626,7 @@ impl Render for PlayerView {
                             )
                             .child(
                                 FluentButton::new("player-skip-forward")
-                .accessible_name("Forward 10 seconds")
+                .accessible_name(tr("Forward 10 seconds"))
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -661,7 +662,7 @@ impl Render for PlayerView {
                             .items_center()
                             .child(
                                 FluentButton::new("player-mute-btn")
-                .accessible_name("Mute")
+                .accessible_name(tr("Mute"))
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -685,9 +686,9 @@ impl Render for PlayerView {
                                     FluentButton::new("player-stats-toggle")
                                         .subtle()
                                         .label(if self.show_stats {
-                                            "Hide stats"
+                                            tr("Hide stats")
                                         } else {
-                                            "Stats"
+                                            tr("Stats")
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.show_stats = !this.show_stats;
@@ -697,7 +698,7 @@ impl Render for PlayerView {
                             })
                             .child(
                                 FluentButton::new("player-full-window")
-                .accessible_name("Full window")
+                .accessible_name(tr("Full window"))
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))

@@ -11,13 +11,15 @@ use std::path::Path;
 use gpui::Keystroke;
 
 use crate::fluent::icons::{
-    CLOCK, CLOUD, COLOR_PALETTE, DOCUMENT, DOWNLOAD, FONT_SIZE, HELP, INFO, LIGHTNING, LINK, LOCK,
-    MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH, STORAGE, SYNC, VIDEO, VOLUME,
+    CLOUD, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FILTER, FONT_SIZE, HELP, HIDE, INFO,
+    KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH,
+    STORAGE, SYNC, VIDEO, VOLUME,
 };
+use crate::i18n::{tr, trf};
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
-/// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`,
-/// then the Benchmark, Help and About pages, which moved here from the main nav in 0.4.3).
+/// Navigation entry in `SettingsShellPage`: a schema group, `osIntegrity`, `models` or `update`,
+/// or a page owned by the main shell (`PAGE_GROUPS`).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsNavGroup {
     pub id: &'static str,
@@ -25,35 +27,106 @@ pub struct SettingsNavGroup {
     pub glyph: &'static str,
 }
 
+/// 0.4.5: the group list in the order the sections show it (narrow windows show it flat).
 pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
+    // General
     SettingsNavGroup { id: "appearance", label: "Appearance", glyph: COLOR_PALETTE },
+    SettingsNavGroup { id: "shortcuts", label: "Shortcuts", glyph: KEYBOARD },
+    SettingsNavGroup { id: "update", label: "Update", glyph: SYNC },
+    // Capture
     SettingsNavGroup { id: "capture", label: "Capture", glyph: MONITOR },
     SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
     SettingsNavGroup { id: "replay", label: "Instant replay", glyph: VIDEO },
     SettingsNavGroup { id: "audio", label: "Audio", glyph: VOLUME },
+    SettingsNavGroup { id: "storage", label: "Storage and retention", glyph: STORAGE },
+    // Privacy and security
     SettingsNavGroup { id: "privacy", label: "Privacy", glyph: SHIELD },
-    SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
-    SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
-    SettingsNavGroup { id: "inference", label: "Inference", glyph: LIGHTNING },
-    SettingsNavGroup { id: "governance", label: "Performance", glyph: STOPWATCH },
+    SettingsNavGroup { id: "redaction", label: "Redaction", glyph: HIDE },
+    SettingsNavGroup { id: "nsfw", label: "Explicit images", glyph: FILTER },
     SettingsNavGroup { id: "security", label: "Security", glyph: LOCK },
     SettingsNavGroup { id: "osIntegrity", label: "OS Integrity", glyph: SHIELD },
-    SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
-    SettingsNavGroup { id: "storage", label: "Storage", glyph: STORAGE },
-    SettingsNavGroup { id: "retention", label: "Retention", glyph: CLOCK },
-    SettingsNavGroup { id: "log", label: "Logs", glyph: DOCUMENT },
-    SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
+    // Search and recognition
+    SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
+    SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
     SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
-    SettingsNavGroup { id: "update", label: "Update", glyph: SYNC },
+    // AI and integrations
+    SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
+    SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
+    // Performance
+    SettingsNavGroup { id: "inference", label: "Inference", glyph: LIGHTNING },
+    SettingsNavGroup { id: "governance", label: "Power and load", glyph: STOPWATCH },
+    // Diagnostics
+    SettingsNavGroup { id: "log", label: "Logs", glyph: DOCUMENT },
     SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
+    SettingsNavGroup { id: "audit", label: "Audit log", glyph: DIAGNOSTIC },
+    // Help and about
     SettingsNavGroup { id: "help", label: "Help", glyph: HELP },
     SettingsNavGroup { id: "about", label: "About", glyph: INFO },
 ];
 
+/// 0.4.5: a collapsible heading over some groups in the wide group list.
+#[derive(Debug, Clone, Copy)]
+pub struct SettingsNavSection {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub groups: &'static [&'static str],
+}
+
+/// Every group is in exactly one section, in `SETTINGS_NAV_GROUPS` order (a test checks).
+pub const SETTINGS_NAV_SECTIONS: &[SettingsNavSection] = &[
+    SettingsNavSection { id: "general", label: "General", groups: &["appearance", "shortcuts", "update"] },
+    SettingsNavSection {
+        id: "capture",
+        label: "Capture",
+        groups: &["capture", "keyframes", "replay", "audio", "storage"],
+    },
+    SettingsNavSection {
+        id: "privacy",
+        label: "Privacy and security",
+        groups: &["privacy", "redaction", "nsfw", "security", "osIntegrity"],
+    },
+    SettingsNavSection { id: "search", label: "Search and recognition", groups: &["ocr", "index", "models"] },
+    SettingsNavSection { id: "ai", label: "AI and integrations", groups: &["ai", "ipc"] },
+    SettingsNavSection { id: "performance", label: "Performance", groups: &["inference", "governance"] },
+    SettingsNavSection { id: "diagnostics", label: "Diagnostics", groups: &["log", "bench", "audit"] },
+    SettingsNavSection { id: "about", label: "Help and about", groups: &["help", "about"] },
+];
+
+/// The section that holds group `id`.
+pub fn section_of_group(id: &str) -> Option<&'static SettingsNavSection> {
+    SETTINGS_NAV_SECTIONS.iter().find(|s| s.groups.contains(&id))
+}
+
+/// `ui.settingsCollapsed` (comma-separated section ids) as the set of known collapsed sections.
+pub fn parse_collapsed(raw: &str) -> Vec<&'static str> {
+    SETTINGS_NAV_SECTIONS
+        .iter()
+        .filter(|s| raw.split(',').any(|p| p.trim() == s.id))
+        .map(|s| s.id)
+        .collect()
+}
+
+/// The value saved in `ui.settingsCollapsed`, in section order.
+pub fn format_collapsed(collapsed: &[&str]) -> String {
+    SETTINGS_NAV_SECTIONS
+        .iter()
+        .filter(|s| collapsed.contains(&s.id))
+        .map(|s| s.id)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Group ids from before 0.4.5 (deep links, `--page settings:<id>`) and where they went.
+pub fn renamed_group(id: &str) -> Option<&'static str> {
+    if id.eq_ignore_ascii_case("retention") { Some("storage") } else { None }
+}
+
 /// Settings groups that show a whole page owned by the main shell (its own lifecycle: Benchmark
 /// stops its run on leave, and so on). Picking one navigates to that page.
-pub const PAGE_GROUPS: [(&str, crate::args::Page); 3] = [
+pub const PAGE_GROUPS: [(&str, crate::args::Page); 5] = [
+    ("shortcuts", crate::args::Page::Shortcuts),
     ("bench", crate::args::Page::Bench),
+    ("audit", crate::args::Page::Audit),
     ("help", crate::args::Page::Help),
     ("about", crate::args::Page::About),
 ];
@@ -69,12 +142,13 @@ pub fn group_of_page(page: crate::args::Page) -> Option<&'static str> {
         .map(|(g, _)| *g)
 }
 
+/// The group's label in the UI language (for display only; ids are what code compares).
 pub fn group_label(id: &str) -> &'static str {
-    SETTINGS_NAV_GROUPS
+    tr(SETTINGS_NAV_GROUPS
         .iter()
         .find(|g| g.id == id)
         .map(|g| g.label)
-        .unwrap_or("Appearance")
+        .unwrap_or("Appearance"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,22 +233,22 @@ impl SettingDescriptor {
                 if let (Some(lo), Some(hi)) = (self.min, self.max) {
                     let lo_s = format_num(lo);
                     let hi_s = if self.key == "ipc.defaultResults" {
-                        "Maximum results".to_string()
+                        tr("Maximum results").to_string()
                     } else {
                         format_num(hi)
                     };
-                    return format!("Enter a value from {lo_s} to {hi_s}.");
+                    return trf("Enter a value from {0} to {1}.", &[&lo_s, &hi_s]);
                 }
-                "This value is not allowed.".to_string()
+                tr("This value is not allowed.").to_string()
             }
-            SettingKind::Path => "Enter a full path, such as D:\\Folder.".to_string(),
+            SettingKind::Path => tr("Enter a full path, such as D:\\Folder.").to_string(),
             SettingKind::StringList if self.key == "ipc.allowClients" => {
-                "Enter a full path, such as D:\\Folder.".to_string()
+                tr("Enter a full path, such as D:\\Folder.").to_string()
             }
             SettingKind::Text if self.key == "ipc.pipeName" => {
-                "Use 1 to 64 letters, digits, dots, dashes or underscores. Names that start with BetterRecall.ui, BetterRecall.mcp or BetterRecall.worker are taken.".to_string()
+                tr("Use 1 to 64 letters, digits, dots, dashes or underscores. Names that start with BetterRecall.ui, BetterRecall.mcp or BetterRecall.worker are taken.").to_string()
             }
-            _ => "This value is not allowed.".to_string(),
+            _ => tr("This value is not allowed.").to_string(),
         }
     }
 }
@@ -196,6 +270,21 @@ const CHOICES_THEME: &[SettingChoice] = &[
     SettingChoice { value: "catppuccin-macchiato", label: "Catppuccin Macchiato" },
     SettingChoice { value: "catppuccin-mocha", label: "Catppuccin Mocha" },
 ];
+/// Language names stay in their own language in every UI language; only "Auto" is translated.
+const CHOICES_LANGUAGE: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Same as Windows" },
+    SettingChoice { value: "en", label: "English" },
+    SettingChoice { value: "ja", label: "\u{65e5}\u{672c}\u{8a9e}" },
+    SettingChoice { value: "ko", label: "\u{d55c}\u{ad6d}\u{c5b4}" },
+    SettingChoice { value: "de", label: "Deutsch" },
+    SettingChoice { value: "zh-CN", label: "\u{7b80}\u{4f53}\u{4e2d}\u{6587}" },
+    SettingChoice { value: "es", label: "Espa\u{f1}ol" },
+    SettingChoice { value: "fr", label: "Fran\u{e7}ais" },
+    SettingChoice { value: "pt-BR", label: "Portugu\u{ea}s (Brasil)" },
+    SettingChoice { value: "vi", label: "Ti\u{1ebf}ng Vi\u{1ec7}t" },
+    SettingChoice { value: "ru", label: "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}" },
+];
+
 const CHOICES_CATPPUCCIN_ACCENT: &[SettingChoice] = &[
     SettingChoice { value: "rosewater", label: "Rosewater" },
     SettingChoice { value: "flamingo", label: "Flamingo" },
@@ -314,6 +403,75 @@ const CHOICES_INF_TOKENS: &[SettingChoice] = &[
     SettingChoice { value: "140", label: "140" },
     SettingChoice { value: "280", label: "280 (most detail)" },
 ];
+/// 0.4.5 `inference.cpuThreads`: Auto, then 1 to `br_contracts::CPU_THREADS_MAX`; the page offers
+/// counts up to this PC's logical processors.
+pub(crate) const CHOICES_CPU_THREADS: &[SettingChoice] = &[
+    SettingChoice { value: "0", label: "Auto (recommended)" },
+    SettingChoice { value: "1", label: "1" },
+    SettingChoice { value: "2", label: "2" },
+    SettingChoice { value: "3", label: "3" },
+    SettingChoice { value: "4", label: "4" },
+    SettingChoice { value: "5", label: "5" },
+    SettingChoice { value: "6", label: "6" },
+    SettingChoice { value: "7", label: "7" },
+    SettingChoice { value: "8", label: "8" },
+    SettingChoice { value: "9", label: "9" },
+    SettingChoice { value: "10", label: "10" },
+    SettingChoice { value: "11", label: "11" },
+    SettingChoice { value: "12", label: "12" },
+    SettingChoice { value: "13", label: "13" },
+    SettingChoice { value: "14", label: "14" },
+    SettingChoice { value: "15", label: "15" },
+    SettingChoice { value: "16", label: "16" },
+    SettingChoice { value: "17", label: "17" },
+    SettingChoice { value: "18", label: "18" },
+    SettingChoice { value: "19", label: "19" },
+    SettingChoice { value: "20", label: "20" },
+    SettingChoice { value: "21", label: "21" },
+    SettingChoice { value: "22", label: "22" },
+    SettingChoice { value: "23", label: "23" },
+    SettingChoice { value: "24", label: "24" },
+    SettingChoice { value: "25", label: "25" },
+    SettingChoice { value: "26", label: "26" },
+    SettingChoice { value: "27", label: "27" },
+    SettingChoice { value: "28", label: "28" },
+    SettingChoice { value: "29", label: "29" },
+    SettingChoice { value: "30", label: "30" },
+    SettingChoice { value: "31", label: "31" },
+    SettingChoice { value: "32", label: "32" },
+    SettingChoice { value: "33", label: "33" },
+    SettingChoice { value: "34", label: "34" },
+    SettingChoice { value: "35", label: "35" },
+    SettingChoice { value: "36", label: "36" },
+    SettingChoice { value: "37", label: "37" },
+    SettingChoice { value: "38", label: "38" },
+    SettingChoice { value: "39", label: "39" },
+    SettingChoice { value: "40", label: "40" },
+    SettingChoice { value: "41", label: "41" },
+    SettingChoice { value: "42", label: "42" },
+    SettingChoice { value: "43", label: "43" },
+    SettingChoice { value: "44", label: "44" },
+    SettingChoice { value: "45", label: "45" },
+    SettingChoice { value: "46", label: "46" },
+    SettingChoice { value: "47", label: "47" },
+    SettingChoice { value: "48", label: "48" },
+    SettingChoice { value: "49", label: "49" },
+    SettingChoice { value: "50", label: "50" },
+    SettingChoice { value: "51", label: "51" },
+    SettingChoice { value: "52", label: "52" },
+    SettingChoice { value: "53", label: "53" },
+    SettingChoice { value: "54", label: "54" },
+    SettingChoice { value: "55", label: "55" },
+    SettingChoice { value: "56", label: "56" },
+    SettingChoice { value: "57", label: "57" },
+    SettingChoice { value: "58", label: "58" },
+    SettingChoice { value: "59", label: "59" },
+    SettingChoice { value: "60", label: "60" },
+    SettingChoice { value: "61", label: "61" },
+    SettingChoice { value: "62", label: "62" },
+    SettingChoice { value: "63", label: "63" },
+    SettingChoice { value: "64", label: "64" },
+];
 const CHOICES_KEY_PROT: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Automatic" },
     SettingChoice { value: "tpm", label: "TPM" },
@@ -343,6 +501,12 @@ const CHOICES_AI_SHARE: &[SettingChoice] = &[
 
 pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     // ---- appearance ----
+    SettingDescriptor {
+        key: "ui.language", group: "appearance", kind: SettingKind::Choice,
+        label: "Language",
+        description: Some("Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English."),
+        min: None, max: None, choices: CHOICES_LANGUAGE, warning: None, enabled_when: None,
+    },
     SettingDescriptor {
         key: "ui.theme", group: "appearance", kind: SettingKind::Choice,
         label: "Theme",
@@ -617,44 +781,44 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwFilter", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.nsfwFilter", group: "nsfw", kind: SettingKind::Bool,
         label: "Filter explicit images",
         description: Some("Explicit frames are deleted and never indexed."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwThreshold", group: "privacy", kind: SettingKind::Double,
+        key: "privacy.nsfwThreshold", group: "nsfw", kind: SettingKind::Double,
         label: "Filter threshold",
         description: Some("Default 0.8 was chosen by testing; change it only if needed. Lower blocks more."),
         min: Some(0.01), max: Some(0.99), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwGrid", group: "privacy", kind: SettingKind::IntChoice,
+        key: "privacy.nsfwGrid", group: "nsfw", kind: SettingKind::IntChoice,
         label: "Filter detail",
         description: Some("The filter looks at the whole screen at low resolution, then at smaller parts, so explicit images in small windows or thumbnails are caught. More detail uses more CPU: up to 6 checks per screenshot for quarters, 10 for ninths."),
         min: None, max: None, choices: CHOICES_NSFW_GRID, warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwDetector", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.nsfwDetector", group: "nsfw", kind: SettingKind::Bool,
         label: "Also detect partial nudity",
         description: Some("A second model looks for exposed and covered body parts, so suggestive images are caught too."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwDetectorThreshold", group: "privacy", kind: SettingKind::Double,
+        key: "privacy.nsfwDetectorThreshold", group: "nsfw", kind: SettingKind::Double,
         label: "Partial nudity threshold",
         description: Some("Default 0.4 was chosen by testing; change it only if needed. Lower blocks more, including suggestive images."),
         min: Some(0.01), max: Some(0.99), choices: &[], warning: None,
         enabled_when: Some(("privacy.nsfwDetector", "true")),
     },
     SettingDescriptor {
-        key: "privacy.nsfwDevice", group: "privacy", kind: SettingKind::Choice,
+        key: "privacy.nsfwDevice", group: "nsfw", kind: SettingKind::Choice,
         label: "Filter device",
         description: Some("Where the filter runs. If the chosen device fails, the CPU is used."),
         min: None, max: None, choices: CHOICES_NSFW_DEV, warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwGpuAdapter", group: "privacy", kind: SettingKind::Adapter,
+        key: "privacy.nsfwGpuAdapter", group: "nsfw", kind: SettingKind::Adapter,
         label: "Graphics card for the filter",
         description: Some("Automatic picks the first graphics card that is not integrated. Or pick one, or type part of its name."),
         min: None, max: None, choices: &[], warning: None,
@@ -686,50 +850,50 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("privacy.searchHistory", "true")),
     },
     SettingDescriptor {
-        key: "privacy.redactPasswords", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactPasswords", group: "redaction", kind: SettingKind::Bool,
         label: "Hide passwords",
         description: Some("Black out password boxes in the active window and text after labels such as \"Password:\" in screenshots and replays."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactCards", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactCards", group: "redaction", kind: SettingKind::Bool,
         label: "Hide card numbers",
         description: Some("Black out payment card numbers that pass the Luhn check."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactIds", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactIds", group: "redaction", kind: SettingKind::Bool,
         label: "Hide IBANs and ID numbers",
         description: Some("Black out IBANs, US social security numbers and numbers after labels such as \"ID\", \"passport\" or \"tax number\"."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactBirthDates", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactBirthDates", group: "redaction", kind: SettingKind::Bool,
         label: "Hide birth dates",
         description: Some("Black out dates after labels such as \"Date of birth\"."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactEmails", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactEmails", group: "redaction", kind: SettingKind::Bool,
         label: "Hide email addresses",
         description: Some("Black out email addresses. Search no longer finds them."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactPhones", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactPhones", group: "redaction", kind: SettingKind::Bool,
         label: "Hide phone numbers",
         description: Some("Black out phone numbers."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactNames", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactNames", group: "redaction", kind: SettingKind::Bool,
         label: "Hide people's names",
         description: Some("Black out names found by the name detector model. Needs text recognition. Can miss names and hide ordinary words."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ocr.enabled", "true")),
     },
     SettingDescriptor {
-        key: "privacy.redactAddresses", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactAddresses", group: "redaction", kind: SettingKind::Bool,
         label: "Hide street addresses",
         description: Some("Black out street addresses, postcodes and cities found by the name detector model. Needs text recognition."),
         min: None, max: None, choices: &[], warning: None,
@@ -812,6 +976,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Image detail",
         description: Some("Tokens per image. Fewer is faster."),
         min: None, max: None, choices: CHOICES_INF_TOKENS, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "inference.cpuThreads", group: "inference", kind: SettingKind::IntChoice,
+        label: "CPU threads for background AI",
+        description: Some("Auto uses the efficiency cores where the CPU has them, else the benchmark's pick, else a quarter of the logical processors."),
+        min: None, max: None, choices: CHOICES_CPU_THREADS, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "inference.idleExitS", group: "inference", kind: SettingKind::Int,
@@ -1031,19 +1201,19 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
 
     // ---- retention ----
     SettingDescriptor {
-        key: "retention.days", group: "retention", kind: SettingKind::Int,
+        key: "retention.days", group: "storage", kind: SettingKind::Int,
         label: "Keep captures for (days)",
         description: None,
         min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "retention.progressiveAfterDays", group: "retention", kind: SettingKind::Int,
+        key: "retention.progressiveAfterDays", group: "storage", kind: SettingKind::Int,
         label: "Start thinning after (days)",
         description: Some("From this age, captures with the smallest change are deleted first, a little more each day. Window and app switches are kept. 0 turns thinning off."),
         min: Some(0.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "retention.progressiveOverDays", group: "retention", kind: SettingKind::Int,
+        key: "retention.progressiveOverDays", group: "storage", kind: SettingKind::Int,
         label: "Thin over (days)",
         description: Some("After this many more days only window and app switches are left, until the retention limit deletes them."),
         min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
@@ -1266,6 +1436,7 @@ pub fn get_int(s: &Settings, key: &str) -> i64 {
         "index.dim" => i64::from(s.index.dim),
         "inference.imageTokens" => i64::from(s.inference.image_tokens),
         "inference.idleExitS" => i64::from(s.inference.idle_exit_s),
+        "inference.cpuThreads" => i64::from(s.inference.cpu_threads),
         "governance.deferCpuPercent" => i64::from(s.governance.defer_cpu_percent),
         "governance.deferGpuPercent" => i64::from(s.governance.defer_gpu_percent),
         "security.unlockTimeoutMin" => i64::from(s.security.unlock_timeout_min),
@@ -1309,6 +1480,7 @@ pub fn set_int(s: &mut Settings, key: &str, v: i64) {
         "index.dim" => s.index.dim = v as i32,
         "inference.imageTokens" => s.inference.image_tokens = v as i32,
         "inference.idleExitS" => s.inference.idle_exit_s = v as i32,
+        "inference.cpuThreads" => s.inference.cpu_threads = v as i32,
         "governance.deferCpuPercent" => s.governance.defer_cpu_percent = v as i32,
         "governance.deferGpuPercent" => s.governance.defer_gpu_percent = v as i32,
         "security.unlockTimeoutMin" => s.security.unlock_timeout_min = v as i32,
@@ -1357,6 +1529,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
     match key {
         "ui.theme" => s.ui.theme.clone(),
         "ui.catppuccinAccent" => s.ui.catppuccin_accent.clone(),
+        "ui.language" => s.ui.language.clone(),
         "keyframes.format" => s.keyframes.format.clone(),
         "replay.layout" => s.replay.layout.clone(),
         "replay.resolution" => s.replay.resolution.clone(),
@@ -1390,6 +1563,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
     match key {
         "ui.theme" => s.ui.theme = v,
         "ui.catppuccinAccent" => s.ui.catppuccin_accent = v,
+        "ui.language" => s.ui.language = v,
         "keyframes.format" => s.keyframes.format = v,
         "replay.layout" => s.replay.layout = v,
         "replay.resolution" => s.replay.resolution = v,
@@ -2053,12 +2227,12 @@ pub fn shortcut_used_by(s: &Settings, action: &str, combo: &str) -> Option<&'sta
 pub fn format_decimal_size(bytes: i64) -> String {
     let clamped = bytes.max(0) as f64;
     if clamped >= 1_000_000_000.0 {
-        format!("{:.1} GB", clamped / 1_000_000_000.0)
+        trf("{0} GB", &[&format!("{:.1}", clamped / 1_000_000_000.0)])
     } else if bytes > 0 && clamped < 100_000.0 {
         // 0.4.4: a few files left (a component's manifest.json) read "0.0 MB"; show KB.
-        format!("{} KB", (bytes + 999) / 1000)
+        trf("{0} KB", &[&((bytes + 999) / 1000)])
     } else {
-        format!("{:.1} MB", clamped / 1_000_000.0)
+        trf("{0} MB", &[&format!("{:.1}", clamped / 1_000_000.0)])
     }
 }
 
@@ -2114,7 +2288,25 @@ mod tests {
     }
 
     #[test]
-    fn all_sixteen_schema_groups_have_descriptors() {
+    fn cpu_threads_is_an_auto_plus_numbers_card_in_inference() {
+        let d = find_descriptor("inference.cpuThreads").unwrap();
+        assert_eq!("inference", d.group);
+        assert_eq!(SettingKind::IntChoice, d.kind);
+        assert_eq!(("0", "Auto (recommended)"), (d.choices[0].value, d.choices[0].label));
+        let nums: Vec<i32> = d.choices[1..].iter().map(|c| c.value.parse().unwrap()).collect();
+        assert_eq!((1..=br_contracts::CPU_THREADS_MAX).collect::<Vec<_>>(), nums);
+        let mut s = Settings::default();
+        assert_eq!(0, get_int(&s, "inference.cpuThreads"));
+        assert!(validate_descriptor(d, &s, None).is_none());
+        set_int(&mut s, "inference.cpuThreads", 6);
+        assert_eq!(6, s.inference.cpu_threads);
+        assert!(validate_descriptor(d, &s, None).is_none());
+        set_int(&mut s, "inference.cpuThreads", 65);
+        assert!(validate_descriptor(d, &s, None).is_some());
+    }
+
+    #[test]
+    fn every_schema_group_has_descriptors() {
         for g in SETTINGS_NAV_GROUPS.iter().filter(|g| {
             !matches!(g.id, "osIntegrity" | "models" | "update") && page_of_group(g.id).is_none()
         }) {
@@ -2124,6 +2316,28 @@ mod tests {
                 g.id
             );
         }
+    }
+
+    #[test]
+    fn sections_cover_every_group_once_in_list_order() {
+        let flat: Vec<&str> = SETTINGS_NAV_SECTIONS.iter().flat_map(|s| s.groups.iter().copied()).collect();
+        let groups: Vec<&str> = SETTINGS_NAV_GROUPS.iter().map(|g| g.id).collect();
+        assert_eq!(groups, flat);
+        for d in ALL_SETTINGS {
+            assert!(groups.contains(&d.group), "{} is in a listed group", d.key);
+        }
+        for (g, _) in PAGE_GROUPS {
+            assert!(groups.contains(&g), "{g}");
+        }
+    }
+
+    #[test]
+    fn collapsed_sections_round_trip_and_drop_unknown_ids() {
+        assert_eq!(parse_collapsed(""), Vec::<&str>::new());
+        assert_eq!(parse_collapsed("diagnostics, capture,nope"), vec!["capture", "diagnostics"]);
+        assert_eq!(format_collapsed(&["diagnostics", "general"]), "general,diagnostics");
+        assert_eq!(renamed_group("Retention"), Some("storage"));
+        assert_eq!(section_of_group("nsfw").map(|s| s.id), Some("privacy"));
     }
 
     #[test]

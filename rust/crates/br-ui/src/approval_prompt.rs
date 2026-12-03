@@ -206,6 +206,7 @@ impl Render for PromptView {
         v_flex()
             .id("approval-root")
             .size_full()
+            .font(crate::i18n::ui_font())
             .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)
             .on_key_down(|ev: &KeyDownEvent, _, cx| {

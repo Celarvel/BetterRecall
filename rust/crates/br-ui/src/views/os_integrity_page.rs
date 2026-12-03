@@ -23,6 +23,7 @@ use crate::fluent::controls::{
 use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::i18n::{tr, trf};
 use crate::mock::AgentApi;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -153,9 +154,9 @@ impl OsIntegrityView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (sev_text, sev_color) = match f.severity.as_str() {
-            "critical" => ("Critical", t.system_critical),
-            "warning" => ("Warning", t.system_caution),
-            _ => ("Info", t.text_secondary),
+            "critical" => (tr("Critical"), t.system_critical),
+            "warning" => (tr("Warning"), t.system_caution),
+            _ => (tr("Info"), t.text_secondary),
         };
         let check = row.check.clone();
         let fp = f.fingerprint.clone();
@@ -177,7 +178,7 @@ impl OsIntegrityView {
                             .child(caption(f.detail.clone()).text_color(t.text_secondary))
                             .when_some(f.manual.clone(), |d, m| {
                                 d.child(
-                                    caption(format!("What you can do: {m}"))
+                                    caption(trf("What you can do: {0}", &[&m]))
                                         .text_color(t.text_primary)
                                         .mt(px(4.0)),
                                 )
@@ -185,7 +186,7 @@ impl OsIntegrityView {
                     )
                     .child(
                         FluentButton::new(("osi-ignore", idx))
-                            .label("Ignore")
+                            .label(tr("Ignore"))
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let (c, f) = (check.clone(), fp.clone());
@@ -206,7 +207,7 @@ impl Render for OsIntegrityView {
         let mut cards: Vec<AnyElement> = Vec::new();
 
         cards.push(
-            title("OS Integrity")
+            title(tr("OS Integrity"))
                 .text_color(t.text_primary)
                 .min_h(px(38.0))
                 .mb(px(12.0))
@@ -248,20 +249,20 @@ impl Render for OsIntegrityView {
                                         .gap(px(8.0))
                                         .items_center()
                                         .child(
-                                            body("Check Windows for backdoors")
+                                            body(tr("Check Windows for backdoors"))
                                                 .text_color(t.text_primary),
                                         )
                                         .child(
-                                            caption("Recommended")
+                                            caption(tr("Recommended"))
                                                 .text_color(t.accent_text_primary),
                                         ),
                                 )
-                                .child(caption(INTRO).text_color(t.text_secondary))
-                                .child(caption(CHECK_ONLY).text_color(t.text_secondary)),
+                                .child(caption(tr(INTRO)).text_color(t.text_secondary))
+                                .child(caption(tr(CHECK_ONLY)).text_color(t.text_secondary)),
                         )
                         .child(
                             FluentToggleSwitch::new("osi-toggle", st.enabled)
-                                .on_off_content("On", "Off")
+                                .on_off_content(tr("On"), tr("Off"))
                                 .disabled(self.busy)
                                 .on_toggle(move |next, window, cx| {
                                     let _ = weak.update(cx, |this, cx| this.toggle(next, window, cx));
@@ -273,9 +274,9 @@ impl Render for OsIntegrityView {
 
         // Status line and actions.
         let last = match (&st.last_run, st.running || self.busy) {
-            (_, true) => "Checking…".to_string(),
-            (Some(when), false) => format!("Last check: {}", last_check_text(when)),
-            (None, false) => "Not checked yet.".to_string(),
+            (_, true) => tr("Checking…").to_string(),
+            (Some(when), false) => trf("Last check: {0}", &[&last_check_text(when)]),
+            (None, false) => tr("Not checked yet.").to_string(),
         };
         let any_open = self.open_findings().next().is_some();
         cards.push(
@@ -291,7 +292,7 @@ impl Render for OsIntegrityView {
                         .child(
                             FluentButton::new("osi-check-now")
                                 .accent()
-                                .label("Check now")
+                                .label(tr("Check now"))
                                 .disabled(self.busy || st.running)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.call(|a| a.os_integrity_run(), cx);
@@ -300,7 +301,7 @@ impl Render for OsIntegrityView {
                         .when(any_open, |d| {
                             d.child(
                                 FluentButton::new("osi-ignore-all")
-                                    .label("Ignore all")
+                                    .label(tr("Ignore all"))
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.call(|a| a.os_integrity_ignore_all(), cx);
@@ -320,8 +321,8 @@ impl Render for OsIntegrityView {
                 FluentInfoBar::new(
                     "osi-critical",
                     InfoBarSeverity::Error,
-                    CRITICAL_TITLE,
-                    "A sign of a backdoor was found below. Follow its steps to undo it yourself, or ignore it if you made this change.",
+                    tr(CRITICAL_TITLE),
+                    tr("A sign of a backdoor was found below. Follow its steps to undo it yourself, or ignore it if you made this change."),
                 )
                 .closable(false)
                 .available_width(bar_w)
@@ -341,13 +342,13 @@ impl Render for OsIntegrityView {
         };
         open.sort_by_key(|(_, f)| rank(&f.severity));
         if !open.is_empty() {
-            cards.push(subtitle("Findings").text_color(t.text_primary).mt(px(12.0)).into_any_element());
+            cards.push(subtitle(tr("Findings")).text_color(t.text_primary).mt(px(12.0)).into_any_element());
             for (i, (r, f)) in open.iter().enumerate() {
                 cards.push(self.render_finding(i, r, f, &t, cx));
             }
         } else if st.last_run.is_some() {
             cards.push(
-                body("No open findings.")
+                body(tr("No open findings."))
                     .text_color(t.text_secondary)
                     .mt(px(8.0))
                     .into_any_element(),
@@ -358,7 +359,7 @@ impl Render for OsIntegrityView {
         let not_checked: Vec<&OsIntegrityRow> =
             st.rows.iter().filter(|r| r.state == "notChecked").collect();
         if !not_checked.is_empty() {
-            cards.push(subtitle("Not checked").text_color(t.text_primary).mt(px(12.0)).into_any_element());
+            cards.push(subtitle(tr("Not checked")).text_color(t.text_primary).mt(px(12.0)).into_any_element());
             let mut col = v_flex().w_full().gap(px(4.0));
             for r in not_checked {
                 col = col.child(
@@ -380,7 +381,7 @@ impl Render for OsIntegrityView {
             .count();
         if st.last_run.is_some() {
             cards.push(
-                caption(format!("{passed} of {} checks passed.", st.rows.len()))
+                caption(trf("{0} of {1} checks passed.", &[&passed, &st.rows.len()]))
                     .text_color(t.text_secondary)
                     .mt(px(8.0))
                     .into_any_element(),
@@ -395,7 +396,7 @@ impl Render for OsIntegrityView {
             .filter(|(_, f)| f.ignored)
             .collect();
         if !ignored.is_empty() {
-            cards.push(subtitle("Ignored").text_color(t.text_primary).mt(px(12.0)).into_any_element());
+            cards.push(subtitle(tr("Ignored")).text_color(t.text_primary).mt(px(12.0)).into_any_element());
             for (i, (check, f)) in ignored.into_iter().enumerate() {
                 let fp = f.fingerprint.clone();
                 cards.push(
@@ -415,7 +416,7 @@ impl Render for OsIntegrityView {
                                 )
                                 .child(
                                     FluentButton::new(("osi-unignore", i))
-                                        .label("Stop ignoring")
+                                        .label(tr("Stop ignoring"))
                                         .disabled(self.busy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             let (c, f) = (check.clone(), fp.clone());

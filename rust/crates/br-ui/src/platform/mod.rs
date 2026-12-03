@@ -19,5 +19,5 @@ pub mod window;
 pub use window::{
     apply_display_affinity, exclude_before_hide, center_launcher_on_cursor_monitor, client_area_animation_enabled, set_window_transitions,
     configure_launcher_hwnd, current_exe_dir, display_for_cursor, foreground_is_own_process, hwnd_from_window, own_window_shown,
-    own_foreground_window, save_dialog_dir, schedule_hover_check, set_dark_frame, set_dark_frame_all, set_launcher_topmost, show_hwnd, working_set_mb,
+    own_foreground_window, lower_own_topmost, TopmostLowered, save_dialog_dir, schedule_hover_check, set_dark_frame, set_dark_frame_all, set_launcher_topmost, show_hwnd, working_set_mb,
 };

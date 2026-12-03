@@ -11,6 +11,7 @@ use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, flue
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body_strong, caption, title};
+use crate::i18n::{tr, trf};
 use crate::links;
 
 pub enum HelpEvent {
@@ -38,14 +39,14 @@ impl HelpView {
                 self.status_message = Some((
                     false,
                     if self.no_shell {
-                        format!("Link logged (--mock-no-shell): {}", links::USER_GUIDE)
+                        trf("Link logged (--mock-no-shell): {0}", &[&links::USER_GUIDE])
                     } else {
-                        "Opened user guide in your default browser.".to_string()
+                        tr("Opened user guide in your default browser.").to_string()
                     },
                 ));
             }
             Err(e) => {
-                self.status_message = Some((true, format!("Could not open link: {e}")));
+                self.status_message = Some((true, trf("Could not open link: {0}", &[&e])));
             }
         }
         cx.notify();
@@ -64,7 +65,7 @@ impl Render for HelpView {
                 page_column()
                     .gap(px(8.0))
                     .child(
-                        title("Help")
+                        title(tr("Help"))
                             .text_color(t.text_primary)
                             .min_h(px(38.0))
                             .mb(px(4.0)),
@@ -81,18 +82,18 @@ impl Render for HelpView {
                                         .flex_1()
                                         .min_w_0()
                                         .gap(px(2.0))
-                                        .child(body_strong("Introduction").text_color(t.text_primary))
+                                        .child(body_strong(tr("Introduction")).text_color(t.text_primary))
                                         .child(
-                                            caption(
+                                            caption(tr(
                                                 "Walk through capture, privacy controls, hotkeys, and initial setup again.",
-                                            )
+                                            ))
                                             .text_color(t.text_secondary),
                                         ),
                                 )
                                 .child(
                                     FluentButton::new("help-show-intro")
                                         .accent()
-                                        .label("Set up BetterRecall again")
+                                        .label(tr("Set up BetterRecall again"))
                                         .on_click(cx.listener(|_this, _, _, cx| {
                                             cx.emit(HelpEvent::ShowIntroduction);
                                         })),
@@ -111,15 +112,15 @@ impl Render for HelpView {
                                         .flex_1()
                                         .min_w_0()
                                         .gap(px(2.0))
-                                        .child(body_strong("User guide").text_color(t.text_primary))
+                                        .child(body_strong(tr("User guide")).text_color(t.text_primary))
                                         .child(
-                                            caption("Read the BetterRecall user guide on GitHub.")
+                                            caption(tr("Read the BetterRecall user guide on GitHub."))
                                                 .text_color(t.text_secondary),
                                         ),
                                 )
                                 .child(
                                     FluentButton::new("help-user-guide")
-                                        .label("User guide")
+                                        .label(tr("User guide"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_user_guide(cx);
                                         })),

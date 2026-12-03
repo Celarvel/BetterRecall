@@ -7,7 +7,7 @@ pub mod log;
 pub mod power;
 pub mod settings;
 
-pub use cpu_topology::CpuTopology;
+pub use cpu_topology::{CpuTopology, ThreadSource};
 pub use hardening::{FullSpeed, HardeningReport, ProcessHardening};
 pub use log::{Log, LogSink};
 pub use power::PowerWatch;

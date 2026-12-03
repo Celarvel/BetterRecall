@@ -854,6 +854,9 @@ pub struct BenchReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<SearchBench>,
     pub recommendations: Vec<Recommendation>,
+    /// 0.4.5: CPU thread counts timed on a CPU without efficiency cores, and Auto's pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
 }
 
 // ---- MCP tool list message types (matching BetterRecall.Mcp.McpServer ToolsJson) ----
@@ -1338,6 +1341,9 @@ pub struct WorkerResponse {
     pub revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// `benchThreads` (0.4.5): `None` on a hybrid CPU or when nothing could be timed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
 }
 
 impl WorkerResponse {
@@ -1357,6 +1363,7 @@ impl WorkerResponse {
             model: None,
             revision: None,
             device: None,
+            cpu_threads: None,
         }
     }
 
@@ -1376,6 +1383,7 @@ impl WorkerResponse {
             model: None,
             revision: None,
             device: None,
+            cpu_threads: None,
         }
     }
 }

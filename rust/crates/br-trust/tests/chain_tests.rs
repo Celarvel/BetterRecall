@@ -53,6 +53,7 @@ impl KeyPair {
             owner: None,
             added: None,
             channels: None,
+            mldsa65: None,
         }
     }
 
@@ -74,6 +75,7 @@ impl KeyPair {
             owner: Some(owner.to_string()),
             added: Some(since),
             channels,
+            mldsa65: None,
         }
     }
 }
@@ -836,6 +838,7 @@ fn duplicate_signatures_counted_once_and_add_signature_replaces() {
         SigEntry {
             keyid: r1.id.clone(),
             sig: replacement.sig.clone(),
+            mldsa65: None,
         },
     );
     assert_eq!(sig_file.signatures.len(), 1);

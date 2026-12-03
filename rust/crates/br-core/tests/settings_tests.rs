@@ -791,3 +791,40 @@ fn laptop_mode_defaults_and_validates() {
     );
     assert_eq!("npuElseCpu", s.current().inference.laptop_mode);
 }
+
+// 0.4.5 `inference.cpuThreads`: 0 is Auto; 1..=64 a fixed count (the worker caps it at the
+// logical processors).
+#[test]
+fn cpu_threads_defaults_and_validates() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!(0, s.current().inference.cpu_threads);
+    for n in [1, 6, 64, 0] {
+        assert_eq!(
+            None,
+            s.try_update(&j(&format!(r#"{{"inference":{{"cpuThreads":{n}}}}}"#)))
+        );
+        assert_eq!(n, s.current().inference.cpu_threads);
+    }
+    for bad in ["-1", "65", "\"4\""] {
+        assert!(
+            s.try_update(&j(&format!(r#"{{"inference":{{"cpuThreads":{bad}}}}}"#)))
+                .is_some(),
+            "{bad}"
+        );
+        assert_eq!(0, s.current().inference.cpu_threads);
+    }
+}
+
+#[test]
+fn cpu_threads_out_of_range_in_the_file_goes_back_to_auto() {
+    let h = TempHome::new(None);
+    fs::write(
+        DataPaths::settings_file(h.path()),
+        r#"{"inference":{"cpuThreads":500,"imageTokens":70}}"#,
+    )
+    .unwrap();
+    let s = SettingsStore::load(h.path());
+    assert_eq!(0, s.current().inference.cpu_threads);
+    assert_eq!(70, s.current().inference.image_tokens);
+}

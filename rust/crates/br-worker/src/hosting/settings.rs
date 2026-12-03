@@ -36,6 +36,8 @@ pub struct WorkerSettings {
     pub ocr_device: String,
     /// `inference.laptopMode` (0.4.4), a valid value or the default.
     pub laptop_mode: String,
+    /// `inference.cpuThreads` (0.4.5): 0 (Auto) or 1..=`CPU_THREADS_MAX`; out of range is Auto.
+    pub cpu_threads: i32,
 }
 
 impl WorkerSettings {
@@ -214,6 +216,12 @@ impl WorkerSettings {
             .as_str()
             .to_string();
 
+        let cpu_threads = if (0..=br_contracts::CPU_THREADS_MAX).contains(&inf.cpu_threads) {
+            inf.cpu_threads
+        } else {
+            0
+        };
+
         Self {
             fake: inf.fake,
             device,
@@ -235,6 +243,7 @@ impl WorkerSettings {
             ocr_languages,
             ocr_device,
             laptop_mode,
+            cpu_threads,
         }
     }
 }

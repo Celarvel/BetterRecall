@@ -34,6 +34,7 @@ use crate::views::templates::{
     CaptureImageSource, SharedImage, decode_wire_image, flush_retired_images_later,
 };
 use crate::views::chat_view::ChatView;
+use crate::i18n::{tr, trf};
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::settings::SettingsNavigateCb;
 use crate::views::templates::ThumbnailCache;
@@ -369,7 +370,7 @@ impl ChatPageView {
                     Ok(r) => DescribeBanner {
                         capture_id: preview.capture_id.clone(),
                         severity: InfoBarSeverity::Informational,
-                        title: format!("Description ({})", r.model),
+                        title: trf("Description ({0})", &[&r.model]),
                         message: r.text,
                     },
                     Err(err) => DescribeBanner {
@@ -479,10 +480,10 @@ impl ChatPageView {
                     .into_any_element();
                 Some(render_content_dialog(
                     "chat-rename-dlg",
-                    "Rename chat",
+                    tr("Rename chat"),
                     body_el,
-                    "Rename",
-                    "Cancel",
+                    tr("Rename"),
+                    tr("Cancel"),
                     false,
                     false,
                     t,
@@ -522,12 +523,12 @@ impl ChatPageView {
                 let id = id.clone();
                 Some(render_content_dialog(
                     "chat-del-one-dlg",
-                    "Delete",
-                    body("Delete this chat? This cannot be undone.")
+                    tr("Delete"),
+                    body(tr("Delete this chat? This cannot be undone."))
                         .text_color(t.text_primary)
                         .into_any_element(),
-                    "Delete",
-                    "Cancel",
+                    tr("Delete"),
+                    tr("Cancel"),
                     true,
                     false,
                     t,
@@ -549,12 +550,12 @@ impl ChatPageView {
             }
             ChatDialog::DeleteAll => Some(render_content_dialog(
                 "chat-del-all-dlg",
-                "Delete all chats",
-                body("Delete all chats? This cannot be undone.")
+                tr("Delete all chats"),
+                body(tr("Delete all chats? This cannot be undone."))
                     .text_color(t.text_primary)
                     .into_any_element(),
-                "Delete all chats",
-                "Cancel",
+                tr("Delete all chats"),
+                tr("Cancel"),
                 true,
                 false,
                 t,
@@ -574,9 +575,9 @@ impl ChatPageView {
                 let send_preview = preview.clone();
                 let provider_name = provider_display_name(&preview.provider).to_string();
                 let mut info = v_flex().gap(px(8.0)).child(
-                    body(format!(
-                        "Send this screenshot to {} ({})? It will leave this PC.",
-                        provider_name, preview.model
+                    body(trf(
+                        "Send this screenshot to {0} ({1})? It will leave this PC.",
+                        &[&provider_name, &preview.model],
                     ))
                     .text_color(t.text_primary),
                 );
@@ -599,14 +600,14 @@ impl ChatPageView {
                     );
                 }
                 info = info.child(
-                    caption(format!("Endpoint: {}", preview.endpoint)).text_color(t.text_secondary),
+                    caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
                 );
                 Some(render_content_dialog(
                     "chat-desc-dlg",
-                    "Describe this capture with cloud AI?",
+                    tr("Describe this capture with cloud AI?"),
                     info.into_any_element(),
-                    "Send",
-                    "Cancel",
+                    tr("Send"),
+                    tr("Cancel"),
                     false,
                     false,
                     t,
@@ -724,11 +725,12 @@ impl Render for ChatPageView {
             .border_color(t.card_stroke_default)
             .child(
                 FluentButton::new("chat-new-btn")
-                .accessible_name("New chat")
+                .accessible_name(tr("New chat"))
                     .disabled(!ai_on)
                     .size(px(sidebar_w - 24.0), px(32.0))
                     .content(
                         h_flex()
+                            .min_w_0()
                             .gap(px(8.0))
                             .items_center()
                             .child(glyph_icon(ADD, 14.0).text_color(if ai_on {
@@ -736,7 +738,7 @@ impl Render for ChatPageView {
                             } else {
                                 t.text_disabled
                             }))
-                            .child(body("New chat").text_color(if ai_on {
+                            .child(body(tr("New chat")).min_w_0().truncate().text_color(if ai_on {
                                 t.text_primary
                             } else {
                                 t.text_disabled
@@ -757,14 +759,15 @@ impl Render for ChatPageView {
             )
             .child(
                 FluentButton::new("chat-delete-all-btn")
-                .accessible_name("Delete all chats")
+                .accessible_name(tr("Delete all chats"))
                     .size(px(sidebar_w - 24.0), px(32.0))
                     .content(
                         h_flex()
+                            .min_w_0()
                             .gap(px(8.0))
                             .items_center()
                             .child(glyph_icon(DELETE, 14.0).text_color(t.text_primary))
-                            .child(body("Delete all chats").text_color(t.text_primary)),
+                            .child(body(tr("Delete all chats")).min_w_0().truncate().text_color(t.text_primary)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dialog = Some(ChatDialog::DeleteAll);
@@ -778,7 +781,7 @@ impl Render for ChatPageView {
             .min_w_0()
             .h_full()
             .child(
-                title("Ask")
+                title(tr("Ask"))
                     .text_color(t.text_primary)
                     .mt(px(8.0))
                     .mx(px(24.0))
@@ -840,7 +843,7 @@ impl Render for ChatPageView {
                 .child(
                     h_flex().w_full().justify_end().pt(px(8.0)).px(px(8.0)).child(
                         FluentButton::new("chat-close-detail")
-                .accessible_name("Close detail")
+                .accessible_name(tr("Close detail"))
                             .subtle()
                             .padding(px(4.0), px(8.0), px(4.0), px(8.0))
                             .content(glyph_icon(DISMISS, 14.0).text_color(t.text_primary))
@@ -862,7 +865,7 @@ impl Render for ChatPageView {
             let entries = vec![
                 MenuFlyoutEntry::Item {
                     id: "chat-ctx-rename",
-                    label: "Rename".into(),
+                    label: tr("Rename").into(),
                     glyph: "",
                     accelerator: Some("F2"),
                     on_click: Rc::new(move |window, cx| {
@@ -873,7 +876,7 @@ impl Render for ChatPageView {
                 },
                 MenuFlyoutEntry::Item {
                     id: "chat-ctx-delete",
-                    label: "Delete".into(),
+                    label: tr("Delete").into(),
                     glyph: DELETE,
                     accelerator: Some("Del"),
                     on_click: Rc::new(move |_window, cx| {
@@ -972,7 +975,7 @@ impl Render for ChatPageView {
                                 FluentInfoBar::new(
                                     "chat-delete-err-bar",
                                     InfoBarSeverity::Error,
-                                    "Could not delete",
+                                    tr("Could not delete"),
                                     err,
                                 )
                                 .on_close(move |_, _, cx| {
