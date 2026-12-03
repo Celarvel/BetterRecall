@@ -16,7 +16,13 @@ members = [
     "crates/br-ui",
     "crates/br-conformance",
 ]
+# Patched third-party crates (see each folder's PATCHES.md); not workspace members.
+exclude = ["vendor/gpui-ce"]
 resolver = "3"
+
+# 0.4.5: gpui-ce 0.3.0 with a text-wrap fix (vendor/gpui-ce/PATCHES.md).
+[patch.crates-io]
+gpui-ce = { path = "vendor/gpui-ce" }
 
 [workspace.package]
 version = "0.4.5-beta"

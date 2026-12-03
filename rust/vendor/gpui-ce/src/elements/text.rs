@@ -702,6 +702,11 @@ pub struct TextLayout(Rc<TextLayoutState>);
 struct TextLayoutState {
     layout_id: Cell<Option<LayoutId>>,
     layout: RefCell<Option<TextLayoutInner>>,
+    /// BetterRecall patch: the last layout measured at a definite width, kept when a later
+    /// unbounded probe (max-content sizing) replaced `layout`. Taffy can answer the final
+    /// size from its cache without measuring again, so `layout` may hold the probe's unwrapped
+    /// lines while the bounds are the wrapped size; prepaint then switches back to this one.
+    wrapped: RefCell<Option<TextLayoutInner>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1169,7 +1174,8 @@ impl TextLayout {
                     .map(|document| document.len())
                     .unwrap_or_default();
 
-                element_state
+                let probe = options.alignment_width.is_none();
+                let previous = element_state
                     .0
                     .layout
                     .borrow_mut()
@@ -1182,6 +1188,14 @@ impl TextLayout {
                         size,
                         bounds: None,
                     });
+                let mut wrapped = element_state.0.wrapped.borrow_mut();
+                if !probe {
+                    *wrapped = None;
+                } else if let Some(previous) = previous
+                    && previous.options.alignment_width.is_some()
+                {
+                    *wrapped = Some(previous);
+                }
 
                 size
             }
@@ -1204,6 +1218,22 @@ impl TextLayout {
             .map(|layout_id| window.parent_relative_layout_bounds(layout_id))
             .unwrap_or(bounds);
         let mut element_state = self.0.layout.borrow_mut();
+        // BetterRecall patch: the stored layout is an unwrapped probe wider than the box, and a
+        // layout wrapped at this box's width exists: paint that one (see `wrapped`).
+        if let Some(current) = element_state.as_ref()
+            && current.options.alignment_width.is_none()
+            && current.size.width > bounds.size.width + px(0.5)
+        {
+            let mut wrapped = self.0.wrapped.borrow_mut();
+            if let Some(candidate) = wrapped.as_ref()
+                && candidate
+                    .options
+                    .alignment_width
+                    .is_some_and(|w| (w - bounds.size.width).abs() <= px(1.0))
+            {
+                std::mem::swap(element_state.as_mut().unwrap(), wrapped.as_mut().unwrap());
+            }
+        }
         let element_state = element_state
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
