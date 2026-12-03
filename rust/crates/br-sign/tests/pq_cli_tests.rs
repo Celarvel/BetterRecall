@@ -125,6 +125,15 @@ fn hybrid_ceremony_manifest_and_update() {
     assert!(sig_pq.contains("mldsa65"));
     assert!(!fs::read_to_string(classic_dir.join("trust-1.sig.json")).unwrap().contains("mldsa65"));
 
+    // key-check under the hybrid trust opens the ML-DSA half as well.
+    ok(&["key-check", "--key", s(&rel.0), "--trust", s(&pq_dir), "--version", "0.4.5-beta"]);
+    let moved = keys.join("release.pem.mldsa65.off");
+    fs::rename(keys.join("release.pem.mldsa65"), &moved).unwrap();
+    let out = br_sign(&["key-check", "--key", s(&rel.0), "--trust", s(&pq_dir), "--version", "0.4.5-beta"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ML-DSA-65 half"));
+    fs::rename(&moved, keys.join("release.pem.mldsa65")).unwrap();
+
     // Integrity manifest under the hybrid trust: hybrid signature, verify passes.
     let layout = t.0.join("layout");
     fs::create_dir_all(&layout).unwrap();

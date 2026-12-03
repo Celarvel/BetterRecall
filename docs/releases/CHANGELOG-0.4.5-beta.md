@@ -32,6 +32,13 @@ Status is "fixed" unless an entry says otherwise. Plan: [v0.4.5-plan.md](../v0.4
 
 - **CPU threads**. New setting `inference.cpuThreads` (Settings > Inference > "CPU threads for background AI"): Auto (0, the default) or a fixed count from 1 up to the PC's logical processors (at most 64). A fixed count applies on any CPU and covers image and text embedding, PaddleOCR, the NSFW gate and Whisper on the CPU. On a hybrid CPU, a fixed count above the number of efficiency cores also lets OpenVINO use the performance cores. Auto keeps the 0.4.4-beta.hotfix1 rule on hybrid CPUs (every efficiency core). On CPUs without efficiency cores, Auto now uses the benchmark's pick: the benchmark times CPU embedding at 2, 4, half and all but one of the logical processors and keeps the fewest threads within 10% of the fastest, at most half the logical processors. Before a benchmark, Auto uses a quarter of the logical processors, at least 2, as before. The pick is stored in `cache\cpu-threads.json` for the worker and in the benchmark report (`cpuThreads`). The worker logs `cpu threads: N (setting|auto-hybrid|auto-bench|auto-default)` after its `cpu:` line. Changing the setting restarts the worker.
 
+## Security
+
+Plan: [v0.4.5-pqc-plan.md](../v0.4.5-pqc-plan.md).
+
+- **TPM data key sealed in the TPM**. With TPM protection, the data key is now a sealed object under the Windows storage root key (SHA-256, AES-128-CFB parent), so the key file opens only on this PC's TPM. Before, the key was wrapped with an RSA-2048 TPM key (OAEP with SHA-1), which a quantum computer could open from the key file alone. Existing installs re-seal on their next unlock; the old RSA key is deleted only after the sealed file is written and reads back. If sealing fails (an old or busy TPM), the RSA wrap stays as before. Passphrase (Argon2id + AES-256-GCM) and DPAPI modes, store.db (SQLCipher, 256-bit key) and replay encryption (AES-256-GCM) are unchanged: symmetric 256-bit keys already hold against quantum attacks.
+- **Hybrid release signatures (ECDSA P-256 + ML-DSA-65)**. Installer, integrity and update signatures from 0.4.5 on carry an ML-DSA-65 (FIPS 204) signature next to the ECDSA one, and the app needs both. The trust chain for this is published as `trust-pq-N` next to the classical `trust-N`; 0.4.4 and older keep reading the classical files and `update.sig.json`, so they can still update to 0.4.5. Signing tools: `br-sign pq-keygen`, `trust init --pq`, `update --classic-trust`; `release_keys.py ceremony --pq` adds the ML-DSA halves to the existing keys. Details: [key-trust.md](../key-trust.md).
+
 ## Checked
 
 - OCR: unit tests for the coverage rule, script hints, retry order, recogniser order with `replacesMain`, the Windows-OCR language rule and Setup's selection; worker tests with a mock backend: a wide box main reads as one character is read by the second recogniser, which loads once; good reads never load it. The agent test for pruning now keeps OCR scripts.
@@ -43,6 +50,9 @@ Status is "fixed" unless an entry says otherwise. Plan: [v0.4.5-plan.md](../v0.4
 - Unit tests for the setting (defaults, validation, worker hand-off), the thread rule and the pick (candidates, 10% rule, cap, ties), the benchmark step order, the `benchThreads` worker op and its client.
 - Real benchmark on a uniform CPU: pending (not run on the build PC).
 - Settings card look: pending (UI not started on the build PC).
+
+- TPM sealing: unit tests for the TPM command encoding and parsing, a fake TPM for seal, unseal, re-seal of RSA files, fallback and tamper; the real TPM on the build PC sealed and unsealed as a standard user (Create 140 ms, Load 234 ms, Unseal 200 ms) and refused a tampered blob.
+- Hybrid signatures: br-trust chain tests (format-2 chains, a missing or wrong ML-DSA half fails, no format change within a chain), br-integrity, br-agent update tests (a hybrid build fetches `trust-pq-N` and `update.pq.sig.json`), br-installer and br-core; br-sign end to end with the real binary (keys, hybrid trust, manifest, `key-check`, `update` writing both signature files). `release_keys.py` rehearsed on a throwaway vault: new vault with both chains, `ceremony --pq` on a classical vault, rerun refused, `sign` passes both chains to the build. Pending: the real key ceremony and a signed build (the maintainer).
 
 ## Known
 

@@ -944,6 +944,25 @@ fn cmd_key_check(args: &[String]) -> Result<(), String> {
     match trust {
         Some(dir) => {
             let (id, owner) = require_active_release_key(&pem, &dir, version.as_deref())?;
+            if trust_dir_is_pq(&dir)? {
+                // A hybrid chain also needs the key's ML-DSA half, and it must be the one listed.
+                let seed = pq_seed(&key)?.ok_or_else(|| {
+                    format!(
+                        "'{}' has no ML-DSA-65 half ({}); run br-sign pq-keygen first",
+                        key.display(),
+                        pq_keys::pq_path(&key).display()
+                    )
+                })?;
+                let listed = load_trust_dir(&dir, SystemTime::now())
+                    .ok()
+                    .and_then(|t| t.trust.keys.get(&id).and_then(|k| k.mldsa65.clone()));
+                if listed.as_deref() != Some(br_trust::pq::public_from_seed(&seed).as_str()) {
+                    return Err(format!(
+                        "the ML-DSA-65 half of '{}' is not the one the trust file lists",
+                        key.display()
+                    ));
+                }
+            }
             println!("ok: {id} active owner=\"{owner}\"");
         }
         None => {
