@@ -62,7 +62,6 @@ pub const STOPWATCH: &str = "\u{E916}"; // governance
 pub const LOCK: &str = "\u{E72E}"; // security
 pub const LINK: &str = "\u{E71B}"; // ipc
 pub const STORAGE: &str = "\u{EDA2}"; // storage
-pub const CLOCK: &str = "\u{E823}"; // retention
 pub const DOCUMENT: &str = "\u{E8A5}"; // log
 pub const CLOUD: &str = "\u{E753}"; // ai
 pub const DOWNLOAD: &str = "\u{E896}"; // models

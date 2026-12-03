@@ -23,9 +23,7 @@ use crate::args::{LaunchArgs, Page};
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
 };
-use crate::fluent::icons::{
-    CHAT, DIAGNOSTIC, HISTORY, HOME, KEYBOARD, ROBOT, SETTINGS, VIDEO, WARNING,
-};
+use crate::fluent::icons::{CHAT, HISTORY, HOME, ROBOT, SETTINGS, VIDEO, WARNING};
 use crate::fluent::nav_view::{
     COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
     OPEN_PANE_LENGTH,
@@ -65,16 +63,14 @@ pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Recheck W8: a third still hid much of Home at 740 px; a quarter holds one banner and scrolls.
 const BANNER_STACK_MAX_FRACTION: f32 = 0.25;
 
-const NAV_MENU: [(Page, &str, &str, &str); 8] = [
+const NAV_MENU: [(Page, &str, &str, &str); 6] = [
     (Page::Home, "home", "Home", HOME),
     (Page::Timeline, "timeline", "Timeline", HISTORY),
     (Page::Chat, "chat", "Ask", CHAT),
     (Page::Replays, "replays", "Replays", VIDEO),
     (Page::Danger, "danger", "Danger zone", WARNING),
-    (Page::Audit, "audit", "Audit log", DIAGNOSTIC),
-    (Page::Shortcuts, "shortcuts", "Shortcuts", KEYBOARD),
     // U2: MCP was reachable only through `--page`. Benchmark, Help and About are Settings
-    // groups since 0.4.3 (`settings_schema::PAGE_GROUPS`).
+    // groups since 0.4.3, and Shortcuts and Audit log since 0.4.5 (`settings_schema::PAGE_GROUPS`).
     (Page::Mcp, "mcp", "MCP", ROBOT),
 ];
 
@@ -344,11 +340,16 @@ impl MainShell {
         let no_shell = args.mock_no_shell;
         let about_agent = agent.clone();
         let about_view = cx.new(|_| AboutView::new(no_shell, about_agent));
+        let diagnostics_view =
+            cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
         let help_view = cx.new(|_| HelpView::new(no_shell));
         settings_view.update(cx, |v, _| {
+            v.set_page_view("shortcuts", shortcuts_view.clone().into());
             v.set_page_view("bench", bench_view.clone().into());
+            v.set_page_view("audit", audit_view.clone().into());
             v.set_page_view("help", help_view.clone().into());
             v.set_page_view("about", about_view.clone().into());
+            v.set_group_extra("log", diagnostics_view.clone().into());
         });
         let _ = assets_dir;
         let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
@@ -1373,11 +1374,12 @@ impl Render for MainShell {
                 Page::Chat => self.chat_view.clone().into_any_element(),
                 Page::Replays => self.replays_view.clone().into_any_element(),
                 Page::Danger => self.danger_view.clone().into_any_element(),
-                Page::Audit => self.audit_view.clone().into_any_element(),
-                Page::Settings | Page::Bench | Page::Help | Page::About => {
-                    self.settings_view.clone().into_any_element()
-                }
-                Page::Shortcuts => self.shortcuts_view.clone().into_any_element(),
+                Page::Settings
+                | Page::Bench
+                | Page::Help
+                | Page::About
+                | Page::Audit
+                | Page::Shortcuts => self.settings_view.clone().into_any_element(),
                 Page::Consent => self.consent_view.clone().into_any_element(),
                 Page::Player => self.player_view.clone().into_any_element(),
                 Page::Mcp => self.mcp_view.clone().into_any_element(),
@@ -2100,7 +2102,14 @@ mod warning_banner_tests {
 
     #[test]
     fn settings_rail_item_covers_every_settings_page_v36() {
-        for page in [Page::Settings, Page::Bench, Page::Help, Page::About] {
+        for page in [
+            Page::Settings,
+            Page::Bench,
+            Page::Help,
+            Page::About,
+            Page::Shortcuts,
+            Page::Audit,
+        ] {
             assert!(in_settings(page), "{page:?}");
         }
         assert!(!in_settings(Page::Home));
@@ -2131,7 +2140,13 @@ mod warning_banner_tests {
             .find(|(p, ..)| *p == Page::Mcp)
             .expect("in nav menu");
         assert_eq!(Page::from_nav_id(item.1), Some(Page::Mcp));
-        for (page, id) in [(Page::Bench, "bench"), (Page::Help, "help"), (Page::About, "about")] {
+        for (page, id) in [
+            (Page::Shortcuts, "shortcuts"),
+            (Page::Bench, "bench"),
+            (Page::Audit, "audit"),
+            (Page::Help, "help"),
+            (Page::About, "about"),
+        ] {
             assert!(
                 NAV_MENU.iter().all(|(p, ..)| *p != page),
                 "{id} left the main nav"

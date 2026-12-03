@@ -59,6 +59,7 @@ pub fn group_feature(group: &str) -> Option<Feature> {
         "replay" => Some(Feature::InstantReplay),
         "audio" => Some(Feature::Audio),
         "capture" => Some(Feature::ScreenCapture),
+        "nsfw" => Some(Feature::NsfwFilter),
         _ => None,
     }
 }
@@ -118,6 +119,7 @@ mod tests {
         assert!(key_reason("capture.intervalMs", &s).is_none());
         let (red, title, _) = group_banner("replay", &s).unwrap();
         assert!(!red && title.contains("Lite"));
+        assert!(group_banner("nsfw", &s).is_some());
         assert!(group_banner("security", &s).is_none());
         s.inference.edition = "full".to_string();
         assert!(key_reason("replay.seconds", &s).is_none());

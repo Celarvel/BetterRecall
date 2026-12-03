@@ -54,7 +54,7 @@ const FEATURES: [(&str, &str, &str, &str); 8] = [
     ("replay.enabled", VIDEO, "Instant replay", "replay"),
     ("audio.system", VOLUME, "Transcribe system audio", "audio"),
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
-    ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "privacy"),
+    ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "nsfw"),
     ("ipc.enabled", CODE_PROMPT, "Allow scripts (IPC)", "ipc"),
     // U2: the MCP row's chevron opens the MCP page (tools, approvals), not Settings > IPC.
     ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_TARGET),

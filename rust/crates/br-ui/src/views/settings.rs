@@ -31,7 +31,7 @@ use crate::fluent::controls::{
     InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_content_dialog_async, render_dropdown_popup,
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
-use crate::fluent::icons::{MORE, glyph_icon};
+use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, MORE, glyph_icon};
 use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
@@ -44,9 +44,10 @@ use crate::mock::{
 use crate::theme;
 use crate::views::models_page::ModelsView;
 use crate::views::settings_schema::{
-    SETTINGS_NAV_GROUPS, SettingDescriptor, SettingKind, SettingsEditor, adapter_choices,
-    descriptors_in_group, find_descriptor, format_num, format_setting_for_input, get_bool,
-    get_double, get_int, get_string, get_string_list, group_label,
+    SETTINGS_NAV_GROUPS, SETTINGS_NAV_SECTIONS, SettingDescriptor, SettingKind, SettingsEditor,
+    adapter_choices, descriptors_in_group, find_descriptor, format_collapsed, format_num,
+    format_setting_for_input, get_bool, get_double, get_int, get_string, get_string_list,
+    group_label, parse_collapsed, renamed_group, section_of_group,
 };
 use crate::views::os_integrity_page::OsIntegrityView;
 use crate::views::update_page::{SettingsChangedCallback, UpdateView};
@@ -119,6 +120,10 @@ pub struct SettingsShellView {
     os_integrity_view: Entity<OsIntegrityView>,
     /// Benchmark, Help and About views, owned by the shell (`PAGE_GROUPS`).
     page_views: Vec<(&'static str, AnyView)>,
+    /// Extra views rendered under a schema group (e.g. Diagnostics under Logs).
+    group_extras: Vec<(&'static str, AnyView)>,
+    /// Collapsed section ids in the wide group list (`ui.settingsCollapsed`).
+    collapsed: Vec<&'static str>,
 
     /// Text/Number/Path/IntList input states keyed by setting key.
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -180,6 +185,10 @@ impl SettingsShellView {
     ) -> Self {
         let settings = agent.settings();
         let active_group = resolve_group(initial_group.as_deref(), "appearance");
+        let mut collapsed = parse_collapsed(&settings.ui.settings_collapsed);
+        if let Some(sec) = section_of_group(&active_group) {
+            collapsed.retain(|&id| id != sec.id);
+        }
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
         let update_view =
             cx.new(|cx| UpdateView::new(agent.clone(), on_settings_changed.clone(), cx));
@@ -228,6 +237,8 @@ impl SettingsShellView {
             update_view,
             os_integrity_view,
             page_views: Vec::new(),
+            group_extras: Vec::new(),
+            collapsed,
             inputs: HashMap::new(),
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
@@ -280,9 +291,37 @@ impl SettingsShellView {
         self.page_views.push((group, view));
     }
 
+    /// Extra view shown at the bottom of a schema group.
+    pub fn set_group_extra(&mut self, group: &'static str, view: AnyView) {
+        self.group_extras.retain(|(g, _)| *g != group);
+        self.group_extras.push((group, view));
+    }
+
+    fn uncollapse_section_of(&mut self, group: &str) {
+        if let Some(sec) = section_of_group(group) {
+            self.collapsed.retain(|&id| id != sec.id);
+        }
+    }
+
+    fn toggle_section(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if let Some(pos) = self.collapsed.iter().position(|&s| s == id) {
+            self.collapsed.remove(pos);
+        } else {
+            self.collapsed.push(id);
+        }
+        cx.notify();
+        let value = format_collapsed(&self.collapsed);
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            let _ = agent.set_string_setting("ui.settingsCollapsed", value);
+        })
+        .detach();
+    }
+
     /// The shell shows a `PAGE_GROUPS` page inside Settings.
     pub fn show_page_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
         self.active_group = group.to_string();
+        self.uncollapse_section_of(group);
         self.open_dropdown = None;
         self.overflow_open = false;
         cx.notify();
@@ -316,6 +355,7 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) {
         let next = resolve_group(group, &self.active_group);
+        self.uncollapse_section_of(&next);
         self.active_group = next;
         self.open_dropdown = None;
         self.overflow_open = false;
@@ -358,6 +398,9 @@ impl SettingsShellView {
     /// fetching again here would emit another `SettingsLoaded` and loop forever.
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fresh = self.agent.settings();
+        // A section the user collapses may hold the open group: the header then shows the
+        // selection bar, so a settings push never reopens it.
+        self.collapsed = parse_collapsed(&fresh.ui.settings_collapsed);
         self.rebase_on(fresh, window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
@@ -2345,6 +2388,9 @@ impl SettingsShellView {
         if group == "ai" {
             cards.push(self.render_api_key_card(t, window, cx));
         }
+        if let Some((_, view)) = self.group_extras.iter().find(|(g, _)| *g == group) {
+            cards.push(view.clone().into_any_element());
+        }
 
         let changed = self.editor.changed_keys();
         let pending_count = changed.len();
@@ -2496,6 +2542,7 @@ fn is_passphrase_needed(message: &str) -> bool {
 
 fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
     // U23: `--page settings:osIntegrity` arrives lower-cased; group ids match in any case.
+    let candidate = candidate.map(|g| renamed_group(g).unwrap_or(g));
     if let Some(item) = candidate
         .and_then(|g| SETTINGS_NAV_GROUPS.iter().find(|item| item.id.eq_ignore_ascii_case(g)))
     {
@@ -2690,69 +2737,133 @@ impl Render for SettingsShellView {
                 .into_any_element()
         } else {
             // Wide mode (`settings_appearance.png`): 240px left group pane + right content pane
-            // The list's height changes when a banner shows up below the page; scroll again then.
-            let nav_h = f32::from(self.nav_scroll.bounds().size.height);
-            if self.nav_scrolled_to != self.active_group
-                || (nav_h - self.nav_scrolled_h).abs() > 0.5
-            {
-                self.nav_scrolled_h = nav_h;
-                if let Some(i) = SETTINGS_NAV_GROUPS
-                    .iter()
-                    .position(|g| g.id == self.active_group)
-                {
-                    self.nav_scroll.scroll_to_item(i);
+            let mut items: Vec<AnyElement> = Vec::new();
+            let mut active_render_idx: Option<usize> = None;
+            for (section_index, section) in SETTINGS_NAV_SECTIONS.iter().enumerate() {
+                let sec_id = section.id;
+                let is_collapsed = self.collapsed.contains(&sec_id);
+                let has_active = section.groups.iter().any(|&g| g == self.active_group);
+                if is_collapsed && has_active {
+                    active_render_idx = Some(items.len());
                 }
-                self.nav_scrolled_to = self.active_group.clone();
-            }
-            let items: Vec<AnyElement> = SETTINGS_NAV_GROUPS
-                .iter()
-                .enumerate()
-                .map(|(i, g)| {
-                    let is_sel = g.id == self.active_group;
-                    let gid = g.id;
+                items.push(
                     h_flex()
-                        .id(("settings-nav-item", i))
+                        .id(("settings-nav-section", section_index))
                         .bg(crate::motion::clear_of(hover_bg))
                         .relative()
                         .w_full()
-                        .h(px(36.0))
+                        .h(px(32.0))
                         .flex_shrink_0()
                         .px(px(12.0))
-                        .gap(px(14.0))
                         .items_center()
+                        .justify_between()
                         .rounded(px(4.0))
                         .cursor_pointer()
-                        .when(is_sel, |r| r.bg(sel_bg))
+                        .when(section_index > 0, |r| r.mt(px(8.0)))
                         .transitions(crate::motion::brushes)
                         .hover(move |s| s.bg(hover_bg))
                         .active(move |s| s.bg(active_bg))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_group(gid, window, cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_section(sec_id, cx);
                         }))
-                        .when(is_sel, |r| {
+                        .when(is_collapsed && has_active, |r| {
                             r.child(
                                 div()
                                     .absolute()
                                     .left(px(0.0))
-                                    .top(px(10.0))
+                                    .top(px(8.0))
                                     .w(px(3.0))
                                     .h(px(16.0))
                                     .rounded(px(1.5))
                                     .bg(t.accent_fill_default),
                             )
                         })
-                        .child(glyph_icon(g.glyph, 16.0).text_color(t.text_primary))
                         .child(
-                            body(tr(g.label))
-                                .text_color(t.text_primary)
+                            body_strong(tr(section.label))
+                                .text_color(t.text_secondary)
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis(),
                         )
-                        .into_any_element()
-                })
-                .collect();
+                        .child(
+                            glyph_icon(if is_collapsed { CHEVRON_DOWN } else { CHEVRON_UP }, 12.0)
+                                .text_color(t.text_secondary),
+                        )
+                        .into_any_element(),
+                );
+                if is_collapsed {
+                    continue;
+                }
+                for &gid in section.groups {
+                    let Some((i, g)) = SETTINGS_NAV_GROUPS
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| item.id == gid)
+                    else {
+                        continue;
+                    };
+                    let is_sel = g.id == self.active_group;
+                    if is_sel {
+                        active_render_idx = Some(items.len());
+                    }
+                    let gid = g.id;
+                    items.push(
+                        h_flex()
+                            .id(("settings-nav-item", i))
+                            .bg(crate::motion::clear_of(hover_bg))
+                            .relative()
+                            .w_full()
+                            .h(px(36.0))
+                            .flex_shrink_0()
+                            .px(px(12.0))
+                            .gap(px(14.0))
+                            .items_center()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .when(is_sel, |r| r.bg(sel_bg))
+                            .transitions(crate::motion::brushes)
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(active_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_group(gid, window, cx);
+                            }))
+                            .when(is_sel, |r| {
+                                r.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(10.0))
+                                        .w(px(3.0))
+                                        .h(px(16.0))
+                                        .rounded(px(1.5))
+                                        .bg(t.accent_fill_default),
+                                )
+                            })
+                            .child(glyph_icon(g.glyph, 16.0).text_color(t.text_primary))
+                            .child(
+                                body(tr(g.label))
+                                    .text_color(t.text_primary)
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+            // The list's height changes when a banner shows up below the page; scroll again then.
+            let nav_h = f32::from(self.nav_scroll.bounds().size.height);
+            if self.nav_scrolled_to != self.active_group
+                || (nav_h - self.nav_scrolled_h).abs() > 0.5
+            {
+                self.nav_scrolled_h = nav_h;
+                if let Some(i) = active_render_idx {
+                    self.nav_scroll.scroll_to_item(i);
+                }
+                self.nav_scrolled_to = self.active_group.clone();
+            }
 
             h_flex()
                 .size_full()
@@ -3121,6 +3232,7 @@ mod password_text_tests {
     fn group_ids_match_in_any_case() {
         assert_eq!(resolve_group(Some("osintegrity"), "appearance"), "osIntegrity");
         assert_eq!(resolve_group(Some("STORAGE"), "appearance"), "storage");
+        assert_eq!(resolve_group(Some("retention"), "appearance"), "storage");
         assert_eq!(resolve_group(Some("nope"), "security"), "security");
     }
 
