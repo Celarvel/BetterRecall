@@ -152,18 +152,25 @@ pub fn fill(template: &str, args: &[&dyn Display]) -> String {
     out
 }
 
-/// Count text: `one` when n is 1 (e.g. "1 day"), else `other` with `{0}` = n (e.g. "{0} days").
-/// Russian also looks up `"<other>#one"` (21, 31, ...) and `"<other>#few"` (2-4, 22-24, ...).
+/// Count text: `one` when n is 1 (e.g. "1 day"), else `other` with `{0}` = n in the Regional
+/// Format grouping (e.g. "{0} days"). Russian also looks up `"<other>#one"` (21, 31, ...) and
+/// `"<other>#few"` (2-4, 22-24, ...).
 pub fn trn(n: i64, one: &str, other: &str) -> String {
+    let shown = group_int(n);
     if n == 1 {
-        return fill(tr(one), &[&n]);
+        return fill(tr(one), &[&shown]);
     }
     let form = match plural_category(current(), n) {
         Plural::One => lookup_variant(other, "#one"),
         Plural::Few => lookup_variant(other, "#few"),
         Plural::Other => None,
     };
-    fill(form.unwrap_or_else(|| tr(other)), &[&n])
+    fill(form.unwrap_or_else(|| tr(other)), &[&shown])
+}
+
+/// The English key a catalog entry translates: `"{0} days#few"` -> `"{0} days"`.
+pub fn base_key(k: &str) -> &str {
+    k.strip_suffix("#one").or_else(|| k.strip_suffix("#few")).unwrap_or(k)
 }
 
 fn lookup_variant(other: &str, suffix: &str) -> Option<&'static str> {
@@ -447,7 +454,7 @@ mod tests {
                     p.sort();
                     p
                 };
-                let key = k.split('#').next().unwrap_or(k);
+                let key = base_key(k);
                 assert_eq!(ph(key), ph(v), "{code}: placeholders differ for {k:?}");
                 assert_eq!(key.matches('\n').count(), v.matches('\n').count(), "{code}: line breaks differ for {k:?}");
             }
@@ -457,13 +464,26 @@ mod tests {
     #[test]
     fn every_catalog_has_the_same_keys() {
         let keys = |json: &str| {
-            let mut k: Vec<&str> = parse_catalog(json).unwrap().keys().copied().filter(|k| !k.contains('#')).collect();
+            let mut k: Vec<&str> = parse_catalog(json).unwrap().keys().copied().filter(|k| base_key(k) == *k).collect();
             k.sort();
             k
         };
         let first = keys(CATALOGS[0].1);
         for (code, json) in &CATALOGS[1..] {
             assert_eq!(keys(json), first, "{code} keys differ from {}", CATALOGS[0].0);
+        }
+    }
+
+    /// Completeness: every key `Scripts/i18n_catalog.py extract` found is translated in every
+    /// language (run `extract`, then `delta`, translate, `merge` when this fails).
+    #[test]
+    fn every_catalog_covers_every_extracted_key() {
+        let keys: Vec<String> = serde_json::from_str(include_str!("../locales/keys.json")).unwrap();
+        assert!(keys.len() > 1000, "keys.json looks empty");
+        for (code, json) in CATALOGS {
+            let c = parse_catalog(json).unwrap();
+            let missing: Vec<&String> = keys.iter().filter(|k| !c.contains_key(k.as_str())).collect();
+            assert!(missing.is_empty(), "{code}: {} keys missing, first {:?}", missing.len(), &missing[..missing.len().min(5)]);
         }
     }
 

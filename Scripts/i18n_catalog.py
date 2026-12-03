@@ -192,15 +192,22 @@ def ph(s):
     return sorted(re.findall(r"\{\d+\}", s))
 
 
+def base(k):
+    for suf in ("#one", "#few"):
+        if k.endswith(suf):
+            return k[: -len(suf)]
+    return k
+
+
 def check():
     ks = keys()
     bad = 0
     for code in CODES:
         d = load(code)
-        base = {k.split("#")[0] for k in d}
+        bases = {base(k) for k in d}
         missing = [k for k in ks if k not in d]
-        extra = [k for k in base if k not in set(ks)]
-        wrong = [k for k, v in d.items() if ph(k.split("#")[0]) != ph(v) or k.split("#")[0].count("\n") != v.count("\n")]
+        extra = [k for k in bases if k not in set(ks)]
+        wrong = [k for k, v in d.items() if ph(base(k)) != ph(v) or base(k).count("\n") != v.count("\n")]
         print(f"{code}: {len(d)} entries, {len(missing)} missing, {len(extra)} extra, {len(wrong)} placeholder/line-break problems")
         for k in (missing[:5] + wrong[:5]):
             print("   ", repr(k)[:100])
@@ -237,7 +244,7 @@ def prune():
     ks = set(keys())
     for code in CODES:
         d = load(code)
-        kept = {k: v for k, v in d.items() if k.split("#")[0] in ks}
+        kept = {k: v for k, v in d.items() if base(k) in ks}
         save(code, kept)
         print(f"{code}: {len(d) - len(kept)} dropped")
 

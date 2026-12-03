@@ -35,7 +35,7 @@ use crate::fluent::icons::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FreshPurge, PURGE_CONFIRM_ROUNDS,
     PurgeScope, app_name, purge_confirm_fresh,
@@ -2123,12 +2123,11 @@ impl Render for TimelineView {
 /// Header count for a whole day. The status bar counts every capture kept, so this one says it
 /// counts one day (sweep 12 V23: "113 captures" here beside "115 captures" there).
 fn day_count_text(count: usize, is_today: bool) -> String {
-    let n = format_int_commas(count as i64);
-    let noun = if count == 1 { tr("capture") } else { tr("captures") };
+    let n = count as i64;
     if is_today {
-        trf("{0} {1} today", &[&n, &noun])
+        trn(n, "{0} capture today", "{0} captures today")
     } else {
-        trf("{0} {1} this day", &[&n, &noun])
+        trn(n, "{0} capture this day", "{0} captures this day")
     }
 }
 
