@@ -362,7 +362,9 @@ impl OcrMath {
 
     /// 0.4.5: the order the other recognisers retry a weak box in (indexes into `names`, which
     /// holds the recognisers after the first): the one `hint` names, then recent winners (most
-    /// recent first), then the rest in manifest order rotated by `offset`; at most `cap`. Pure.
+    /// recent first), then the rest in manifest order rotated by `offset`; at most `cap`. The
+    /// last slot always goes to the rotation (sweep: three recent winners must not shut out a
+    /// script nobody hinted, such as Cyrillic, which main reads as punctuation). Pure.
     pub fn retry_order(
         names: &[String],
         hint: Option<&str>,
@@ -377,6 +379,9 @@ impl OcrMath {
             out.push(i);
         }
         for &i in recent {
+            if out.len() + 1 >= cap {
+                break;
+            }
             if i < names.len() && !out.contains(&i) {
                 out.push(i);
             }

@@ -1607,7 +1607,9 @@ impl RealState {
             let plan = self.power.plan();
             let npu_only = match tag {
                 "nsfw" => plan.image_models_npu_only,
-                "ocr" => plan.paddle_npu_only,
+                // 0.4.5 sweep: Paddle reads for a language Windows OCR lacks, so it may not be
+                // held to an NPU this PC may not have.
+                "ocr" => plan.paddle_npu_only && !self.windows_ocr_lacks_language(),
                 _ => false,
             };
             order.retain(|d| {
@@ -1730,7 +1732,24 @@ impl RealState {
             .filter(|r| !m.is_absent(&r.file) && !m.is_absent(&r.dict))
             .cloned()
             .collect();
-        let recs = OcrMath::pick_recognisers(&present, &codes);
+        let main_present = spec.rec.first().is_some_and(|r| present.iter().any(|p| p.name == r.name));
+        let recs = if main_present || present.iter().any(|r| r.replaces_main) {
+            let mut all = present.clone();
+            // Keep main first so pick_recognisers drops it (not a script) for `replacesMain`;
+            // with main's files absent its entry still stands there to be dropped.
+            if let Some(main) = spec.rec.first() {
+                match all.iter().position(|r| r.name == main.name) {
+                    Some(i) => {
+                        let m0 = all.remove(i);
+                        all.insert(0, m0);
+                    }
+                    None => all.insert(0, main.clone()),
+                }
+            }
+            OcrMath::pick_recognisers(&all, &codes)
+        } else {
+            Vec::new()
+        };
         if recs.is_empty() || m.is_absent(&spec.det.file) {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::OCR.to_string(),
@@ -2335,10 +2354,16 @@ impl IWorkerEngine for RealEngine {
 
     fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
         let st = self.state.lock().expect("real engine lock");
-        let mut st = self
+        // 0.4.5 sweep: every preload builds sessions with the process thread count the bench
+        // changes; wait for all of them (at most a few minutes), else skip the bench.
+        let (mut st, waited) = self
             .loaded
-            .wait_while(st, |st| st.preload.embedder)
+            .wait_timeout_while(st, Duration::from_secs(300), |st| st.preload.pending())
             .expect("real engine lock");
+        if waited.timed_out() {
+            Log::warn("cpu threads bench skipped: models still loading");
+            return Ok(None);
+        }
         st.bench_threads()
     }
 

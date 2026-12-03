@@ -127,6 +127,12 @@ impl PaddleOcr {
     pub const RETRY_CAP: usize = 3;
     /// 0.4.5: a recogniser after the first is freed when unused this long.
     pub const IDLE_UNLOAD: Duration = Duration::from_secs(600);
+    /// 0.4.5 sweep: most weak boxes retried per read (icons and noise would otherwise keep
+    /// every script recogniser busy and loaded).
+    pub const MAX_RETRY_BOXES: usize = 24;
+    /// 0.4.5 sweep: a box main read nothing from is retried only when at least this many times
+    /// wider than tall (a word, not an icon).
+    pub const EMPTY_RETRY_MIN_RATIO: f32 = 1.5;
     pub const BATCH: usize = 8;
     pub const WIDTH_STEP: i32 = 64;
 
@@ -307,11 +313,14 @@ impl PaddleOcr {
                 }
             }
         }
-        self.read(&RgbImage {
-            width: W,
-            height: H,
-            rgb,
-        })
+        self.read_with(
+            &RgbImage {
+                width: W,
+                height: H,
+                rgb,
+            },
+            false,
+        )
         .map(|_| ())
     }
 
@@ -321,6 +330,12 @@ impl PaddleOcr {
     }
 
     pub fn read(&mut self, img: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
+        self.read_with(img, true)
+    }
+
+    /// [`Self::read`]; `retry` false reads with the first recogniser only (warm-up: the
+    /// synthetic stripes would otherwise load script recognisers at start).
+    fn read_with(&mut self, img: &RgbImage, retry: bool) -> Result<Vec<OcrLine>, WorkerError> {
         self.unload_idle(Self::IDLE_UNLOAD);
         // E2: zeroize detector resize, input tensor, text-line crops and retry crops on drop.
         let (dw, dh) = OcrMath::det_size(img.width, img.height, self.det.max_side);
@@ -379,7 +394,7 @@ impl PaddleOcr {
             &crops,
             &boxes,
         )?;
-        if self.recs.len() > 1 {
+        if retry && self.recs.len() > 1 {
             self.retry_weak(&mut best, &crops, &boxes)?;
         }
         Ok(best
@@ -420,7 +435,14 @@ impl PaddleOcr {
         let mut plan: Vec<(usize, Vec<usize>)> = Vec::new();
         let mut capped = false;
         for (i, l) in best.iter().enumerate() {
+            if plan.len() >= Self::MAX_RETRY_BOXES {
+                break;
+            }
             if Self::passes(l, &boxes[i]) {
+                continue;
+            }
+            let b = &boxes[i];
+            if l.is_none() && (b.h <= 0 || (b.w as f32) < b.h as f32 * Self::EMPTY_RETRY_MIN_RATIO) {
                 continue;
             }
             let hint = l.as_ref().and_then(|x| OcrMath::script_hint(&x.text));
@@ -432,7 +454,7 @@ impl PaddleOcr {
             return Ok(());
         }
         if capped {
-            self.retry_offset = (self.retry_offset + Self::RETRY_CAP) % names.len();
+            self.retry_offset = (self.retry_offset + 1) % names.len();
         }
         for round in 0..Self::RETRY_CAP {
             // Group the boxes by the recogniser they try in this round.
@@ -457,13 +479,28 @@ impl PaddleOcr {
                     idx.iter().map(|&i| crops[i].clone()).collect::<Vec<RgbImage>>(),
                 );
                 let sub_boxes: Vec<TextBox> = idx.iter().map(|&i| boxes[i]).collect();
-                let alt = recognise_with(
+                let alt = match recognise_with(
                     &mut self.recs[r + 1],
                     &self.device,
                     self.fixed_shapes,
                     &sub_crops,
                     &sub_boxes,
-                )?;
+                ) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        // Sweep: one broken script recogniser must not fail the read (and move
+                        // OCR off its device); it is skipped from now on.
+                        let rec = &mut self.recs[r + 1];
+                        rec.broken = true;
+                        rec.graph = None;
+                        crate::hosting::Log::warn(&format!(
+                            "ocr: {} recogniser failed, skipped: {}",
+                            rec.spec.name,
+                            e.wire_message()
+                        ));
+                        continue;
+                    }
+                };
                 let mut won = false;
                 for (k, &i) in idx.iter().enumerate() {
                     let Some(a) = alt[k].as_ref() else {

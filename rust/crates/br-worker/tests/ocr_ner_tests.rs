@@ -444,7 +444,10 @@ fn retry_order_puts_hint_then_recent_winners_then_rotates_the_rest() {
         .map(|s| s.to_string())
         .collect();
     assert_eq!(vec![1, 0, 2], OcrMath::retry_order(&names, Some("cyrillic"), &[], 0, 3));
-    assert_eq!(vec![1, 4, 2], OcrMath::retry_order(&names, Some("cyrillic"), &[4, 2], 0, 3));
+    // The last slot always goes to the rotation (sweep): hint, one recent winner, rotation.
+    assert_eq!(vec![1, 4, 0], OcrMath::retry_order(&names, Some("cyrillic"), &[4, 2], 0, 3));
+    let eight: Vec<String> = (0..8).map(|i| format!("r{i}")).collect();
+    assert_eq!(vec![0, 1, 5], OcrMath::retry_order(&eight, None, &[0, 1, 2], 5, 3));
     assert_eq!(vec![3, 4, 0], OcrMath::retry_order(&names, None, &[], 3, 3));
     assert_eq!(vec![2, 3, 4, 0, 1], OcrMath::retry_order(&names, Some("missing"), &[9], 2, 9));
     assert!(OcrMath::retry_order(&[], Some("el"), &[0], 0, 3).is_empty());
@@ -2090,4 +2093,39 @@ fn good_reads_leave_the_other_recognisers_unloaded() {
         assert_eq!("call john", resp.ocr.unwrap().lines[0].text);
     }
     assert_eq!(0, loads.load(Ordering::Relaxed));
+}
+
+/// 0.4.5 sweep: a script recogniser that fails is skipped; the read keeps main's lines.
+#[test]
+fn failing_script_recogniser_is_skipped_and_main_lines_stay() {
+    let dir = ScopedDir::new("ocr-broken-script");
+    let models = dir.path().join("models");
+    install_two_rec_ocr(&models);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let inner = two_rec_backend(vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0], Arc::new(AtomicUsize::new(0)));
+    let cpu = dev_cpu();
+    let b: Arc<dyn IInferenceBackend> = Arc::new(MockBackend {
+        name: "Mock",
+        is_ov: false,
+        devices: vec![cpu],
+        loader: Box::new(move |model_path, device, shapes| {
+            if model_path.file_name().and_then(|s| s.to_str()) == Some("rec-cyr.onnx") {
+                return Err(WorkerError::DeviceFailed("broken script graph".into()));
+            }
+            inner.load(model_path, device, None, shapes)
+        }),
+    });
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+    for _ in 0..2 {
+        let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+        assert!(resp.ok, "{:?}", resp.error);
+        assert_eq!("a", resp.ocr.unwrap().lines[0].text);
+    }
 }
