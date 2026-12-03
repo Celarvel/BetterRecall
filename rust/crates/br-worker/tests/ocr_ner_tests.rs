@@ -414,14 +414,76 @@ fn pick_recognisers_always_keeps_main_and_picks_requested_scripts() {
 /// 0.4.5: main kept only the punctuation of a Russian line at 0.89 confidence (main PC test).
 #[test]
 fn coverage_flags_boxes_with_too_few_characters() {
-    // 300x24 box (ratio 12.5): 7 characters needed.
+    // 300x24 box (ratio 12.5): 7.5 non-space characters needed; spaces do not count.
     assert!(!OcrMath::coverage_ok(", :  ", 300, 24));
     assert!(OcrMath::coverage_ok("Hello world", 300, 24));
-    assert!(OcrMath::coverage_ok("abcdefg", 300, 24));
-    assert!(!OcrMath::coverage_ok("abcdef", 300, 24));
+    assert!(OcrMath::coverage_ok("abcdefgh", 300, 24));
+    assert!(!OcrMath::coverage_ok("abcdefg", 300, 24));
+    assert!(!OcrMath::coverage_ok("a b c d e f g", 300, 24));
+    // Main on a Korean line: one Han character for a 97x28 box (route sim).
+    assert!(!OcrMath::coverage_ok("\u{53ec}", 97, 28));
     // Short boxes are not judged; degenerate sizes pass.
-    assert!(OcrMath::coverage_ok("a", 80, 24));
+    assert!(OcrMath::coverage_ok("a", 56, 24));
     assert!(OcrMath::coverage_ok("", 0, 0));
+}
+
+/// 0.4.5 route fix: a script recogniser's read counts only in its own script.
+#[test]
+fn own_script_reads_are_trusted_and_others_are_not() {
+    assert!(OcrMath::in_own_script("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, 14:30", "cyrillic"));
+    assert!(!OcrMath::in_own_script("Tieng Viet co dau", "cyrillic"));
+    assert!(!OcrMath::in_own_script("2026", "korean"));
+    assert!(!OcrMath::in_own_script("\u{39f}\u{395}\u{3a9}", "korean"), "Greek is not Korean");
+    assert!(OcrMath::in_own_script("anything", "main"));
+    assert!(OcrMath::in_own_script("anything", "rec-vi"));
+}
+
+#[test]
+fn latin_lookalikes_of_cyrillic_are_suspect_and_camel_case_is_not() {
+    assert!(OcrMath::lookalike_suspect("Poccna, MockBa"));
+    assert!(!OcrMath::lookalike_suspect("JavaScript, TypeScript"));
+    // A false alarm: costs one retry, and main keeps it (the Cyrillic read is not better).
+    assert!(OcrMath::lookalike_suspect("MacBook"));
+    assert!(!OcrMath::lookalike_suspect("McDonald's"));
+    assert!(!OcrMath::lookalike_suspect("Privacy settings and screen recording"));
+    assert!(!OcrMath::lookalike_suspect("OK PDF"));
+}
+
+/// 0.4.5 route fix, measured on rendered lines (route sim): what the first recogniser reads
+/// from other scripts.
+#[test]
+fn weakness_spots_other_scripts_from_the_first_read() {
+    use br_worker::models::ocr::Weakness;
+    // Russian: only punctuation, high confidence.
+    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some((", :  ", 0.9)), 300, 28));
+    // Korean, Arabic: nothing read from a wide box.
+    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("", 0.0)), 125, 36));
+    assert_eq!(Weakness::Foreign, OcrMath::weakness(None, 125, 36));
+    // Greek: Greek letters in the read.
+    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("\u{3bb}\u{3bb}\u{3b7}\u{3bd}\u{3b9}", 0.86)), 200, 28));
+    // Telugu read as Latin garbage at 0.67.
+    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("n5000 35630803", 0.67)), 230, 32));
+    // Latin look-alikes of Cyrillic.
+    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("Poccna, MockBa", 0.95)), 170, 30));
+    // Good English, dates, short icons.
+    assert_eq!(Weakness::None, OcrMath::weakness(Some(("Privacy settings and screen recording", 1.0)), 330, 30));
+    // Digits only: enough characters, so only recent winners retry it (a Russian page then fixes
+    // "Сегодня в 14:30" read as "14:30"); never explored.
+    assert_eq!(Weakness::Weak, OcrMath::weakness(Some(("2026-12-03 14:30", 0.98)), 160, 30));
+    assert_eq!(Weakness::None, OcrMath::weakness(None, 30, 30));
+    // Blurry English: only recent winners retry it.
+    assert_eq!(Weakness::Weak, OcrMath::weakness(Some(("Settings", 0.8)), 80, 24));
+}
+
+#[test]
+fn main_keeps_a_bonus_only_for_clean_reads() {
+    let s = |t: &str, c: f32| OcrMath::main_score(Some((t, c)), 300, 28, 0.05);
+    assert!((s("Hello world wide", 0.9) - 0.95).abs() < 1e-6);
+    assert!((s(", :  ", 0.9) - 0.45).abs() < 1e-6, "no letters, too few characters: halved");
+    assert!((s("Poccna, MockBa again", 0.9) - 0.9).abs() < 1e-6, "look-alike: no bonus");
+    assert_eq!(-1.0, OcrMath::main_score(None, 300, 28, 0.05));
+    assert_eq!(None, OcrMath::alt_score("Hello world wide", 0.99, "cyrillic", 300, 28));
+    assert_eq!(Some(0.99), OcrMath::alt_score("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43c}\u{438}\u{440}", 0.99, "cyrillic", 200, 28));
 }
 
 #[test]
@@ -775,6 +837,9 @@ fn real_ocr_reads_image_files() {
     let images = var("BR_OCR_IMAGES");
     let report = var("BR_OCR_REPORT");
     let dir = ScopedDir::new("real-ocr-files");
+    if let Some(logs) = std::env::var_os("BR_OCR_LOGS") {
+        br_worker::hosting::Log::init(Some(PathBuf::from(logs)), "debug");
+    }
     let mut s = Settings::default();
     s.inference.model_dir = model_dir.to_string_lossy().into_owned();
     s.inference.device = "cpu".into();
@@ -804,15 +869,24 @@ fn real_ocr_reads_image_files() {
             height: h,
             stride: w * 4,
         };
+        // First read (may load recognisers), then a second read of the same page (steady state).
+        let t0 = Instant::now();
         let res = engine.ocr(&input, false).expect("real ocr");
-        let mut lines = res.lines.clone();
-        lines.sort_by_key(|l| (l.y, l.x));
-        let got: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+        let first_ms = t0.elapsed().as_millis();
+        let t1 = Instant::now();
+        let again = engine.ocr(&input, false).expect("real ocr again");
+        let second_ms = t1.elapsed().as_millis();
+        let text = |r: &br_contracts::OcrResult| {
+            let mut lines = r.lines.clone();
+            lines.sort_by_key(|l| (l.y, l.x));
+            lines.iter().map(|l| l.text.clone()).collect::<Vec<String>>().join(" | ")
+        };
         let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_string();
         out.push_str(&format!(
-            "{name}\t{}\t{}\n",
+            "{name}\t{}\t{}\t{first_ms} ms\t{second_ms} ms\t{}\n",
             want.trim().replace('\n', " | "),
-            got.join(" | ")
+            text(&res),
+            if text(&again) == text(&res) { "same" } else { "second read differs" }
         ));
     }
     std::fs::write(&report, out).expect("write report");
@@ -1994,16 +2068,19 @@ fn npu_only_paddle_ocr_that_fails_on_the_npu_leaves_windows_ocr_reading() {
     assert_eq!("windows", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
 }
 
-/// Manifest with `main` (rec.onnx) and `cyrillic` (rec-cyr.onnx), both with the 24-entry dict.
+/// Manifest with `main` (rec.onnx) and `cyrillic` (rec-cyr.onnx), both with 24-entry dicts; the
+/// Cyrillic dict has Cyrillic letters where main has a, c, h, j, l, n, o, so the indices that
+/// main reads as "call john" read as "\u{441}\u{430}\u{43b}\u{43b} \u{434}\u{43e}\u{436}\u{43d}" there.
 fn install_two_rec_ocr(model_dir: &Path) {
     let dir = ModelCatalog::dir(model_dir, ModelCatalog::OCR);
     let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
+    let cyr = "\u{430}\nb\n\u{441}\nd\ne\nf\nC\nJ\n\u{436}\ni\n\u{434}\nk\n\u{43b}\nm\n\u{43d}\n\u{43e}\np\nq\nr\ns\nt\nu\nS\nA";
     let files = vec![
         write_stub_file(&dir, "det.onnx", b"stub-det"),
         write_stub_file(&dir, "rec.onnx", b"stub-rec"),
         write_stub_file(&dir, "rec-cyr.onnx", b"stub-rec-cyr"),
         write_stub_file(&dir, "dict-main.txt", dict.as_bytes()),
-        write_stub_file(&dir, "dict-cyr.txt", dict.as_bytes()),
+        write_stub_file(&dir, "dict-cyr.txt", cyr.as_bytes()),
     ];
     let rec = |name: &str, file: &str, dict: &str, lang: &str| OcrRecSpec {
         name: name.to_string(),
@@ -2117,12 +2194,75 @@ fn wide_box_with_too_few_characters_is_read_by_another_recogniser() {
     assert!(resp.ok, "{:?}", resp.error);
     let ocr = resp.ocr.unwrap();
     assert_eq!(1, ocr.lines.len());
-    assert_eq!("call john", ocr.lines[0].text);
+    assert_eq!(CYR_READ, ocr.lines[0].text);
     assert_eq!(1, loads.load(Ordering::Relaxed), "second recogniser loaded once, on first use");
     // Next read: still loaded, no reload.
     let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
-    assert_eq!("call john", resp.ocr.unwrap().lines[0].text);
+    assert_eq!(CYR_READ, resp.ocr.unwrap().lines[0].text);
     assert_eq!(1, loads.load(Ordering::Relaxed));
+}
+
+const CYR_READ: &str = "\u{441}\u{430}\u{43b}\u{43b} \u{434}\u{43e}\u{436}\u{43d}";
+
+/// 0.4.5 route fix: when the other recogniser reads a foreign-looking box outside its own
+/// script, the first read stays, and the box is not explored again on the next reads.
+#[test]
+fn foreign_box_without_an_own_script_read_keeps_main_and_is_not_explored_again() {
+    let dir = ScopedDir::new("ocr-explore-memory");
+    let models = dir.path().join("models");
+    install_two_rec_ocr(&models);
+    // Second recogniser with the main (Latin) dict: its reads are not Cyrillic.
+    let d = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    let main_dict = std::fs::read(d.join("dict-main.txt")).unwrap();
+    std::fs::write(d.join("dict-cyr.txt"), main_dict).unwrap();
+    let mut m: ModelManifest = serde_json::from_slice(&std::fs::read(d.join("manifest.json")).unwrap()).unwrap();
+    for f in &mut m.files {
+        if f.file == "dict-cyr.txt" {
+            f.size = std::fs::metadata(d.join("dict-cyr.txt")).unwrap().len() as i64;
+        }
+    }
+    write_manifest(&d, &m);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let runs = Arc::new(AtomicUsize::new(0));
+    let inner = two_rec_backend(vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0], Arc::new(AtomicUsize::new(0)));
+    let cpu = dev_cpu();
+    let runs2 = Arc::clone(&runs);
+    let b: Arc<dyn IInferenceBackend> = Arc::new(MockBackend {
+        name: "Mock",
+        is_ov: false,
+        devices: vec![cpu],
+        loader: Box::new(move |model_path, device, shapes| {
+            let sess = inner.load(model_path, device, None, shapes)?;
+            if model_path.file_name().and_then(|s| s.to_str()) != Some("rec-cyr.onnx") {
+                return Ok(sess);
+            }
+            let runs3 = Arc::clone(&runs2);
+            let shared: Arc<std::sync::Mutex<Box<dyn IInferenceSession>>> = Arc::new(std::sync::Mutex::new(sess));
+            Ok(Box::new(FnSession {
+                device: dev_cpu(),
+                inputs: vec![spec("x", TensorType::Float32, &[-1, 3, 48, -1])],
+                outputs: vec![spec("out", TensorType::Float32, &[-1, 10, 26])],
+                handler: Box::new(move |inputs| {
+                    runs3.fetch_add(1, Ordering::Relaxed);
+                    shared.lock().unwrap().run(inputs)
+                }),
+            }))
+        }),
+    });
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+    for _ in 0..3 {
+        let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+        assert!(resp.ok, "{:?}", resp.error);
+        assert_eq!("a", resp.ocr.unwrap().lines[0].text);
+    }
+    assert_eq!(1, runs.load(Ordering::Relaxed), "explored once, then remembered");
 }
 
 /// 0.4.5: a box the first recogniser reads well never loads the others.

@@ -12,7 +12,7 @@ use br_contracts::OcrLine;
 use crate::inference::{DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession};
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
 use crate::models::manifest::{ModelManifest, OcrDetSpec, OcrRecSpec};
-use crate::models::ocr::ocr_math::{OcrMath, TextBox};
+use crate::models::ocr::ocr_math::{OcrMath, TextBox, Weakness};
 use crate::protocol::WorkerError;
 
 struct Recogniser {
@@ -103,6 +103,13 @@ impl Graph {
     }
 }
 
+/// 0.4.5: backend and device for the recognisers after the first.
+struct ScriptExec {
+    backend: Arc<dyn IInferenceBackend>,
+    device: DeviceInfo,
+    cache_dir: Option<PathBuf>,
+}
+
 /// PaddleOCR on one device: DB detector + main recogniser + optional language fallback recognisers.
 pub struct PaddleOcr {
     det: OcrDetSpec,
@@ -115,24 +122,32 @@ pub struct PaddleOcr {
     per_shape: bool,
     /// 0.4.5: indexes (into `recs[1..]`) of the recognisers that last won a retry, newest first.
     recent: Vec<usize>,
-    /// 0.4.5: where the next capped retry starts in manifest order, so a script nobody guessed is
-    /// reached within a few reads.
-    retry_offset: usize,
+    /// 0.4.5: reads so far (for the explore memory).
+    reads: u64,
+    /// 0.4.5: where the recognisers after the first run when not on the main device (CPU when
+    /// main runs on an NPU or GPU): a script recogniser read a few times a day must not compile
+    /// for every width bucket on an NPU (6 s each, measured).
+    script_exec: Option<ScriptExec>,
+    /// 0.4.5: boxes explored without a winner: (first read, width / 8, height / 4, read number).
+    explored: Vec<(String, i32, i32, u64)>,
 }
 
 impl PaddleOcr {
-    pub const RETRY_BELOW: f32 = 0.85;
+    pub const RETRY_BELOW: f32 = OcrMath::WEAK_BELOW;
     pub const MAIN_BONUS: f32 = 0.05;
-    /// 0.4.5: most other recognisers one weak box is retried on per read.
-    pub const RETRY_CAP: usize = 3;
+    /// 0.4.5: recent winners kept; they retry every weak box.
+    pub const RECENT_MAX: usize = 3;
+    /// 0.4.5: most foreign-looking boxes read by every recogniser per read.
+    pub const MAX_EXPLORE: usize = 3;
+    /// 0.4.5: reads before a box explored without a winner is explored again.
+    pub const EXPLORE_TTL: u64 = 30;
+    /// 0.4.5: boxes remembered as explored without a winner.
+    pub const EXPLORE_KEEP: usize = 64;
     /// 0.4.5: a recogniser after the first is freed when unused this long.
     pub const IDLE_UNLOAD: Duration = Duration::from_secs(600);
     /// 0.4.5 sweep: most weak boxes retried per read (icons and noise would otherwise keep
     /// every script recogniser busy and loaded).
     pub const MAX_RETRY_BOXES: usize = 24;
-    /// 0.4.5 sweep: a box main read nothing from is retried only when at least this many times
-    /// wider than tall (a word, not an icon).
-    pub const EMPTY_RETRY_MIN_RATIO: f32 = 1.5;
     pub const BATCH: usize = 8;
     pub const WIDTH_STEP: i32 = 64;
 
@@ -213,8 +228,21 @@ impl PaddleOcr {
             cache_dir: cache_pb,
             per_shape,
             recent: Vec::new(),
-            retry_offset: 0,
+            reads: 0,
+            explored: Vec::new(),
+            script_exec: None,
         })
+    }
+
+    /// 0.4.5: runs the recognisers after the first on `device` (dynamic shapes) instead of the
+    /// main device. Call before the first read.
+    pub fn run_scripts_on(&mut self, backend: Arc<dyn IInferenceBackend>, device: DeviceInfo, cache_dir: Option<&Path>) {
+        self.script_exec = Some(ScriptExec { backend, device, cache_dir: cache_dir.map(Path::to_path_buf) });
+    }
+
+    /// The device the recognisers after the first run on.
+    pub fn script_device(&self) -> &DeviceInfo {
+        self.script_exec.as_ref().map_or(&self.device, |s| &s.device)
     }
 
     /// Names of the recognisers loaded now (the first always; the others after first use).
@@ -247,14 +275,11 @@ impl PaddleOcr {
             return true;
         }
         let started = Instant::now();
-        match Graph::new(
-            Arc::clone(&self.backend),
-            self.device.clone(),
-            r.path.clone(),
-            r.spec.input.clone(),
-            self.cache_dir.clone(),
-            self.per_shape,
-        ) {
+        let (backend, device, cache, per_shape) = match &self.script_exec {
+            Some(s) if i > 0 => (Arc::clone(&s.backend), s.device.clone(), s.cache_dir.clone(), s.device.kind == DeviceKind::Npu),
+            _ => (Arc::clone(&self.backend), self.device.clone(), self.cache_dir.clone(), self.per_shape),
+        };
+        match Graph::new(backend, device, r.path.clone(), r.spec.input.clone(), cache, per_shape) {
             Ok(g) => {
                 r.graph = Some(g);
                 crate::hosting::Log::info(&format!(
@@ -404,127 +429,199 @@ impl PaddleOcr {
             .collect())
     }
 
-    /// A read that passes: confident, and enough characters for its box (0.4.5).
-    fn passes(l: &Option<OcrLine>, b: &TextBox) -> bool {
-        l.as_ref().is_some_and(|x| {
-            x.confidence >= Self::RETRY_BELOW && OcrMath::coverage_ok(&x.text, b.w, b.h)
-        })
-    }
-
-    /// 0.4.5: retries the boxes the first recogniser read weakly (low confidence, or too few
-    /// characters for the box) on the other recognisers, in [`OcrMath::retry_order`] per box,
-    /// at most [`Self::RETRY_CAP`] each; a box leaves the retry once a read passes. A box with no
-    /// passing read keeps its best score (first recogniser favoured by [`Self::MAIN_BONUS`]).
+    /// 0.4.5: retries the boxes the first recogniser read weakly ([`OcrMath::weakness`]).
+    ///
+    /// 1. The recognisers that won recently read every weak box, one batch each.
+    /// 2. A foreign-looking box still unsettled is read by every other recogniser (script hint
+    ///    first); the best read in its own script that beats the first recogniser wins, and the
+    ///    winner then reads the other unsettled boxes in one batch. At most
+    ///    [`Self::MAX_EXPLORE`] boxes are explored per read, and a box explored without a winner
+    ///    is not explored again for [`Self::EXPLORE_TTL`] reads.
+    ///
+    /// A read replaces the first recogniser's only when it is in the other recogniser's own
+    /// script and scores higher ([`OcrMath::alt_score`] against [`OcrMath::main_score`]).
     fn retry_weak(
         &mut self,
         best: &mut [Option<OcrLine>],
         crops: &[RgbImage],
         boxes: &[TextBox],
     ) -> Result<(), WorkerError> {
-        let names: Vec<String> = self.recs[1..].iter().map(|r| r.spec.name.clone()).collect();
+        self.reads = self.reads.wrapping_add(1);
+        let reads = self.reads;
+        self.explored.retain(|e| reads.wrapping_sub(e.3) < Self::EXPLORE_TTL);
+        fn as_read(l: &Option<OcrLine>) -> Option<(&str, f32)> {
+            l.as_ref().map(|x| (x.text.as_str(), x.confidence))
+        }
         let mut score: Vec<f32> = best
             .iter()
             .zip(boxes)
-            .map(|(l, b)| match l {
-                Some(x) if OcrMath::coverage_ok(&x.text, b.w, b.h) => x.confidence + Self::MAIN_BONUS,
-                Some(x) => x.confidence * 0.5,
-                None => -1.0,
-            })
+            .map(|(l, b)| OcrMath::main_score(as_read(l), b.w, b.h, Self::MAIN_BONUS))
             .collect();
-        // Per weak box, the recognisers still to try (indexes into `names`).
-        let mut plan: Vec<(usize, Vec<usize>)> = Vec::new();
-        let mut capped = false;
+        let mut weak: Vec<(usize, bool)> = Vec::new();
         for (i, l) in best.iter().enumerate() {
-            if plan.len() >= Self::MAX_RETRY_BOXES {
+            if weak.len() >= Self::MAX_RETRY_BOXES {
                 break;
             }
-            if Self::passes(l, &boxes[i]) {
-                continue;
+            match OcrMath::weakness(as_read(l), boxes[i].w, boxes[i].h) {
+                Weakness::None => {}
+                Weakness::Weak => weak.push((i, false)),
+                Weakness::Foreign => weak.push((i, true)),
             }
-            let b = &boxes[i];
-            if l.is_none() && (b.h <= 0 || (b.w as f32) < b.h as f32 * Self::EMPTY_RETRY_MIN_RATIO) {
-                continue;
-            }
-            let hint = l.as_ref().and_then(|x| OcrMath::script_hint(&x.text));
-            let order = OcrMath::retry_order(&names, hint, &self.recent, self.retry_offset, Self::RETRY_CAP);
-            capped |= hint.is_none() && names.len() > Self::RETRY_CAP;
-            plan.push((i, order));
         }
-        if plan.is_empty() {
+        if weak.is_empty() {
             return Ok(());
         }
-        if capped {
-            self.retry_offset = (self.retry_offset + 1) % names.len();
-        }
-        for round in 0..Self::RETRY_CAP {
-            // Group the boxes by the recogniser they try in this round.
-            let mut by_rec: HashMap<usize, Vec<usize>> = HashMap::new();
-            for (i, order) in &plan {
-                if let Some(&r) = order.get(round)
-                    && !Self::passes(&best[*i], &boxes[*i])
-                {
-                    by_rec.entry(r).or_default().push(*i);
-                }
-            }
-            if by_rec.is_empty() {
+        let mut settled = vec![false; best.len()];
+        // 1. Recent winners, newest first.
+        for r in self.recent.clone() {
+            let idx: Vec<usize> = weak.iter().map(|w| w.0).filter(|&i| !settled[i]).collect();
+            if idx.is_empty() {
                 break;
             }
-            let mut recs: Vec<(usize, Vec<usize>)> = by_rec.into_iter().collect();
-            recs.sort_by_key(|(r, _)| *r);
-            for (r, idx) in recs {
-                if !self.ensure_rec(r + 1) {
+            self.offer(r, &idx, best, &mut score, &mut settled, crops, boxes);
+        }
+        // 2. Explore foreign-looking boxes.
+        let n = self.recs.len() - 1;
+        let names: Vec<String> = self.recs[1..].iter().map(|r| r.spec.name.clone()).collect();
+        let mut explored_now = 0;
+        while explored_now < Self::MAX_EXPLORE {
+            let rep = weak
+                .iter()
+                .filter(|(i, foreign)| *foreign && !settled[*i] && !self.was_explored(&best[*i], &boxes[*i]))
+                .max_by_key(|(i, _)| boxes[*i].w)
+                .map(|w| w.0);
+            let Some(rep) = rep else {
+                break;
+            };
+            explored_now += 1;
+            let hint = best[rep].as_ref().and_then(|x| OcrMath::script_hint(&x.text));
+            let mut win: Option<(usize, f32, OcrLine)> = None;
+            for r in OcrMath::retry_order(&names, hint, &[], 0, n) {
+                if self.recent.contains(&r) {
                     continue;
                 }
-                let sub_crops = crate::ZeroOnDrop::new(
-                    idx.iter().map(|&i| crops[i].clone()).collect::<Vec<RgbImage>>(),
-                );
-                let sub_boxes: Vec<TextBox> = idx.iter().map(|&i| boxes[i]).collect();
-                let alt = match recognise_with(
-                    &mut self.recs[r + 1],
-                    &self.device,
-                    self.fixed_shapes,
-                    &sub_crops,
-                    &sub_boxes,
-                ) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        // Sweep: one broken script recogniser must not fail the read (and move
-                        // OCR off its device); it is skipped from now on.
-                        let rec = &mut self.recs[r + 1];
-                        rec.broken = true;
-                        rec.graph = None;
-                        crate::hosting::Log::warn(&format!(
-                            "ocr: {} recogniser failed, skipped: {}",
-                            rec.spec.name,
-                            e.wire_message()
-                        ));
-                        continue;
-                    }
+                let Some(alt) = self.run_rec(r, &[rep], crops, boxes) else {
+                    continue;
                 };
-                let mut won = false;
-                for (k, &i) in idx.iter().enumerate() {
-                    let Some(a) = alt[k].as_ref() else {
-                        continue;
-                    };
-                    let s = if OcrMath::coverage_ok(&a.text, boxes[i].w, boxes[i].h) {
-                        a.confidence
-                    } else {
-                        a.confidence * 0.5
-                    };
-                    if s > score[i] {
-                        score[i] = s;
-                        best[i] = Some(a.clone());
-                        won |= Self::passes(&best[i], &boxes[i]);
+                let Some(a) = alt.into_iter().next().flatten() else {
+                    continue;
+                };
+                let b = &boxes[rep];
+                if let Some(s) = OcrMath::alt_score(&a.text, a.confidence, &names[r], b.w, b.h)
+                    && s > score[rep]
+                    && win.as_ref().is_none_or(|w| s > w.1)
+                {
+                    win = Some((r, s, a));
+                }
+            }
+            match win {
+                Some((r, s, a)) => {
+                    score[rep] = s;
+                    best[rep] = Some(a);
+                    settled[rep] = true;
+                    self.note_winner(r);
+                    let idx: Vec<usize> = weak.iter().map(|w| w.0).filter(|&i| !settled[i]).collect();
+                    if !idx.is_empty() {
+                        self.offer(r, &idx, best, &mut score, &mut settled, crops, boxes);
                     }
                 }
-                if won {
-                    self.recent.retain(|&x| x != r);
-                    self.recent.insert(0, r);
-                    self.recent.truncate(Self::RETRY_CAP);
+                None => {
+                    let key = Self::explore_key(&best[rep], &boxes[rep]);
+                    if self.explored.len() >= Self::EXPLORE_KEEP {
+                        self.explored.remove(0);
+                    }
+                    self.explored.push((key.0, key.1, key.2, reads));
+                    settled[rep] = true;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Reads boxes `idx` with recogniser `r` (index into `recs[1..]`) and keeps each read that is
+    /// in its own script and beats the box's score; a box is settled once its kept read is
+    /// confident and covers the box.
+    #[allow(clippy::too_many_arguments)]
+    fn offer(
+        &mut self,
+        r: usize,
+        idx: &[usize],
+        best: &mut [Option<OcrLine>],
+        score: &mut [f32],
+        settled: &mut [bool],
+        crops: &[RgbImage],
+        boxes: &[TextBox],
+    ) {
+        let Some(alt) = self.run_rec(r, idx, crops, boxes) else {
+            return;
+        };
+        let name = self.recs[r + 1].spec.name.clone();
+        let mut won = false;
+        for (k, &i) in idx.iter().enumerate() {
+            let Some(a) = alt[k].as_ref() else {
+                continue;
+            };
+            let b = &boxes[i];
+            if let Some(s) = OcrMath::alt_score(&a.text, a.confidence, &name, b.w, b.h)
+                && s > score[i]
+            {
+                score[i] = s;
+                best[i] = Some(a.clone());
+                won = true;
+                if s >= OcrMath::WEAK_BELOW {
+                    settled[i] = true;
+                }
+            }
+        }
+        if won {
+            self.note_winner(r);
+        }
+    }
+
+    /// Runs recogniser `r` (index into `recs[1..]`) on boxes `idx`; None when it cannot load or
+    /// fails (sweep: one broken script recogniser must not fail the read or move OCR off its
+    /// device; it is skipped from then on).
+    fn run_rec(&mut self, r: usize, idx: &[usize], crops: &[RgbImage], boxes: &[TextBox]) -> Option<Vec<Option<OcrLine>>> {
+        if !self.ensure_rec(r + 1) {
+            return None;
+        }
+        let sub_crops = crate::ZeroOnDrop::new(idx.iter().map(|&i| crops[i].clone()).collect::<Vec<RgbImage>>());
+        let sub_boxes: Vec<TextBox> = idx.iter().map(|&i| boxes[i]).collect();
+        let (device, fixed) = match &self.script_exec {
+            Some(s) => (s.device.clone(), s.device.kind != DeviceKind::Cpu),
+            None => (self.device.clone(), self.fixed_shapes),
+        };
+        match recognise_with(&mut self.recs[r + 1], &device, fixed, &sub_crops, &sub_boxes) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                let rec = &mut self.recs[r + 1];
+                rec.broken = true;
+                rec.graph = None;
+                crate::hosting::Log::warn(&format!(
+                    "ocr: {} recogniser failed, skipped: {}",
+                    rec.spec.name,
+                    e.wire_message()
+                ));
+                None
+            }
+        }
+    }
+
+    fn note_winner(&mut self, r: usize) {
+        self.recent.retain(|&x| x != r);
+        self.recent.insert(0, r);
+        self.recent.truncate(Self::RECENT_MAX);
+    }
+
+    /// Box identity for the explore memory: the first read's text and the box size, rounded so
+    /// the same line one pixel off still matches.
+    fn explore_key(l: &Option<OcrLine>, b: &TextBox) -> (String, i32, i32) {
+        (l.as_ref().map(|x| x.text.clone()).unwrap_or_default(), b.w / 8, b.h / 4)
+    }
+
+    fn was_explored(&self, l: &Option<OcrLine>, b: &TextBox) -> bool {
+        let key = Self::explore_key(l, b);
+        self.explored.iter().any(|e| e.0 == key.0 && e.1 == key.1 && e.2 == key.2)
     }
 }
 

@@ -1766,9 +1766,16 @@ impl RealState {
         ));
         let setting = self.s.ocr_device.clone();
         let cands = self.candidates(&setting, "auto", "ocr", &m.hash, true, false)?;
+        // 0.4.5: script recognisers run on the CPU when main gets an NPU or GPU (no per-shape
+        // compiles for recognisers that read a few lines a day).
+        let cpu = cands
+            .iter()
+            .find(|c| c.device.kind == DeviceKind::Cpu)
+            .map(|c| (Arc::clone(&c.backend), c.device.clone(), c.cache_dir.clone()));
         let mut last: Option<String> = None;
         for c in cands {
             let started = Instant::now();
+            let script_cpu = if c.device.kind == DeviceKind::Cpu { None } else { cpu.clone() };
             match PaddleOcr::new(
                 Arc::clone(&c.backend),
                 c.device.clone(),
@@ -1778,6 +1785,9 @@ impl RealState {
                 None,
             )
             .and_then(|mut o| {
+                if let Some((b, d, cache)) = script_cpu {
+                    o.run_scripts_on(b, d, cache.as_deref());
+                }
                 o.warm_up()?;
                 Ok(o)
             }) {
@@ -1785,9 +1795,10 @@ impl RealState {
                     let label = NsfwDevicePlan::label(&c.device);
                     let loaded_recs = o.loaded_recognisers().join(", ");
                     Log::info(&format!(
-                        "ocr on {label} ({} {}): [{loaded_recs}], load {} ms",
+                        "ocr on {label} ({} {}): [{loaded_recs}], script recognisers on {}, load {} ms",
                         c.device.ep,
                         c.device.id,
+                        NsfwDevicePlan::label(o.script_device()),
                         started.elapsed().as_millis()
                     ));
                     let used: Vec<&str> = used.iter().map(String::as_str).collect();
