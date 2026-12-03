@@ -404,14 +404,22 @@ impl OcrMath {
         if !SCRIPT_RANGES.iter().any(|(n, _)| *n == name) {
             return true;
         }
-        let (mut letters, mut own) = (0usize, 0usize);
+        // Sweep: Latin and Han letters are neutral ("Настройки Windows", Korean with Hanja),
+        // but the own script must still be a good share of the whole line.
+        let (mut letters, mut other, mut own) = (0usize, 0usize, 0usize);
         for c in text.chars().filter(|c| c.is_alphabetic()) {
             letters += 1;
             if Self::script_of(c) == Some(name) {
                 own += 1;
+            } else if !Self::is_latin_or_han(c) {
+                other += 1;
             }
         }
-        letters > 0 && own * 10 >= letters * 6
+        own > 0 && own * 10 >= (own + other) * 6 && own * 10 >= letters * 3
+    }
+
+    fn is_latin_or_han(c: char) -> bool {
+        matches!(c as u32, 0x0041..=0x024F | 0x1E00..=0x1EFF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
     }
 
     /// 0.4.5: true when a word looks like Cyrillic read as Latin look-alikes ("MockBa",
@@ -422,12 +430,17 @@ impl OcrMath {
     pub fn lookalike_suspect(text: &str) -> bool {
         const ALL: &str = "aceopxykntmhrbuBHKMTAEOPCX";
         const CAPS: &str = "BHKMTAEOPCX";
-        text.split(|c: char| !c.is_alphabetic()).any(|word| {
-            let letters: Vec<char> = word.chars().collect();
-            letters.len() >= 3
-                && letters.iter().all(|c| ALL.contains(*c))
-                && letters.windows(2).any(|p| p[0].is_lowercase() && CAPS.contains(p[1]))
-        })
+        let words: Vec<Vec<char>> = text
+            .split(|c: char| !c.is_alphabetic())
+            .map(|w| w.chars().collect::<Vec<char>>())
+            .filter(|w| w.len() >= 2)
+            .collect();
+        let only_lookalike = |w: &Vec<char>| w.iter().all(|c| ALL.contains(*c));
+        let camel = words.iter().any(|w| {
+            w.len() >= 3 && only_lookalike(w) && w.windows(2).any(|p| p[0].is_lowercase() && CAPS.contains(p[1]))
+        });
+        // Sweep: the whole line must look like it ("eBay sale today" is English).
+        camel && words.iter().filter(|w| only_lookalike(w)).count() * 10 >= words.len() * 7
     }
 
     /// 0.4.5: how weak the first recogniser's read (`text`, `confidence`, or none) of a `w` x `h`
@@ -447,7 +460,9 @@ impl OcrMath {
         if letters && conf < Self::FOREIGN_BELOW && ratio >= 2.0 {
             return Weakness::Foreign;
         }
-        if conf < Self::WEAK_BELOW || (!letters && ratio >= Self::EMPTY_MIN_RATIO) {
+        // Sweep: a confident read of digits with enough characters ("2026-12-03", "300") is
+        // left alone; recent script winners must not re-read numbers as letters.
+        if conf < Self::WEAK_BELOW {
             return Weakness::Weak;
         }
         Weakness::None
@@ -460,7 +475,8 @@ impl OcrMath {
         let Some((text, conf)) = read else {
             return -1.0;
         };
-        let full = Self::has_letters(text) && Self::coverage_ok(text, w, h);
+        // Sweep: digits count like letters (a correct "2026" must not lose half its score).
+        let full = (Self::has_letters(text) || text.chars().any(|c| c.is_ascii_digit())) && Self::coverage_ok(text, w, h);
         if !full {
             conf * 0.5
         } else if Self::script_hint(text).is_none() && !Self::lookalike_suspect(text) {

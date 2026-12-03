@@ -120,16 +120,17 @@ pub struct PaddleOcr {
     backend: Arc<dyn IInferenceBackend>,
     cache_dir: Option<PathBuf>,
     per_shape: bool,
-    /// 0.4.5: indexes (into `recs[1..]`) of the recognisers that last won a retry, newest first.
-    recent: Vec<usize>,
+    /// 0.4.5: indexes (into `recs[1..]`) of the recognisers that last won a retry, newest first,
+    /// with the read number of their last win (dropped after [`Self::RECENT_TTL`] reads).
+    recent: Vec<(usize, u64)>,
     /// 0.4.5: reads so far (for the explore memory).
     reads: u64,
     /// 0.4.5: where the recognisers after the first run when not on the main device (CPU when
     /// main runs on an NPU or GPU): a script recogniser read a few times a day must not compile
     /// for every width bucket on an NPU (6 s each, measured).
     script_exec: Option<ScriptExec>,
-    /// 0.4.5: boxes explored without a winner: (first read, width / 8, height / 4, read number).
-    explored: Vec<(String, i32, i32, u64)>,
+    /// 0.4.5: boxes explored without a winner: (x, y, width, height in 16 px steps, read number).
+    explored: Vec<(i32, i32, i32, i32, u64)>,
 }
 
 impl PaddleOcr {
@@ -137,6 +138,8 @@ impl PaddleOcr {
     pub const MAIN_BONUS: f32 = 0.05;
     /// 0.4.5: recent winners kept; they retry every weak box.
     pub const RECENT_MAX: usize = 3;
+    /// 0.4.5 sweep: reads after its last win a recogniser stays a recent winner.
+    pub const RECENT_TTL: u64 = 60;
     /// 0.4.5: most foreign-looking boxes read by every recogniser per read.
     pub const MAX_EXPLORE: usize = 3;
     /// 0.4.5: reads before a box explored without a winner is explored again.
@@ -448,7 +451,10 @@ impl PaddleOcr {
     ) -> Result<(), WorkerError> {
         self.reads = self.reads.wrapping_add(1);
         let reads = self.reads;
-        self.explored.retain(|e| reads.wrapping_sub(e.3) < Self::EXPLORE_TTL);
+        self.explored.retain(|e| reads.wrapping_sub(e.4) < Self::EXPLORE_TTL);
+        let recs = &self.recs;
+        self.recent
+            .retain(|&(r, at)| reads.wrapping_sub(at) < Self::RECENT_TTL && !recs[r + 1].broken);
         fn as_read(l: &Option<OcrLine>) -> Option<(&str, f32)> {
             l.as_ref().map(|x| (x.text.as_str(), x.confidence))
         }
@@ -457,15 +463,18 @@ impl PaddleOcr {
             .zip(boxes)
             .map(|(l, b)| OcrMath::main_score(as_read(l), b.w, b.h, Self::MAIN_BONUS))
             .collect();
+        // Sweep: foreign-looking boxes first, so a table of weak numbers cannot fill the cap.
+        let grades: Vec<Weakness> = best
+            .iter()
+            .zip(boxes)
+            .map(|(l, b)| OcrMath::weakness(as_read(l), b.w, b.h))
+            .collect();
         let mut weak: Vec<(usize, bool)> = Vec::new();
-        for (i, l) in best.iter().enumerate() {
-            if weak.len() >= Self::MAX_RETRY_BOXES {
-                break;
-            }
-            match OcrMath::weakness(as_read(l), boxes[i].w, boxes[i].h) {
-                Weakness::None => {}
-                Weakness::Weak => weak.push((i, false)),
-                Weakness::Foreign => weak.push((i, true)),
+        for want in [Weakness::Foreign, Weakness::Weak] {
+            for (i, g) in grades.iter().enumerate() {
+                if *g == want && weak.len() < Self::MAX_RETRY_BOXES {
+                    weak.push((i, want == Weakness::Foreign));
+                }
             }
         }
         if weak.is_empty() {
@@ -473,7 +482,7 @@ impl PaddleOcr {
         }
         let mut settled = vec![false; best.len()];
         // 1. Recent winners, newest first.
-        for r in self.recent.clone() {
+        for r in self.recent.iter().map(|e| e.0).collect::<Vec<usize>>() {
             let idx: Vec<usize> = weak.iter().map(|w| w.0).filter(|&i| !settled[i]).collect();
             if idx.is_empty() {
                 break;
@@ -487,7 +496,7 @@ impl PaddleOcr {
         while explored_now < Self::MAX_EXPLORE {
             let rep = weak
                 .iter()
-                .filter(|(i, foreign)| *foreign && !settled[*i] && !self.was_explored(&best[*i], &boxes[*i]))
+                .filter(|(i, foreign)| *foreign && !settled[*i] && !self.was_explored(&boxes[*i]))
                 .max_by_key(|(i, _)| boxes[*i].w)
                 .map(|w| w.0);
             let Some(rep) = rep else {
@@ -497,7 +506,7 @@ impl PaddleOcr {
             let hint = best[rep].as_ref().and_then(|x| OcrMath::script_hint(&x.text));
             let mut win: Option<(usize, f32, OcrLine)> = None;
             for r in OcrMath::retry_order(&names, hint, &[], 0, n) {
-                if self.recent.contains(&r) {
+                if self.recent.iter().any(|e| e.0 == r) {
                     continue;
                 }
                 let Some(alt) = self.run_rec(r, &[rep], crops, boxes) else {
@@ -526,11 +535,11 @@ impl PaddleOcr {
                     }
                 }
                 None => {
-                    let key = Self::explore_key(&best[rep], &boxes[rep]);
+                    let key = Self::explore_key(&boxes[rep]);
                     if self.explored.len() >= Self::EXPLORE_KEEP {
                         self.explored.remove(0);
                     }
-                    self.explored.push((key.0, key.1, key.2, reads));
+                    self.explored.push((key.0, key.1, key.2, key.3, reads));
                     settled[rep] = true;
                 }
             }
@@ -608,20 +617,21 @@ impl PaddleOcr {
     }
 
     fn note_winner(&mut self, r: usize) {
-        self.recent.retain(|&x| x != r);
-        self.recent.insert(0, r);
+        self.recent.retain(|e| e.0 != r);
+        self.recent.insert(0, (r, self.reads));
         self.recent.truncate(Self::RECENT_MAX);
     }
 
-    /// Box identity for the explore memory: the first read's text and the box size, rounded so
-    /// the same line one pixel off still matches.
-    fn explore_key(l: &Option<OcrLine>, b: &TextBox) -> (String, i32, i32) {
-        (l.as_ref().map(|x| x.text.clone()).unwrap_or_default(), b.w / 8, b.h / 4)
+    /// Box identity for the explore memory: where the box is and its size, in 16 px steps
+    /// (sweep: the first read's text changes from read to read on noisy boxes, so it is not
+    /// part of the key).
+    fn explore_key(b: &TextBox) -> (i32, i32, i32, i32) {
+        ((b.x + 8) / 16, (b.y + 8) / 16, (b.w + 8) / 16, (b.h + 8) / 16)
     }
 
-    fn was_explored(&self, l: &Option<OcrLine>, b: &TextBox) -> bool {
-        let key = Self::explore_key(l, b);
-        self.explored.iter().any(|e| e.0 == key.0 && e.1 == key.1 && e.2 == key.2)
+    fn was_explored(&self, b: &TextBox) -> bool {
+        let k = Self::explore_key(b);
+        self.explored.iter().any(|e| (e.0, e.1, e.2, e.3) == k)
     }
 }
 

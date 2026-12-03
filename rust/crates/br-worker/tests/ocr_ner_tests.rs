@@ -435,6 +435,10 @@ fn own_script_reads_are_trusted_and_others_are_not() {
     assert!(!OcrMath::in_own_script("2026", "korean"));
     assert!(!OcrMath::in_own_script("\u{39f}\u{395}\u{3a9}", "korean"), "Greek is not Korean");
     assert!(OcrMath::in_own_script("anything", "main"));
+    // Sweep: Latin and Han are neutral; one stray letter is not enough.
+    assert!(OcrMath::in_own_script("\u{41d}\u{430}\u{441}\u{442}\u{440}\u{43e}\u{439}\u{43a}\u{438} Windows", "cyrillic"));
+    assert!(OcrMath::in_own_script("\u{5927}\u{97d3}\u{6c11}\u{570b} \u{d55c}\u{ad6d}", "korean"));
+    assert!(!OcrMath::in_own_script("Hello w\u{43e}rld", "cyrillic"));
     assert!(OcrMath::in_own_script("anything", "rec-vi"));
 }
 
@@ -447,6 +451,9 @@ fn latin_lookalikes_of_cyrillic_are_suspect_and_camel_case_is_not() {
     assert!(!OcrMath::lookalike_suspect("McDonald's"));
     assert!(!OcrMath::lookalike_suspect("Privacy settings and screen recording"));
     assert!(!OcrMath::lookalike_suspect("OK PDF"));
+    // Sweep: the whole line must look like it.
+    assert!(!OcrMath::lookalike_suspect("eBay sale today"));
+    assert!(!OcrMath::lookalike_suspect("iPhone und MacBook"));
 }
 
 /// 0.4.5 route fix, measured on rendered lines (route sim): what the first recogniser reads
@@ -467,9 +474,11 @@ fn weakness_spots_other_scripts_from_the_first_read() {
     assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("Poccna, MockBa", 0.95)), 170, 30));
     // Good English, dates, short icons.
     assert_eq!(Weakness::None, OcrMath::weakness(Some(("Privacy settings and screen recording", 1.0)), 330, 30));
-    // Digits only: enough characters, so only recent winners retry it (a Russian page then fixes
-    // "Сегодня в 14:30" read as "14:30"); never explored.
-    assert_eq!(Weakness::Weak, OcrMath::weakness(Some(("2026-12-03 14:30", 0.98)), 160, 30));
+    // Digits only with enough characters: left alone (sweep: recent script winners re-read
+    // numbers as look-alike letters).
+    assert_eq!(Weakness::None, OcrMath::weakness(Some(("2026-12-03 14:30", 0.98)), 160, 30));
+    assert_eq!(Weakness::None, OcrMath::weakness(Some(("300", 0.99)), 40, 20));
+    assert_eq!(Weakness::Weak, OcrMath::weakness(Some(("300", 0.6)), 40, 20));
     assert_eq!(Weakness::None, OcrMath::weakness(None, 30, 30));
     // Blurry English: only recent winners retry it.
     assert_eq!(Weakness::Weak, OcrMath::weakness(Some(("Settings", 0.8)), 80, 24));
@@ -480,8 +489,9 @@ fn main_keeps_a_bonus_only_for_clean_reads() {
     let s = |t: &str, c: f32| OcrMath::main_score(Some((t, c)), 300, 28, 0.05);
     assert!((s("Hello world wide", 0.9) - 0.95).abs() < 1e-6);
     assert!((s(", :  ", 0.9) - 0.45).abs() < 1e-6, "no letters, too few characters: halved");
-    assert!((s("Poccna, MockBa again", 0.9) - 0.9).abs() < 1e-6, "look-alike: no bonus");
+    assert!((s("Poccna, MockBa", 0.9) - 0.9).abs() < 1e-6, "look-alike: no bonus");
     assert_eq!(-1.0, OcrMath::main_score(None, 300, 28, 0.05));
+    assert!((OcrMath::main_score(Some(("2026-12-03", 0.98)), 160, 30, 0.05) - 1.03).abs() < 1e-6, "digits keep their score");
     assert_eq!(None, OcrMath::alt_score("Hello world wide", 0.99, "cyrillic", 300, 28));
     assert_eq!(Some(0.99), OcrMath::alt_score("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43c}\u{438}\u{440}", 0.99, "cyrillic", 200, 28));
 }
