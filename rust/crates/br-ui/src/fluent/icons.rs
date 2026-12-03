@@ -13,6 +13,7 @@ pub const CHROME_MINIMIZE: &str = "\u{E921}";
 pub const CHROME_MAXIMIZE: &str = "\u{E922}";
 pub const CHROME_RESTORE: &str = "\u{E923}";
 pub const CHROME_CLOSE: &str = "\u{E8BB}";
+pub const ACCEPT: &str = "\u{E8FB}";
 pub const DISMISS: &str = "\u{E711}";
 
 // MainWindow NavigationView items

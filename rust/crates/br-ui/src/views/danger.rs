@@ -6,24 +6,28 @@
 //! - S8-6: Purge All asks for the unlock password whenever Hello is unavailable and a password
 //!   is set (never falling back to a Hello prompt that cannot succeed).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, deferred,
+    div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, InfoBarSeverity, fluent_card,
-    render_content_dialog_focused, render_fluent_text_box,
+    FluentButton, FluentCalendarDatePicker, FluentCheckBox, FluentInfoBar, FluentProgressRing,
+    FluentTimePicker, InfoBarSeverity, fluent_card, render_calendar_popup,
+    render_content_dialog_focused, render_fluent_text_box, render_time_picker_popup,
+    time_picker_hour_index,
 };
-use crate::fluent::icons::{CALENDAR, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, title};
 use crate::i18n::{tr, trf};
@@ -80,11 +84,6 @@ fn wipe_needs_unlock(e: &AgentError) -> bool {
         || e.message == friendly_server_error(Some(AgentErrors::UNLOCK_REQUIRED))
 }
 
-/// Hour and minute boxes pad the same way: "00:00", never "0:00" (sweep 12 V32).
-fn time_part(n: u32) -> String {
-    format!("{n:02}")
-}
-
 fn wipe_refused_text(password_set: bool) -> &'static str {
     if password_set {
         tr("Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Enter your unlock password to delete everything.")
@@ -112,11 +111,24 @@ impl DateTimeSelection {
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(Utc::now)
     }
-
-    fn format_date(self) -> String {
-        format!("{}/{}/{}", self.date.month(), self.date.day(), self.date.year())
-    }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PickerSlot {
+    ExportFrom,
+    ExportTo,
+    RangeFrom,
+    RangeTo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PickerKind {
+    Date,
+    Time,
+}
+
+/// Window bounds of each picker trigger at the last paint (its flyout opens under it).
+type PickerBounds = Rc<RefCell<HashMap<(PickerSlot, PickerKind), Bounds<Pixels>>>>;
 
 pub struct DangerZoneView {
     agent: Arc<dyn AgentApi>,
@@ -146,6 +158,15 @@ pub struct DangerZoneView {
     range_from: DateTimeSelection,
     range_to: DateTimeSelection,
     purge_app_input: Entity<InputState>,
+
+    /// Currently open date/time flyout (at most one across the page).
+    open_picker: Option<(PickerSlot, PickerKind)>,
+    cal_year: i32,
+    cal_month: u32,
+    pending_time: (u32, u32),
+    time_hour_scroll: gpui::ScrollHandle,
+    time_min_scroll: gpui::ScrollHandle,
+    picker_bounds: PickerBounds,
 
     all_confirm_open: bool,
     all_phrase_input: Entity<InputState>,
@@ -225,6 +246,13 @@ impl DangerZoneView {
             range_from: start,
             range_to: end,
             purge_app_input,
+            open_picker: None,
+            cal_year: today.year(),
+            cal_month: today.month(),
+            pending_time: (0, 0),
+            time_hour_scroll: gpui::ScrollHandle::new(),
+            time_min_scroll: gpui::ScrollHandle::new(),
+            picker_bounds: Rc::new(RefCell::new(HashMap::new())),
             all_confirm_open: false,
             all_phrase_input,
             all_pass_input,
@@ -247,6 +275,7 @@ impl DangerZoneView {
 
     pub fn reload(&mut self, wipe_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.result_bar = None;
+        self.open_picker = None;
         self.wipe_refused = false;
         self.wipe_only = wipe_only && self.agent.status().locked;
         if self.wipe_only {
@@ -658,6 +687,7 @@ impl DangerZoneView {
 
     /// Page left or window hidden: a running export stops (WinUI Unloaded cancels it).
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+        self.open_picker = None;
         self.cancel_export();
         cx.notify();
     }
@@ -696,93 +726,249 @@ impl DangerZoneView {
         }
     }
 
-    fn render_date_picker(
+    fn selection(&self, slot: PickerSlot) -> DateTimeSelection {
+        match slot {
+            PickerSlot::ExportFrom => self.export_from,
+            PickerSlot::ExportTo => self.export_to,
+            PickerSlot::RangeFrom => self.range_from,
+            PickerSlot::RangeTo => self.range_to,
+        }
+    }
+
+    fn selection_mut(&mut self, slot: PickerSlot) -> &mut DateTimeSelection {
+        match slot {
+            PickerSlot::ExportFrom => &mut self.export_from,
+            PickerSlot::ExportTo => &mut self.export_to,
+            PickerSlot::RangeFrom => &mut self.range_from,
+            PickerSlot::RangeTo => &mut self.range_to,
+        }
+    }
+
+    fn toggle_date_picker(&mut self, slot: PickerSlot, cx: &mut Context<Self>) {
+        if self.open_picker == Some((slot, PickerKind::Date)) {
+            self.open_picker = None;
+        } else {
+            let d = self.selection(slot).date;
+            self.cal_year = d.year();
+            self.cal_month = d.month();
+            self.open_picker = Some((slot, PickerKind::Date));
+        }
+        cx.notify();
+    }
+
+    fn toggle_time_picker(&mut self, slot: PickerSlot, cx: &mut Context<Self>) {
+        if self.open_picker == Some((slot, PickerKind::Time)) {
+            self.open_picker = None;
+        } else {
+            let sel = self.selection(slot);
+            self.pending_time = (sel.hour, sel.minute);
+            self.time_hour_scroll
+                .scroll_to_item(time_picker_hour_index(sel.hour, crate::i18n::uses_12_hour_clock()));
+            self.time_min_scroll.scroll_to_item((sel.minute % 60) as usize);
+            self.open_picker = Some((slot, PickerKind::Time));
+        }
+        cx.notify();
+    }
+
+    fn picker_bounds_probe(&self, key: (PickerSlot, PickerKind)) -> impl IntoElement {
+        let map = self.picker_bounds.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                map.borrow_mut().insert(key, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn render_date_field(
+        &self,
         id: &'static str,
         header: &'static str,
-        sel: DateTimeSelection,
+        slot: PickerSlot,
         t: &FluentTheme,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover_bg = t.control_fill_secondary;
+        let sel = self.selection(slot);
+        let is_open = self.open_picker == Some((slot, PickerKind::Date));
         v_flex()
             .gap(px(8.0))
             .child(body(tr(header)).text_color(t.text_primary))
             .child(
-                h_flex()
-                    .id(id)
+                div()
+                    .relative()
                     .w(px(242.0))
-                    .h(px(32.0))
-                    .px(px(12.0))
-                    .items_center()
-                    .justify_between()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(t.control_stroke_default)
-                    .bg(t.control_fill_default)
-                    .cursor_pointer()
-                    .transitions(crate::motion::brushes)
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(on_click)
-                    .child(body(sel.format_date()).text_color(t.text_primary))
-                    .child(glyph_icon(CALENDAR, 14.0).text_color(t.text_secondary)),
+                    .child(
+                        FluentCalendarDatePicker::new(id, crate::i18n::short_date(sel.date))
+                            .w(px(242.0))
+                            .open(is_open)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_date_picker(slot, cx);
+                            })),
+                    )
+                    .child(self.picker_bounds_probe((slot, PickerKind::Date))),
             )
             .into_any_element()
     }
 
-    fn render_time_picker(
+    fn render_time_field(
+        &self,
         id: &'static str,
         header: &'static str,
-        sel: DateTimeSelection,
+        slot: PickerSlot,
         t: &FluentTheme,
-        on_bump_hour: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-        on_bump_min: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover_bg = t.control_fill_secondary;
+        let sel = self.selection(slot);
+        let is_open = self.open_picker == Some((slot, PickerKind::Time));
         v_flex()
             .gap(px(8.0))
             .child(body(tr(header)).text_color(t.text_primary))
             .child(
-                h_flex()
+                div()
+                    .relative()
                     .w(px(242.0))
-                    .h(px(32.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(t.control_stroke_default)
-                    .bg(t.control_fill_default)
-                    .overflow_hidden()
                     .child(
-                        div()
-                            .id((id, 0usize))
-                            .bg(crate::motion::clear_of(hover_bg))
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .transitions(crate::motion::brushes)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(on_bump_hour)
-                            .child(body(time_part(sel.hour)).text_color(t.text_primary)),
+                        FluentTimePicker::new(id, sel.hour, sel.minute)
+                            .open(is_open)
+                            .aria_label(tr(header))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_time_picker(slot, cx);
+                            })),
                     )
-                    .child(div().w(px(1.0)).h_full().bg(t.control_stroke_default))
-                    .child(
-                        div()
-                            .id((id, 1usize))
-                            .bg(crate::motion::clear_of(hover_bg))
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .transitions(crate::motion::brushes)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(on_bump_min)
-                            .child(body(time_part(sel.minute)).text_color(t.text_primary)),
-                    ),
+                    .child(self.picker_bounds_probe((slot, PickerKind::Time))),
             )
             .into_any_element()
+    }
+
+    fn render_picker_overlay(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, AnyElement)> {
+        let (slot, kind) = self.open_picker?;
+        let popup = match kind {
+            PickerKind::Date => {
+                let today = self.agent.now().with_timezone(&Local).date_naive();
+                let cy = self.cal_year;
+                let cm = self.cal_month;
+                let prev_ym = if cm <= 1 { (cy - 1, 12) } else { (cy, cm - 1) };
+                let next_ym = if cm >= 12 { (cy + 1, 1) } else { (cy, cm + 1) };
+                let weak = cx.entity().downgrade();
+                render_calendar_popup(
+                    "danger-cal-popup",
+                    cy,
+                    cm,
+                    self.selection(slot).date,
+                    today,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.cal_year = prev_ym.0;
+                        this.cal_month = prev_ym.1;
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        this.cal_year = next_ym.0;
+                        this.cal_month = next_ym.1;
+                        cx.notify();
+                    }),
+                    move |picked, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.selection_mut(slot).date = picked;
+                            this.open_picker = None;
+                            cx.notify();
+                        });
+                    },
+                )
+            }
+            PickerKind::Time => {
+                let (ph, pm) = self.pending_time;
+                let weak_change = cx.entity().downgrade();
+                let weak_accept = cx.entity().downgrade();
+                let weak_dismiss = cx.entity().downgrade();
+                render_time_picker_popup(
+                    "danger-time-popup",
+                    ph,
+                    pm,
+                    &self.time_hour_scroll,
+                    &self.time_min_scroll,
+                    t,
+                    move |h, m, _, cx| {
+                        let _ = weak_change.update(cx, |this, cx| {
+                            this.pending_time = (h, m);
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = weak_accept.update(cx, |this, cx| {
+                            let (h, m) = this.pending_time;
+                            let sel = this.selection_mut(slot);
+                            sel.hour = h;
+                            sel.minute = m;
+                            this.open_picker = None;
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = weak_dismiss.update(cx, |this, cx| {
+                            this.open_picker = None;
+                            cx.notify();
+                        });
+                    },
+                )
+            }
+        };
+
+        let vp = window.viewport_size();
+        let backdrop = deferred(
+            anchored()
+                .position(point(px(0.0), px(0.0)))
+                .child(
+                    div()
+                        .id("danger-picker-backdrop")
+                        .w(vp.width)
+                        .h(vp.height)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.open_picker = None;
+                                cx.notify();
+                            }),
+                        ),
+                ),
+        )
+        .priority(10)
+        .into_any_element();
+
+        let flyout = match self.picker_bounds.borrow().get(&(slot, kind)).copied() {
+            Some(b) => deferred(
+                anchored()
+                    .position(point(b.left(), b.bottom() + px(4.0)))
+                    .snap_to_window()
+                    .child(popup),
+            )
+            .priority(11)
+            .into_any_element(),
+            None => deferred(
+                anchored()
+                    .position(point(px(0.0), px(0.0)))
+                    .child(
+                        div()
+                            .w(vp.width)
+                            .h(vp.height)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(popup),
+                    ),
+            )
+            .priority(11)
+            .into_any_element(),
+        };
+
+        Some((backdrop, flyout))
     }
 }
 
@@ -1005,16 +1191,24 @@ impl Render for DangerZoneView {
         // (before any key handler), so `trap_tab` catches it: with a dialog open, Tab and
         // Shift+Tab switch between its two buttons; otherwise Root moves focus as usual.
         let tab = cx.entity().downgrade();
+        let picker_overlay = self.render_picker_overlay(&t, window, cx);
+
         let root = div()
             .id("danger-root")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
-                if this.dialog.is_some() && ev.keystroke.key == "escape" {
-                    this.dialog = None;
-                    cx.notify();
-                    cx.stop_propagation();
+                if ev.keystroke.key == "escape" {
+                    if this.dialog.is_some() {
+                        this.dialog = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if this.open_picker.is_some() {
+                        this.open_picker = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
                 }
             }));
         crate::fluent::controls::trap_tab(root, cx, move |_, window, cx| {
@@ -1133,61 +1327,35 @@ impl Render for DangerZoneView {
                             // 2. Export captures
                             .when(!wipe, |col| {
                                 let exp_from = picker_row(
-                                    Self::render_date_picker(
+                                    self.render_date_field(
                                         "exp-from-date",
                                         "From",
-                                        self.export_from,
+                                        PickerSlot::ExportFrom,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(d) = this.export_from.date.pred_opt() {
-                                                this.export_from.date = d;
-                                                cx.notify();
-                                            }
-                                        }),
+                                        cx,
                                     ),
-                                    Self::render_time_picker(
+                                    self.render_time_field(
                                         "exp-from-time",
                                         "From time",
-                                        self.export_from,
+                                        PickerSlot::ExportFrom,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.export_from.hour = (this.export_from.hour + 1) % 24;
-                                            cx.notify();
-                                        }),
-                                        cx.listener(|this, _, _, cx| {
-                                            this.export_from.minute =
-                                                (this.export_from.minute + 15) % 60;
-                                            cx.notify();
-                                        }),
+                                        cx,
                                     ),
                                 );
                                 let exp_to = picker_row(
-                                    Self::render_date_picker(
+                                    self.render_date_field(
                                         "exp-to-date",
                                         "To",
-                                        self.export_to,
+                                        PickerSlot::ExportTo,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(d) = this.export_to.date.succ_opt() {
-                                                this.export_to.date = d;
-                                                cx.notify();
-                                            }
-                                        }),
+                                        cx,
                                     ),
-                                    Self::render_time_picker(
+                                    self.render_time_field(
                                         "exp-to-time",
                                         "To time",
-                                        self.export_to,
+                                        PickerSlot::ExportTo,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.export_to.hour = (this.export_to.hour + 1) % 24;
-                                            cx.notify();
-                                        }),
-                                        cx.listener(|this, _, _, cx| {
-                                            this.export_to.minute =
-                                                (this.export_to.minute + 15) % 60;
-                                            cx.notify();
-                                        }),
+                                        cx,
                                     ),
                                 );
 
@@ -1265,61 +1433,35 @@ impl Render for DangerZoneView {
                             // 3. Delete a time range
                             .when(!wipe, |col| {
                                 let rng_from = picker_row(
-                                    Self::render_date_picker(
+                                    self.render_date_field(
                                         "rng-from-date",
                                         "From",
-                                        self.range_from,
+                                        PickerSlot::RangeFrom,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(d) = this.range_from.date.pred_opt() {
-                                                this.range_from.date = d;
-                                                cx.notify();
-                                            }
-                                        }),
+                                        cx,
                                     ),
-                                    Self::render_time_picker(
+                                    self.render_time_field(
                                         "rng-from-time",
                                         "From time",
-                                        self.range_from,
+                                        PickerSlot::RangeFrom,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.range_from.hour = (this.range_from.hour + 1) % 24;
-                                            cx.notify();
-                                        }),
-                                        cx.listener(|this, _, _, cx| {
-                                            this.range_from.minute =
-                                                (this.range_from.minute + 15) % 60;
-                                            cx.notify();
-                                        }),
+                                        cx,
                                     ),
                                 );
                                 let rng_to = picker_row(
-                                    Self::render_date_picker(
+                                    self.render_date_field(
                                         "rng-to-date",
                                         "To",
-                                        self.range_to,
+                                        PickerSlot::RangeTo,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(d) = this.range_to.date.succ_opt() {
-                                                this.range_to.date = d;
-                                                cx.notify();
-                                            }
-                                        }),
+                                        cx,
                                     ),
-                                    Self::render_time_picker(
+                                    self.render_time_field(
                                         "rng-to-time",
                                         "To time",
-                                        self.range_to,
+                                        PickerSlot::RangeTo,
                                         &t,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.range_to.hour = (this.range_to.hour + 1) % 24;
-                                            cx.notify();
-                                        }),
-                                        cx.listener(|this, _, _, cx| {
-                                            this.range_to.minute =
-                                                (this.range_to.minute + 15) % 60;
-                                            cx.notify();
-                                        }),
+                                        cx,
                                     ),
                                 );
 
@@ -1523,6 +1665,9 @@ impl Render for DangerZoneView {
                             ),
                     ),
             )
+            .when_some(picker_overlay, |d, (backdrop, flyout)| {
+                d.child(backdrop).child(flyout)
+            })
             .when_some(dialog_overlay, |d, el| {
                 d.child(
                     div()
@@ -1539,13 +1684,6 @@ impl Render for DangerZoneView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hour_and_minute_pad_alike() {
-        assert_eq!("00", time_part(0));
-        assert_eq!("07", time_part(7));
-        assert_eq!("23", time_part(23));
-    }
 
     #[test]
     fn refused_wipe_is_recognised_and_never_asks_for_a_passphrase() {

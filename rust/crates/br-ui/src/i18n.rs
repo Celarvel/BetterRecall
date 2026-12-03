@@ -284,6 +284,11 @@ pub fn short_time(h: u32, m: u32) -> String {
     })
 }
 
+/// Whether the Windows Regional Format uses a 12-hour clock (`short_time(13, 0)` has no "13").
+pub fn uses_12_hour_clock() -> bool {
+    !short_time(13, 0).contains("13")
+}
+
 pub fn local_short_date(ts: DateTime<Utc>) -> String {
     short_date(ts.with_timezone(&Local).date_naive())
 }
