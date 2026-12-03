@@ -2778,7 +2778,9 @@ impl AgentHost {
             {
                 sel.exclude(br_fetch::selection::SIGLIP, None);
             }
-            for id in ["nsfw-classifier", "ocr"] {
+            // 0.4.5 (user decision D1): every OCR recogniser stays installed; only the NSFW
+            // precision this PC does not load is pruned.
+            for id in ["nsfw-classifier"] {
                 let (Some(files), Some(comp)) = (used.components.get(id), catalog.component(id))
                 else {
                     continue;

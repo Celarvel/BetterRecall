@@ -324,13 +324,84 @@ impl OcrMath {
         t
     }
 
-    /// Recognisers to run for `ocr.languages`: first ("main") always, plus each other matching a base code.
+    /// 0.4.5: a box at least this many times wider than tall is judged by its character count.
+    pub const COVERAGE_MIN_RATIO: f32 = 4.0;
+    /// 0.4.5: fewest characters per unit of width/height a correct read has (measured: lines read
+    /// right never go under 1.0; Russian read by the main recogniser keeps about 0.25).
+    pub const COVERAGE_MIN_CHARS: f32 = 0.5;
+
+    /// 0.4.5: false when `text` has too few characters for a `w` x `h` box: the recogniser dropped
+    /// letters its dictionary lacks (main on Cyrillic keeps only the punctuation, at high
+    /// confidence). Short boxes are not judged. Pure.
+    pub fn coverage_ok(text: &str, w: i32, h: i32) -> bool {
+        if w <= 0 || h <= 0 {
+            return true;
+        }
+        let ratio = w as f32 / h as f32;
+        if ratio < Self::COVERAGE_MIN_RATIO {
+            return true;
+        }
+        text.trim().chars().count() as f32 >= ratio * Self::COVERAGE_MIN_CHARS
+    }
+
+    /// 0.4.5: the script recogniser `text` points to, from the first character of a script the
+    /// main recogniser does not cover. Pure.
+    pub fn script_hint(text: &str) -> Option<&'static str> {
+        text.chars().find_map(|c| match c as u32 {
+            0x0370..=0x03FF | 0x1F00..=0x1FFF => Some("el"),
+            0x0400..=0x052F => Some("cyrillic"),
+            0x0600..=0x06FF | 0x0750..=0x077F | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => Some("arabic"),
+            0x0900..=0x097F => Some("devanagari"),
+            0x0B80..=0x0BFF => Some("ta"),
+            0x0C00..=0x0C7F => Some("te"),
+            0x0E00..=0x0E7F => Some("th"),
+            0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => Some("korean"),
+            _ => None,
+        })
+    }
+
+    /// 0.4.5: the order the other recognisers retry a weak box in (indexes into `names`, which
+    /// holds the recognisers after the first): the one `hint` names, then recent winners (most
+    /// recent first), then the rest in manifest order rotated by `offset`; at most `cap`. Pure.
+    pub fn retry_order(
+        names: &[String],
+        hint: Option<&str>,
+        recent: &[usize],
+        offset: usize,
+        cap: usize,
+    ) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        if let Some(h) = hint
+            && let Some(i) = names.iter().position(|n| n == h)
+        {
+            out.push(i);
+        }
+        for &i in recent {
+            if i < names.len() && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        let n = names.len();
+        for k in 0..n {
+            let i = (offset + k) % n;
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        out.truncate(cap);
+        out
+    }
+
+    /// 0.4.5: every recogniser present, in reading order: the one with `replacesMain` (or else
+    /// the first, "main") first, then those matching a base code of `languages`, then the rest.
+    /// With `replacesMain` present, the first entry ("main") is left out.
     pub fn pick_recognisers(all: &[OcrRecSpec], languages: &[String]) -> Vec<OcrRecSpec> {
         let mut picked = Vec::new();
         if all.is_empty() {
             return picked;
         }
-        picked.push(all[0].clone());
+        let first = all.iter().position(|r| r.replaces_main).unwrap_or(0);
+        picked.push(all[first].clone());
         let codes: HashSet<String> = languages
             .iter()
             .filter_map(|l| {
@@ -343,8 +414,19 @@ impl OcrMath {
                 }
             })
             .collect();
-        for r in &all[1..] {
+        let rest: Vec<&OcrRecSpec> = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != first && *i != 0)
+            .map(|(_, r)| r)
+            .collect();
+        for r in &rest {
             if r.languages.iter().any(|lang| codes.contains(lang)) {
+                picked.push((*r).clone());
+            }
+        }
+        for r in rest {
+            if !picked.iter().any(|p| p.name == r.name) {
                 picked.push(r.clone());
             }
         }

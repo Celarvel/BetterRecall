@@ -72,6 +72,7 @@ fn install_mock_ocr(model_dir: &Path, mean: Vec<f32>, std: Vec<f32>) {
                 height: 48,
                 languages: vec!["en".to_string()],
                 classes: 26,
+                replaces_main: false,
             }],
         }),
         files,
@@ -389,14 +390,82 @@ fn pick_recognisers_always_keeps_main_and_picks_requested_scripts() {
         rec("cyrillic", &["ru", "uk"]),
         rec("korean", &["ko"]),
     ];
+    // 0.4.5 (D1/D2): every recogniser present takes part; profile languages come first.
     let p1 = OcrMath::pick_recognisers(&all, &["en-US".into(), "ru-RU".into()]);
     let n1: Vec<&str> = p1.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(vec!["main", "cyrillic"], n1);
+    assert_eq!(vec!["main", "cyrillic", "latin", "korean"], n1);
 
     let p2 = OcrMath::pick_recognisers(&all, &["ja-JP".into()]);
     let n2: Vec<&str> = p2.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(vec!["main"], n2);
+    assert_eq!(vec!["main", "latin", "cyrillic", "korean"], n2);
+
+    // A `replacesMain` recogniser reads first and main is left out.
+    let mut with_vi = all.clone();
+    with_vi.push(OcrRecSpec {
+        replaces_main: true,
+        ..rec("vietnamese", &["vi"])
+    });
+    let p3 = OcrMath::pick_recognisers(&with_vi, &["ko-KR".into()]);
+    let n3: Vec<&str> = p3.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(vec!["vietnamese", "korean", "latin", "cyrillic"], n3);
+    assert!(OcrMath::pick_recognisers(&[], &[]).is_empty());
 }
+
+/// 0.4.5: main kept only the punctuation of a Russian line at 0.89 confidence (main PC test).
+#[test]
+fn coverage_flags_boxes_with_too_few_characters() {
+    // 300x24 box (ratio 12.5): 7 characters needed.
+    assert!(!OcrMath::coverage_ok(", :  ", 300, 24));
+    assert!(OcrMath::coverage_ok("Hello world", 300, 24));
+    assert!(OcrMath::coverage_ok("abcdefg", 300, 24));
+    assert!(!OcrMath::coverage_ok("abcdef", 300, 24));
+    // Short boxes are not judged; degenerate sizes pass.
+    assert!(OcrMath::coverage_ok("a", 80, 24));
+    assert!(OcrMath::coverage_ok("", 0, 0));
+}
+
+#[test]
+fn script_hint_names_the_recogniser_for_the_first_foreign_letter() {
+    assert_eq!(Some("cyrillic"), OcrMath::script_hint("abc Привет"));
+    assert_eq!(Some("el"), OcrMath::script_hint("Eλληνι"));
+    assert_eq!(Some("korean"), OcrMath::script_hint("한국어"));
+    assert_eq!(Some("arabic"), OcrMath::script_hint("مرحبا"));
+    assert_eq!(Some("devanagari"), OcrMath::script_hint("नमस्ते"));
+    assert_eq!(Some("th"), OcrMath::script_hint("สวัสดี"));
+    assert_eq!(Some("ta"), OcrMath::script_hint("வணக்கம்"));
+    assert_eq!(Some("te"), OcrMath::script_hint("నమస్కారం"));
+    assert_eq!(None, OcrMath::script_hint("plain, 中文 and Tiếng Việt"));
+}
+
+#[test]
+fn retry_order_puts_hint_then_recent_winners_then_rotates_the_rest() {
+    let names: Vec<String> = ["korean", "cyrillic", "arabic", "devanagari", "th"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(vec![1, 0, 2], OcrMath::retry_order(&names, Some("cyrillic"), &[], 0, 3));
+    assert_eq!(vec![1, 4, 2], OcrMath::retry_order(&names, Some("cyrillic"), &[4, 2], 0, 3));
+    assert_eq!(vec![3, 4, 0], OcrMath::retry_order(&names, None, &[], 3, 3));
+    assert_eq!(vec![2, 3, 4, 0, 1], OcrMath::retry_order(&names, Some("missing"), &[9], 2, 9));
+    assert!(OcrMath::retry_order(&[], Some("el"), &[0], 0, 3).is_empty());
+}
+
+#[test]
+fn windows_lacks_language_only_when_paddle_reads_it() {
+    let codes: Vec<String> = vec!["vi-VN".into(), "en-US".into()];
+    let paddle: Vec<String> = vec!["en".into(), "vi".into(), "ru".into()];
+    let only_en = |c: &str| c.starts_with("en");
+    assert_eq!(
+        Some("vi-VN".to_string()),
+        RealEngine::windows_lacks_language(&codes, &paddle, only_en)
+    );
+    // Windows reads every language: laptop mode may use it.
+    assert_eq!(None, RealEngine::windows_lacks_language(&codes, &paddle, |_| true));
+    // A language neither reads (no Paddle recogniser) does not keep Paddle.
+    let xx: Vec<String> = vec!["xx-YY".into()];
+    assert_eq!(None, RealEngine::windows_lacks_language(&xx, &paddle, only_en));
+}
+
 
 #[test]
 fn boxes_extracts_separated_regions_above_thresh() {
@@ -1865,4 +1934,160 @@ fn npu_only_paddle_ocr_that_fails_on_the_npu_leaves_windows_ocr_reading() {
     assert_eq!(None, hello.image_embedding, "an NPU is present");
     let bytes = bgra_pixel_bytes(64, 64);
     assert_eq!("windows", engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine);
+}
+
+/// Manifest with `main` (rec.onnx) and `cyrillic` (rec-cyr.onnx), both with the 24-entry dict.
+fn install_two_rec_ocr(model_dir: &Path) {
+    let dir = ModelCatalog::dir(model_dir, ModelCatalog::OCR);
+    let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
+    let files = vec![
+        write_stub_file(&dir, "det.onnx", b"stub-det"),
+        write_stub_file(&dir, "rec.onnx", b"stub-rec"),
+        write_stub_file(&dir, "rec-cyr.onnx", b"stub-rec-cyr"),
+        write_stub_file(&dir, "dict-main.txt", dict.as_bytes()),
+        write_stub_file(&dir, "dict-cyr.txt", dict.as_bytes()),
+    ];
+    let rec = |name: &str, file: &str, dict: &str, lang: &str| OcrRecSpec {
+        name: name.to_string(),
+        file: file.to_string(),
+        dict: dict.to_string(),
+        input: "x".to_string(),
+        height: 48,
+        languages: vec![lang.to_string()],
+        classes: 26,
+        replaces_main: false,
+    };
+    let m = ModelManifest {
+        name: ModelCatalog::OCR.to_string(),
+        id: "synthetic/ocr".to_string(),
+        revision: "syn2".to_string(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".to_string(),
+                input: "x".to_string(),
+                thresh: 0.2,
+                box_thresh: 0.45,
+                unclip: 1.0,
+                mean: vec![0.5, 0.5, 0.5],
+                std: vec![0.5, 0.5, 0.5],
+                max_side: 320,
+            },
+            rec: vec![
+                rec("main", "rec.onnx", "dict-main.txt", "en"),
+                rec("cyrillic", "rec-cyr.onnx", "dict-cyr.txt", "ru"),
+            ],
+        }),
+        files,
+        ..ModelManifest::default()
+    };
+    write_manifest(&dir, &m);
+}
+
+/// Det: one box over the whole frame. `rec.onnx` reads `main_text` indices, `rec-cyr.onnx`
+/// reads "call john"; `cyr_loads` counts loads of the second recogniser.
+fn two_rec_backend(main_indices: Vec<usize>, cyr_loads: Arc<AtomicUsize>) -> Arc<dyn IInferenceBackend> {
+    let cpu = dev_cpu();
+    Arc::new(MockBackend {
+        name: "Mock",
+        is_ov: false,
+        devices: vec![cpu],
+        loader: Box::new(move |model_path, device, _| {
+            let file = model_path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let d = device.clone();
+            if file == "det.onnx" {
+                return Ok(Box::new(FnSession {
+                    device: d,
+                    inputs: vec![spec("x", TensorType::Float32, &[1, 3, -1, -1])],
+                    outputs: vec![spec("out", TensorType::Float32, &[1, 1, -1, -1])],
+                    handler: Box::new(move |inputs| {
+                        let h = inputs[0].shape[2] as i32;
+                        let w = inputs[0].shape[3] as i32;
+                        let mut prob = vec![0.0f32; (w * h) as usize];
+                        paint_box(&mut prob, w, 4, 4, (w - 4).max(8), (h - 4).max(8), 0.9);
+                        let mut map = HashMap::new();
+                        map.insert("out".into(), HostTensor::f("out", prob, &[1, 1, h as i64, w as i64]));
+                        Ok(map)
+                    }),
+                }));
+            }
+            let idx: Vec<usize> = if file == "rec-cyr.onnx" {
+                cyr_loads.fetch_add(1, Ordering::Relaxed);
+                vec![3, 1, 13, 0, 13, 25, 11, 16, 9, 15]
+            } else {
+                main_indices.clone()
+            };
+            Ok(Box::new(FnSession {
+                device: d,
+                inputs: vec![spec("x", TensorType::Float32, &[-1, 3, 48, -1])],
+                outputs: vec![spec("out", TensorType::Float32, &[-1, 10, 26])],
+                handler: Box::new(move |inputs| {
+                    let n = inputs[0].shape[0] as usize;
+                    let seq = rec_logits_for_indices(&idx, 26);
+                    let mut all = Vec::with_capacity(n * seq.len());
+                    for _ in 0..n {
+                        all.extend_from_slice(&seq);
+                    }
+                    let mut map = HashMap::new();
+                    map.insert("out".into(), HostTensor::f("out", all, &[n as i64, 10, 26]));
+                    Ok(map)
+                }),
+            }))
+        }),
+    })
+}
+
+/// 0.4.5 (D2): a wide box the first recogniser reads confidently but with too few characters
+/// (main on Russian) is read by another recogniser, which loads only then.
+#[test]
+fn wide_box_with_too_few_characters_is_read_by_another_recogniser() {
+    let dir = ScopedDir::new("ocr-coverage");
+    let models = dir.path().join("models");
+    install_two_rec_ocr(&models);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let loads = Arc::new(AtomicUsize::new(0));
+    // Main reads only "a" (one character) at full confidence.
+    let b = two_rec_backend(vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0], Arc::clone(&loads));
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp.ok, "{:?}", resp.error);
+    let ocr = resp.ocr.unwrap();
+    assert_eq!(1, ocr.lines.len());
+    assert_eq!("call john", ocr.lines[0].text);
+    assert_eq!(1, loads.load(Ordering::Relaxed), "second recogniser loaded once, on first use");
+    // Next read: still loaded, no reload.
+    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert_eq!("call john", resp.ocr.unwrap().lines[0].text);
+    assert_eq!(1, loads.load(Ordering::Relaxed));
+}
+
+/// 0.4.5: a box the first recogniser reads well never loads the others.
+#[test]
+fn good_reads_leave_the_other_recognisers_unloaded() {
+    let dir = ScopedDir::new("ocr-lazy");
+    let models = dir.path().join("models");
+    install_two_rec_ocr(&models);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let loads = Arc::new(AtomicUsize::new(0));
+    let b = two_rec_backend(vec![3, 1, 13, 0, 13, 25, 11, 16, 9, 15], Arc::clone(&loads));
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+    for _ in 0..3 {
+        let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+        assert!(resp.ok, "{:?}", resp.error);
+        assert_eq!("call john", resp.ocr.unwrap().lines[0].text);
+    }
+    assert_eq!(0, loads.load(Ordering::Relaxed));
 }

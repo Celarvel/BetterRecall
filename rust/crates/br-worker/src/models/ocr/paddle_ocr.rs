@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use br_contracts::OcrLine;
 
@@ -16,8 +17,14 @@ use crate::protocol::WorkerError;
 
 struct Recogniser {
     spec: OcrRecSpec,
-    graph: Graph,
+    /// 0.4.5: loaded on first use for the recognisers after the first, and freed after
+    /// [`PaddleOcr::IDLE_UNLOAD`] unused, so all 10 can be installed without holding 10 sessions.
+    graph: Option<Graph>,
+    path: PathBuf,
     table: Vec<String>,
+    last_used: Instant,
+    /// Loading failed on this device: skipped from then on.
+    broken: bool,
 }
 
 struct Graph {
@@ -103,11 +110,23 @@ pub struct PaddleOcr {
     recs: Vec<Recogniser>,
     fixed_shapes: bool,
     pub device: DeviceInfo,
+    backend: Arc<dyn IInferenceBackend>,
+    cache_dir: Option<PathBuf>,
+    per_shape: bool,
+    /// 0.4.5: indexes (into `recs[1..]`) of the recognisers that last won a retry, newest first.
+    recent: Vec<usize>,
+    /// 0.4.5: where the next capped retry starts in manifest order, so a script nobody guessed is
+    /// reached within a few reads.
+    retry_offset: usize,
 }
 
 impl PaddleOcr {
     pub const RETRY_BELOW: f32 = 0.85;
     pub const MAIN_BONUS: f32 = 0.05;
+    /// 0.4.5: most other recognisers one weak box is retried on per read.
+    pub const RETRY_CAP: usize = 3;
+    /// 0.4.5: a recogniser after the first is freed when unused this long.
+    pub const IDLE_UNLOAD: Duration = Duration::from_secs(600);
     pub const BATCH: usize = 8;
     pub const WIDTH_STEP: i32 = 64;
 
@@ -143,7 +162,7 @@ impl PaddleOcr {
         )?;
 
         let mut recs = Vec::with_capacity(recs_spec.len());
-        for r in recs_spec {
+        for (i, r) in recs_spec.iter().enumerate() {
             let dict = Self::load_dict(&manifest.path_of(&r.dict))
                 .map_err(|e| WorkerError::Internal(format!("ocr dict {}: {e}", r.name)))?;
             let table = OcrMath::table(&dict);
@@ -155,18 +174,26 @@ impl PaddleOcr {
                     r.classes
                 )));
             }
-            let graph = Graph::new(
-                Arc::clone(&backend),
-                device.clone(),
-                manifest.path_of(&r.file),
-                r.input.clone(),
-                cache_pb.clone(),
-                per_shape,
-            )?;
+            let path = manifest.path_of(&r.file);
+            let graph = if i == 0 {
+                Some(Graph::new(
+                    Arc::clone(&backend),
+                    device.clone(),
+                    path.clone(),
+                    r.input.clone(),
+                    cache_pb.clone(),
+                    per_shape,
+                )?)
+            } else {
+                None
+            };
             recs.push(Recogniser {
                 spec: r.clone(),
                 graph,
+                path,
                 table,
+                last_used: Instant::now(),
+                broken: false,
             });
         }
 
@@ -176,7 +203,71 @@ impl PaddleOcr {
             recs,
             fixed_shapes,
             device,
+            backend,
+            cache_dir: cache_pb,
+            per_shape,
+            recent: Vec::new(),
+            retry_offset: 0,
         })
+    }
+
+    /// Names of the recognisers loaded now (the first always; the others after first use).
+    pub fn loaded_recognisers(&self) -> Vec<String> {
+        self.recs
+            .iter()
+            .filter(|r| r.graph.is_some())
+            .map(|r| r.spec.name.clone())
+            .collect()
+    }
+
+    /// Frees the recognisers after the first unused for `idle` (0.4.5).
+    pub fn unload_idle(&mut self, idle: Duration) {
+        for r in self.recs.iter_mut().skip(1) {
+            if r.graph.is_some() && r.last_used.elapsed() >= idle {
+                r.graph = None;
+                crate::hosting::Log::info(&format!("ocr: {} recogniser freed (unused)", r.spec.name));
+            }
+        }
+    }
+
+    /// Loads recogniser `i` if needed; false when it cannot load on this device (then skipped).
+    fn ensure_rec(&mut self, i: usize) -> bool {
+        let r = &mut self.recs[i];
+        if r.broken {
+            return false;
+        }
+        r.last_used = Instant::now();
+        if r.graph.is_some() {
+            return true;
+        }
+        let started = Instant::now();
+        match Graph::new(
+            Arc::clone(&self.backend),
+            self.device.clone(),
+            r.path.clone(),
+            r.spec.input.clone(),
+            self.cache_dir.clone(),
+            self.per_shape,
+        ) {
+            Ok(g) => {
+                r.graph = Some(g);
+                crate::hosting::Log::info(&format!(
+                    "ocr: {} recogniser loaded, {} ms",
+                    r.spec.name,
+                    started.elapsed().as_millis()
+                ));
+                true
+            }
+            Err(e) => {
+                r.broken = true;
+                crate::hosting::Log::warn(&format!(
+                    "ocr: {} recogniser failed to load, skipped: {}",
+                    r.spec.name,
+                    e.wire_message()
+                ));
+                false
+            }
+        }
     }
 
     pub fn recognisers(&self) -> Vec<String> {
@@ -184,7 +275,13 @@ impl PaddleOcr {
     }
 
     pub fn compiled_graphs(&self) -> usize {
-        self.det_graph.count() + self.recs.iter().map(|r| r.graph.count()).sum::<usize>()
+        self.det_graph.count()
+            + self
+                .recs
+                .iter()
+                .filter_map(|r| r.graph.as_ref())
+                .map(Graph::count)
+                .sum::<usize>()
     }
 
     /// Dictionary file: one entry per line, UTF-8 (strips UTF-8 BOM and accepts CRLF).
@@ -224,6 +321,7 @@ impl PaddleOcr {
     }
 
     pub fn read(&mut self, img: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
+        self.unload_idle(Self::IDLE_UNLOAD);
         // E2: zeroize detector resize, input tensor, text-line crops and retry crops on drop.
         let (dw, dh) = OcrMath::det_size(img.width, img.height, self.det.max_side);
         let sized = crate::ZeroOnDrop::new(ImagePipeline::resize(img, dw, dh, "bilinear"));
@@ -282,57 +380,114 @@ impl PaddleOcr {
             &boxes,
         )?;
         if self.recs.len() > 1 {
-            let retry: Vec<usize> = best
-                .iter()
-                .enumerate()
-                .filter_map(|(i, l)| {
-                    if l.as_ref().is_none_or(|x| x.confidence < Self::RETRY_BELOW) {
-                        Some(i)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let mut score: Vec<f32> = best
-                .iter()
-                .map(|l| {
-                    l.as_ref()
-                        .map(|x| x.confidence + Self::MAIN_BONUS)
-                        .unwrap_or(-1.0)
-                })
-                .collect();
-            if !retry.is_empty() {
-                let retry_crops = crate::ZeroOnDrop::new(
-                    retry
-                        .iter()
-                        .map(|&i| crops[i].clone())
-                        .collect::<Vec<RgbImage>>(),
-                );
-                let retry_boxes: Vec<TextBox> = retry.iter().map(|&i| boxes[i]).collect();
-                for r in &mut self.recs[1..] {
-                    let alt = recognise_with(
-                        r,
-                        &self.device,
-                        self.fixed_shapes,
-                        &retry_crops,
-                        &retry_boxes,
-                    )?;
-                    for (k, &orig_idx) in retry.iter().enumerate() {
-                        if let Some(a) = alt[k].as_ref()
-                            && a.confidence > score[orig_idx]
-                        {
-                            score[orig_idx] = a.confidence;
-                            best[orig_idx] = Some(a.clone());
-                        }
-                    }
-                }
-            }
+            self.retry_weak(&mut best, &crops, &boxes)?;
         }
         Ok(best
             .into_iter()
             .flatten()
             .filter(|l| !l.text.trim().is_empty())
             .collect())
+    }
+
+    /// A read that passes: confident, and enough characters for its box (0.4.5).
+    fn passes(l: &Option<OcrLine>, b: &TextBox) -> bool {
+        l.as_ref().is_some_and(|x| {
+            x.confidence >= Self::RETRY_BELOW && OcrMath::coverage_ok(&x.text, b.w, b.h)
+        })
+    }
+
+    /// 0.4.5: retries the boxes the first recogniser read weakly (low confidence, or too few
+    /// characters for the box) on the other recognisers, in [`OcrMath::retry_order`] per box,
+    /// at most [`Self::RETRY_CAP`] each; a box leaves the retry once a read passes. A box with no
+    /// passing read keeps its best score (first recogniser favoured by [`Self::MAIN_BONUS`]).
+    fn retry_weak(
+        &mut self,
+        best: &mut [Option<OcrLine>],
+        crops: &[RgbImage],
+        boxes: &[TextBox],
+    ) -> Result<(), WorkerError> {
+        let names: Vec<String> = self.recs[1..].iter().map(|r| r.spec.name.clone()).collect();
+        let mut score: Vec<f32> = best
+            .iter()
+            .zip(boxes)
+            .map(|(l, b)| match l {
+                Some(x) if OcrMath::coverage_ok(&x.text, b.w, b.h) => x.confidence + Self::MAIN_BONUS,
+                Some(x) => x.confidence * 0.5,
+                None => -1.0,
+            })
+            .collect();
+        // Per weak box, the recognisers still to try (indexes into `names`).
+        let mut plan: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut capped = false;
+        for (i, l) in best.iter().enumerate() {
+            if Self::passes(l, &boxes[i]) {
+                continue;
+            }
+            let hint = l.as_ref().and_then(|x| OcrMath::script_hint(&x.text));
+            let order = OcrMath::retry_order(&names, hint, &self.recent, self.retry_offset, Self::RETRY_CAP);
+            capped |= hint.is_none() && names.len() > Self::RETRY_CAP;
+            plan.push((i, order));
+        }
+        if plan.is_empty() {
+            return Ok(());
+        }
+        if capped {
+            self.retry_offset = (self.retry_offset + Self::RETRY_CAP) % names.len();
+        }
+        for round in 0..Self::RETRY_CAP {
+            // Group the boxes by the recogniser they try in this round.
+            let mut by_rec: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (i, order) in &plan {
+                if let Some(&r) = order.get(round)
+                    && !Self::passes(&best[*i], &boxes[*i])
+                {
+                    by_rec.entry(r).or_default().push(*i);
+                }
+            }
+            if by_rec.is_empty() {
+                break;
+            }
+            let mut recs: Vec<(usize, Vec<usize>)> = by_rec.into_iter().collect();
+            recs.sort_by_key(|(r, _)| *r);
+            for (r, idx) in recs {
+                if !self.ensure_rec(r + 1) {
+                    continue;
+                }
+                let sub_crops = crate::ZeroOnDrop::new(
+                    idx.iter().map(|&i| crops[i].clone()).collect::<Vec<RgbImage>>(),
+                );
+                let sub_boxes: Vec<TextBox> = idx.iter().map(|&i| boxes[i]).collect();
+                let alt = recognise_with(
+                    &mut self.recs[r + 1],
+                    &self.device,
+                    self.fixed_shapes,
+                    &sub_crops,
+                    &sub_boxes,
+                )?;
+                let mut won = false;
+                for (k, &i) in idx.iter().enumerate() {
+                    let Some(a) = alt[k].as_ref() else {
+                        continue;
+                    };
+                    let s = if OcrMath::coverage_ok(&a.text, boxes[i].w, boxes[i].h) {
+                        a.confidence
+                    } else {
+                        a.confidence * 0.5
+                    };
+                    if s > score[i] {
+                        score[i] = s;
+                        best[i] = Some(a.clone());
+                        won |= Self::passes(&best[i], &boxes[i]);
+                    }
+                }
+                if won {
+                    self.recent.retain(|&x| x != r);
+                    self.recent.insert(0, r);
+                    self.recent.truncate(Self::RETRY_CAP);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -344,6 +499,10 @@ fn recognise_with(
     boxes: &[TextBox],
 ) -> Result<Vec<Option<OcrLine>>, WorkerError> {
     let height = r.spec.height;
+    let graph = r
+        .graph
+        .as_mut()
+        .ok_or_else(|| WorkerError::Internal(format!("ocr {} not loaded", r.spec.name)))?;
     let mut result: Vec<Option<OcrLine>> = vec![None; crops.len()];
     let mut order: Vec<usize> = (0..crops.len()).collect();
     order.sort_by(|&a, &b| {
@@ -379,7 +538,7 @@ fn recognise_with(
         let mut tensor =
             crate::ZeroOnDrop::new(OcrMath::rec_tensor(&resized, height, width, n)?);
         let rec_shape = [n as i64, 3, height as i64, width as i64];
-        let rec_session = r.graph.session(&rec_shape)?;
+        let rec_session = graph.session(&rec_shape)?;
         let rec_inputs = crate::ZeroOnDrop::new([HostTensor::f(
             r.spec.input.clone(),
             std::mem::take(&mut *tensor),

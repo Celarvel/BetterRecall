@@ -38,6 +38,14 @@ pub struct WindowsOcr {
 }
 
 impl WindowsOcr {
+    /// 0.4.5: an installed Windows OCR pack reads `code` (a BCP-47 tag such as `vi-VN`).
+    pub fn supports(code: &str) -> bool {
+        ensure_winrt_mta();
+        Language::CreateLanguage(&HSTRING::from(code))
+            .ok()
+            .is_some_and(|lang| OcrEngine::IsLanguageSupported(&lang).unwrap_or(false))
+    }
+
     /// `None` when no requested language and no profile language has an installed OCR pack.
     pub fn try_create(languages: &[String]) -> Option<Self> {
         ensure_winrt_mta();

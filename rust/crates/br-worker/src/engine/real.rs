@@ -27,7 +27,7 @@ use crate::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
 use crate::models::catalog::ModelCatalog;
 use crate::models::embedder::Embedder;
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
-use crate::models::manifest::ModelManifest;
+use crate::models::manifest::{ModelManifest, OcrRecSpec};
 use crate::models::ner::{NerGate, PiiNer};
 use crate::models::nsfw_gate::{NsfwCandidate, NsfwGate};
 use crate::models::ocr::windows_ocr::user_profile_languages;
@@ -156,6 +156,9 @@ struct RealState {
     preload_started: bool,
     /// Windows OCR has no language pack for the OCR languages: it cannot stand in for PaddleOCR.
     win_ocr_missing: bool,
+    /// 0.4.5: an OCR language Windows OCR cannot read but PaddleOCR can (Vietnamese): the
+    /// laptop mode then keeps PaddleOCR. `None` until first asked.
+    win_ocr_lacks: Option<bool>,
     stand_in_logged: bool,
     /// `inference.laptopMode` and the power state (0.4.4).
     power: Arc<PowerWatch>,
@@ -284,6 +287,22 @@ impl RealEngine {
         } else {
             OcrRoute::WindowsStandIn
         }
+    }
+
+    /// 0.4.5: the first of `codes` Windows OCR cannot read (`supports`) whose base language a
+    /// PaddleOCR recogniser lists in `paddle`. Pure apart from `supports`.
+    pub fn windows_lacks_language(
+        codes: &[String],
+        paddle: &[String],
+        supports: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        codes
+            .iter()
+            .find(|c| {
+                let base = c.split('-').next().unwrap_or("").to_ascii_lowercase();
+                !base.is_empty() && paddle.contains(&base) && !supports(c)
+            })
+            .cloned()
     }
 
     /// Snapshot of accelerators marked failed in this process (for tests).
@@ -421,6 +440,7 @@ impl RealState {
             preload: Preload::default(),
             preload_started: false,
             win_ocr_missing: false,
+            win_ocr_lacks: None,
             stand_in_logged: false,
             power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
             paddle_deferred: false,
@@ -593,7 +613,30 @@ impl RealState {
             return false;
         }
         let plan = self.power.plan();
-        plan.windows_ocr || (plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu()))
+        let wants =
+            plan.windows_ocr || (plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu()));
+        wants && !self.windows_ocr_lacks_language()
+    }
+
+    /// 0.4.5: true when an OCR language has no Windows OCR pack here but a PaddleOCR
+    /// recogniser reads it; asked once per settings.
+    fn windows_ocr_lacks_language(&mut self) -> bool {
+        if let Some(v) = self.win_ocr_lacks {
+            return v;
+        }
+        let codes = self.ocr_language_codes();
+        let paddle: Vec<String> = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)
+            .and_then(|m| m.ocr.clone())
+            .map(|o| o.rec.iter().flat_map(|r| r.languages.clone()).collect())
+            .unwrap_or_default();
+        let lacks = RealEngine::windows_lacks_language(&codes, &paddle, WindowsOcr::supports);
+        if let Some(code) = lacks.as_ref() {
+            Log::info(&format!(
+                "ocr: Windows OCR has no {code} pack here; PaddleOCR keeps reading in laptop mode"
+            ));
+        }
+        self.win_ocr_lacks = Some(lacks.is_some());
+        lacks.is_some()
     }
 
     fn main_backend(&mut self) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
@@ -1574,17 +1617,25 @@ impl RealState {
             .as_ref()
             .ok_or_else(|| WorkerError::Internal("ocr manifest lacks ocr".into()))?;
         let codes = self.ocr_language_codes();
-        let mut recs = OcrMath::pick_recognisers(&spec.rec, &codes);
-        // 0.4.3: scripts pruned on this PC are skipped and offered for download; the rest read.
-        let absent: Vec<&str> = recs
+        // 0.4.3: files missing on this PC are skipped and offered for download; the rest read.
+        // 0.4.5: every recogniser present takes part (the others load on first use), so text in
+        // a script outside the profile languages is still read.
+        let absent: Vec<&str> = spec
+            .rec
             .iter()
             .flat_map(|r| [r.file.as_str(), r.dict.as_str()])
             .filter(|f| m.is_absent(f))
             .collect();
         if !absent.is_empty() {
             crate::models::needs::need(&m, &absent);
-            recs.retain(|r| !m.is_absent(&r.file) && !m.is_absent(&r.dict));
         }
+        let present: Vec<OcrRecSpec> = spec
+            .rec
+            .iter()
+            .filter(|r| !m.is_absent(&r.file) && !m.is_absent(&r.dict))
+            .cloned()
+            .collect();
+        let recs = OcrMath::pick_recognisers(&present, &codes);
         if recs.is_empty() || m.is_absent(&spec.det.file) {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::OCR.to_string(),
@@ -1618,7 +1669,7 @@ impl RealState {
             }) {
                 Ok(o) => {
                     let label = NsfwDevicePlan::label(&c.device);
-                    let loaded_recs = o.recognisers().join(", ");
+                    let loaded_recs = o.loaded_recognisers().join(", ");
                     Log::info(&format!(
                         "ocr on {label} ({} {}): [{loaded_recs}], load {} ms",
                         c.device.ep,

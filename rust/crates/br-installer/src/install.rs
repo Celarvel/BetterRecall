@@ -1695,6 +1695,10 @@ pub(crate) fn apply_hardware_selection(
     if !profile.intel_npu || (!had_file && !siglip_present) {
         sel.exclude(br_fetch::selection::SIGLIP, None);
     }
+    // 0.4.5 (user decision D1): every OCR recogniser is installed; scripts an earlier version
+    // pruned after a benchmark come back with this setup's download.
+    sel.exclude_files.remove("ocr");
+    sel.exclude_components.remove("ocr");
 }
 
 /// Sweep 13 N11: the selection [`write_model_selection`] will write, without writing it, so
@@ -2206,6 +2210,19 @@ impl Drop for OwnedMutex {
 mod tests {
     use super::*;
     use crate::payload::{SETUP_JSON, SetupManifest, append_payload};
+
+    /// 0.4.5 D1: OCR scripts pruned by 0.4.3/0.4.4 are selected again; other exclusions stay.
+    #[test]
+    fn hardware_selection_brings_back_pruned_ocr_scripts() {
+        let mut sel = br_fetch::Selection::default();
+        sel.exclude("ocr", Some(&["rec-korean.onnx".to_string(), "dict-korean.txt".to_string()]));
+        sel.exclude("nsfw-classifier", Some(&["model_fp16.onnx".to_string()]));
+        let profile = br_fetch::HardwareProfile::default();
+        apply_hardware_selection(&mut sel, &profile, true, false);
+        assert!(!sel.exclude_files.contains_key("ocr"));
+        assert!(sel.exclude_files.contains_key("nsfw-classifier"));
+        assert!(sel.wants_component("ocr"));
+    }
     use zip::CompressionMethod;
     use zip::write::{SimpleFileOptions, ZipWriter};
 
