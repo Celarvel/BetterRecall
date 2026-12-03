@@ -24,6 +24,7 @@ use crate::fluent::icons::{DELETE, WARNING, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, title};
+use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, Settings, friendly_error_text};
 use crate::platform::hotkey_probe;
 use crate::views::settings_schema::{
@@ -112,7 +113,7 @@ impl ShortcutsView {
             spec,
             current,
             pending: None,
-            message: "Press the new key combination.".to_string(),
+            message: tr("Press the new key combination.").to_string(),
             can_save: false,
         });
         window.focus(&self.focus_handle, cx);
@@ -233,7 +234,7 @@ impl ShortcutsView {
                 k,
                 "control" | "alt" | "shift" | "platform" | "meta" | "super"
             ) {
-                rec.message = "Add Ctrl, Alt or Win.".to_string();
+                rec.message = tr("Add Ctrl, Alt or Win.").to_string();
                 rec.can_save = false;
                 cx.notify();
             }
@@ -242,17 +243,17 @@ impl ShortcutsView {
 
         rec.pending = Some(combo.clone());
         if combo.eq_ignore_ascii_case(&rec.current) {
-            rec.message = "This is the current shortcut.".to_string();
+            rec.message = tr("This is the current shortcut.").to_string();
             rec.can_save = false;
         } else if let Some(other) = shortcut_used_by(&self.settings, rec.spec.action, &combo) {
-            rec.message = format!("Already used by {}. Remove it there first.", other.label);
+            rec.message = trf("Already used by {0}. Remove it there first.", &[&tr(other.label)]);
             rec.can_save = false;
         } else if self.agent.is_live() && !hotkey_probe::hotkey_free(&combo) {
             // ShortcutsPage.Check: a RegisterHotKey probe; another app or Windows holds this combination.
-            rec.message = "Windows or another app already uses this combination.".to_string();
+            rec.message = tr("Windows or another app already uses this combination.").to_string();
             rec.can_save = false;
         } else {
-            rec.message = "Available.".to_string();
+            rec.message = tr("Available.").to_string();
             rec.can_save = true;
         }
         cx.notify();
@@ -260,7 +261,7 @@ impl ShortcutsView {
 
     fn render_chips(keys: &str, t: &FluentTheme) -> AnyElement {
         if keys.is_empty() {
-            return body("Not set")
+            return body(tr("Not set"))
                 .text_color(t.text_secondary)
                 .into_any_element();
         }
@@ -299,10 +300,10 @@ impl ShortcutsView {
 
         Some(render_content_dialog_async(
             "shortcuts-recorder-dlg",
-            format!("Shortcut for {}", spec.label),
+            trf("Shortcut for {0}", &[&tr(spec.label)]),
             body_el,
-            "Save",
-            "Cancel",
+            tr("Save"),
+            tr("Cancel"),
             false,
             !can_save,
             t,
@@ -351,8 +352,8 @@ impl Render for ShortcutsView {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.0))
-                            .child(body(spec.label).text_color(t.text_primary))
-                            .child(caption(spec.description).text_color(t.text_secondary))
+                            .child(body(tr(spec.label)).text_color(t.text_primary))
+                            .child(caption(tr(spec.description)).text_color(t.text_secondary))
                             .when(is_failed, |d| {
                                 d.child(
                                     h_flex()
@@ -365,7 +366,7 @@ impl Render for ShortcutsView {
                                         )
                                         .child(
                                             caption(
-                                                "Not working: Windows or another app took this combination. Pick another.",
+                                                tr("Not working: Windows or another app took this combination. Pick another."),
                                             )
                                             .text_color(t.text_secondary),
                                         ),
@@ -375,7 +376,7 @@ impl Render for ShortcutsView {
                     .child(Self::render_chips(&keys, &t))
                     .child(
                         FluentButton::new(("shortcut-change", i))
-                            .label("Change")
+                            .label(tr("Change"))
                             .min_w(px(72.0))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_recorder(spec, window, cx);
@@ -383,7 +384,7 @@ impl Render for ShortcutsView {
                     )
                     .child(
                         FluentButton::new(("shortcut-remove", i))
-                .accessible_name("Remove shortcut")
+                .accessible_name(tr("Remove shortcut"))
                             .size(px(38.0), px(27.0))
                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                             .disabled(!has_keys)
@@ -420,14 +421,14 @@ impl Render for ShortcutsView {
                         page_column()
                             .gap(px(12.0))
                             .child(
-                                title("Shortcuts")
+                                title(tr("Shortcuts"))
                                     .text_color(t.text_primary)
                                     .min_h(px(38.0))
                                     .mb(px(12.0)),
                             )
                             .child(
                                 body(
-                                    "Global shortcuts work in any app while BetterRecall runs. A shortcut needs Ctrl, Alt or Win.",
+                                    tr("Global shortcuts work in any app while BetterRecall runs. A shortcut needs Ctrl, Alt or Win."),
                                 )
                                 .w_full()
                                 .min_w_0()

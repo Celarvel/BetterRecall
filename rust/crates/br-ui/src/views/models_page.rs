@@ -23,6 +23,7 @@ use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::mock::{AgentApi, ModelsList, friendly_error_text};
+use crate::i18n::{tr, trf};
 use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
 };
@@ -73,27 +74,27 @@ pub fn switch_lines(to: Edition, build: u32) -> Vec<String> {
     let changed: Vec<&str> = lite_off
         .iter()
         .filter(|(f, _)| !full_off.iter().any(|(g, _)| g == f))
-        .map(|(f, _)| f.label())
+        .map(|(f, _)| tr(f.label()))
         .collect();
     let mut lines = Vec::new();
     match to {
         Edition::Lite => {
-            lines.push(format!("Turns off: {}.", changed.join(", ")));
+            lines.push(trf("Turns off: {0}.", &[&changed.join(", ")]));
             lines.push(
-                "The full models are deleted once the smaller Lite models are downloaded."
+                tr("The full models are deleted once the smaller Lite models are downloaded.")
                     .to_string(),
             );
         }
         Edition::Full => {
-            lines.push(format!("Turns on: {}.", changed.join(", ")));
+            lines.push(trf("Turns on: {0}.", &[&changed.join(", ")]));
             lines.push(
-                "Downloads the full models. The Lite model is deleted once they are in."
+                tr("Downloads the full models. The Lite model is deleted once they are in.")
                     .to_string(),
             );
         }
     }
     lines.push(
-        "Your history, keys and settings stay. Settings of turned-off features keep their values."
+        tr("Your history, keys and settings stay. Settings of turned-off features keep their values.")
             .to_string(),
     );
     lines
@@ -162,8 +163,8 @@ impl ModelsView {
         // Below the Full floor only Lite runs (plan 0.4.2 item 9).
         let full_blocked = to == Edition::Full && install_choice(build) != InstallChoice::Both;
         let desc = match current {
-            Edition::Full => "Everything BetterRecall does: screen and sound, instant replay, search by text and by picture.",
-            Edition::Lite => "What Windows Recall does: screen snapshots, text recognition and text search, with the same security. For older or slower PCs.",
+            Edition::Full => tr("Everything BetterRecall does: screen and sound, instant replay, search by text and by picture."),
+            Edition::Lite => tr("What Windows Recall does: screen snapshots, text recognition and text search, with the same security. For older or slower PCs."),
         };
         fluent_card(t)
             .py(px(12.0))
@@ -178,13 +179,13 @@ impl ModelsView {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.0))
-                            .child(body_strong(format!("Edition: {}", current.product_name())).text_color(t.text_primary))
+                            .child(body_strong(trf("Edition: {0}", &[&current.product_name()])).text_color(t.text_primary))
                             .child(caption(desc).text_color(t.text_secondary))
                             .when(full_blocked, |d| {
                                 d.child(
-                                    caption(format!(
-                                        "The full edition needs {} or later.",
-                                        br_contracts::edition::windows_name(br_contracts::edition::MIN_BUILD_FULL)
+                                    caption(trf(
+                                        "The full edition needs {0} or later.",
+                                        &[&br_contracts::edition::windows_name(br_contracts::edition::MIN_BUILD_FULL)],
                                     ))
                                     .text_color(t.text_secondary),
                                 )
@@ -197,8 +198,8 @@ impl ModelsView {
                         FluentButton::new("models-edition-switch")
                             .disabled(is_busy || full_blocked)
                             .label(match to {
-                                Edition::Lite => "Switch to Lite",
-                                Edition::Full => "Switch to Full",
+                                Edition::Lite => tr("Switch to Lite"),
+                                Edition::Full => tr("Switch to Full"),
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.edition_dialog = Some(to);
@@ -217,20 +218,20 @@ impl ModelsView {
             body_el = body_el.child(body(line).text_color(t.text_primary));
         }
         body_el = body_el.child(
-            caption(format!("Download: {}", format_decimal_size(size))).text_color(t.text_secondary),
+            caption(trf("Download: {0}", &[&format_decimal_size(size)])).text_color(t.text_secondary),
         );
         Some(render_content_dialog(
             "models-edition-confirm",
             match to {
-                Edition::Lite => "Switch to BetterRecall Lite?",
-                Edition::Full => "Switch to the full BetterRecall?",
+                Edition::Lite => tr("Switch to BetterRecall Lite?"),
+                Edition::Full => tr("Switch to the full BetterRecall?"),
             },
             body_el.into_any_element(),
             match to {
-                Edition::Lite => "Switch to Lite",
-                Edition::Full => "Switch to Full",
+                Edition::Lite => tr("Switch to Lite"),
+                Edition::Full => tr("Switch to Full"),
             },
-            "Cancel",
+            tr("Cancel"),
             to == Edition::Lite,
             false,
             t,
@@ -306,13 +307,13 @@ impl ModelsView {
                 self.list = updated;
                 self.result_banner = Some((
                     InfoBarSeverity::Success,
-                    "Models downloaded and verified.".to_string(),
+                    tr("Models downloaded and verified.").to_string(),
                 ));
             }
             Err(err) => {
                 self.result_banner = Some((
                     InfoBarSeverity::Error,
-                    format!("Download failed: {}", err.message),
+                    trf("Download failed: {0}", &[&err.message]),
                 ));
             }
         }
@@ -328,12 +329,12 @@ impl ModelsView {
                 Ok(list) => {
                     self.list = list;
                     self.result_banner =
-                        Some((InfoBarSeverity::Success, format!("{title} was uninstalled.")));
+                        Some((InfoBarSeverity::Success, trf("{0} was uninstalled.", &[&title])));
                 }
                 Err(e) => {
                     self.result_banner = Some((
                         InfoBarSeverity::Error,
-                        format!("Uninstall failed: {}", e.message),
+                        trf("Uninstall failed: {0}", &[&e.message]),
                     ));
                 }
             }
@@ -353,14 +354,14 @@ impl ModelsView {
                     Ok(list) => {
                         this.list = list;
                         this.result_banner =
-                            Some((InfoBarSeverity::Success, format!("{title} was uninstalled.")));
+                            Some((InfoBarSeverity::Success, trf("{0} was uninstalled.", &[&title])));
                     }
                     Err(e) => {
                         this.result_banner = Some((
                             InfoBarSeverity::Error,
-                            format!(
-                                "Uninstall failed: {}",
-                                friendly_error_text(e.kind, Some(&e.message))
+                            trf(
+                                "Uninstall failed: {0}",
+                                &[&friendly_error_text(e.kind, Some(&e.message))],
                             ),
                         ));
                     }
@@ -376,33 +377,31 @@ impl ModelsView {
         let body_el = v_flex()
             .gap(px(6.0))
             .child(
-                body(format!(
-                    "Deletes {} ({}) from {}.",
-                    r.title,
-                    format_decimal_size(r.bytes),
-                    self.list.models_dir
+                body(trf(
+                    "Deletes {0} ({1}) from {2}.",
+                    &[&r.title, &format_decimal_size(r.bytes), &self.list.models_dir],
                 ))
                 .text_color(t.text_primary),
             )
             .child(
-                body(format!(
-                    "Stops working until you download it again: {}",
-                    r.description
+                body(trf(
+                    "Stops working until you download it again: {0}",
+                    &[&r.description],
                 ))
                 .text_color(t.text_primary),
             )
             .child(
-                caption("Your history and settings stay. You can download the model again here.")
+                caption(tr("Your history and settings stay. You can download the model again here."))
                     .text_color(t.text_secondary),
             )
             .into_any_element();
         let (id, title) = (r.id.clone(), r.title.clone());
         Some(render_content_dialog(
             "models-remove-confirm",
-            format!("Uninstall {}?", r.title),
+            trf("Uninstall {0}?", &[&r.title]),
             body_el,
-            "Uninstall",
-            "Cancel",
+            tr("Uninstall"),
+            tr("Cancel"),
             true,
             false,
             t,
@@ -427,38 +426,37 @@ impl ModelsView {
         let body_el = v_flex()
             .gap(px(6.0))
             .child(
-                body(format!(
-                    "Source: huggingface.co/{} (revision {})",
-                    self.list.repo,
-                    short_revision(&self.list.revision)
+                body(trf(
+                    "Source: huggingface.co/{0} (revision {1})",
+                    &[&self.list.repo, &short_revision(&self.list.revision)],
                 ))
                 .text_color(t.text_primary),
             )
             .child(
-                body(format!("Download: {}", confirm.target_label)).text_color(t.text_primary),
+                body(trf("Download: {0}", &[&tr(&confirm.target_label)])).text_color(t.text_primary),
             )
             .child(
-                body(format!("Size: {}", format_decimal_size(size))).text_color(t.text_primary),
+                body(trf("Size: {0}", &[&format_decimal_size(size)])).text_color(t.text_primary),
             )
             .child(
-                body(format!("Destination: {}", self.list.models_dir)).text_color(t.text_primary),
+                body(trf("Destination: {0}", &[&self.list.models_dir])).text_color(t.text_primary),
             )
             .child(
-                body(format!(
-                    "Free space on drive: {}",
-                    format_decimal_size(free)
+                body(trf(
+                    "Free space on drive: {0}",
+                    &[&format_decimal_size(free)],
                 ))
                 .text_color(t.text_primary),
             )
             .child(
-                caption("Files are checked against pinned SHA-256 hashes before use.")
+                caption(tr("Files are checked against pinned SHA-256 hashes before use."))
                     .text_color(t.text_secondary),
             )
             .when(!enough, |d| {
                 d.child(
-                    body(format!(
-                        "Not enough free space. Free up at least {} more to download.",
-                        format_decimal_size(missing)
+                    body(trf(
+                        "Not enough free space. Free up at least {0} more to download.",
+                        &[&format_decimal_size(missing)],
                     ))
                     .text_color(t.system_critical),
                 )
@@ -467,10 +465,10 @@ impl ModelsView {
 
         Some(render_content_dialog(
             "models-download-confirm",
-            "Download models from Hugging Face?",
+            tr("Download models from Hugging Face?"),
             body_el,
-            "Download",
-            "Cancel",
+            tr("Download"),
+            tr("Cancel"),
             false,
             !enough,
             t,
@@ -586,14 +584,14 @@ impl Render for ModelsView {
                                             progress
                                                 .as_ref()
                                                 .map(|(_, text)| text.clone())
-                                                .unwrap_or_else(|| "Checking installed files\u{2026}".to_string()),
+                                                .unwrap_or_else(|| tr("Checking installed files\u{2026}").to_string()),
                                         )
                                         .text_color(t.text_secondary)
                                         .flex_1(),
                                     )
                                     .child(
                                         FluentButton::new("models-cancel-btn")
-                                            .label("Cancel")
+                                            .label(tr("Cancel"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(c) = this.download_cancel.take() {
                                                     // The stream ends and reports the cancel itself.
@@ -604,7 +602,7 @@ impl Render for ModelsView {
                                                 this.downloading = false;
                                                 this.result_banner = Some((
                                                     InfoBarSeverity::Informational,
-                                                    "Download cancelled. Partial files were kept so you can resume later.".to_string(),
+                                                    tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
                                                 ));
                                                 cx.notify();
                                             })),
@@ -622,21 +620,21 @@ impl Render for ModelsView {
             .enumerate()
             .map(|(i, c)| {
                 let state_label = match c.state.as_str() {
-                    "complete" => "Installed",
-                    "partial" => "Partly downloaded",
+                    "complete" => tr("Installed"),
+                    "partial" => tr("Partly downloaded"),
                     // 0.4.4: left out on this PC by the per-PC model selection.
-                    "not-needed" => "Not needed on this PC",
-                    _ => "Not installed",
+                    "not-needed" => tr("Not needed on this PC"),
+                    _ => tr("Not installed"),
                 };
                 let mut sets = Vec::new();
                 if c.sets.iter().any(|s| s.eq_ignore_ascii_case("minimal")) {
-                    sets.push("Minimal");
+                    sets.push(tr("Minimal"));
                 }
                 if c.sets.iter().any(|s| s.eq_ignore_ascii_case("full")) {
-                    sets.push("Full");
+                    sets.push(tr("Full"));
                 }
                 if c.sets.iter().any(|s| s.eq_ignore_ascii_case("lite")) {
-                    sets.push("Lite");
+                    sets.push(tr("Lite"));
                 }
                 let size_str = format_decimal_size(c.bytes);
                 let meta = if sets.is_empty() {
@@ -649,7 +647,7 @@ impl Render for ModelsView {
                 let out_of_edition =
                     lite && !c.sets.iter().any(|s| s.eq_ignore_ascii_case("lite"));
                 let meta = if out_of_edition && c.state != "complete" {
-                    format!("{meta}  ·  Not in BetterRecall Lite")
+                    trf("{0}  ·  Not in BetterRecall Lite", &[&meta])
                 } else {
                     meta
                 };
@@ -692,7 +690,7 @@ impl Render for ModelsView {
                             .when(show_dl, |d| {
                                 d.child(
                                     FluentButton::new(("models-comp-dl", i))
-                                        .label("Download")
+                                        .label(tr("Download"))
                                         .disabled(is_busy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.request_download(cid.clone(), ctitle.clone(), cx);
@@ -702,7 +700,7 @@ impl Render for ModelsView {
                             .when(show_rm, |d| {
                                 d.child(
                                     FluentButton::new(("models-comp-rm", i))
-                                        .label("Uninstall")
+                                        .label(tr("Uninstall"))
                                         .disabled(is_busy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.remove_dialog = Some(remove.clone());
@@ -719,7 +717,7 @@ impl Render for ModelsView {
             v_flex()
                 .w_full()
                 .gap(px(8.0))
-                .child(body_strong("Models folder").text_color(t.text_primary))
+                .child(body_strong(tr("Models folder")).text_color(t.text_primary))
                 .child(
                     caption(self.list.models_dir.clone())
                         .font_family(SharedString::new_static("Consolas"))
@@ -731,7 +729,7 @@ impl Render for ModelsView {
                         .items_center()
                         .child(
                             FluentButton::new("models-open-folder")
-                                .label("Open folder")
+                                .label(tr("Open folder"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.agent.is_live() {
                                         this.open_models_folder(cx);
@@ -739,9 +737,9 @@ impl Render for ModelsView {
                                     }
                                     this.result_banner = Some((
                                         InfoBarSeverity::Informational,
-                                        format!(
-                                            "Models folder: {}",
-                                            this.list.models_dir
+                                        trf(
+                                            "Models folder: {0}",
+                                            &[&this.list.models_dir],
                                         ),
                                     ));
                                     cx.notify();
@@ -749,21 +747,21 @@ impl Render for ModelsView {
                         )
                         .child(
                             FluentButton::new("models-refresh")
-                                .label("Refresh")
+                                .label(tr("Refresh"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.reload(cx);
                                 })),
                         ),
                 )
                 .child(
-                    body_strong("Install manually")
+                    body_strong(tr("Install manually"))
                         .text_color(t.text_primary)
                         .mt(px(6.0)),
                 )
                 .child(
-                    caption(
+                    caption(tr(
                         "Copy a model folder (with its manifest.json) into this folder, then select Refresh.",
-                    )
+                    ))
                     .text_color(t.text_secondary),
                 ),
         );
@@ -803,13 +801,13 @@ impl Render for ModelsView {
                         page_column()
                             .gap(px(12.0))
                             .child(
-                                title("Models")
+                                title(tr("Models"))
                                     .text_color(t.text_primary)
                                     .min_h(px(38.0))
                                     .mb(px(12.0)),
                             )
                             .child(
-                                body("Models run on this PC. Downloads come from Hugging Face.")
+                                body(tr("Models run on this PC. Downloads come from Hugging Face."))
                                     .text_color(t.text_secondary)
                                     .mt(px(-8.0)),
                             )
@@ -820,14 +818,15 @@ impl Render for ModelsView {
                                         FluentInfoBar::new(
                                             "models-needed-bar",
                                             InfoBarSeverity::Informational,
-                                            crate::views::home::NEEDED_MODELS_TITLE,
-                                            format!(
-                                                "{text}. Left out because this PC did not use them; BetterRecall needs them now."
+                                            tr(crate::views::home::NEEDED_MODELS_TITLE),
+                                            trf(
+                                                "{0}. Left out because this PC did not use them; BetterRecall needs them now.",
+                                                &[&text],
                                             ),
                                         )
                                         .closable(false)
                                         .action(
-                                            "Download",
+                                            tr("Download"),
                                             cx.listener(|this, _, _, cx| {
                                                 this.start_live_download("needed".to_string(), cx);
                                             }),
@@ -868,7 +867,7 @@ impl ModelsView {
             Err(e) => {
                 self.result_banner = Some((
                     InfoBarSeverity::Error,
-                    format!("Could not open folder: {e}"),
+                    trf("Could not open folder: {0}", &[&e]),
                 ));
                 cx.notify();
             }
@@ -918,18 +917,18 @@ impl ModelsView {
                 this.result_banner = Some(if ct.is_cancelled() || phase == "cancelled" {
                     (
                         InfoBarSeverity::Informational,
-                        "Download cancelled. Partial files were kept so you can resume later.".to_string(),
+                        tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
                     )
                 } else {
                     match (&res, phase.as_str()) {
                         (_, "offline") => (
                             InfoBarSeverity::Warning,
-                            "No internet connection. Try again later or install manually.".to_string(),
+                            tr("No internet connection. Try again later or install manually.").to_string(),
                         ),
-                        (Ok(_), _) => (InfoBarSeverity::Success, "Models downloaded and verified.".to_string()),
+                        (Ok(_), _) => (InfoBarSeverity::Success, tr("Models downloaded and verified.").to_string()),
                         (Err(e), _) => (
                             InfoBarSeverity::Error,
-                            format!("Download failed: {}", final_error.unwrap_or_else(|| e.message.clone())),
+                            trf("Download failed: {0}", &[&final_error.unwrap_or_else(|| e.message.clone())]),
                         ),
                     }
                 });
@@ -952,11 +951,11 @@ impl ModelsView {
             return None;
         }
         let (done, total) = (p.done_bytes as f64, p.total_bytes as f64);
-        let speed = format!("{:.1} MB/s", self.bytes_per_second.max(0.0) / 1_000_000.0);
+        let speed = trf("{0} MB/s", &[&format!("{:.1}", self.bytes_per_second.max(0.0) / 1_000_000.0)]);
         let text = if total >= 1_000_000_000.0 {
-            format!("{:.1} of {:.1} GB, {speed}", done / 1e9, total / 1e9)
+            trf("{0} of {1} GB, {2}", &[&format!("{:.1}", done / 1e9), &format!("{:.1}", total / 1e9), &speed])
         } else {
-            format!("{:.1} of {:.1} MB, {speed}", done / 1e6, total / 1e6)
+            trf("{0} of {1} MB, {2}", &[&format!("{:.1}", done / 1e6), &format!("{:.1}", total / 1e6), &speed])
         };
         Some(((done.min(total) / total) as f32, text))
     }
@@ -966,12 +965,13 @@ impl ModelsView {
 /// (every file it keeps is installed; per-PC selection leaves the rest out) reads "<Set> installed"
 /// instead of "Download <Set> (0.0 MB)". Before the list loads there is no size to show. Pure.
 pub fn set_button_label(set: &str, bytes: i64, list_loaded: bool) -> String {
+    let set = tr(set);
     if !list_loaded {
-        format!("Download {set}")
+        trf("Download {0}", &[&set])
     } else if bytes <= 0 {
-        format!("{set} installed")
+        trf("{0} installed", &[&set])
     } else {
-        format!("Download {set} ({})", format_decimal_size(bytes))
+        trf("Download {0} ({1})", &[&set, &format_decimal_size(bytes)])
     }
 }
 

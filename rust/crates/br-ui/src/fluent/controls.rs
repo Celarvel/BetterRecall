@@ -399,7 +399,8 @@ impl RenderOnce for FluentButton {
         if let Some(child) = self.child {
             base.child(child)
         } else if let Some(label) = self.label {
-            base.child(label)
+            // 0.4.5: translated labels ellipsize instead of growing the button past its row.
+            base.child(div().min_w_0().truncate().child(label))
         } else {
             base
         }
@@ -895,6 +896,7 @@ fn measure_text_px(text: &SharedString, weight: FontWeight, window: &Window) -> 
     let font = Font {
         family: SharedString::new_static(FONT_TEXT),
         weight,
+        fallbacks: Some(crate::i18n::font_fallbacks()),
         ..Default::default()
     };
     let run = TextRun {
@@ -1042,7 +1044,7 @@ impl RenderOnce for FluentInfoBar {
                 )
                 .when(self.closable, |d| {
                     let mut close_btn = FluentButton::new((self.id.clone(), "close"))
-                        .accessible_name("Close")
+                        .accessible_name(crate::i18n::tr("Close"))
                         .subtle()
                         .size(px(28.0), px(28.0))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -1137,7 +1139,7 @@ impl RenderOnce for FluentInfoBar {
             .when(self.closable, |d| {
                 let on_close = self.on_close;
                 let mut close_btn = FluentButton::new((self.id.clone(), "close"))
-                .accessible_name("Close")
+                .accessible_name(crate::i18n::tr("Close"))
                     .subtle()
                     .size(px(38.0), px(38.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -2116,8 +2118,8 @@ fn render_content_dialog_with(
                         .border_color(t.card_stroke_default)
                         .p(px(24.0))
                         .gap(px(8.0))
-                        .child(div().flex_1().child(primary_btn))
-                        .child(div().flex_1().child(close_btn)),
+                        .child(div().flex_1().min_w_0().child(primary_btn))
+                        .child(div().flex_1().min_w_0().child(close_btn)),
                 ),
             (id_prefix, 8usize),
             16.0,
@@ -2673,19 +2675,11 @@ fn calendar_popup_div(
     on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
 ) -> Div {
-    const MONTHS: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December",
-    ];
-    const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+    let weekdays = crate::i18n::weekday_short_names();
 
-    let month_label = format!(
-        "{} {}",
-        MONTHS[(view_month.saturating_sub(1) as usize).min(11)],
-        view_year
-    );
     let first_of_month =
         NaiveDate::from_ymd_opt(view_year, view_month, 1).unwrap_or(today);
+    let month_label = crate::i18n::month_year(first_of_month);
     let leading = first_of_month.weekday().num_days_from_sunday() as i64;
     let grid_start = first_of_month - chrono::Duration::days(leading);
     let can_next = view_year < today.year()
@@ -2800,14 +2794,15 @@ fn calendar_popup_div(
         .child(
             h_flex()
                 .gap(px(2.0))
-                .children(WEEKDAYS.iter().map(|wd| {
+                .children(weekdays.into_iter().map(|wd| {
                     div()
                         .w(px(36.0))
                         .h(px(24.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(caption(*wd).text_color(t.text_secondary))
+                        .overflow_hidden()
+                        .child(caption(wd).text_color(t.text_secondary))
                 })),
         )
         .child(v_flex().gap(px(2.0)).children(rows))
@@ -2943,7 +2938,7 @@ pub fn render_fluent_text_box(
         .disabled(disabled)
         .py(px(0.0))
         .px(px(0.0))
-        .font_family(SharedString::new_static(FONT_TEXT))
+        .font(crate::i18n::ui_font())
         .text_size(px(14.0))
         .line_height(px(20.0))
         .text_color(if disabled {
@@ -3024,7 +3019,7 @@ pub fn render_fluent_number_box(
         .disabled(disabled)
         .py(px(0.0))
         .px(px(0.0))
-        .font_family(SharedString::new_static(FONT_TEXT))
+        .font(crate::i18n::ui_font())
         .text_size(px(14.0))
         .line_height(px(20.0))
         .text_color(if disabled {

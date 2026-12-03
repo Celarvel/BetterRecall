@@ -30,6 +30,7 @@ use crate::mock::{
     format_int_commas, format_short_time, provider_display_name,
 };
 use crate::views::chat_model::{ChatModel, status_text};
+use crate::i18n::{tr, trf};
 use crate::views::templates::decode_wire_image;
 
 pub type ChatOpenSettingsCb = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -68,7 +69,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Ask about anything you saw or heard...")
+            InputState::new(window, cx).placeholder(tr("Ask about anything you saw or heard..."))
         });
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
@@ -380,15 +381,15 @@ pub fn format_usage(u: &AiUsage) -> String {
     let req_lim = if u.request_limit > 0 {
         format_int_commas(i64::from(u.request_limit))
     } else {
-        "no limit".to_string()
+        tr("no limit").to_string()
     };
     let tok = format_int_commas(u.tokens);
     let tok_lim = if u.token_limit > 0 {
         format_int_commas(u.token_limit)
     } else {
-        "no limit".to_string()
+        tr("no limit").to_string()
     };
-    format!("Today: {req} of {req_lim} requests, {tok} of {tok_lim} tokens")
+    trf("Today: {0} of {1} requests, {2} of {3} tokens", &[&req, &req_lim, &tok, &tok_lim])
 }
 
 impl Render for ChatView {
@@ -419,7 +420,7 @@ impl Render for ChatView {
                     "chat-local-bar",
                     InfoBarSeverity::Informational,
                     "",
-                    "The AI endpoint is on this PC: questions and captures stay on this PC.",
+                    tr("The AI endpoint is on this PC: questions and captures stay on this PC."),
                 )
                 .closable(false)
                 .into_any_element(),
@@ -450,7 +451,7 @@ impl Render for ChatView {
             }));
             if let Some(q) = self.m.last_question.clone() {
                 bar = bar.action(
-                    "Try again",
+                    tr("Try again"),
                     cx.listener(move |this, _, window, cx| {
                         this.input
                             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
@@ -476,7 +477,7 @@ impl Render for ChatView {
                         .child(glyph_icon(CHAT, 40.0).text_color(t.text_secondary))
                         .child(
                             body(
-                                "Cloud chat is off. Turning it on ends BetterRecall's no-network guarantee.",
+                                tr("Cloud chat is off. Turning it on ends BetterRecall's no-network guarantee."),
                             )
                             .text_color(t.text_primary)
                             .text_center(),
@@ -484,7 +485,7 @@ impl Render for ChatView {
                         .child(
                             FluentButton::new("chat-open-ai-settings")
                                 .accent()
-                                .label("Open AI settings")
+                                .label(tr("Open AI settings"))
                                 .on_click(move |_, window, cx| {
                                     open_settings(window, cx);
                                 }),
@@ -504,7 +505,7 @@ impl Render for ChatView {
                         .pt(px(61.0))
                         .items_center()
                         .child(
-                            body("Ask anything about your past activity.")
+                            body(tr("Ask anything about your past activity."))
                                 .text_color(t.text_tertiary),
                         ),
                 )
@@ -662,7 +663,7 @@ impl Render for ChatView {
             )
             .child(
                 FluentButton::new("chat-send-btn")
-                .accessible_name("Send")
+                .accessible_name(tr("Send"))
                     .accent()
                     .disabled(!can_send)
                     .size(px(38.0), px(36.0))
@@ -679,7 +680,7 @@ impl Render for ChatView {
             .when(busy, |row| {
                 row.child(
                     FluentButton::new("chat-stop-btn")
-                .accessible_name("Stop")
+                .accessible_name(tr("Stop"))
                         .size(px(38.0), px(36.0))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                         .content(glyph_icon(STOP, 14.0).text_color(t.text_primary))
@@ -738,7 +739,7 @@ impl ChatView {
         let provider_name = provider_display_name(&provider).to_string();
         let view = cx.entity().downgrade();
         let mut body_text =
-            "Only what is listed below is sent, for this chat only. Untick anything you do not want to share."
+            tr("Only what is listed below is sent, for this chat only. Untick anything you do not want to share.")
                 .to_string();
         if let Some(n) = self.m.approval_notice.as_deref().filter(|n| !n.is_empty()) {
             body_text.push_str("\n\n");
@@ -818,7 +819,7 @@ impl ChatView {
                 .bg(t.layer_fill_default)
                 .border_1()
                 .border_color(t.card_stroke_default)
-                .child(body_strong(format!("Share these captures with {provider_name}?")).text_color(t.text_primary))
+                .child(body_strong(trf("Share these captures with {0}?", &[&provider_name])).text_color(t.text_primary))
                 .child(body(body_text).text_color(t.text_secondary))
                 .child(
                     div()
@@ -832,16 +833,17 @@ impl ChatView {
                         .w_full()
                         .mt(px(4.0))
                         .gap(px(8.0))
+                        .flex_wrap()
                         .justify_end()
                         .child(
                             FluentButton::new("chat-allow")
                                 .accent()
-                                .label("Allow for this chat")
+                                .label(tr("Allow for this chat"))
                                 .on_click(cx.listener(|this, _, window, cx| this.allow_chat(window, cx))),
                         )
                         .child(
                             FluentButton::new("chat-deny")
-                                .label("Don't share")
+                                .label(tr("Don't share"))
                                 .on_click(cx.listener(|this, _, window, cx| this.dont_share(window, cx))),
                         ),
                 )

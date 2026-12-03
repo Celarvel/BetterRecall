@@ -19,6 +19,7 @@ use crate::fluent::controls::{FluentButton, FluentInfoBar, FluentProgressRing, I
 use crate::fluent::icons::{MICROPHONE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong};
+use crate::i18n::{tr, trf};
 use crate::mock::{CaptureItem, format_duration};
 use crate::views::templates::CaptureImageSource;
 
@@ -100,7 +101,7 @@ pub fn render_detail_pane(
             .items_center()
             .justify_center()
             .child(
-                body("Select a result to see it here.")
+                body(tr("Select a result to see it here."))
                     .text_color(t.text_secondary)
                     .text_center(),
             )
@@ -221,15 +222,16 @@ pub fn render_detail_pane(
                 h_flex()
                     .mt(px(6.0))
                     .gap(px(8.0))
+                    .flex_wrap()
                     .items_center()
                     .when(show_replay, |row| {
                         let rid = replay_id.clone();
                         let cb = on_open_replay.clone();
                         row.child(
                             FluentButton::new("detail-replay-btn")
-                                .label(format!(
-                                    "Open replay at {}",
-                                    format_duration(replay_offset)
+                                .label(trf(
+                                    "Open replay at {0}",
+                                    &[&format_duration(replay_offset)],
                                 ))
                                 .on_click(move |_, window, cx| cb(rid.clone(), replay_offset, window, cx)),
                         )
@@ -239,7 +241,7 @@ pub fn render_detail_pane(
                         let cb = on_describe.clone();
                         row.child(
                             FluentButton::new("detail-describe-btn")
-                                .label("Describe")
+                                .label(tr("Describe"))
                                 .disabled(state.describe_busy)
                                 .on_click(move |_, window, cx| cb(cid.clone(), window, cx)),
                         )
@@ -290,7 +292,7 @@ pub fn render_detail_pane(
                             .w_full()
                             .mt(px(4.0))
                             .gap(px(4.0))
-                            .child(body_strong("On-screen text").text_color(t.text_primary))
+                            .child(body_strong(tr("On-screen text")).text_color(t.text_primary))
                             .child(v_flex().w_full().gap(px(8.0)).children(
                                 ocr_text.into_iter().map(|para| {
                                     body(para)
@@ -306,7 +308,7 @@ pub fn render_detail_pane(
                         v_flex()
                             .w_full()
                             .gap(px(4.0))
-                            .child(body_strong("Transcript").text_color(t.text_primary))
+                            .child(body_strong(tr("Transcript")).text_color(t.text_primary))
                             .child(
                                 body(state.detail_text.clone()).text_color(t.text_primary),
                             ),

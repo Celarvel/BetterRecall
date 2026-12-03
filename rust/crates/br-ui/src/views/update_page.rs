@@ -23,6 +23,7 @@ use crate::fluent::controls::{
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
 use crate::views::settings_schema::format_decimal_size;
 use crate::views::templates::TransferRate;
@@ -219,14 +220,14 @@ impl UpdateView {
                 self.result_banner = Some(if cancelled || phase == "cancelled" {
                     (
                         InfoBarSeverity::Informational,
-                        "Download cancelled. Partial download was kept so you can resume later.".to_string(),
+                        tr("Download cancelled. Partial download was kept so you can resume later.").to_string(),
                     )
                 } else if phase == "offline" {
-                    (InfoBarSeverity::Warning, "No internet connection. Try again later.".to_string())
+                    (InfoBarSeverity::Warning, tr("No internet connection. Try again later.").to_string())
                 } else if phase == "failed" {
                     (
                         InfoBarSeverity::Error,
-                        format!("Update failed: {}", final_error.unwrap_or(e.message)),
+                        trf("Update failed: {0}", &[&final_error.unwrap_or(e.message)]),
                     )
                 } else {
                     (InfoBarSeverity::Error, e.message)
@@ -240,23 +241,23 @@ impl UpdateView {
     /// "x of y MB, z MB/s" (`UpdateLogic.FormatProgress`), or the checking / verifying line with an indeterminate bar.
     fn progress_line(&self) -> (Option<f32>, String) {
         let Some(p) = self.progress.as_ref() else {
-            return (None, "Checking for updates\u{2026}".to_string());
+            return (None, tr("Checking for updates\u{2026}").to_string());
         };
         if self.applying {
-            return (None, "Installing\u{2026} BetterRecall will close and start again.".to_string());
+            return (None, tr("Installing\u{2026} BetterRecall will close and start again.").to_string());
         }
         if p.phase == "verifying" {
-            return (None, "Verifying download\u{2026}".to_string());
+            return (None, tr("Verifying download\u{2026}").to_string());
         }
         if p.phase == "checking" || p.total_bytes == 0 {
-            return (None, "Checking for updates\u{2026}".to_string());
+            return (None, tr("Checking for updates\u{2026}").to_string());
         }
         let (done, total) = (p.done_bytes.min(p.total_bytes) as f64, p.total_bytes as f64);
-        let speed = format!("{:.1} MB/s", self.bytes_per_second.max(0.0) / 1_000_000.0);
+        let speed = trf("{0} MB/s", &[&format!("{:.1}", self.bytes_per_second.max(0.0) / 1_000_000.0)]);
         let text = if total >= 1_000_000_000.0 {
-            format!("{:.1} of {:.1} GB, {speed}", done / 1e9, total / 1e9)
+            trf("{0} of {1} GB, {2}", &[&format!("{:.1}", done / 1e9), &format!("{:.1}", total / 1e9), &speed])
         } else {
-            format!("{:.1} of {:.1} MB, {speed}", done / 1e6, total / 1e6)
+            trf("{0} of {1} MB, {2}", &[&format!("{:.1}", done / 1e6), &format!("{:.1}", total / 1e6), &speed])
         };
         (Some((done / total) as f32), text)
     }
@@ -330,28 +331,28 @@ impl UpdateView {
             .installer_bytes
             .filter(|&b| b > 0)
             .map(format_decimal_size)
-            .unwrap_or_else(|| "Unknown".to_string());
+            .unwrap_or_else(|| tr("Unknown").to_string());
 
         let body_el = v_flex()
             .gap(px(6.0))
-            .child(body("Source: github.com/Celarvel/BetterRecall").text_color(t.text_primary))
-            .child(body(format!("Download size: {size_text}")).text_color(t.text_primary))
+            .child(body(tr("Source: github.com/Celarvel/BetterRecall")).text_color(t.text_primary))
+            .child(body(trf("Download size: {0}", &[&size_text])).text_color(t.text_primary))
             .child(
-                body("The update's signature and checksum are checked before it runs.")
+                body(tr("The update's signature and checksum are checked before it runs."))
                     .text_color(t.text_primary),
             )
             .child(
-                body("BetterRecall will close while the update installs and then start again.")
+                body(tr("BetterRecall will close while the update installs and then start again."))
                     .text_color(t.text_primary),
             )
             .into_any_element();
 
         Some(render_content_dialog(
             "update-install-confirm",
-            format!("Install BetterRecall {version}?"),
+            trf("Install BetterRecall {0}?", &[&version]),
             body_el,
-            "Download and install",
-            "Cancel",
+            tr("Download and install"),
+            tr("Cancel"),
             false,
             false,
             t,
@@ -363,7 +364,7 @@ impl UpdateView {
                 }
                 this.result_banner = Some((
                     InfoBarSeverity::Informational,
-                    "Installing\u{2026} BetterRecall will close and start again.".to_string(),
+                    tr("Installing\u{2026} BetterRecall will close and start again.").to_string(),
                 ));
                 cx.notify();
             }),
@@ -388,13 +389,13 @@ impl Render for UpdateView {
             );
 
         let last_check_text = match st.last_check {
-            Some(ts) => format!("Last checked: {}", format_date_time_g(ts)),
-            None => "Not checked yet".to_string(),
+            Some(ts) => trf("Last checked: {0}", &[&format_date_time_g(ts)]),
+            None => tr("Not checked yet").to_string(),
         };
 
         let (headline, detail) = if st.state == "applying" || self.applying {
             (
-                "Installing\u{2026} BetterRecall will close and start again.".to_string(),
+                tr("Installing\u{2026} BetterRecall will close and start again.").to_string(),
                 None,
             )
         } else if st.available {
@@ -402,10 +403,10 @@ impl Render for UpdateView {
             let det = st
                 .installer_bytes
                 .filter(|&b| b > 0)
-                .map(|b| format!("Download size: {}", format_decimal_size(b)));
-            (format!("Version {ver} is available"), det)
+                .map(|b| trf("Download size: {0}", &[&format_decimal_size(b)]));
+            (trf("Version {0} is available", &[&ver]), det)
         } else if st.last_check.is_some() {
-            ("BetterRecall is up to date.".to_string(), None)
+            (tr("BetterRecall is up to date.").to_string(), None)
         } else {
             (String::new(), None)
         };
@@ -424,18 +425,18 @@ impl Render for UpdateView {
             .installed_signed_by
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .map(|s| format!("Signed by {s}"));
+            .map(|s| trf("Signed by {0}", &[&s]));
         let trust_row = st.trust_version.map(|ver| match st.trust_expires.as_deref() {
             Some(exp) if !exp.trim().is_empty() => {
-                format!("Trust version {ver}, expires {}", format_trust_date(exp))
+                trf("Trust version {0}, expires {1}", &[&ver, &format_trust_date(exp)])
             }
-            _ => format!("Trust version {ver}"),
+            _ => trf("Trust version {0}", &[&ver]),
         });
         let trust_expiry_warning = if st.trust_expiring_soon {
             st.trust_expires
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .map(|exp| format!("Trust list expires on {}", format_trust_date(exp)))
+                .map(|exp| trf("Trust list expires on {0}", &[&format_trust_date(exp)]))
         } else {
             None
         };
@@ -443,7 +444,7 @@ impl Render for UpdateView {
             st.latest_signed_by
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .map(|s| format!("Signed by {s}"))
+                .map(|s| trf("Signed by {0}", &[&s]))
         } else {
             None
         };
@@ -453,7 +454,7 @@ impl Render for UpdateView {
                 .w_full()
                 .gap(px(10.0))
                 .child(
-                    body_strong(format!("Installed version: {}", st.current_version))
+                    body_strong(trf("Installed version: {0}", &[&st.current_version]))
                         .text_color(t.text_primary),
                 )
                 .when_some(installed_signer, |d, line| {
@@ -471,7 +472,7 @@ impl Render for UpdateView {
                         .items_center()
                         .child(
                             FluentButton::new("update-check-btn")
-                                .label("Check for updates")
+                                .label(tr("Check for updates"))
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.check_now(cx);
@@ -514,7 +515,7 @@ impl Render for UpdateView {
                                     .when(downloading, |row| {
                                         row.child(
                                             FluentButton::new("update-cancel-btn")
-                                                .label("Cancel")
+                                                .label(tr("Cancel"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if let Some(c) = this.download_cancel.take() {
                                                         // The stream ends and reports the cancel itself.
@@ -536,7 +537,7 @@ impl Render for UpdateView {
                                 row.child(
                                     FluentButton::new("update-download-btn")
                                         .accent()
-                                        .label("Download and install")
+                                        .label(tr("Download and install"))
                                         .disabled(!can_download)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.confirm_install = true;
@@ -546,20 +547,20 @@ impl Render for UpdateView {
                             })
                             .when(has_notes, |row| {
                                 row.child(
-                                    FluentHyperlinkButton::new("update-notes-link", "Release notes")
+                                    FluentHyperlinkButton::new("update-notes-link", tr("Release notes"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if let Some(url) = this.status.notes_url.clone() {
                                                 if this.agent.is_live() {
                                                     if let Err(e) = crate::links::open_url(&url, false) {
                                                         this.result_banner = Some((
                                                             InfoBarSeverity::Error,
-                                                            format!("Could not open release notes: {e}"),
+                                                            trf("Could not open release notes: {0}", &[&e]),
                                                         ));
                                                     }
                                                 } else {
                                                     this.result_banner = Some((
                                                         InfoBarSeverity::Informational,
-                                                        format!("Release notes: {url}"),
+                                                        trf("Release notes: {0}", &[&url]),
                                                     ));
                                                 }
                                                 cx.notify();
@@ -578,8 +579,8 @@ impl Render for UpdateView {
                 .gap(px(6.0))
                 .child(
                     FluentToggleSwitch::new("update-auto-toggle", st.auto)
-                        .header("Install updates automatically")
-                        .on_off_content("On", "Off")
+                        .header(tr("Install updates automatically"))
+                        .on_off_content(tr("On"), tr("Off"))
                         .disabled(!st.can_install || in_progress || st.state == "applying")
                         .on_toggle(move |next, window, cx| {
                             let _ = weak_auto.update(cx, |this, cx| {
@@ -588,9 +589,9 @@ impl Render for UpdateView {
                         }),
                 )
                 .child(
-                    caption(
+                    caption(tr(
                         "When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
-                    )
+                    ))
                     .text_color(t.text_secondary),
                 ),
         );
@@ -621,13 +622,13 @@ impl Render for UpdateView {
                         page_column()
                             .gap(px(12.0))
                             .child(
-                                title("Update")
+                                title(tr("Update"))
                                     .text_color(t.text_primary)
                                     .min_h(px(38.0))
                                     .mb(px(12.0)),
                             )
                             .child(
-                                body("BetterRecall can update itself from GitHub Releases.")
+                                body(tr("BetterRecall can update itself from GitHub Releases."))
                                     .text_color(t.text_secondary)
                                     .mt(px(-8.0)),
                             )

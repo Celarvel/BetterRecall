@@ -99,7 +99,7 @@ impl MediaPlayer {
             }) {
             Ok(handle) => Some(handle),
             Err(e) => {
-                set_error(&shared, format!("Failed to start decode thread: {e}"));
+                set_error(&shared, crate::i18n::trf("Failed to start decode thread: {0}", &[&e]));
                 None
             }
         };
@@ -200,7 +200,7 @@ fn run_decode_thread(
     cmd_rx: mpsc::Receiver<DecodeCmd>,
 ) {
     if !path.exists() {
-        set_error(&shared, format!("Video file not found: {}", path.display()));
+        set_error(&shared, crate::i18n::trf("Video file not found: {0}", &[&path.display()]));
         return;
     }
 
@@ -278,7 +278,7 @@ fn read_video_format(reader: &IMFSourceReader, nv12: bool) -> Result<VideoFormat
     let width = (frame_size >> 32) as u32;
     let height = (frame_size & 0xFFFF_FFFF) as u32;
     if width == 0 || height == 0 {
-        return Err("Video stream reported 0x0 frame size".into());
+        return Err(crate::i18n::tr("Video stream reported 0x0 frame size").into());
     }
 
     let stride = unsafe { current.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
@@ -665,7 +665,7 @@ fn decode_loop(
             deselect_audio_stream(&reader);
             if let Ok(mut snap) = shared.snapshot.lock() {
                 snap.has_audio = false;
-                snap.notice = Some("Audio device lost; playing without sound".into());
+                snap.notice = Some(crate::i18n::tr("Audio device lost; playing without sound").into());
             }
         }
 
@@ -828,8 +828,9 @@ fn decode_loop(
             } else {
                 consecutive_convert_errors += 1;
                 if consecutive_convert_errors >= 30 {
-                    return Err(format!(
-                        "Video frame conversion failed {consecutive_convert_errors} times in a row"
+                    return Err(crate::i18n::trf(
+                        "Video frame conversion failed {0} times in a row",
+                        &[&consecutive_convert_errors],
                     ));
                 }
             }

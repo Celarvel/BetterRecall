@@ -4,6 +4,7 @@
 //! 0.4.4 item 6: filters on the Timeline page (type, app, website, text), applied to the loaded
 //! day before the hour filter, so the histogram, the count line and the grid all follow them.
 
+use crate::i18n::{tr, trf};
 use crate::mock::CaptureKind;
 
 use crate::mock::CaptureItem;
@@ -23,10 +24,10 @@ impl TypeFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All types",
-            Self::Screen => "Screen",
-            Self::Audio => "Audio",
-            Self::Replay => "Replays",
+            Self::All => tr("All types"),
+            Self::Screen => tr("Screen"),
+            Self::Audio => tr("Audio"),
+            Self::Replay => tr("Replays"),
         }
     }
 
@@ -134,7 +135,7 @@ pub fn facet_options(
 /// "84 of 727 captures match the filters". Pure.
 pub fn filtered_count_text(shown: usize, total: usize) -> String {
     let n = |v: usize| crate::mock::format_int_commas(v as i64);
-    format!("{} of {} captures match the filters", n(shown), n(total))
+    trf("{0} of {1} captures match the filters", &[&n(shown), &n(total)])
 }
 
 #[cfg(test)]

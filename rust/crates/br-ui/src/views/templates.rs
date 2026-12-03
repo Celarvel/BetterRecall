@@ -22,6 +22,7 @@ use crate::fluent::controls::FluentButton;
 use crate::fluent::icons::{MICROPHONE, MORE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, caption};
+use crate::i18n::tr;
 use crate::mock::{AgentApi, CaptureItem, demo_image_filename_for_title, render_fallback_bgra};
 
 /// A decoded capture image painted through the GPU sprite atlas (A1).
@@ -490,7 +491,7 @@ pub fn render_result_card(
     let hover_bg = t.control_fill_secondary;
 
     // Single StyledText run preserves exact spaces ("Found <query>  ·  <ago>") matching WinUI <Run> elements.
-    let prefix = "Found ";
+    let prefix = tr("Found ");
     let sep = "  ·  ";
     let header_str = format!("{prefix}{}{sep}{}", item.query, item.ago);
     let q_start = prefix.len();
@@ -546,7 +547,7 @@ pub fn render_result_card(
         )
         .child(
             FluentButton::new(("card-more", flat_idx))
-                .accessible_name("More options")
+                .accessible_name(tr("More options"))
                 .subtle()
                 .size(px(32.0), px(30.0))
                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -651,7 +652,7 @@ pub fn render_result_card(
                 .py(px(2.0))
                 .rounded(px(4.0))
                 .bg(t.system_caution_bg)
-                .child(caption("Weak match").text_color(t.system_caution)),
+                .child(caption(tr("Weak match")).text_color(t.system_caution)),
         );
     }
 
@@ -731,7 +732,7 @@ pub fn render_capture_tile(
                 .py(px(2.0))
                 .rounded(px(4.0))
                 .bg(t.system_caution_bg)
-                .child(caption("Weak match").text_color(t.system_caution)),
+                .child(caption(tr("Weak match")).text_color(t.system_caution)),
         );
     }
 

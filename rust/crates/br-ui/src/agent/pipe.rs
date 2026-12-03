@@ -1718,13 +1718,13 @@ impl AgentApi for PipeAgent {
         match final_phase.as_deref() {
             Some("done") | None => Ok(self.models_list()),
             Some("cancelled") => Err(AgentError::server(
-                "Download cancelled. Partial files were kept so you can resume later.",
+                crate::i18n::tr("Download cancelled. Partial files were kept so you can resume later."),
             )),
             Some("offline") => Err(AgentError::server(
-                "Could not reach Hugging Face. Check your internet connection.",
+                crate::i18n::tr("Could not reach Hugging Face. Check your internet connection."),
             )),
             Some(_) => Err(AgentError::server(
-                last_err.unwrap_or_else(|| "Download failed.".to_string()),
+                last_err.unwrap_or_else(|| crate::i18n::tr("Download failed.").to_string()),
             )),
         }
     }
@@ -1776,16 +1776,16 @@ impl AgentApi for PipeAgent {
             match final_phase.as_deref() {
                 Some("done") | None => {}
                 Some("cancelled") => {
-                    return Err(AgentError::server("Download cancelled."));
+                    return Err(AgentError::server(crate::i18n::tr("Download cancelled.")));
                 }
                 Some("offline") => {
                     return Err(AgentError::server(
-                        "Could not reach GitHub. Check your internet connection.",
+                        crate::i18n::tr("Could not reach GitHub. Check your internet connection."),
                     ));
                 }
                 Some(_) => {
                     return Err(AgentError::server(
-                        last_err.unwrap_or_else(|| "Download failed.".to_string()),
+                        last_err.unwrap_or_else(|| crate::i18n::tr("Download failed.").to_string()),
                     ));
                 }
             }
@@ -1892,7 +1892,7 @@ fn run_chat_stream_helper(
     Ok(ui::ChatDetail {
         chat: ui::ChatSummary {
             id: chat_id.unwrap_or_default(),
-            title: user_text.unwrap_or("Chat").chars().take(48).collect(),
+            title: user_text.unwrap_or(crate::i18n::tr("Chat")).chars().take(48).collect(),
             created: now,
             updated: now,
             messages: messages.len(),

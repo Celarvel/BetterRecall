@@ -35,6 +35,7 @@ use crate::fluent::icons::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::i18n::{tr, trf};
 use crate::mock::{
     AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FreshPurge, PURGE_CONFIRM_ROUNDS,
     PurgeScope, app_name, purge_confirm_fresh,
@@ -565,7 +566,7 @@ impl TimelineView {
                     }
                     Payload::Png(None) => {
                         this.error_message =
-                            Some("No image available for this capture.".to_string());
+                            Some(tr("No image available for this capture.").to_string());
                     }
                 }
                 cx.notify();
@@ -600,7 +601,7 @@ impl TimelineView {
             let mut path = match picked {
                 Ok(Ok(Some(p))) => p,
                 Ok(Err(e)) => {
-                    let msg = format!("Could not open the save dialog: {e}");
+                    let msg = trf("Could not open the save dialog: {0}", &[&e]);
                     let _ = weak.update(cx, |this, cx| {
                         this.save_result = Some((InfoBarSeverity::Error, msg));
                         cx.notify();
@@ -618,7 +619,7 @@ impl TimelineView {
                     let _ = weak.update(cx, |this, cx| {
                         this.save_result = Some((
                             InfoBarSeverity::Error,
-                            format!("{shown} already exists. Nothing was saved."),
+                            trf("{0} already exists. Nothing was saved.", &[&shown]),
                         ));
                         cx.notify();
                     });
@@ -631,8 +632,8 @@ impl TimelineView {
                     let png = if is_live {
                         match agent.keyframe(&id) {
                             Ok(Some(raw)) => wire_image_to_png(&raw)
-                                .ok_or_else(|| "Could not decode image.".to_string())?,
-                            Ok(None) => return Err("Image unavailable.".to_string()),
+                                .ok_or_else(|| tr("Could not decode image.").to_string())?,
+                            Ok(None) => return Err(tr("Image unavailable.").to_string()),
                             Err(e) => return Err(e.message),
                         }
                     } else {
@@ -645,11 +646,11 @@ impl TimelineView {
                 this.save_result = Some(match res {
                     Ok(()) => (
                         InfoBarSeverity::Success,
-                        format!("Saved {shown}. The file is not encrypted."),
+                        trf("Saved {0}. The file is not encrypted.", &[&shown]),
                     ),
                     Err(e) => (
                         InfoBarSeverity::Error,
-                        format!("Could not save {shown}: {e}"),
+                        trf("Could not save {0}: {1}", &[&shown, &e]),
                     ),
                 });
                 cx.notify();
@@ -772,7 +773,7 @@ impl TimelineView {
                         this.detail.describe_banner = Some(DescribeBanner {
                             capture_id: id,
                             severity: InfoBarSeverity::Error,
-                            title: "Describe failed".to_string(),
+                            title: tr("Describe failed").to_string(),
                             message: err.message,
                         });
                     }
@@ -815,7 +816,7 @@ impl TimelineView {
                         this.detail.describe_banner = Some(DescribeBanner {
                             capture_id,
                             severity: InfoBarSeverity::Error,
-                            title: "Describe failed".to_string(),
+                            title: tr("Describe failed").to_string(),
                             message: err.message,
                         });
                     }
@@ -921,14 +922,14 @@ impl TimelineView {
             FilterBox::App => facet_options(
                 &self.all_items,
                 |i| i.app.as_str(),
-                "All apps",
+                tr("All apps"),
                 &self.filter.app,
                 |a| app_name(a).to_string(),
             ),
             FilterBox::Site => facet_options(
                 &self.all_items,
                 |i| i.site.as_str(),
-                "All websites",
+                tr("All websites"),
                 &self.filter.site,
                 |s| s.to_string(),
             ),
@@ -980,7 +981,7 @@ impl TimelineView {
     ) -> AnyElement {
         if self.filter_input.is_none() {
             let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Filter by title, app or text")
+                InputState::new(window, cx).placeholder(tr("Filter by title, app or text"))
             });
             let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -1050,7 +1051,7 @@ impl TimelineView {
             .when(active, |d| {
                 d.child(
                     FluentButton::new("timeline-filter-clear")
-                        .label("Clear filters")
+                        .label(tr("Clear filters"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.clear_filters(window, cx);
                         })),
@@ -1123,23 +1124,22 @@ impl TimelineView {
         let count = self.visible.len();
         if count == 0 {
             if self.pending_count > 0 {
-                format!(
-                    "Nothing indexed in this period yet. {} captures are waiting to be indexed.",
-                    format_int_commas(self.pending_count)
+                trf(
+                    "Nothing indexed in this period yet. {0} captures are waiting to be indexed.",
+                    &[&format_int_commas(self.pending_count)],
                 )
             } else {
-                "Nothing captured in this period.".to_string()
+                tr("Nothing captured in this period.").to_string()
             }
         } else if self.truncated && self.selected_hour.is_none() {
-            format!(
-                "{} captures (the first 5,000 of the day)",
-                format_int_commas(count as i64)
+            trf(
+                "{0} captures (the first 5,000 of the day)",
+                &[&format_int_commas(count as i64)],
             )
         } else if let Some(h) = self.selected_hour {
-            format!(
-                "{} captures · {}",
-                format_int_commas(count as i64),
-                format_hour_label(h)
+            trf(
+                "{0} captures · {1}",
+                &[&format_int_commas(count as i64), &format_hour_label(h)],
             )
         } else {
             let today = self.agent.now().with_timezone(&Local).date_naive();
@@ -1154,9 +1154,9 @@ impl TimelineView {
 
         let mut entries: Vec<MenuFlyoutEntry> = Vec::new();
         let copy_label = if item.is_audio() {
-            "Copy text"
+            tr("Copy text")
         } else {
-            "Copy image"
+            tr("Copy image")
         };
         let item_copy = item.clone();
         entries.push(MenuFlyoutEntry::Item {
@@ -1175,7 +1175,7 @@ impl TimelineView {
             let item_save = item.clone();
             entries.push(MenuFlyoutEntry::Item {
                 id: "tl-menu-save",
-                label: "Save as\u{2026}".into(),
+                label: tr("Save as…").into(),
                 glyph: SAVE_AS,
                 accelerator: Some("Ctrl+S"),
                 on_click: menu_action(cx, move |this, cx| {
@@ -1191,7 +1191,7 @@ impl TimelineView {
         let del_id = item.id.clone();
         entries.push(MenuFlyoutEntry::DangerItem {
             id: "tl-menu-delete",
-            label: "Delete".into(),
+            label: tr("Delete").into(),
             glyph: DELETE,
             accelerator: Some("Del"),
             on_click: menu_action(cx, move |this, cx| {
@@ -1204,7 +1204,7 @@ impl TimelineView {
             let clean_app = app_name(&item.app).to_string();
             entries.push(MenuFlyoutEntry::DangerItem {
                 id: "tl-menu-del-app",
-                label: format!("Delete all from {clean_app}").into(),
+                label: trf("Delete all from {0}", &[&clean_app]).into(),
                 glyph: DELETE,
                 accelerator: None,
                 on_click: menu_action(cx, move |this, cx| {
@@ -1221,7 +1221,7 @@ impl TimelineView {
             let site = item.site.clone();
             entries.push(MenuFlyoutEntry::DangerItem {
                 id: "tl-menu-del-site",
-                label: format!("Delete all from {site}").into(),
+                label: trf("Delete all from {0}", &[&site]).into(),
                 glyph: GLOBE,
                 accelerator: None,
                 on_click: menu_action(cx, move |this, cx| {
@@ -1281,8 +1281,8 @@ impl TimelineView {
                     body(dlg_body.clone())
                         .text_color(t.text_primary)
                         .into_any_element(),
-                    "Delete",
-                    "Cancel",
+                    tr("Delete"),
+                    tr("Cancel"),
                     true,
                     false,
                     t,
@@ -1299,9 +1299,9 @@ impl TimelineView {
                 let preview_clone = preview.clone();
                 let provider_name = provider_display_name(&preview.provider).to_string();
                 let mut info = v_flex().gap(px(8.0)).child(
-                    body(format!(
-                        "Send this screenshot to {} ({})? It will leave this PC.",
-                        provider_name, preview.model
+                    body(trf(
+                        "Send this screenshot to {0} ({1})? It will leave this PC.",
+                        &[&provider_name, &preview.model],
                     ))
                     .text_color(t.text_primary),
                 );
@@ -1321,14 +1321,14 @@ impl TimelineView {
                     );
                 }
                 info = info.child(
-                    caption(format!("Endpoint: {}", preview.endpoint)).text_color(t.text_secondary),
+                    caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
                 );
                 Some(render_content_dialog(
                     "tl-desc-dlg",
-                    "Describe this capture with cloud AI?",
+                    tr("Describe this capture with cloud AI?"),
                     info.into_any_element(),
-                    "Send",
-                    "Cancel",
+                    tr("Send"),
+                    tr("Cancel"),
                     false,
                     false,
                     t,
@@ -1535,7 +1535,7 @@ impl Render for TimelineView {
                 .pb(px(24.0))
                 .track_focus(&self.focus_handle)
                 .child(
-                    title("Timeline")
+                    title(tr("Timeline"))
                         .text_color(t.text_primary)
                         .min_h(px(38.0))
                         .mb(px(12.0)),
@@ -1546,15 +1546,15 @@ impl Render for TimelineView {
                         .items_center()
                         .justify_center()
                         .gap(px(12.0))
-                        .child(body_strong("BetterRecall is locked").text_color(t.text_primary))
+                        .child(body_strong(tr("BetterRecall is locked")).text_color(t.text_primary))
                         .child(
-                            body("Unlock BetterRecall to browse your timeline.")
+                            body(tr("Unlock BetterRecall to browse your timeline."))
                                 .text_color(t.text_secondary),
                         )
                         .child(
                             FluentButton::new("timeline-unlock-btn")
                                 .accent()
-                                .label("Unlock")
+                                .label(tr("Unlock"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let agent = this.agent.clone();
                                     cx.spawn(async move |weak, cx| {
@@ -1587,7 +1587,7 @@ impl Render for TimelineView {
             .items_center()
             .child(
                 FluentButton::new("timeline-prev-day")
-                    .accessible_name("Previous day")
+                    .accessible_name(tr("Previous day"))
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                     .content(glyph_icon(CHEVRON_LEFT, 14.0).text_color(t.text_primary))
@@ -1612,7 +1612,7 @@ impl Render for TimelineView {
             .child(
                 // Match WinUI TimelinePage: NextDay stays enabled on today (clicking is a safe no-op).
                 FluentButton::new("timeline-next-day")
-                    .accessible_name("Next day")
+                    .accessible_name(tr("Next day"))
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                     .content(glyph_icon(CHEVRON_RIGHT, 14.0).text_color(t.text_primary))
@@ -1622,7 +1622,7 @@ impl Render for TimelineView {
             )
             .child(
                 FluentButton::new("timeline-today")
-                    .label("Today")
+                    .label(tr("Today"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_day(today, cx);
                     })),
@@ -1714,7 +1714,7 @@ impl Render for TimelineView {
                     .child({
                         let weak_all = cx.entity().downgrade();
                         FluentToggleButton::new("timeline-all-day", all_day_checked)
-                            .label("Whole day")
+                            .label(tr("Whole day"))
                             .on_toggle(move |checked, _, cx| {
                                 let _ = weak_all.update(cx, |this, cx| {
                                     if checked {
@@ -1837,7 +1837,7 @@ impl Render for TimelineView {
             .pl(px(24.0))
             .gap(px(8.0))
             .child(
-                title("Timeline")
+                title(tr("Timeline"))
                     .text_color(t.text_primary)
                     .min_h(px(38.0))
                     .mb(px(12.0)),
@@ -1851,7 +1851,7 @@ impl Render for TimelineView {
                         FluentInfoBar::new(
                             "timeline-pause-bar",
                             InfoBarSeverity::Informational,
-                            "Capture paused",
+                            tr("Capture paused"),
                             msg,
                         )
                         .available_width((left_w - 24.0).max(200.0)),
@@ -1865,12 +1865,12 @@ impl Render for TimelineView {
                         FluentInfoBar::new(
                             "timeline-models-bar",
                             InfoBarSeverity::Warning,
-                            crate::mock::SEARCH_MODELS_MISSING_TITLE,
-                            crate::mock::SEARCH_MODELS_MISSING_TEXT,
+                            tr(crate::mock::SEARCH_MODELS_MISSING_TITLE),
+                            tr(crate::mock::SEARCH_MODELS_MISSING_TEXT),
                         )
                         .closable(false)
                         .available_width((left_w - 24.0).max(200.0))
-                        .action("Open Models", move |_, window, cx| {
+                        .action(tr("Open Models"), move |_, window, cx| {
                             on_nav(Page::Settings, Some("models".to_string()), window, cx)
                         }),
                     ),
@@ -2097,7 +2097,7 @@ impl Render for TimelineView {
                                 .pr(px(8.0))
                                 .child(
                                     FluentButton::new("timeline-close-detail")
-                                        .accessible_name("Close detail")
+                                        .accessible_name(tr("Close detail"))
                                         .subtle()
                                         .size(px(32.0), px(28.0))
                                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -2124,11 +2124,11 @@ impl Render for TimelineView {
 /// counts one day (sweep 12 V23: "113 captures" here beside "115 captures" there).
 fn day_count_text(count: usize, is_today: bool) -> String {
     let n = format_int_commas(count as i64);
-    let noun = if count == 1 { "capture" } else { "captures" };
+    let noun = if count == 1 { tr("capture") } else { tr("captures") };
     if is_today {
-        format!("{n} {noun} today")
+        trf("{0} {1} today", &[&n, &noun])
     } else {
-        format!("{n} {noun} this day")
+        trf("{0} {1} this day", &[&n, &noun])
     }
 }
 
@@ -2136,19 +2136,19 @@ fn day_count_text(count: usize, is_today: bool) -> String {
 fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, String) {
     match scope {
         PurgeScope::Id(_) => (
-            "Delete this capture?".to_string(),
-            "This capture will be permanently removed from your history.".to_string(),
+            tr("Delete this capture?").to_string(),
+            tr("This capture will be permanently removed from your history.").to_string(),
         ),
         PurgeScope::App(_) | PurgeScope::Site(_) => (
-            format!("Delete all captures from {label}?"),
-            format!(
-                "This will permanently delete {} captures from {label}. This cannot be undone.",
-                format_int_commas(count as i64)
+            trf("Delete all captures from {0}?", &[&label]),
+            trf(
+                "This will permanently delete {0} captures from {1}. This cannot be undone.",
+                &[&format_int_commas(count as i64), &label],
             ),
         ),
         _ => (
-            "Delete captures?".to_string(),
-            format!("This will permanently delete {} captures.", format_int_commas(count as i64)),
+            tr("Delete captures?").to_string(),
+            trf("This will permanently delete {0} captures.", &[&format_int_commas(count as i64)]),
         ),
     }
 }
@@ -2205,14 +2205,14 @@ pub(crate) fn pause_marker_text(
         .iter()
         .filter(|p| p.from < to && p.to > from)
         .map(|p| {
-            let a = p.from.with_timezone(&Local).format("%H:%M");
-            let b = p.to.with_timezone(&Local).format("%H:%M");
+            let a = crate::i18n::local_short_time(p.from);
+            let b = crate::i18n::local_short_time(p.to);
             let by = if p.by.is_empty() {
-                "an AI client"
+                tr("an AI client")
             } else {
                 p.by.as_str()
             };
-            format!("by {by}, {a} to {b}")
+            trf("by {0}, {1} to {2}", &[&by, &a, &b])
         })
         .collect();
     (!parts.is_empty()).then(|| parts.join("; "))
@@ -2243,11 +2243,11 @@ mod pause_marker_tests {
             span(day, 16, 0, 10, ""),
         ];
         assert_eq!(
-            Some("by Claude Desktop, 14:05 to 14:35; by an AI client, 16:00 to 16:10".to_string()),
+            Some("by Claude Desktop, 2:05 PM to 2:35 PM; by an AI client, 4:00 PM to 4:10 PM".to_string()),
             pause_marker_text(&spans, day, None)
         );
         assert_eq!(
-            Some("by an AI client, 16:00 to 16:10".to_string()),
+            Some("by an AI client, 4:00 PM to 4:10 PM".to_string()),
             pause_marker_text(&spans, day, Some(16))
         );
         assert_eq!(None, pause_marker_text(&spans, day, Some(9)));

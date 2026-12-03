@@ -11,6 +11,7 @@ use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, flue
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::i18n::{tr, trf};
 use crate::links;
 use crate::motion;
 use crate::platform;
@@ -68,7 +69,7 @@ impl AboutView {
             let path = match picked.await {
                 Ok(Ok(Some(p))) => Some(logs_bundle_path(p)),
                 Ok(Err(e)) => {
-                    let msg = format!("Could not open the save dialog: {e}");
+                    let msg = trf("Could not open the save dialog: {0}", &[&e]);
                     let _ = weak.update(cx, |this, cx| {
                         this.exporting_logs = false;
                         this.status_message = Some((true, msg));
@@ -98,12 +99,12 @@ impl AboutView {
                 this.status_message = Some(match res {
                     Ok((bytes, files)) => (
                         false,
-                        format!(
-                            "Saved {shown} ({} KB, {files} log files).",
-                            bytes.div_ceil(1024)
+                        trf(
+                            "Saved {0} ({1} KB, {2} log files).",
+                            &[&shown, &bytes.div_ceil(1024), &files],
                         ),
                     ),
-                    Err(e) => (true, format!("Could not export the logs: {}", e.message)),
+                    Err(e) => (true, trf("Could not export the logs: {0}", &[&e.message])),
                 });
                 cx.notify();
             });
@@ -117,14 +118,14 @@ impl AboutView {
                 self.status_message = Some((
                     false,
                     if self.no_shell {
-                        format!("Link logged (--mock-no-shell): {url}")
+                        trf("Link logged (--mock-no-shell): {0}", &[&url])
                     } else {
-                        "Opened in your default browser.".to_string()
+                        tr("Opened in your default browser.").to_string()
                     },
                 ));
             }
             Err(e) => {
-                self.status_message = Some((true, format!("Could not open link: {e}")));
+                self.status_message = Some((true, trf("Could not open link: {0}", &[&e])));
             }
         }
         cx.notify();
@@ -201,12 +202,12 @@ impl AboutView {
             Ok(()) => {
                 self.status_message = Some((
                     false,
-                    "Copied diagnostics to clipboard (excluded from clipboard history)."
+                    tr("Copied diagnostics to clipboard (excluded from clipboard history).")
                         .to_string(),
                 ));
             }
             Err(e) => {
-                self.status_message = Some((true, format!("Clipboard error: {e}")));
+                self.status_message = Some((true, trf("Clipboard error: {0}", &[&e])));
             }
         }
         cx.notify();
@@ -234,12 +235,12 @@ impl Render for AboutView {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.0))
-                            .child(body_strong(heading).text_color(t.text_primary))
-                            .child(caption(desc).text_color(t.text_secondary)),
+                            .child(body_strong(tr(heading)).text_color(t.text_primary))
+                            .child(caption(tr(desc)).text_color(t.text_secondary)),
                     )
                     .child(
                         FluentButton::new(id)
-                            .label(btn_label)
+                            .label(tr(btn_label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_link(&url, cx);
                             })),
@@ -258,7 +259,7 @@ impl Render for AboutView {
                 page_column()
                     .gap(px(8.0))
                     .child(
-                        title("About BetterRecall")
+                        title(tr("About BetterRecall"))
                             .text_color(t.text_primary)
                             .min_h(px(38.0))
                             .mb(px(4.0)),
@@ -269,20 +270,22 @@ impl Render for AboutView {
                                 .gap(px(4.0))
                                 .child(
                                     // Plan 0.4.2 item 9: the edition next to the version.
-                                    body_strong(format!(
-                                        "Version {} \u{b7} {}",
-                                        env!("CARGO_PKG_VERSION"),
-                                        crate::views::edition::edition(&self.agent.settings())
-                                            .product_name()
+                                    body_strong(trf(
+                                        "Version {0} \u{b7} {1}",
+                                        &[
+                                            &env!("CARGO_PKG_VERSION"),
+                                            &crate::views::edition::edition(&self.agent.settings())
+                                                .product_name(),
+                                        ],
                                     ))
                                         .text_color(t.text_primary),
                                 )
                                 .child(
-                                    body("Publisher: Celarvel")
+                                    body(tr("Publisher: Celarvel"))
                                         .text_color(t.text_secondary),
                                 )
                                 .child(
-                                    body("Licence: AGPL-3.0-only").text_color(t.text_secondary),
+                                    body(tr("Licence: AGPL-3.0-only")).text_color(t.text_secondary),
                                 ),
                         ),
                     )
@@ -340,17 +343,17 @@ impl Render for AboutView {
                                         .min_w_0()
                                         .gap(px(2.0))
                                         .child(
-                                            body_strong("Support BetterRecall")
+                                            body_strong(tr("Support BetterRecall"))
                                                 .text_color(t.text_primary),
                                         )
                                         .child(
-                                            caption("Donate to or sponsor Celarvel, the team behind BetterRecall")
+                                            caption(tr("Donate to or sponsor Celarvel, the team behind BetterRecall"))
                                                 .text_color(t.text_secondary),
                                         ),
                                 )
                                 .child(
                                     FluentButton::new("about-donate")
-                                        .label("\u{2764}\u{FE0F} Donate")
+                                        .label(tr("\u{2764}\u{FE0F} Donate"))
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.emit(AboutEvent::ShowDonate);
                                         })),
@@ -369,11 +372,11 @@ impl Render for AboutView {
                                         .flex_1()
                                         .min_w_0()
                                         .gap(px(2.0))
-                                        .child(body_strong("Diagnostics").text_color(t.text_primary))
+                                        .child(body_strong(tr("Diagnostics")).text_color(t.text_primary))
                                         .child(
-                                            caption(
+                                            caption(tr(
                                                 "Copies versions, theme and motion mode, capture state and warning codes, with no paths, titles, or secrets. Export logs saves the last 3 days of logs and this information as a .tar.gz file.",
-                                            )
+                                            ))
                                             .text_color(t.text_secondary),
                                         ),
                                 )
@@ -382,7 +385,7 @@ impl Render for AboutView {
                                         .gap(px(8.0))
                                         .child(
                                             FluentButton::new("about-export-logs")
-                                                .label("Export logs")
+                                                .label(tr("Export logs"))
                                                 .disabled(self.exporting_logs)
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.export_logs(cx);
@@ -391,7 +394,7 @@ impl Render for AboutView {
                                         .child(
                                             FluentButton::new("about-copy-diagnostics")
                                                 .accent()
-                                                .label("Copy diagnostics")
+                                                .label(tr("Copy diagnostics"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.copy_diagnostics(cx);
                                                 })),

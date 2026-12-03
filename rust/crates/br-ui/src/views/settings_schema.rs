@@ -14,6 +14,7 @@ use crate::fluent::icons::{
     CLOCK, CLOUD, COLOR_PALETTE, DOCUMENT, DOWNLOAD, FONT_SIZE, HELP, INFO, LIGHTNING, LINK, LOCK,
     MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH, STORAGE, SYNC, VIDEO, VOLUME,
 };
+use crate::i18n::{tr, trf};
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
 /// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`,
@@ -69,12 +70,13 @@ pub fn group_of_page(page: crate::args::Page) -> Option<&'static str> {
         .map(|(g, _)| *g)
 }
 
+/// The group's label in the UI language (for display only; ids are what code compares).
 pub fn group_label(id: &str) -> &'static str {
-    SETTINGS_NAV_GROUPS
+    tr(SETTINGS_NAV_GROUPS
         .iter()
         .find(|g| g.id == id)
         .map(|g| g.label)
-        .unwrap_or("Appearance")
+        .unwrap_or("Appearance"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,22 +161,22 @@ impl SettingDescriptor {
                 if let (Some(lo), Some(hi)) = (self.min, self.max) {
                     let lo_s = format_num(lo);
                     let hi_s = if self.key == "ipc.defaultResults" {
-                        "Maximum results".to_string()
+                        tr("Maximum results").to_string()
                     } else {
                         format_num(hi)
                     };
-                    return format!("Enter a value from {lo_s} to {hi_s}.");
+                    return trf("Enter a value from {0} to {1}.", &[&lo_s, &hi_s]);
                 }
-                "This value is not allowed.".to_string()
+                tr("This value is not allowed.").to_string()
             }
-            SettingKind::Path => "Enter a full path, such as D:\\Folder.".to_string(),
+            SettingKind::Path => tr("Enter a full path, such as D:\\Folder.").to_string(),
             SettingKind::StringList if self.key == "ipc.allowClients" => {
-                "Enter a full path, such as D:\\Folder.".to_string()
+                tr("Enter a full path, such as D:\\Folder.").to_string()
             }
             SettingKind::Text if self.key == "ipc.pipeName" => {
-                "Use 1 to 64 letters, digits, dots, dashes or underscores. Names that start with BetterRecall.ui, BetterRecall.mcp or BetterRecall.worker are taken.".to_string()
+                tr("Use 1 to 64 letters, digits, dots, dashes or underscores. Names that start with BetterRecall.ui, BetterRecall.mcp or BetterRecall.worker are taken.").to_string()
             }
-            _ => "This value is not allowed.".to_string(),
+            _ => tr("This value is not allowed.").to_string(),
         }
     }
 }
@@ -2153,12 +2155,12 @@ pub fn shortcut_used_by(s: &Settings, action: &str, combo: &str) -> Option<&'sta
 pub fn format_decimal_size(bytes: i64) -> String {
     let clamped = bytes.max(0) as f64;
     if clamped >= 1_000_000_000.0 {
-        format!("{:.1} GB", clamped / 1_000_000_000.0)
+        trf("{0} GB", &[&format!("{:.1}", clamped / 1_000_000_000.0)])
     } else if bytes > 0 && clamped < 100_000.0 {
         // 0.4.4: a few files left (a component's manifest.json) read "0.0 MB"; show KB.
-        format!("{} KB", (bytes + 999) / 1000)
+        trf("{0} KB", &[&((bytes + 999) / 1000)])
     } else {
-        format!("{:.1} MB", clamped / 1_000_000.0)
+        trf("{0} MB", &[&format!("{:.1}", clamped / 1_000_000.0)])
     }
 }
 

@@ -33,6 +33,7 @@ use crate::fluent::nav_view::{
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
+use crate::i18n::{tr, trf};
 use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, friendly_error_text, is_user_paused, pause_button_label,
     status_detail_parts, status_state_parts,
@@ -809,7 +810,7 @@ impl MainShell {
         }
         self.donate_open = false;
         if donate && let Err(e) = crate::links::open_url(crate::links::DONATE, self.no_shell) {
-            self.action_bar = Some((InfoBarSeverity::Error, format!("Could not open the donations page: {e}")));
+            self.action_bar = Some((InfoBarSeverity::Error, trf("Could not open the donations page: {0}", &[&e])));
         }
         let hide = self.donate_hide;
         if hide != self.agent.settings().ui.donate_hidden {
@@ -1058,7 +1059,7 @@ impl MainShell {
         let state_str = if is_offline {
             friendly_error_text(conn, None)
         } else if is_connecting {
-            "Connecting to BetterRecall…".to_string()
+            tr("Connecting to BetterRecall…").to_string()
         } else {
             status_state_parts(&st, now).join("  ·  ")
         };
@@ -1126,7 +1127,7 @@ impl MainShell {
                     .child(
                         FluentButton::new("status-lock-btn")
                             .disabled(is_offline || is_connecting || (call_busy && !is_locked))
-                            .label(if is_locked { "Unlock" } else { "Lock" })
+                            .label(if is_locked { tr("Unlock") } else { tr("Lock") })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if is_locked {
                                     this.show_unlock_overlay(window, cx);
@@ -1137,7 +1138,7 @@ impl MainShell {
                     )
                     .child(
                         FluentButton::new("status-search-btn")
-                            .label("Search")
+                            .label(tr("Search"))
                             .on_click(move |_, window, cx| {
                                 show_launcher(window, cx);
                             }),
@@ -1241,7 +1242,7 @@ impl Render for MainShell {
             .filter(|(page, ..)| *page != Page::Replays || replays_on)
             .map(|(page, id, label, glyph)| NavItemSpec {
                 id,
-                label,
+                label: tr(label),
                 glyph,
                 selected: !self.show_intro_wizard && self.active_page == *page,
             })
@@ -1251,7 +1252,7 @@ impl Render for MainShell {
         // MainWindow left it plain, but then no rail item was selected on those pages.
         let footer_item = Some(NavItemSpec {
             id: "settings",
-            label: "Settings",
+            label: tr("Settings"),
             glyph: SETTINGS,
             selected: !self.show_intro_wizard && in_settings(self.active_page),
         });
@@ -1400,9 +1401,9 @@ impl Render for MainShell {
             .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
-                    "Start BetterRecall to resume capturing and searching."
+                    tr("Start BetterRecall to resume capturing and searching.")
                 } else {
-                    "BetterRecall on this pipe did not match the installed binary."
+                    tr("BetterRecall on this pipe did not match the installed binary.")
                 };
                 let mut bar = FluentInfoBar::new(
                     "main-offline-bar",
@@ -1421,7 +1422,7 @@ impl Render for MainShell {
                     && !self.start_busy
                 {
                     bar = bar.action(
-                        "Start BetterRecall",
+                        tr("Start BetterRecall"),
                         cx.listener(move |this, _, _window, cx| {
                             this.start_busy = true;
                             cx.notify();
@@ -1435,7 +1436,7 @@ impl Render for MainShell {
                                         this.start_busy = false;
                                         this.action_bar = Some((
                                             InfoBarSeverity::Warning,
-                                            "Could not start BetterRecall.".to_string(),
+                                            tr("Could not start BetterRecall.").to_string(),
                                         ));
                                     }
                                     cx.notify();
@@ -1466,7 +1467,7 @@ impl Render for MainShell {
                 }));
                 if lost && recovery_set {
                     bar = bar.action(
-                        "Use a recovery code",
+                        tr("Use a recovery code"),
                         cx.listener(|this, _, window, cx| {
                             this.recovery_error = None;
                             this.recovery_input
@@ -1478,7 +1479,7 @@ impl Render for MainShell {
                 } else if lost && !wrong_account {
                     // Hello fix 7: data of another Windows account gets no wipe action here.
                     bar = bar.action(
-                        "Open Danger zone",
+                        tr("Open Danger zone"),
                         cx.listener(|this, _, window, cx| {
                             this.navigate(Page::Danger, None, window, cx);
                         }),
@@ -1510,7 +1511,7 @@ impl Render for MainShell {
                     if w.code == "os-integrity" {
                         bar = bar
                             .action(
-                                "Open OS Integrity",
+                                tr("Open OS Integrity"),
                                 cx.listener(|this, _, window, cx| {
                                     this.navigate(
                                         Page::Settings,
@@ -1521,7 +1522,7 @@ impl Render for MainShell {
                                 }),
                             )
                             .secondary_action(
-                                "Ignore all",
+                                tr("Ignore all"),
                                 cx.listener(|this, _, _window, cx| {
                                     let agent = this.agent.clone();
                                     cx.background_spawn(async move {
@@ -1533,7 +1534,7 @@ impl Render for MainShell {
                     }
                     if w.code == "tpm-key-at-risk" {
                         bar = bar.action(
-                            "Protect with a passphrase now",
+                            tr("Protect with a passphrase now"),
                             cx.listener(|this, _, window, cx| {
                                 this.navigate(Page::Settings, Some("security".to_string()), window, cx);
                                 this.settings_view
@@ -1543,12 +1544,12 @@ impl Render for MainShell {
                     }
                     if is_text_recognition_warning(&w.code) {
                         bar = bar.action(
-                            if ocr_retry_busy { "Retrying..." } else { "Retry" },
+                            if ocr_retry_busy { tr("Retrying...") } else { tr("Retry") },
                             cx.listener(|this, _, _window, cx| this.retry_text_recognition(cx)),
                         );
                         if ocr_models_missing {
                             bar = bar.secondary_action(
-                                "Open Models",
+                                tr("Open Models"),
                                 cx.listener(|this, _, window, cx| {
                                     this.navigate(
                                         Page::Settings,
@@ -1562,7 +1563,7 @@ impl Render for MainShell {
                     }
                     if w.can_reset {
                         bar = bar.action(
-                            "Reset settings",
+                            tr("Reset settings"),
                             cx.listener(|this, _, _window, cx| {
                                 this.reset_confirm_open = true;
                                 cx.notify();
@@ -1606,13 +1607,13 @@ impl Render for MainShell {
                         FluentInfoBar::new(
                             "main-storage-bar",
                             InfoBarSeverity::Warning,
-                            "Capture is paused: storage limit",
-                            "Free up space on the data drive, raise the maximum size, or turn on Overwrite oldest.",
+                            tr("Capture is paused: storage limit"),
+                            tr("Free up space on the data drive, raise the maximum size, or turn on Overwrite oldest."),
                         )
                         .closable(true)
                         .available_width(bar_avail_w)
                         .action(
-                            "Storage settings",
+                            tr("Storage settings"),
                             cx.listener(|this, _, window, cx| {
                                 this.navigate(
                                     Page::Settings,
@@ -1715,6 +1716,7 @@ impl Render for MainShell {
 
         v_flex()
             .id("shell-root")
+            .font(crate::i18n::ui_font())
             .relative()
             .track_focus(&self.focus_handle)
             .on_mouse_move(|_, _, cx| crate::presence::input(cx))
@@ -1748,11 +1750,11 @@ impl Render for MainShell {
                                         .w_full()
                                         .gap(px(12.0))
                                         .child(
-                                            subtitle("Reset settings")
+                                            subtitle(tr("Reset settings"))
                                                 .text_color(t.text_primary),
                                         )
                                         .child(
-                                            body("Reset all settings to their defaults?")
+                                            body(tr("Reset all settings to their defaults?"))
                                                 .text_color(t.text_secondary),
                                         )
                                         .child(
@@ -1762,7 +1764,7 @@ impl Render for MainShell {
                                                 .gap(px(8.0))
                                                 .child(
                                                     FluentButton::new("reset-cancel-btn")
-                                                        .label("Cancel")
+                                                        .label(tr("Cancel"))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.reset_confirm_open = false;
                                                             cx.notify();
@@ -1771,7 +1773,7 @@ impl Render for MainShell {
                                                 .child(
                                                     FluentButton::new("reset-confirm-btn")
                                                         .accent()
-                                                        .label("Reset")
+                                                        .label(tr("Reset"))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.reset_confirm_open = false;
                                                             let agent = this.agent.clone();
@@ -1825,9 +1827,9 @@ impl MainShell {
                     v_flex()
                         .w_full()
                         .gap(px(12.0))
-                        .child(subtitle("Use a recovery code").text_color(t.text_primary))
+                        .child(subtitle(tr("Use a recovery code")).text_color(t.text_primary))
                         .child(
-                            body("Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC.")
+                            body(tr("Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC."))
                                 .text_color(t.text_secondary),
                         )
                         .child(render_fluent_text_box(
@@ -1849,7 +1851,7 @@ impl MainShell {
                                 .gap(px(8.0))
                                 .child(
                                     FluentButton::new("recovery-cancel-btn")
-                                        .label("Cancel")
+                                        .label(tr("Cancel"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.recovery_input.update(cx, |i, cx| {
                                                 i.set_value(String::new(), window, cx)
@@ -1861,7 +1863,7 @@ impl MainShell {
                                 .child(
                                     FluentButton::new("recovery-unlock-btn")
                                         .accent()
-                                        .label("Open history")
+                                        .label(tr("Open history"))
                                         .disabled(self.agent_call_busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let code = this.recovery_input.read(cx).value().to_string();
@@ -1887,7 +1889,7 @@ impl MainShell {
                                                             this.recovery_set = None;
                                                             this.action_bar = Some((
                                                                 InfoBarSeverity::Success,
-                                                                "Your history is open again.".to_string(),
+                                                                tr("Your history is open again.").to_string(),
                                                             ));
                                                         }
                                                         Err(e) => {
@@ -1916,14 +1918,14 @@ fn key_lost_texts(
 ) -> (String, String) {
     if !lost {
         return (
-            "Storage could not be opened".to_string(),
-            "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.".to_string(),
+            tr("Storage could not be opened").to_string(),
+            tr("Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.").to_string(),
         );
     }
     if wrong_account {
         return (
-            "This history belongs to another Windows account".to_string(),
-            "This BetterRecall data belongs to another Windows account. Sign in to that account to open it.".to_string(),
+            tr("This history belongs to another Windows account").to_string(),
+            tr("This BetterRecall data belongs to another Windows account. Sign in to that account to open it.").to_string(),
         );
     }
     let mut msg = detail
@@ -1931,12 +1933,12 @@ fn key_lost_texts(
         .map(|d| format!("{} ", d.trim()))
         .unwrap_or_default();
     msg.push_str(if recovery_set {
-        "Use your recovery code to open it, or delete everything in Danger zone to start over."
+        tr("Use your recovery code to open it, or delete everything in Danger zone to start over.")
     } else {
-        "Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone."
+        tr("Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone.")
     });
     (
-        "Your history cannot be opened: the data key is missing or damaged".to_string(),
+        tr("Your history cannot be opened: the data key is missing or damaged").to_string(),
         msg,
     )
 }
@@ -1952,18 +1954,18 @@ pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String
     if !r.retried || missing("ocr") {
         return (
             InfoBarSeverity::Warning,
-            "Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Models.".to_string(),
+            tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Models.").to_string(),
         );
     }
     if missing("ner") {
         return (
             InfoBarSeverity::Warning,
-            "Text recognition is tried again, but the name and address detector (NER) is not installed. Download it in Settings > Models.".to_string(),
+            tr("Text recognition is tried again, but the name and address detector (NER) is not installed. Download it in Settings > Models.").to_string(),
         );
     }
     (
         InfoBarSeverity::Informational,
-        "Text recognition is tried again now. If it still fails, the warning comes back.".to_string(),
+        tr("Text recognition is tried again now. If it still fails, the warning comes back.").to_string(),
     )
 }
 
@@ -2006,83 +2008,83 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
         seen.push(c);
         let (title, message, error, can_reset) = match c {
             "settings-unreadable" => (
-                "Settings could not be read".to_string(),
-                format!(
-                    "settings.json has an error, so BetterRecall runs on default settings and the choices in the file are not in effect. Nothing can be saved until you reset the settings, or fix the file and restart BetterRecall. File: {}",
-                    br_contracts::DataPaths::settings_file(&br_contracts::DataPaths::home()).display()
+                tr("Settings could not be read").to_string(),
+                trf(
+                    "settings.json has an error, so BetterRecall runs on default settings and the choices in the file are not in effect. Nothing can be saved until you reset the settings, or fix the file and restart BetterRecall. File: {0}",
+                    &[&br_contracts::DataPaths::settings_file(&br_contracts::DataPaths::home()).display()],
                 ),
                 true,
                 true,
             ),
             "ner-unavailable" => (
-                "Names and addresses are not redacted".to_string(),
-                "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy.".to_string(),
+                tr("Names and addresses are not redacted").to_string(),
+                tr("Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy.").to_string(),
                 true,
                 false,
             ),
             "files-damaged" => (
-                "BetterRecall's files were changed or are damaged".to_string(),
-                "A program file failed its integrity check, so that part of BetterRecall will not start. Reinstall BetterRecall to repair it.".to_string(),
+                tr("BetterRecall's files were changed or are damaged").to_string(),
+                tr("A program file failed its integrity check, so that part of BetterRecall will not start. Reinstall BetterRecall to repair it.").to_string(),
                 true,
                 false,
             ),
             "release-key-revoked" => (
-                "Signing key withdrawn".to_string(),
-                "BetterRecall's installed files are signed with a key that has been withdrawn. Update BetterRecall.".to_string(),
+                tr("Signing key withdrawn").to_string(),
+                tr("BetterRecall's installed files are signed with a key that has been withdrawn. Update BetterRecall.").to_string(),
                 true,
                 false,
             ),
             "ocr-failing" => (
-                "Text recognition is failing".to_string(),
-                "Screens are stored without their text, or not at all, so text search and on-screen redaction miss them. The log has details.".to_string(),
+                tr("Text recognition is failing").to_string(),
+                tr("Screens are stored without their text, or not at all, so text search and on-screen redaction miss them. The log has details.").to_string(),
                 false,
                 false,
             ),
             "capture-stalled" => (
-                "Screen capture gets no images".to_string(),
-                "Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.".to_string(),
+                tr("Screen capture gets no images").to_string(),
+                tr("Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.").to_string(),
                 false,
                 false,
             ),
             "capture-output-stalled" => (
-                "A screen gets no images".to_string(),
-                "Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.".to_string(),
+                tr("A screen gets no images").to_string(),
+                tr("Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.").to_string(),
                 false,
                 false,
             ),
             "vc-runtime-missing" => (
-                "Visual C++ runtime missing".to_string(),
-                "Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.".to_string(),
+                tr("Visual C++ runtime missing").to_string(),
+                tr("Search and text recognition need the Microsoft Visual C++ 2015-2022 x64 runtime. Install it, then restart BetterRecall.").to_string(),
                 false,
                 false,
             ),
             "os-integrity" => (
-                crate::views::os_integrity_page::CRITICAL_TITLE.to_string(),
-                "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.".to_string(),
+                tr(crate::views::os_integrity_page::CRITICAL_TITLE).to_string(),
+                tr("OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.").to_string(),
                 true,
                 false,
             ),
             "tpm-key-at-risk" => (
-                "The TPM can no longer unlock your data key".to_string(),
-                "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.".to_string(),
+                tr("The TPM can no longer unlock your data key").to_string(),
+                tr("The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.").to_string(),
                 true,
                 false,
             ),
             "key-protection-dpapi" => (
-                "No TPM: no security guarantee".to_string(),
-                "The TPM could not be used, so Windows (DPAPI) protects the key: anyone signed in to your Windows account could open the history. A passphrase (Settings > Security) closes that gap. The key cannot be opened on another PC or after Windows is reinstalled; a passphrase or a recovery code can.".to_string(),
+                tr("No TPM: no security guarantee").to_string(),
+                tr("The TPM could not be used, so Windows (DPAPI) protects the key: anyone signed in to your Windows account could open the history. A passphrase (Settings > Security) closes that gap. The key cannot be opened on another PC or after Windows is reinstalled; a passphrase or a recovery code can.").to_string(),
                 false,
                 false,
             ),
             "replay-text-unchecked" => (
-                "Replay cannot check screen text right now".to_string(),
-                "Text recognition is not working yet, so the replay cannot find what to hide. The foreground window is masked in the replay until text recognition works again.".to_string(),
+                tr("Replay cannot check screen text right now").to_string(),
+                tr("Text recognition is not working yet, so the replay cannot find what to hide. The foreground window is masked in the replay until text recognition works again.").to_string(),
                 true,
                 false,
             ),
             other => (
-                "BetterRecall reported a problem".to_string(),
-                format!("Warning code: {other}. The log has details."),
+                tr("BetterRecall reported a problem").to_string(),
+                trf("Warning code: {0}. The log has details.", &[&other]),
                 false,
                 false,
             ),

@@ -1196,7 +1196,7 @@ pub fn chat_stream(
                 on_event(c::ChatEvent {
                     event_type: "error".to_string(),
                     chat_id: None,
-                    text: Some("Bad response.".to_string()),
+                    text: Some(crate::i18n::tr("Bad response.").to_string()),
                     token: None,
                     query: None,
                     sources: None,
@@ -1237,7 +1237,7 @@ pub fn models_download_stream(
                     done_bytes: 0,
                     total_bytes: 0,
                     file: None,
-                    error: Some("Bad response.".to_string()),
+                    error: Some(crate::i18n::tr("Bad response.").to_string()),
                 });
                 true
             }
@@ -1267,7 +1267,7 @@ pub fn update_download_stream(
                     phase: "failed".to_string(),
                     done_bytes: 0,
                     total_bytes: 0,
-                    error: Some("Bad response.".to_string()),
+                    error: Some(crate::i18n::tr("Bad response.").to_string()),
                 });
                 true
             }

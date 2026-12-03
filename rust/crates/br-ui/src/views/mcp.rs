@@ -26,6 +26,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::platform;
 use crate::views::tip::render_tip;
+use crate::i18n::{tr, trf};
 
 pub const MOCK_RELAY_PATH: &str = r"%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall-mcp.exe";
 
@@ -440,11 +441,11 @@ pub fn build_backend(mode: &McpMode) -> Arc<dyn McpBackend> {
 
 fn format_change_message(change: &Change) -> String {
     let verb = match change.kind {
-        ChangeKind::Added => "Added",
-        ChangeKind::Updated => "Updated",
-        ChangeKind::Unchanged => "Already configured",
-        ChangeKind::Removed => "Removed",
-        ChangeKind::NotPresent => "Not configured",
+        ChangeKind::Added => tr("Added"),
+        ChangeKind::Updated => tr("Updated"),
+        ChangeKind::Unchanged => tr("Already configured"),
+        ChangeKind::Removed => tr("Removed"),
+        ChangeKind::NotPresent => tr("Not configured"),
     };
     // D5: name a backup only when this change wrote one, or say the kept one is the first edit's.
     format!("{verb}{}", change.backup_note().unwrap_or_default())
@@ -452,11 +453,11 @@ fn format_change_message(change: &Change) -> String {
 
 fn detected_status_label(client: &ClientStatus) -> &'static str {
     if client.id == "other" {
-        "Manual"
+        tr("Manual")
     } else if client.detected {
-        "Detected"
+        tr("Detected")
     } else {
-        "Not found"
+        tr("Not found")
     }
 }
 
@@ -465,22 +466,22 @@ fn add_or_update_label(client: &ClientStatus) -> Option<&'static str> {
         return None;
     }
     match client.state {
-        EntryState::Absent => Some("Add"),
-        EntryState::Present { matches: false, .. } => Some("Update"),
+        EntryState::Absent => Some(tr("Add")),
+        EntryState::Present { matches: false, .. } => Some(tr("Update")),
         _ => None,
     }
 }
 
 fn entry_state_label(client: &ClientStatus) -> String {
     if matches!(client.kind, ClientKind::Snippet) {
-        return "Copy the config".to_string();
+        return tr("Copy the config").to_string();
     }
     match &client.state {
-        EntryState::Present { matches: true, .. } => "Configured".to_string(),
-        EntryState::Present { matches: false, .. } => "Configured, different command".to_string(),
-        EntryState::Absent => "Not configured".to_string(),
-        EntryState::Unreadable(reason) => format!("Can't read config: {reason}"),
-        EntryState::Unknown => "Copy the config".to_string(),
+        EntryState::Present { matches: true, .. } => tr("Configured").to_string(),
+        EntryState::Present { matches: false, .. } => tr("Configured, different command").to_string(),
+        EntryState::Absent => tr("Not configured").to_string(),
+        EntryState::Unreadable(reason) => trf("Can't read config: {0}", &[reason]),
+        EntryState::Unknown => tr("Copy the config").to_string(),
     }
 }
 
@@ -760,11 +761,11 @@ impl McpView {
             Ok(snip) => match platform::clipboard::copy_text_excluded(&snip.text) {
                 Ok(()) => {
                     self.row_messages
-                        .insert(id, (false, "Copied config to clipboard".to_string()));
+                        .insert(id, (false, tr("Copied config to clipboard").to_string()));
                 }
                 Err(e) => {
                     self.row_messages
-                        .insert(id, (true, format!("Clipboard error: {e}")));
+                        .insert(id, (true, trf("Clipboard error: {0}", &[&e])));
                 }
             },
             Err(e) => {
@@ -793,9 +794,9 @@ pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
     use br_contracts::mcp_tools::McpApproval;
     let rule = match d.approval {
         McpApproval::None => return d.name.to_string(),
-        McpApproval::Ask => "asks until you choose Always",
-        McpApproval::AskImages => "asks every time, or allow for 15 minutes",
-        McpApproval::AskEveryCall => "asks every time",
+        McpApproval::Ask => tr("asks until you choose Always"),
+        McpApproval::AskImages => tr("asks every time, or allow for 15 minutes"),
+        McpApproval::AskEveryCall => tr("asks every time"),
     };
     format!("{}: {rule}", d.name)
 }
@@ -813,7 +814,7 @@ pub(crate) fn edition_blocked(key: &str, s: &crate::mock::Settings) -> bool {
 pub(crate) fn tools_summary(m: &crate::mock::McpSettings) -> String {
     let all = br_contracts::mcp_tools::MCP_TOOLS;
     let on = all.iter().filter(|d| m.tool_on(d.name)).count();
-    format!("Choose which tools AI clients can use. {on} of {} on.", all.len())
+    trf("Choose which tools AI clients can use. {0} of {1} on.", &[&on, &all.len()])
 }
 
 /// A WinUI `SettingsCard`: icon, header and description, control on the right.
@@ -837,7 +838,7 @@ fn settings_card(
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.0))
-                    .child(body(header).text_color(t.text_primary))
+                    .child(body(tr(header)).text_color(t.text_primary))
                     .child(caption(desc).text_color(t.text_secondary)),
             )
             // Sweep 13 Part D: the toggle shrank and long descriptions ran under it.
@@ -913,7 +914,7 @@ impl Render for McpView {
                 .justify_between()
                 .items_center()
                 .gap(px(16.0))
-                .child(body_strong(label).text_color(t.text_primary))
+                .child(body_strong(tr(label)).text_color(t.text_primary))
                 .child(body(value).text_color(t.text_secondary))
         };
 
@@ -1001,7 +1002,7 @@ impl Render for McpView {
                                                 .label(if primary_loading {
                                                     "..."
                                                 } else {
-                                                    "Remove"
+                                                    tr("Remove")
                                                 })
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.run_remove(
@@ -1019,7 +1020,7 @@ impl Render for McpView {
                                                 .label(if remove_loading {
                                                     "..."
                                                 } else {
-                                                    "Remove"
+                                                    tr("Remove")
                                                 })
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.run_remove(
@@ -1032,7 +1033,7 @@ impl Render for McpView {
                                         }))
                                         .child(
                                             FluentButton::new(("mcp-copy", idx))
-                                                .label("Copy config")
+                                                .label(tr("Copy config"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.copy_config(id, cx);
                                                 })),
@@ -1079,7 +1080,7 @@ impl Render for McpView {
                         )
                     }))
                     .child(
-                        title("MCP")
+                        title(tr("MCP"))
                             .text_color(t.text_primary)
                             .min_h(px(38.0)),
                     )
@@ -1101,18 +1102,18 @@ impl Render for McpView {
                         fluent_card(&t).p(px(16.0)).child(
                             v_flex()
                                 .gap(px(8.0))
-                                .child(body_strong("Server status").text_color(t.text_primary))
+                                .child(body_strong(tr("Server status")).text_color(t.text_primary))
                                 .child(server_row(
                                     "MCP server",
-                                    if self.server.mcp_enabled { "On" } else { "Off" }.to_string(),
+                                    tr(if self.server.mcp_enabled { "On" } else { "Off" }).to_string(),
                                 ))
                                 .child(server_row(
                                     "Agent pipe",
-                                    if self.server.agent_running {
+                                    tr(if self.server.agent_running {
                                         "Running"
                                     } else {
                                         "Not running"
-                                    }
+                                    })
                                     .to_string(),
                                 ))
                                 .child(server_row("Relay", self.server.relay.clone()))
@@ -1121,7 +1122,7 @@ impl Render for McpView {
                                 })),
                         ),
                     )
-                    .child(body_strong("Clients").text_color(t.text_primary))
+                    .child(body_strong(tr("Clients")).text_color(t.text_primary))
                     .children(client_cards),
             );
         div()
@@ -1146,8 +1147,8 @@ impl McpView {
         let gated = edition_blocked(&key, &self.agent.settings());
         FluentToggleSwitch::new(id, on && !gated)
             .disabled(gated)
-            .accessible_name(name)
-            .on_off_content("On", "Off")
+            .accessible_name(tr(name))
+            .on_off_content(tr("On"), tr("Off"))
             .on_toggle(move |next, window, cx| {
                 let key = key.clone();
                 let _ = weak.update(cx, |this, cx| this.set_switch(key, next, window, cx));
@@ -1198,7 +1199,7 @@ impl McpView {
             fluent_card(t).px(px(16.0)).py(px(12.0)),
             ROBOT,
             "MCP server",
-            "Let AI tools such as Claude and Cursor search your history.".to_string(),
+            tr("Let AI tools such as Claude and Cursor search your history.").to_string(),
             self.switch("mcp-set-enabled", "mcp.enabled".into(), m.enabled, "MCP server", cx),
         ));
         out.push(settings_card(
@@ -1220,7 +1221,7 @@ impl McpView {
             fluent_card(t).px(px(16.0)).py(px(12.0)),
             GLYPH_PHOTO,
             "Full-size images",
-            "Image tools send the stored screenshot, up to 2048 px, instead of a 768 px one. It may show more of the screen and costs the client more tokens. Redaction still applies."
+            tr("Image tools send the stored screenshot, up to 2048 px, instead of a 768 px one. It may show more of the screen and costs the client more tokens. Redaction still applies.")
                 .to_string(),
             self.switch("mcp-set-full", "mcp.fullImages".into(), m.full_images, "Full-size images", cx),
         ));
@@ -1241,7 +1242,7 @@ impl McpView {
         ));
         if self.tools_open {
             for (group, header, desc) in TOOL_GROUPS {
-                tools = tools.child(expander_item(t, header.to_string(), desc.to_string(), None));
+                tools = tools.child(expander_item(t, tr(header).to_string(), tr(desc).to_string(), None));
                 for d in br_contracts::mcp_tools::MCP_TOOLS.iter().filter(|d| d.group == group) {
                     let caption = match br_contracts::edition::tool_feature(d.name)
                         .and_then(|f| crate::views::edition::feature(f, &s).reason())
@@ -1251,7 +1252,7 @@ impl McpView {
                     };
                     tools = tools.child(expander_item(
                         t,
-                        d.title.to_string(),
+                        tr(d.title).to_string(),
                         caption,
                         Some(self.switch(
                             gpui::ElementId::Name(format!("mcp-tool-{}", d.name).into()),
@@ -1272,7 +1273,7 @@ impl McpView {
             "mcp-approvals-header",
             GLYPH_PERMISSIONS,
             "Approvals",
-            "Programs allowed to use tools without asking each time.".to_string(),
+            tr("Programs allowed to use tools without asking each time.").to_string(),
             self.approvals_open,
             |this, cx| {
                 this.approvals_open = !this.approvals_open;
@@ -1284,8 +1285,8 @@ impl McpView {
             if self.approvals.is_empty() {
                 approvals = approvals.child(expander_item(
                     t,
-                    "No approvals".to_string(),
-                    "When you choose Always for this client in a prompt, the program shows here."
+                    tr("No approvals").to_string(),
+                    tr("When you choose Always for this client in a prompt, the program shows here.")
                         .to_string(),
                     None,
                 ));
@@ -1293,14 +1294,14 @@ impl McpView {
             for (i, a) in self.approvals.iter().enumerate() {
                 let client = a.client.clone();
                 let name = a.display.split(" (").next().unwrap_or(&a.display).to_string();
-                let detail = format!("{}. Tools: {}", a.display, a.tools.join(", "));
+                let detail = trf("{0}. Tools: {1}", &[&a.display, &a.tools.join(", ")]);
                 approvals = approvals.child(expander_item(
                     t,
                     name,
                     detail,
                     Some(
                         FluentButton::new(("mcp-approval-remove", i))
-                            .label("Remove")
+                            .label(tr("Remove"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.remove_approval(client.clone(), window, cx);
                             }))

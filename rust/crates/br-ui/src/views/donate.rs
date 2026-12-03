@@ -15,6 +15,7 @@ use gpui_component::v_flex;
 use crate::fluent::controls::{FluentCheckBox, render_content_dialog_focused};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::body;
+use crate::i18n::tr;
 
 pub const TITLE: &str = "A note from the BetterRecall team at Celarvel";
 
@@ -81,7 +82,7 @@ pub fn render_donate_dialog(
 ) -> AnyElement {
     let mut text = v_flex().gap(px(12.0));
     for p in PARAGRAPHS {
-        text = text.child(body(p).text_color(t.text_primary));
+        text = text.child(body(tr(p)).text_color(t.text_primary));
     }
     let body_el = v_flex()
         .gap(px(16.0))
@@ -94,17 +95,17 @@ pub fn render_donate_dialog(
         )
         .child(
             FluentCheckBox::new("donate-hide", hide)
-                .label(HIDE_LABEL)
+                .label(tr(HIDE_LABEL))
                 .focus_handle(focus.check.clone())
                 .on_toggle(on_toggle),
         )
         .into_any_element();
     render_content_dialog_focused(
         "donate-dialog",
-        TITLE,
+        tr(TITLE),
         body_el,
-        "Donate",
-        "Close",
+        tr("Donate"),
+        tr("Close"),
         false,
         false,
         t,

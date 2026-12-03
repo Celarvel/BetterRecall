@@ -26,6 +26,7 @@ use crate::fluent::controls::{
 use crate::fluent::icons::{CALENDAR, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, title};
+use crate::i18n::{tr, trf};
 use crate::mock::{
     AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, ExportResult, FreshPurge,
     PURGE_CONFIRM_ROUNDS, PurgeScope, effective_unlock_mode, format_date_time_g,
@@ -86,9 +87,9 @@ fn time_part(n: u32) -> String {
 
 fn wipe_refused_text(password_set: bool) -> &'static str {
     if password_set {
-        "Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Enter your unlock password to delete everything."
+        tr("Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Enter your unlock password to delete everything.")
     } else {
-        "Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Delete everything again to confirm with Windows Hello."
+        tr("Your history is not locked by a passphrase, so it cannot be deleted without unlocking. Delete everything again to confirm with Windows Hello.")
     }
 }
 
@@ -186,7 +187,7 @@ impl DangerZoneView {
         let all_pass_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Passphrase")
+                .placeholder(tr("Passphrase"))
         });
 
         let sub1 = cx.subscribe_in(&all_phrase_input, window, |_, _, ev: &InputEvent, _, cx| {
@@ -267,7 +268,7 @@ impl DangerZoneView {
         if from >= to {
             self.result_bar = Some((
                 InfoBarSeverity::Error,
-                "The start must be before the end.".to_string(),
+                tr("The start must be before the end.").to_string(),
             ));
             cx.notify();
             return;
@@ -289,7 +290,7 @@ impl DangerZoneView {
                     Ok((res, _)) if res.count == 0 => {
                         this.result_bar = Some((
                             InfoBarSeverity::Informational,
-                            "Nothing was captured in that range.".to_string(),
+                            tr("Nothing was captured in that range.").to_string(),
                         ));
                     }
                     Ok((res, app)) => {
@@ -318,7 +319,7 @@ impl DangerZoneView {
         if from >= to {
             self.result_bar = Some((
                 InfoBarSeverity::Error,
-                "The start must be before the end.".to_string(),
+                tr("The start must be before the end.").to_string(),
             ));
             cx.notify();
             return;
@@ -332,10 +333,9 @@ impl DangerZoneView {
                 match res {
                     Ok(reply) => {
                         let rows = reply.rows.unwrap_or(0);
-                        let what = format!(
-                            "Delete everything captured from {} to {}?",
-                            format_date_time_g(from),
-                            format_date_time_g(to)
+                        let what = trf(
+                            "Delete everything captured from {0} to {1}?",
+                            &[&format_date_time_g(from), &format_date_time_g(to)],
                         );
                         this.dialog = Some(DangerDialog::PurgeConfirm {
                             what,
@@ -370,7 +370,7 @@ impl DangerZoneView {
                 match res {
                     Ok((reply, app)) => {
                         let rows = reply.rows.unwrap_or(0);
-                        let what = format!("Delete everything captured from {app}?");
+                        let what = trf("Delete everything captured from {0}?", &[&app]);
                         this.dialog = Some(DangerDialog::PurgeConfirm {
                             what,
                             rows,
@@ -396,9 +396,9 @@ impl DangerZoneView {
             && mode == EffectiveUnlockMode::Hello
             && !self.agent.password_status().hello_available;
         let hint = if mode == EffectiveUnlockMode::Password || self.force_pass {
-            "Unlock password"
+            tr("Unlock password")
         } else {
-            "Passphrase"
+            tr("Passphrase")
         };
         self.all_phrase_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
@@ -462,14 +462,14 @@ impl DangerZoneView {
                         this.force_pass = false;
                         this.all_phrase_input
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        let mut msg = format!(
-                            "Everything was deleted ({} captures).",
-                            format_int_commas(res.purged as i64)
+                        let mut msg = trf(
+                            "Everything was deleted ({0} captures).",
+                            &[&format_int_commas(res.purged as i64)],
                         );
                         if res.undeleted > 0 {
-                            msg.push_str(&format!(
-                                " {} replay files could not be deleted yet; they will be removed the next time BetterRecall starts.",
-                                format_int_commas(res.undeleted as i64)
+                            msg.push_str(&trf(
+                                " {0} replay files could not be deleted yet; they will be removed the next time BetterRecall starts.",
+                                &[&format_int_commas(res.undeleted as i64)],
                             ));
                         }
                         this.result_bar = Some((
@@ -495,7 +495,7 @@ impl DangerZoneView {
                         ));
                         if pw_set {
                             this.all_pass_input.update(cx, |i, cx| {
-                                i.set_placeholder("Unlock password", window, cx);
+                                i.set_placeholder(tr("Unlock password"), window, cx);
                                 i.focus(window, cx);
                             });
                         }
@@ -508,7 +508,7 @@ impl DangerZoneView {
                             // the password (WinUI `ShowPass()`).
                             this.force_pass = true;
                             this.all_pass_input.update(cx, |i, cx| {
-                                i.set_placeholder("Unlock password", window, cx);
+                                i.set_placeholder(tr("Unlock password"), window, cx);
                                 i.focus(window, cx);
                             });
                         }
@@ -577,7 +577,7 @@ impl DangerZoneView {
         self.export_seq += 1;
         let seq = self.export_seq;
         self.export_cancel = Some((seq, source));
-        let msg = "Exporting\u{2026} You can keep using the app.".to_string();
+        let msg = tr("Exporting\u{2026} You can keep using the app.").to_string();
         self.result_action = Some((msg.clone(), DangerResultAction::CancelExport));
         self.result_bar = Some((InfoBarSeverity::Informational, msg));
         cx.notify();
@@ -614,7 +614,7 @@ impl DangerZoneView {
         if cancelled {
             self.result_bar = Some((
                 InfoBarSeverity::Informational,
-                "Export cancelled. No file was kept.".to_string(),
+                tr("Export cancelled. No file was kept.").to_string(),
             ));
             cx.notify();
             return;
@@ -636,9 +636,9 @@ impl DangerZoneView {
             cx.notify();
             return;
         }
-        let msg = format!(
-            "Exported {} captures to {path}. This copy is not encrypted.",
-            format_int_commas(r.count as i64)
+        let msg = trf(
+            "Exported {0} captures to {1}. This copy is not encrypted.",
+            &[&format_int_commas(r.count as i64), &path],
         );
         if Path::new(&path).is_file() {
             self.result_action = Some((msg.clone(), DangerResultAction::ShowInFolder(PathBuf::from(&path))));
@@ -668,7 +668,7 @@ impl DangerZoneView {
                 match res {
                     Ok(()) => {
                         this.result_bar =
-                            Some((InfoBarSeverity::Success, "Panic flush done.".to_string()));
+                            Some((InfoBarSeverity::Success, tr("Panic flush done.").to_string()));
                         (this.on_status_changed)(window, cx);
                     }
                     Err(e) => {
@@ -697,7 +697,7 @@ impl DangerZoneView {
         let hover_bg = t.control_fill_secondary;
         v_flex()
             .gap(px(8.0))
-            .child(body(header).text_color(t.text_primary))
+            .child(body(tr(header)).text_color(t.text_primary))
             .child(
                 h_flex()
                     .id(id)
@@ -731,7 +731,7 @@ impl DangerZoneView {
         let hover_bg = t.control_fill_secondary;
         v_flex()
             .gap(px(8.0))
-            .child(body(header).text_color(t.text_primary))
+            .child(body(tr(header)).text_color(t.text_primary))
             .child(
                 h_flex()
                     .w(px(242.0))
@@ -807,7 +807,7 @@ impl DangerZoneView {
             Ok(n) => {
                 self.result_bar = Some((
                     InfoBarSeverity::Success,
-                    format!("Deleted {} captures.", format_int_commas(n as i64)),
+                    trf("Deleted {0} captures.", &[&format_int_commas(n as i64)]),
                 ));
                 (self.on_status_changed)(window, cx);
             }
@@ -840,9 +840,9 @@ impl Render for DangerZoneView {
                 unlock_mode != EffectiveUnlockMode::Hello || self.force_pass
             };
         let pass_header = if unlock_mode == EffectiveUnlockMode::Password || self.force_pass {
-            "Unlock password"
+            tr("Unlock password")
         } else {
-            "Passphrase"
+            tr("Passphrase")
         };
         let phrase_ok = self.phrase_matches(cx);
         let pass_ok = !show_pass_field || !self.all_pass_input.read(cx).value().is_empty();
@@ -865,17 +865,16 @@ impl Render for DangerZoneView {
                 count,
                 images,
             } => {
-                let msg = format!(
-                    "{} captures ({} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.",
-                    format_int_commas(count as i64),
-                    format_int_commas(images as i64)
+                let msg = trf(
+                    "{0} captures ({1} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.",
+                    &[&format_int_commas(count as i64), &format_int_commas(images as i64)],
                 );
                 render_content_dialog_focused(
                     "danger-export-warn",
-                    "The export is not encrypted",
+                    tr("The export is not encrypted"),
                     body(msg).text_color(t.text_primary).into_any_element(),
-                    "Choose file",
-                    "Cancel",
+                    tr("Choose file"),
+                    tr("Cancel"),
                     false,
                     false,
                     &t,
@@ -903,9 +902,9 @@ impl Render for DangerZoneView {
                                     Ok(r) => {
                                         this.result_bar = Some((
                                             InfoBarSeverity::Success,
-                                            format!(
-                                                "Exported {} captures to {path}. This copy is not encrypted.",
-                                                format_int_commas(r.count as i64)
+                                            trf(
+                                                "Exported {0} captures to {1}. This copy is not encrypted.",
+                                                &[&format_int_commas(r.count as i64), &path],
                                             ),
                                         ));
                                     }
@@ -927,16 +926,16 @@ impl Render for DangerZoneView {
                 )
             }
             DangerDialog::PurgeConfirm { what, rows, scope, round } => {
-                let msg = format!(
-                    "{what}\n\n{} captures will be deleted. This cannot be undone.",
-                    format_int_commas(rows as i64)
+                let msg = trf(
+                    "{0}\n\n{1} captures will be deleted. This cannot be undone.",
+                    &[&what, &format_int_commas(rows as i64)],
                 );
                 render_content_dialog_focused(
                     "danger-purge-confirm",
-                    "Delete captures?",
+                    tr("Delete captures?"),
                     body(msg).text_color(t.text_primary).into_any_element(),
-                    "Delete",
-                    "Cancel",
+                    tr("Delete"),
+                    tr("Cancel"),
                     true,
                     false,
                     &t,
@@ -1035,7 +1034,7 @@ impl Render for DangerZoneView {
                             .pb(px(24.0))
                             .gap(px(12.0))
                             .child(
-                                title("Danger zone")
+                                title(tr("Danger zone"))
                                     .text_color(t.text_primary)
                                     .min_h(px(38.0))
                                     .mb(px(12.0)),
@@ -1056,7 +1055,7 @@ impl Render for DangerZoneView {
                                 match action {
                                     Some(DangerResultAction::CancelExport) => {
                                         bar = bar.action(
-                                            "Cancel",
+                                            tr("Cancel"),
                                             cx.listener(|this, _, _, cx| {
                                                 this.cancel_export();
                                                 cx.notify();
@@ -1065,7 +1064,7 @@ impl Render for DangerZoneView {
                                     }
                                     Some(DangerResultAction::ShowInFolder(path)) => {
                                         bar = bar.action(
-                                            "Show in folder",
+                                            tr("Show in folder"),
                                             cx.listener(move |this, _, _, cx| {
                                                 if !this.agent.status().locked {
                                                     cx.reveal_path(&path);
@@ -1095,18 +1094,18 @@ impl Render for DangerZoneView {
                                                     .min_w_0()
                                                     .gap(px(2.0))
                                                     .child(
-                                                        body_strong("Panic flush")
+                                                        body_strong(tr("Panic flush"))
                                                             .text_color(t.text_primary),
                                                     )
                                                     .child(
-                                                        body("Clears the replay buffer, queues and preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes.")
+                                                        body(tr("Clears the replay buffer, queues and preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes."))
                                                             .text_color(t.text_secondary),
                                                     ),
                                             )
                                             .child(
                                                 FluentButton::new("danger-panic-btn")
                                                     .danger()
-                                                    .label("Panic flush now")
+                                                    .label(tr("Panic flush now"))
                                                     .disabled(self.panic_busy)
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.run_panic_flush(window, cx);
@@ -1182,11 +1181,11 @@ impl Render for DangerZoneView {
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong("Export captures")
+                                                body_strong(tr("Export captures"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body("Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text.")
+                                                body(tr("Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .child(exp_from)
@@ -1195,7 +1194,7 @@ impl Render for DangerZoneView {
                                                 v_flex()
                                                     .gap(px(8.0))
                                                     .child(
-                                                        body("Process name (optional)")
+                                                        body(tr("Process name (optional)"))
                                                             .text_color(t.text_primary),
                                                     )
                                                     .child(
@@ -1217,7 +1216,7 @@ impl Render for DangerZoneView {
                                                     "danger-export-jpeg",
                                                     self.export_jpeg,
                                                 )
-                                                .label("Convert images to JPEG")
+                                                .label(tr("Convert images to JPEG"))
                                                 .on_toggle(move |next, _, cx| {
                                                     let _ = weak.update(cx, |this, cx| {
                                                         this.export_jpeg = next;
@@ -1231,7 +1230,7 @@ impl Render for DangerZoneView {
                                                     .items_center()
                                                     .child(
                                                         FluentButton::new("danger-export-btn")
-                                                            .label("Export\u{2026}")
+                                                            .label(tr("Export\u{2026}"))
                                                             .disabled(self.export_cancel.is_some())
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.start_export(cx);
@@ -1314,11 +1313,11 @@ impl Render for DangerZoneView {
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong("Delete a time range")
+                                                body_strong(tr("Delete a time range"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body("Deletes captures, transcripts and keyframes between two times. You see how many first.")
+                                                body(tr("Deletes captures, transcripts and keyframes between two times. You see how many first."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .child(rng_from)
@@ -1326,7 +1325,7 @@ impl Render for DangerZoneView {
                                             .child(
                                                 h_flex().child(
                                                     FluentButton::new("danger-range-btn")
-                                                        .label("Delete range\u{2026}")
+                                                        .label(tr("Delete range\u{2026}"))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.start_purge_range(cx);
                                                         })),
@@ -1343,11 +1342,11 @@ impl Render for DangerZoneView {
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong("Delete one app")
+                                                body_strong(tr("Delete one app"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body("Deletes every capture of one app, by process name.")
+                                                body(tr("Deletes every capture of one app, by process name."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .child(
@@ -1358,7 +1357,7 @@ impl Render for DangerZoneView {
                                                         v_flex()
                                                             .gap(px(8.0))
                                                             .child(
-                                                                body("Process name")
+                                                                body(tr("Process name"))
                                                                     .text_color(t.text_primary),
                                                             )
                                                             .child(
@@ -1376,7 +1375,7 @@ impl Render for DangerZoneView {
                                                     )
                                                     .child(
                                                         FluentButton::new("danger-app-btn")
-                                                            .label("Delete app\u{2026}")
+                                                            .label(tr("Delete app\u{2026}"))
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
                                                                     this.start_purge_app(cx);
@@ -1398,18 +1397,18 @@ impl Render for DangerZoneView {
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong("Delete everything")
+                                                body_strong(tr("Delete everything"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered.")
+                                                body(tr("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .when(!self.all_confirm_open, |c| {
                                                 c.child(
                                                     h_flex().child(
                                                         FluentButton::new("danger-all-start")
-                                                            .label("Delete everything\u{2026}")
+                                                            .label(tr("Delete everything\u{2026}"))
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {
                                                                     this.start_all_confirm(
@@ -1425,8 +1424,9 @@ impl Render for DangerZoneView {
                                                     v_flex()
                                                         .gap(px(8.0))
                                                         .child(
-                                                            body(format!(
-                                                                "To confirm, type: {CONFIRM_PHRASE}"
+                                                            body(trf(
+                                                                "To confirm, type: {0}",
+                                                                &[&CONFIRM_PHRASE],
                                                             ))
                                                             .text_color(t.text_primary),
                                                         )
@@ -1476,9 +1476,9 @@ impl Render for DangerZoneView {
                                                                     )
                                                                     .danger()
                                                                     .disabled(!can_purge_all)
-                                                                    .label(
+                                                                    .label(tr(
                                                                         "Unlock and delete everything",
-                                                                    )
+                                                                    ))
                                                                     .on_click(cx.listener(
                                                                         |this, _, window, cx| {
                                                                             this.execute_purge_all(
@@ -1491,7 +1491,7 @@ impl Render for DangerZoneView {
                                                                     FluentButton::new(
                                                                         "danger-all-cancel",
                                                                     )
-                                                                    .label("Cancel")
+                                                                    .label(tr("Cancel"))
                                                                     .on_click(cx.listener(
                                                                         |this, _, window, cx| {
                                                                             this.cancel_all_confirm(

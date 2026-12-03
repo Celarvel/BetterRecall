@@ -34,6 +34,7 @@ use crate::fluent::icons::{
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, body, body_strong, caption};
+use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, FreshPurge, KindFilter,
     PURGE_CONFIRM_ROUNDS, PurgeScope, purge_confirm_fresh,
@@ -184,7 +185,7 @@ impl LauncherView {
         let query_str = initial_query.clone().unwrap_or_default();
         let search_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
-                .placeholder("Search everything you have seen or heard");
+                .placeholder(tr("Search everything you have seen or heard"));
             if !query_str.is_empty() {
                 st.set_value(query_str.clone(), window, cx);
             }
@@ -796,7 +797,7 @@ impl LauncherView {
             self.search_key = None;
             self.clear_results();
             self.detail.clear();
-            self.message_text = "Type to search. Arrow keys move, Esc hides.".to_string();
+            self.message_text = tr("Type to search. Arrow keys move, Esc hides.").to_string();
             self.is_busy = false;
             cx.notify();
             return;
@@ -971,7 +972,7 @@ impl LauncherView {
     // ---------------- filter options ----------------
 
     fn app_options(&self) -> Vec<(String, String)> {
-        let mut opts = vec![("All apps".to_string(), String::new())];
+        let mut opts = vec![(tr("All apps").to_string(), String::new())];
         let mut found = self.app_filter.is_empty();
         for f in &self.facets.apps {
             let label = format!("{} ({})", app_name(&f.name), f.count);
@@ -987,7 +988,7 @@ impl LauncherView {
     }
 
     fn site_options(&self) -> Vec<(String, String)> {
-        let mut opts = vec![("All websites".to_string(), String::new())];
+        let mut opts = vec![(tr("All websites").to_string(), String::new())];
         let mut found = self.site_filter.is_empty();
         for f in &self.facets.sites {
             let label = format!("{} ({})", f.name, f.count);
@@ -1129,20 +1130,20 @@ impl LauncherView {
                 // Sweep 8 S8-2 (recheck): a lock (or hide) while the image was fetched and
                 // converted writes nothing to the clipboard.
                 if this.agent.status().locked || this.search_seq != copy_seq {
-                    this.message_text = "BetterRecall locked before it was done, so nothing was written.".to_string();
+                    this.message_text = tr("BetterRecall locked before it was done, so nothing was written.").to_string();
                     cx.notify();
                     return;
                 }
                 let res = match payload {
                     CopyPayload::Image(Some(png)) => platform::clipboard::copy_png_excluded(&png),
                     CopyPayload::Image(None) => {
-                        Err("No image available for this capture.".to_string())
+                        Err(tr("No image available for this capture.").to_string())
                     }
                     CopyPayload::Text(text) => platform::clipboard::copy_text_excluded(&text),
                 };
                 this.message_text = match res {
-                    Ok(()) => "Copied. It stays out of clipboard history.".to_string(),
-                    Err(e) => format!("Copy failed: {e}"),
+                    Ok(()) => tr("Copied. It stays out of clipboard history.").to_string(),
+                    Err(e) => trf("Copy failed: {0}", &[&e]),
                 };
                 cx.notify();
             });
@@ -1184,7 +1185,7 @@ impl LauncherView {
                 .background_spawn(async move {
                     // Sweep 8 S8-2 (recheck): nothing is written after a lock.
                     if agent.status().locked {
-                        return Err("BetterRecall locked before it was done, so nothing was written.".to_string());
+                        return Err(tr("BetterRecall locked before it was done, so nothing was written.").to_string());
                     }
                     if has_image {
                         let png = if is_live {
@@ -1192,7 +1193,7 @@ impl LauncherView {
                                 .keyframe(&id)
                                 .map_err(|e| e.message)?
                                 .and_then(|raw| wire_image_to_png(&raw))
-                                .ok_or_else(|| "Image unavailable.".to_string())?
+                                .ok_or_else(|| tr("Image unavailable.").to_string())?
                         } else {
                             capture_png_bytes(assets_dir.as_deref(), &id, &app, &title)
                         };
@@ -1208,9 +1209,9 @@ impl LauncherView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.message_text = match write_res {
-                    Ok(()) => format!("Saved {file_name}. The file is not encrypted."),
+                    Ok(()) => trf("Saved {0}. The file is not encrypted.", &[&file_name]),
                     Err(e) if is_live => e,
-                    Err(_) => "Something went wrong in the agent.".to_string(),
+                    Err(_) => tr("Something went wrong in the agent.").to_string(),
                 };
                 cx.notify();
             });
@@ -1259,7 +1260,7 @@ impl LauncherView {
                     // Sweep 8 S8-2 (recheck): checked again right before the file is written.
                     let unlocked = |agent: &Arc<dyn AgentApi>| {
                         if agent.status().locked {
-                            Err("BetterRecall locked before it was done, so nothing was written.".to_string())
+                            Err(tr("BetterRecall locked before it was done, so nothing was written.").to_string())
                         } else {
                             Ok(())
                         }
@@ -1270,7 +1271,7 @@ impl LauncherView {
                             .map_err(|e| friendly_error_text(e.kind, Some(&e.message)))?;
                         let png = raw
                             .and_then(|raw| wire_image_to_png(&raw))
-                            .ok_or_else(|| "Something went wrong in the agent.".to_string())?;
+                            .ok_or_else(|| tr("Something went wrong in the agent.").to_string())?;
                         unlocked(&agent)?;
                         std::fs::write(&path, png).map_err(|e| e.to_string())
                     } else {
@@ -1284,7 +1285,7 @@ impl LauncherView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.message_text = match write_res {
-                    Ok(()) => format!("Saved {shown_name}. The file is not encrypted."),
+                    Ok(()) => trf("Saved {0}. The file is not encrypted.", &[&shown_name]),
                     Err(e) => e,
                 };
                 cx.notify();
@@ -1313,7 +1314,7 @@ impl LauncherView {
                     Ok(reply) => {
                         let rows = reply.rows.unwrap_or(0);
                         if rows == 0 {
-                            this.message_text = "That item no longer exists.".to_string();
+                            this.message_text = tr("That item no longer exists.").to_string();
                         } else {
                             this.modal_dialog = Some(ModalDialog::Delete {
                                 item,
@@ -1397,7 +1398,7 @@ impl LauncherView {
                             });
                         this.set_selected_index(next_sel, cx);
                         this.load_facets(cx);
-                        this.message_text = format!("Deleted {purged} captures.");
+                        this.message_text = trf("Deleted {0} captures.", &[&purged]);
 
                         if this.flat_results.is_empty() {
                             this.focus_search(window, cx);
@@ -1481,7 +1482,7 @@ impl LauncherView {
                         this.detail.describe_banner = Some(DescribeBanner {
                             capture_id,
                             severity: InfoBarSeverity::Informational,
-                            title: format!("Description ({})", res.model),
+                            title: trf("Description ({0})", &[&res.model]),
                             message: res.text,
                         });
                     }
@@ -1885,7 +1886,7 @@ impl LauncherView {
         let mut search_field = Input::new(&self.search_input)
             .appearance(false)
             .disabled(locked)
-            .aria_label("Search")
+            .aria_label(tr("Search"))
             .py(px(0.0))
             .px(px(0.0))
             .font_family(SharedString::new_static(FONT_TEXT))
@@ -1959,7 +1960,7 @@ impl LauncherView {
                 d.child(
                     div().absolute().right(px(6.0)).child(
                         FluentButton::new("launcher-clear-query")
-                .accessible_name("Clear")
+                .accessible_name(tr("Clear"))
                             .subtle()
                             .size(px(30.0), px(30.0))
                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -2035,7 +2036,7 @@ impl LauncherView {
             });
 
         let close_btn = FluentButton::new("launcher-close-btn")
-                .accessible_name("Close (Esc)")
+                .accessible_name(tr("Close (Esc)"))
             .subtle()
             .size(px(44.0), px(45.0))
             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -2065,13 +2066,13 @@ impl LauncherView {
             .iter()
             .find(|(_, tag)| tag.eq_ignore_ascii_case(&self.app_filter))
             .map(|(l, _)| l.clone())
-            .unwrap_or_else(|| "All apps".to_string());
+            .unwrap_or_else(|| tr("All apps").to_string());
         let app_enabled = !self.facets.apps.is_empty() || !self.app_filter.is_empty();
         // Sweep 12 V26: a greyed filter says why: nothing to pick in this period.
         let app_sel_label = if app_enabled {
             app_sel_label
         } else {
-            "No apps".to_string()
+            tr("No apps").to_string()
         };
 
         let site_opts = self.site_options();
@@ -2079,12 +2080,12 @@ impl LauncherView {
             .iter()
             .find(|(_, tag)| tag.eq_ignore_ascii_case(&self.site_filter))
             .map(|(l, _)| l.clone())
-            .unwrap_or_else(|| "All websites".to_string());
+            .unwrap_or_else(|| tr("All websites").to_string());
         let site_enabled = !self.facets.sites.is_empty() || !self.site_filter.is_empty();
         let site_sel_label = if site_enabled {
             site_sel_label
         } else {
-            "No websites".to_string()
+            tr("No websites").to_string()
         };
 
         let open_kind = self.active_dropdown.map(|(w, _)| w);
@@ -2209,7 +2210,7 @@ impl LauncherView {
                         d.child(
                             FluentHyperlinkButton::new(
                                 ("show-all", gi),
-                                format!("Show all ({total})"),
+                                trf("Show all ({0})", &[&total]),
                             )
                             .padding(px(2.0), px(6.0), px(2.0), px(6.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2339,7 +2340,7 @@ impl LauncherView {
                         )
                         .child(
                             FluentButton::new(("history-del", idx))
-                .accessible_name("Remove from history")
+                .accessible_name(tr("Remove from history"))
                                 .subtle()
                                 .size(px(32.0), px(28.0))
                                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -2388,10 +2389,10 @@ impl LauncherView {
                                 .items_center()
                                 .justify_between()
                                 .child(
-                                    body_strong("Recent searches").text_color(t.text_primary),
+                                    body_strong(tr("Recent searches")).text_color(t.text_primary),
                                 )
                                 .child(
-                                    FluentHyperlinkButton::new("history-clear", "Clear history")
+                                    FluentHyperlinkButton::new("history-clear", tr("Clear history"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             let agent = this.agent.clone();
                                             cx.background_spawn(async move {
@@ -2423,7 +2424,7 @@ impl LauncherView {
                     .gap(px(8.0))
                     .child(glyph_icon(SEARCH, 32.0).text_color(t.text_tertiary))
                     .child(
-                        body("Type what you remember: words on screen, an app, something that was said.")
+                        body(tr("Type what you remember: words on screen, an app, something that was said."))
                             .text_color(t.text_secondary)
                             .max_w(px(360.0))
                             .text_center(),
@@ -2443,7 +2444,7 @@ impl LauncherView {
         {
             friendly_error_text(conn, None)
         } else if !self.agent.has_status() {
-            "Connecting to BetterRecall…".to_string()
+            tr("Connecting to BetterRecall…").to_string()
         } else {
             status_full_parts(&st, self.agent.now()).join("  ·  ")
         };
@@ -2487,18 +2488,18 @@ impl LauncherView {
                     .gap(px(4.0))
                     .items_center()
                     .child(
-                        FluentHyperlinkButton::new("launcher-link-timeline", "Timeline")
+                        FluentHyperlinkButton::new("launcher-link-timeline", tr("Timeline"))
                             .on_click(open_main(Page::Timeline, None)),
                     )
                     // Sweep 12 Dc15: Lite has no Replays page.
                     .when(replays_on, |d| {
                         d.child(
-                            FluentHyperlinkButton::new("launcher-link-replays", "Replays")
+                            FluentHyperlinkButton::new("launcher-link-replays", tr("Replays"))
                                 .on_click(open_main(Page::Replays, None)),
                         )
                     })
                     .child(
-                        FluentHyperlinkButton::new("launcher-link-settings", "Settings")
+                        FluentHyperlinkButton::new("launcher-link-settings", tr("Settings"))
                             .on_click(open_main(Page::Settings, Some("capture"))),
                     ),
             )
@@ -2563,9 +2564,9 @@ impl LauncherView {
             MenuFlyoutEntry::Item {
                 id: "menu-copy",
                 label: if item.has_image() {
-                    "Copy image".into()
+                    tr("Copy image").into()
                 } else {
-                    "Copy text".into()
+                    tr("Copy text").into()
                 },
                 glyph: COPY,
                 accelerator: Some("Ctrl+C"),
@@ -2573,7 +2574,7 @@ impl LauncherView {
             },
             MenuFlyoutEntry::Item {
                 id: "menu-save-as",
-                label: "Save as\u{2026}".into(),
+                label: tr("Save as…").into(),
                 glyph: SAVE_AS,
                 accelerator: None,
                 on_click: make_cb(1),
@@ -2581,7 +2582,7 @@ impl LauncherView {
             MenuFlyoutEntry::Separator,
             MenuFlyoutEntry::DangerItem {
                 id: "menu-delete",
-                label: "Delete".into(),
+                label: tr("Delete").into(),
                 glyph: DELETE,
                 accelerator: Some("Del"),
                 on_click: make_cb(2),
@@ -2592,7 +2593,7 @@ impl LauncherView {
         if !item.app.is_empty() {
             entries.push(MenuFlyoutEntry::DangerItem {
                 id: "menu-delete-app",
-                label: format!("Delete all from {}", app_name(&item.app)).into(),
+                label: trf("Delete all from {0}", &[&app_name(&item.app)]).into(),
                 glyph: DELETE,
                 accelerator: None,
                 on_click: make_cb(next_idx),
@@ -2602,7 +2603,7 @@ impl LauncherView {
         if item.has_site() {
             entries.push(MenuFlyoutEntry::DangerItem {
                 id: "menu-delete-site",
-                label: format!("Delete all from {}", item.site).into(),
+                label: trf("Delete all from {0}", &[&item.site]).into(),
                 glyph: GLOBE,
                 accelerator: None,
                 on_click: make_cb(next_idx),
@@ -2660,22 +2661,22 @@ impl LauncherView {
             } => {
                 let (title_text, body_text) = match scope {
                     DeleteScope::One => (
-                        "Delete this capture?",
-                        "It is removed from the store and from search. This cannot be undone."
+                        tr("Delete this capture?"),
+                        tr("It is removed from the store and from search. This cannot be undone.")
                             .to_string(),
                     ),
                     DeleteScope::App => (
-                        "Delete all of them?",
-                        format!(
-                            "{rows} captures from {} will be deleted from the store and from search. This cannot be undone.",
-                            app_name(&item.app)
+                        tr("Delete all of them?"),
+                        trf(
+                            "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.",
+                            &[&rows, &app_name(&item.app)],
                         ),
                     ),
                     DeleteScope::Site => (
-                        "Delete all of them?",
-                        format!(
-                            "{rows} captures from {} will be deleted from the store and from search. This cannot be undone.",
-                            item.site
+                        tr("Delete all of them?"),
+                        trf(
+                            "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.",
+                            &[&rows, &item.site],
                         ),
                     ),
                 };
@@ -2685,8 +2686,8 @@ impl LauncherView {
                         "launcher-delete-dialog",
                         title_text,
                         body(body_text).text_color(t.text_primary).into_any_element(),
-                        "Delete",
-                        "Cancel",
+                        tr("Delete"),
+                        tr("Cancel"),
                         true,
                         false,
                         t,
@@ -2713,16 +2714,14 @@ impl LauncherView {
                         &preview.capture_title,
                     )
                 };
-                let intro = format!(
-                    "This image will be sent to {} (model {}, {}). The text that comes back is shown here and not saved.",
-                    provider_display_name(&preview.provider),
-                    preview.model,
-                    preview.endpoint
+                let intro = trf(
+                    "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.",
+                    &[&provider_display_name(&preview.provider), &preview.model, &preview.endpoint],
                 );
                 let redact_note = if preview.redacted {
-                    "Redaction was applied to this copy."
+                    tr("Redaction was applied to this copy.")
                 } else {
-                    "Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown."
+                    tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")
                 };
 
                 let mut preview_box = div()
@@ -2750,10 +2749,10 @@ impl LauncherView {
                 Some(
                     render_content_dialog(
                         "launcher-describe-dialog",
-                        "Send this image?",
+                        tr("Send this image?"),
                         body_el,
-                        "Send",
-                        "Cancel",
+                        tr("Send"),
+                        tr("Cancel"),
                         false,
                         false,
                         t,
@@ -2929,6 +2928,7 @@ impl Render for LauncherView {
         let bar_avail_w = (self.last_viewport_w - 32.0).max(240.0);
         v_flex()
             .id("launcher-root")
+            .font(crate::i18n::ui_font())
             .relative()
             .track_focus(&self.root_focus)
             .on_mouse_move(|_, _, cx| crate::presence::input(cx))
@@ -2945,9 +2945,9 @@ impl Render for LauncherView {
             .when(is_offline && !locked, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
-                    "Start BetterRecall to search your history."
+                    tr("Start BetterRecall to search your history.")
                 } else {
-                    "BetterRecall on this pipe did not match the installed binary."
+                    tr("BetterRecall on this pipe did not match the installed binary.")
                 };
                 let mut bar = FluentInfoBar::new(
                     "launcher-offline-bar",
@@ -2962,7 +2962,7 @@ impl Render for LauncherView {
                     && !self.start_busy
                 {
                     bar = bar.action(
-                        "Start BetterRecall",
+                        tr("Start BetterRecall"),
                         cx.listener(move |this, _, _, cx| {
                             this.start_busy = true;
                             cx.notify();
@@ -2975,7 +2975,7 @@ impl Render for LauncherView {
                                     if !ok {
                                         this.start_busy = false;
                                         this.message_text =
-                                            "Could not start BetterRecall.".to_string();
+                                            tr("Could not start BetterRecall.").to_string();
                                     }
                                     cx.notify();
                                 });
@@ -2996,13 +2996,13 @@ impl Render for LauncherView {
                             FluentInfoBar::new(
                                 "launcher-models-bar",
                                 InfoBarSeverity::Warning,
-                                crate::mock::SEARCH_MODELS_MISSING_TITLE,
-                                crate::mock::SEARCH_MODELS_MISSING_TEXT,
+                                tr(crate::mock::SEARCH_MODELS_MISSING_TITLE),
+                                tr(crate::mock::SEARCH_MODELS_MISSING_TEXT),
                             )
                             .closable(false)
                             .available_width(bar_avail_w)
                             .action(
-                                "Open Models",
+                                tr("Open Models"),
                                 cx.listener(move |this, _, window, cx| {
                                     show_main(
                                         Page::Settings,
@@ -3036,24 +3036,21 @@ impl Render for LauncherView {
 /// Result line next to the filters: the count and why visual matches are missing, never the
 /// search time (sweep 12 V16: "60 results in 2345 ms" was developer text).
 fn result_message(total: usize, degraded: Option<&str>) -> String {
-    let count = if total == 1 {
-        "1 result".to_string()
-    } else {
-        format!("{total} results")
-    };
+    let count = trn(total as i64, "1 result", "{0} results");
     match (total, degraded) {
         (0, Some("vector")) => {
-            "No text matches. Visual search is starting; try again in a few seconds.".to_string()
+            tr("No text matches. Visual search is starting; try again in a few seconds.").to_string()
         }
         (0, Some("vector-unavailable")) => {
-            "No text matches. Visual search is unavailable right now.".to_string()
+            tr("No text matches. Visual search is unavailable right now.").to_string()
         }
-        (0, _) => "No matches.".to_string(),
-        (_, Some("vector")) => format!(
-            "{count}, text matches only: visual search is starting, try again in a few seconds"
+        (0, _) => tr("No matches.").to_string(),
+        (_, Some("vector")) => trf(
+            "{0}, text matches only: visual search is starting, try again in a few seconds",
+            &[&count],
         ),
         (_, Some("vector-unavailable")) => {
-            format!("{count}, text matches only: visual search is unavailable")
+            trf("{0}, text matches only: visual search is unavailable", &[&count])
         }
         _ => count,
     }

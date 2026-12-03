@@ -121,11 +121,6 @@ pub fn tr(en: &str) -> &str {
     }
 }
 
-/// Marks a string for the catalog where it is stored (static tables); translate it with `tr` where it is shown.
-pub const fn n_(en: &'static str) -> &'static str {
-    en
-}
-
 /// Fills `{0}`, `{1}`, ... after translating.
 pub fn trf(en: &str, args: &[&dyn Display]) -> String {
     fill(tr(en), args)

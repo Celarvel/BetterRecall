@@ -4,6 +4,7 @@
 use gpui::{App, ClickEvent, IntoElement, Window};
 
 use crate::fluent::controls::{FluentInfoBar, InfoBarSeverity};
+use crate::i18n::tr;
 
 /// Reusable first-visit tip banner (Fluent InfoBar), drawn at the top of a page's content.
 pub fn render_tip(
@@ -13,7 +14,7 @@ pub fn render_tip(
     on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     _cx: &App,
 ) -> impl IntoElement {
-    FluentInfoBar::new(dismiss_id, InfoBarSeverity::Informational, title, message)
+    FluentInfoBar::new(dismiss_id, InfoBarSeverity::Informational, tr(title), tr(message))
         .closable(false)
-        .action("Got it", on_dismiss)
+        .action(tr("Got it"), on_dismiss)
 }

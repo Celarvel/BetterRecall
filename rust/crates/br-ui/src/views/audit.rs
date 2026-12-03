@@ -18,6 +18,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, title};
+use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AuditEntry, format_date_time_upper_g};
 
 pub struct AuditView {
@@ -98,7 +99,7 @@ impl Render for AuditView {
                 let is_sel = self.selected_idx == Some(i);
                 let hash_line = (!e.query_sha256.is_empty()).then(|| {
                     let prefix: String = e.query_sha256.chars().take(16).collect();
-                    format!("Query hash {prefix}\u{2026}")
+                    trf("Query hash {0}…", &[&prefix])
                 });
 
                 h_flex()
@@ -210,7 +211,7 @@ impl Render for AuditView {
             .pb(px(24.0))
             .gap(px(8.0))
             .child(
-                title("Audit log")
+                title(tr("Audit log"))
                     .text_color(t.text_primary)
                     .min_h(px(38.0))
                     .mb(px(13.0)),
@@ -221,14 +222,14 @@ impl Render for AuditView {
                     .gap(px(8.0))
                     .items_center()
                     .child(
-                        body("Every connection and data request from this app, scripts and AI assistants. Search text is kept only as a hash.")
+                        body(tr("Every connection and data request from this app, scripts and AI assistants. Search text is kept only as a hash."))
                             .flex_1()
                             .min_w_0()
                             .text_color(t.text_secondary),
                     )
                     .child(
                         FluentButton::new("audit-refresh-btn")
-                            .label("Refresh")
+                            .label(tr("Refresh"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reload(cx);
                             })),
@@ -242,14 +243,14 @@ impl Render for AuditView {
                     .gap(px(12.0))
                     .rounded(px(4.0))
                     .bg(t.subtle_fill_secondary)
-                    .child(caption("Time").w(px(150.0)).flex_shrink_0().text_color(t.text_primary))
-                    .child(caption("Pipe").w(px(44.0)).flex_shrink_0().text_color(t.text_primary))
-                    .child(caption("Request").w(px(120.0)).flex_shrink_0().text_color(t.text_primary))
+                    .child(caption(tr("Time")).w(px(150.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
+                    .child(caption(tr("Pipe")).w(px(44.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
+                    .child(caption(tr("Request")).w(px(120.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                     .when(!narrow, |r| {
-                        r.child(caption("Results").w(px(52.0)).flex_shrink_0().text_color(t.text_primary))
+                        r.child(caption(tr("Results")).w(px(52.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                             .child(caption("PID").w(px(60.0)).flex_shrink_0().text_color(t.text_primary))
                     })
-                    .child(caption("Client").flex_1().min_w(px(120.0)).text_color(t.text_primary)),
+                    .child(caption(tr("Client")).flex_1().min_w(px(120.0)).text_color(t.text_primary)),
             )
             .when_some(self.error.clone(), |col, err| {
                 col.child(
@@ -265,7 +266,7 @@ impl Render for AuditView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(body("No requests logged yet.").text_color(t.text_secondary))
+                    .child(body(tr("No requests logged yet.")).text_color(t.text_secondary))
                     .into_any_element()
             } else {
                 div()
