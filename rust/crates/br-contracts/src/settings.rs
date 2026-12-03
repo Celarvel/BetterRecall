@@ -211,6 +211,9 @@ pub struct UiSettings {
     /// Accent for the Catppuccin themes (one of `CATPPUCCIN_ACCENTS`); the Windows themes use the system accent.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub catppuccin_accent: String,
+    /// 0.4.5: UI language, "auto" (the Windows display language) or one of `UI_LANGUAGES`.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub language: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
     /// Plan 0.4.2 item 4: the version whose onboarding (or "What's new") the user last finished
@@ -230,6 +233,7 @@ impl Default for UiSettings {
         Self {
             theme: "system".to_string(),
             catppuccin_accent: "mauve".to_string(),
+            language: "auto".to_string(),
             search_always_on_top: true,
             start_minimized: true,
             onboarded: String::new(),
@@ -249,6 +253,9 @@ pub const UI_THEMES: &[&str] = &[
     "catppuccin-macchiato",
     "catppuccin-mocha",
 ];
+
+/// `ui.language` values (0.4.5): "auto" follows the Windows display language.
+pub const UI_LANGUAGES: &[&str] = &["auto", "en", "ja", "ko", "de", "zh-CN", "es", "fr", "pt-BR", "vi", "ru"];
 
 /// `ui.catppuccinAccent` values: the 14 Catppuccin accent colors.
 pub const CATPPUCCIN_ACCENTS: &[&str] = &[
@@ -1013,7 +1020,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 82] = [
+    let rules: [(&'static str, bool); 83] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1149,6 +1156,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ),
         ("ui.theme", UI_THEMES.contains(&s.ui.theme.as_str())),
         ("ui.catppuccinAccent", CATPPUCCIN_ACCENTS.contains(&s.ui.catppuccin_accent.as_str())),
+        ("ui.language", UI_LANGUAGES.contains(&s.ui.language.as_str())),
         (
             "ui.onboarded",
             s.ui.onboarded.len() <= 32

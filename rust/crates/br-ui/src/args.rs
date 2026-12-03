@@ -122,6 +122,8 @@ pub struct LaunchArgs {
     /// `--mock-theme <ui.theme>` / `--mock-accent <name>`: seed the mock settings' theme (screenshots).
     pub mock_theme: Option<String>,
     pub mock_accent: Option<String>,
+    /// `--mock-lang <ui.language>`: seed the mock settings' UI language (screenshots).
+    pub mock_lang: Option<String>,
 }
 
 impl Default for LaunchArgs {
@@ -160,6 +162,7 @@ impl Default for LaunchArgs {
             mock_tips: false,
             mock_theme: None,
             mock_accent: None,
+            mock_lang: None,
         }
     }
 }
@@ -187,7 +190,7 @@ pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
-    [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>]";
+    [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
 fn next_value(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<String, String> {
     match it.next() {
@@ -330,6 +333,10 @@ impl LaunchArgs {
                 "--mock-theme" => {
                     args.mock = true;
                     args.mock_theme = Some(next_value("--mock-theme", &mut it)?);
+                }
+                "--mock-lang" => {
+                    args.mock = true;
+                    args.mock_lang = Some(next_value("--mock-lang", &mut it)?);
                 }
                 "--mock-accent" => {
                     args.mock = true;

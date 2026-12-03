@@ -770,6 +770,7 @@ impl SettingsShellView {
                 if theme_changed {
                     theme::apply_theme_setting(&new_theme.theme, &new_theme.catppuccin_accent, cx);
                 }
+                crate::i18n::apply_language_setting(&new_theme.language, cx);
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, "Settings saved.".to_string()));
             }

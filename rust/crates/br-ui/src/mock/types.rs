@@ -1325,6 +1325,8 @@ impl Default for LogSettings {
 pub struct UiSettings {
     pub theme: String,
     pub catppuccin_accent: String,
+    /// UI language: "auto" or a code from `br_contracts::settings::UI_LANGUAGES`.
+    pub language: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
     /// Version whose onboarding or "What's new" was last finished or skipped.
@@ -1340,6 +1342,7 @@ impl Default for UiSettings {
         Self {
             theme: "system".to_string(),
             catppuccin_accent: "mauve".to_string(),
+            language: "auto".to_string(),
             search_always_on_top: true,
             start_minimized: true,
             onboarded: String::new(),

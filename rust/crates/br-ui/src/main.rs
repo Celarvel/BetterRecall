@@ -8,6 +8,7 @@ mod approval_prompt;
 mod args;
 mod fluent;
 mod integrity_gate;
+mod i18n;
 mod links;
 mod mock;
 mod motion;
@@ -67,6 +68,7 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             theme::apply_system_theme(cx);
+            i18n::set_current(i18n::resolve("auto"));
             theme::start_theme_watcher(cx);
             motion::init(args.motion.into(), cx);
 
@@ -76,7 +78,7 @@ fn main() {
                     Some(now) => Arc::new(MockAgent::with_now(args.mock_options(), now)),
                     None => Arc::new(MockAgent::new(args.mock_options())),
                 };
-                if args.mock_theme.is_some() || args.mock_accent.is_some() {
+                if args.mock_theme.is_some() || args.mock_accent.is_some() || args.mock_lang.is_some() {
                     let mut s = m.settings();
                     if let Some(t) = &args.mock_theme {
                         s.ui.theme = t.clone();
@@ -84,8 +86,14 @@ fn main() {
                     if let Some(a) = &args.mock_accent {
                         s.ui.catppuccin_accent = a.clone();
                     }
+                    if let Some(l) = &args.mock_lang {
+                        s.ui.language = l.clone();
+                    }
                     match m.apply_settings(s) {
-                        Ok(saved) => theme::apply_theme_setting(&saved.ui.theme, &saved.ui.catppuccin_accent, cx),
+                        Ok(saved) => {
+                            theme::apply_theme_setting(&saved.ui.theme, &saved.ui.catppuccin_accent, cx);
+                            crate::i18n::apply_language_setting(&saved.ui.language, cx);
+                        }
                         Err(e) => eprintln!("br-ui: --mock-theme rejected: {}", e.message),
                     }
                 }
@@ -297,6 +305,7 @@ fn main() {
                     if !is_mock {
                         let ui = agent_s.settings().ui;
                         theme::apply_theme_setting(&ui.theme, &ui.catppuccin_accent, cx);
+                        crate::i18n::apply_language_setting(&ui.language, cx);
                     }
                     if let Some(handle) = *handle_slot.borrow() {
                         let view_opt = view_slot.borrow().clone();
@@ -620,6 +629,7 @@ fn main() {
                                 let theme_ui = agent_ev.settings().ui;
                                 cx.update(|cx| {
                                     theme::apply_theme_setting(&theme_ui.theme, &theme_ui.catppuccin_accent, cx);
+                                    crate::i18n::apply_language_setting(&theme_ui.language, cx);
                                 });
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();

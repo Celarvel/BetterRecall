@@ -196,6 +196,21 @@ const CHOICES_THEME: &[SettingChoice] = &[
     SettingChoice { value: "catppuccin-macchiato", label: "Catppuccin Macchiato" },
     SettingChoice { value: "catppuccin-mocha", label: "Catppuccin Mocha" },
 ];
+/// Language names stay in their own language in every UI language; only "Auto" is translated.
+const CHOICES_LANGUAGE: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Same as Windows" },
+    SettingChoice { value: "en", label: "English" },
+    SettingChoice { value: "ja", label: "\u{65e5}\u{672c}\u{8a9e}" },
+    SettingChoice { value: "ko", label: "\u{d55c}\u{ad6d}\u{c5b4}" },
+    SettingChoice { value: "de", label: "Deutsch" },
+    SettingChoice { value: "zh-CN", label: "\u{7b80}\u{4f53}\u{4e2d}\u{6587}" },
+    SettingChoice { value: "es", label: "Espa\u{f1}ol" },
+    SettingChoice { value: "fr", label: "Fran\u{e7}ais" },
+    SettingChoice { value: "pt-BR", label: "Portugu\u{ea}s (Brasil)" },
+    SettingChoice { value: "vi", label: "Ti\u{1ebf}ng Vi\u{1ec7}t" },
+    SettingChoice { value: "ru", label: "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}" },
+];
+
 const CHOICES_CATPPUCCIN_ACCENT: &[SettingChoice] = &[
     SettingChoice { value: "rosewater", label: "Rosewater" },
     SettingChoice { value: "flamingo", label: "Flamingo" },
@@ -412,6 +427,12 @@ const CHOICES_AI_SHARE: &[SettingChoice] = &[
 
 pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     // ---- appearance ----
+    SettingDescriptor {
+        key: "ui.language", group: "appearance", kind: SettingKind::Choice,
+        label: "Language",
+        description: Some("Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English."),
+        min: None, max: None, choices: CHOICES_LANGUAGE, warning: None, enabled_when: None,
+    },
     SettingDescriptor {
         key: "ui.theme", group: "appearance", kind: SettingKind::Choice,
         label: "Theme",
@@ -1434,6 +1455,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
     match key {
         "ui.theme" => s.ui.theme.clone(),
         "ui.catppuccinAccent" => s.ui.catppuccin_accent.clone(),
+        "ui.language" => s.ui.language.clone(),
         "keyframes.format" => s.keyframes.format.clone(),
         "replay.layout" => s.replay.layout.clone(),
         "replay.resolution" => s.replay.resolution.clone(),
@@ -1467,6 +1489,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
     match key {
         "ui.theme" => s.ui.theme = v,
         "ui.catppuccinAccent" => s.ui.catppuccin_accent = v,
+        "ui.language" => s.ui.language = v,
         "keyframes.format" => s.keyframes.format = v,
         "replay.layout" => s.replay.layout = v,
         "replay.resolution" => s.replay.resolution = v,

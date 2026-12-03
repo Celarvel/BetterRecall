@@ -434,6 +434,7 @@ Vector search needs no ANN library at v1 sizes: 30 days of 2 s keyframes after d
 | `hotkeys.lock` | empty | locks the history (same as the `lock` verb) |
 | `ui.theme` | `system` | `system`, `light`, `dark` |
 | `ui.searchAlwaysOnTop` | true | search window topmost while shown |
+| `ui.language` | `auto` | UI language (0.4.5): `auto` (Windows display language), `en`, `ja`, `ko`, `de`, `zh-CN`, `es`, `fr`, `pt-BR`, `vi`, `ru`; dates, times and numbers follow the Windows Regional Format |
 | `ui.startMinimized` | true | agent start shows only the tray icon; off also opens the main window on Home |
 | `ipc.*`, `mcp.enabled` | `research.md` 7.2 | |
 | `ai.enabled` | false | cloud describe (section 6.1) |
