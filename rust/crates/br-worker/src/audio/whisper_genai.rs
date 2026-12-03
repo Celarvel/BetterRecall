@@ -177,8 +177,8 @@ impl WhisperGenAi {
         if device_id.starts_with("NPU") {
             p.push(("NPU_TURBO", "NO".to_string()));
         } else if device_id.starts_with("CPU") {
-            p.push(("INFERENCE_NUM_THREADS", cpu.background_threads().to_string()));
-            if cpu.hybrid() {
+            p.push(("INFERENCE_NUM_THREADS", cpu.session_threads().to_string()));
+            if cpu.ecore_only() {
                 p.push(("SCHEDULING_CORE_TYPE", "ECORE_ONLY".to_string()));
             }
             p.push(("ENABLE_CPU_PINNING", "NO".to_string()));

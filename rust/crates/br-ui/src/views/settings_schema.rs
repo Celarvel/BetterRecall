@@ -314,6 +314,75 @@ const CHOICES_INF_TOKENS: &[SettingChoice] = &[
     SettingChoice { value: "140", label: "140" },
     SettingChoice { value: "280", label: "280 (most detail)" },
 ];
+/// 0.4.5 `inference.cpuThreads`: Auto, then 1 to `br_contracts::CPU_THREADS_MAX`; the page offers
+/// counts up to this PC's logical processors.
+pub(crate) const CHOICES_CPU_THREADS: &[SettingChoice] = &[
+    SettingChoice { value: "0", label: "Auto (recommended)" },
+    SettingChoice { value: "1", label: "1" },
+    SettingChoice { value: "2", label: "2" },
+    SettingChoice { value: "3", label: "3" },
+    SettingChoice { value: "4", label: "4" },
+    SettingChoice { value: "5", label: "5" },
+    SettingChoice { value: "6", label: "6" },
+    SettingChoice { value: "7", label: "7" },
+    SettingChoice { value: "8", label: "8" },
+    SettingChoice { value: "9", label: "9" },
+    SettingChoice { value: "10", label: "10" },
+    SettingChoice { value: "11", label: "11" },
+    SettingChoice { value: "12", label: "12" },
+    SettingChoice { value: "13", label: "13" },
+    SettingChoice { value: "14", label: "14" },
+    SettingChoice { value: "15", label: "15" },
+    SettingChoice { value: "16", label: "16" },
+    SettingChoice { value: "17", label: "17" },
+    SettingChoice { value: "18", label: "18" },
+    SettingChoice { value: "19", label: "19" },
+    SettingChoice { value: "20", label: "20" },
+    SettingChoice { value: "21", label: "21" },
+    SettingChoice { value: "22", label: "22" },
+    SettingChoice { value: "23", label: "23" },
+    SettingChoice { value: "24", label: "24" },
+    SettingChoice { value: "25", label: "25" },
+    SettingChoice { value: "26", label: "26" },
+    SettingChoice { value: "27", label: "27" },
+    SettingChoice { value: "28", label: "28" },
+    SettingChoice { value: "29", label: "29" },
+    SettingChoice { value: "30", label: "30" },
+    SettingChoice { value: "31", label: "31" },
+    SettingChoice { value: "32", label: "32" },
+    SettingChoice { value: "33", label: "33" },
+    SettingChoice { value: "34", label: "34" },
+    SettingChoice { value: "35", label: "35" },
+    SettingChoice { value: "36", label: "36" },
+    SettingChoice { value: "37", label: "37" },
+    SettingChoice { value: "38", label: "38" },
+    SettingChoice { value: "39", label: "39" },
+    SettingChoice { value: "40", label: "40" },
+    SettingChoice { value: "41", label: "41" },
+    SettingChoice { value: "42", label: "42" },
+    SettingChoice { value: "43", label: "43" },
+    SettingChoice { value: "44", label: "44" },
+    SettingChoice { value: "45", label: "45" },
+    SettingChoice { value: "46", label: "46" },
+    SettingChoice { value: "47", label: "47" },
+    SettingChoice { value: "48", label: "48" },
+    SettingChoice { value: "49", label: "49" },
+    SettingChoice { value: "50", label: "50" },
+    SettingChoice { value: "51", label: "51" },
+    SettingChoice { value: "52", label: "52" },
+    SettingChoice { value: "53", label: "53" },
+    SettingChoice { value: "54", label: "54" },
+    SettingChoice { value: "55", label: "55" },
+    SettingChoice { value: "56", label: "56" },
+    SettingChoice { value: "57", label: "57" },
+    SettingChoice { value: "58", label: "58" },
+    SettingChoice { value: "59", label: "59" },
+    SettingChoice { value: "60", label: "60" },
+    SettingChoice { value: "61", label: "61" },
+    SettingChoice { value: "62", label: "62" },
+    SettingChoice { value: "63", label: "63" },
+    SettingChoice { value: "64", label: "64" },
+];
 const CHOICES_KEY_PROT: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Automatic" },
     SettingChoice { value: "tpm", label: "TPM" },
@@ -814,6 +883,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: CHOICES_INF_TOKENS, warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: "inference.cpuThreads", group: "inference", kind: SettingKind::IntChoice,
+        label: "CPU threads for background AI",
+        description: Some("Auto uses the efficiency cores where the CPU has them, else the benchmark's pick, else a quarter of the logical processors."),
+        min: None, max: None, choices: CHOICES_CPU_THREADS, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "inference.idleExitS", group: "inference", kind: SettingKind::Int,
         label: "Stop the model process after idle (seconds)",
         description: None,
@@ -1266,6 +1341,7 @@ pub fn get_int(s: &Settings, key: &str) -> i64 {
         "index.dim" => i64::from(s.index.dim),
         "inference.imageTokens" => i64::from(s.inference.image_tokens),
         "inference.idleExitS" => i64::from(s.inference.idle_exit_s),
+        "inference.cpuThreads" => i64::from(s.inference.cpu_threads),
         "governance.deferCpuPercent" => i64::from(s.governance.defer_cpu_percent),
         "governance.deferGpuPercent" => i64::from(s.governance.defer_gpu_percent),
         "security.unlockTimeoutMin" => i64::from(s.security.unlock_timeout_min),
@@ -1309,6 +1385,7 @@ pub fn set_int(s: &mut Settings, key: &str, v: i64) {
         "index.dim" => s.index.dim = v as i32,
         "inference.imageTokens" => s.inference.image_tokens = v as i32,
         "inference.idleExitS" => s.inference.idle_exit_s = v as i32,
+        "inference.cpuThreads" => s.inference.cpu_threads = v as i32,
         "governance.deferCpuPercent" => s.governance.defer_cpu_percent = v as i32,
         "governance.deferGpuPercent" => s.governance.defer_gpu_percent = v as i32,
         "security.unlockTimeoutMin" => s.security.unlock_timeout_min = v as i32,
@@ -2111,6 +2188,24 @@ mod tests {
         set_string(&mut s, "inference.laptopMode", "igpuOnAcOnly".to_string());
         assert_eq!("igpuOnAcOnly", s.inference.laptop_mode);
         assert!(validate_descriptor(d, &s, None).is_none());
+    }
+
+    #[test]
+    fn cpu_threads_is_an_auto_plus_numbers_card_in_inference() {
+        let d = find_descriptor("inference.cpuThreads").unwrap();
+        assert_eq!("inference", d.group);
+        assert_eq!(SettingKind::IntChoice, d.kind);
+        assert_eq!(("0", "Auto (recommended)"), (d.choices[0].value, d.choices[0].label));
+        let nums: Vec<i32> = d.choices[1..].iter().map(|c| c.value.parse().unwrap()).collect();
+        assert_eq!((1..=br_contracts::CPU_THREADS_MAX).collect::<Vec<_>>(), nums);
+        let mut s = Settings::default();
+        assert_eq!(0, get_int(&s, "inference.cpuThreads"));
+        assert!(validate_descriptor(d, &s, None).is_none());
+        set_int(&mut s, "inference.cpuThreads", 6);
+        assert_eq!(6, s.inference.cpu_threads);
+        assert!(validate_descriptor(d, &s, None).is_none());
+        set_int(&mut s, "inference.cpuThreads", 65);
+        assert!(validate_descriptor(d, &s, None).is_some());
     }
 
     #[test]

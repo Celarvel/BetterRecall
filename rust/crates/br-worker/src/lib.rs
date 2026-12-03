@@ -83,6 +83,7 @@ pub fn run() -> i32 {
         settings.nsfw_device,
     ));
     Log::info(&crate::hosting::CpuTopology::current().log_line());
+    crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
 
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
 
@@ -167,6 +168,7 @@ fn bench_once(args: &[String]) -> i32 {
         settings.device,
         settings.image_tokens
     ));
+    crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
     let engine = EngineFactory::create(&settings, &home);
     let result = match engine.bench() {
         Ok(r) => r,

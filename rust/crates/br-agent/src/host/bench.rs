@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchReport, BenchResult, CaptureBench, EncoderBench, HardwareInfo, Settings,
+    BenchReport, BenchResult, CaptureBench, CpuThreadsBench, EncoderBench, HardwareInfo, Settings,
 };
 use br_core::CancelToken;
 use chrono::{DateTime, Utc};
@@ -56,6 +56,14 @@ pub enum BenchError {
 pub trait BenchTarget {
     fn hardware(&self) -> HardwareInfo;
     fn worker_bench(&self, ct: &CancelToken) -> Result<Option<BenchResult>, BenchError>;
+    /// 0.4.5: CPU thread counts timed by the worker on a CPU without efficiency cores; `None`
+    /// where it does not apply.
+    fn cpu_threads_bench(
+        &self,
+        _ct: &CancelToken,
+    ) -> Result<Option<CpuThreadsBench>, BenchError> {
+        Ok(None)
+    }
     /// Usable adapter x codec pairs with the API to use (first available of `EncoderPlan::apis`).
     fn encoder_options(&self) -> Vec<EncoderOption>;
     fn max_refresh_hz(&self) -> i32;
@@ -116,6 +124,24 @@ impl BenchRunner {
         let ts = clock();
 
         let hardware = target.hardware();
+
+        // 0.4.5: before the device bench, so the embedder it keeps uses Auto's new thread count.
+        let cpu_threads = match target.cpu_threads_bench(ct) {
+            Ok(res) => res,
+            Err(BenchError::Cancelled) => return Err(BenchError::Cancelled),
+            Err(BenchError::Failed(msg)) => {
+                AgentLog::warn_err("cpu threads bench", &msg);
+                None
+            }
+        };
+        AgentLog::info(&format!(
+            "bench: cpu threads done at {} ms{}",
+            sw.elapsed().as_millis(),
+            cpu_threads
+                .as_ref()
+                .map(|b| format!(", recommended {} of {}", b.recommended, b.logical))
+                .unwrap_or_default()
+        ));
 
         let inference = match target.worker_bench(ct) {
             Ok(res) => res,
@@ -261,12 +287,15 @@ impl BenchRunner {
             capture,
             search: None,
             recommendations: Vec::new(),
+            cpu_threads,
         })
     }
 }
 
 type OutputsFn = Arc<dyn Fn() -> Vec<Arc<OutputCapture>> + Send + Sync>;
 type WorkerBenchFn = Arc<dyn Fn(&CancelToken) -> Result<Option<BenchResult>, BenchError> + Send + Sync>;
+type CpuThreadsBenchFn =
+    Arc<dyn Fn(&CancelToken) -> Result<Option<CpuThreadsBench>, BenchError> + Send + Sync>;
 type SettingsFn = Arc<dyn Fn() -> Settings + Send + Sync>;
 type EncoderCacheKey = (i64, VideoCodec, String, String, i32, String);
 
@@ -297,6 +326,8 @@ pub struct AgentBenchTarget {
     outputs: OutputsFn,
     engine: Arc<ReplayEngine>,
     worker_bench: WorkerBenchFn,
+    /// 0.4.5 worker `benchThreads` (none in the dev self-test).
+    cpu_threads_bench: Option<CpuThreadsBenchFn>,
     settings: SettingsFn,
     devices: Arc<GpuDeviceCache>,
     encoder_cache: Mutex<HashMap<EncoderCacheKey, EncoderBench>>,
@@ -326,6 +357,12 @@ impl AgentBenchTarget {
         Ok(target)
     }
 
+    /// Adds the worker's CPU thread benchmark step (0.4.5).
+    pub fn with_cpu_threads_bench(mut self, f: CpuThreadsBenchFn) -> Self {
+        self.cpu_threads_bench = Some(f);
+        self
+    }
+
     /// Without a `CaptureService`: the dev self-test drives its own captures and replay engine.
     pub fn new(
         outputs: OutputsFn,
@@ -338,6 +375,7 @@ impl AgentBenchTarget {
             outputs,
             engine,
             worker_bench,
+            cpu_threads_bench: None,
             settings,
             devices,
             encoder_cache: Mutex::new(HashMap::new()),
@@ -366,6 +404,16 @@ impl BenchTarget for AgentBenchTarget {
 
     fn worker_bench(&self, ct: &CancelToken) -> Result<Option<BenchResult>, BenchError> {
         (self.worker_bench)(ct)
+    }
+
+    fn cpu_threads_bench(
+        &self,
+        ct: &CancelToken,
+    ) -> Result<Option<CpuThreadsBench>, BenchError> {
+        match self.cpu_threads_bench {
+            Some(ref f) => f(ct),
+            None => Ok(None),
+        }
     }
 
     fn encoder_options(&self) -> Vec<EncoderOption> {

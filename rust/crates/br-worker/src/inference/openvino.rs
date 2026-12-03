@@ -382,7 +382,7 @@ impl OpenVinoBackend {
     }
 
     /// [`Self::properties_for`] for a given CPU topology. The CPU device gets
-    /// [`CpuTopology::background_threads`] threads; `SCHEDULING_CORE_TYPE` `ECORE_ONLY` only on a
+    /// [`CpuTopology::session_threads`] threads; `SCHEDULING_CORE_TYPE` `ECORE_ONLY` only on a
     /// hybrid CPU (AMD and older Intel CPUs have no efficiency cores); never pinned. Pure.
     pub fn properties_for_cpu(
         kind: DeviceKind,
@@ -407,8 +407,8 @@ impl OpenVinoBackend {
                 p.push(("INFERENCE_PRECISION_HINT", "f32".to_string()));
             }
             DeviceKind::Cpu => {
-                p.push(("INFERENCE_NUM_THREADS", cpu.background_threads().to_string()));
-                if cpu.hybrid() {
+                p.push(("INFERENCE_NUM_THREADS", cpu.session_threads().to_string()));
+                if cpu.ecore_only() {
                     p.push(("SCHEDULING_CORE_TYPE", "ECORE_ONLY".to_string()));
                 }
                 p.push(("INFERENCE_PRECISION_HINT", "f32".to_string()));

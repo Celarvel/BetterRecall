@@ -3445,6 +3445,7 @@ impl AgentControl for AgentHost {
             ));
         };
         let worker = self.worker.clone();
+        let threads_worker = self.worker.clone();
         let settings_store = self.core.settings().clone();
         let devices = capture.devices().clone();
         let target = AgentBenchTarget::from_capture(
@@ -3460,7 +3461,12 @@ impl AgentControl for AgentHost {
         .map_err(|e| match e {
             BenchError::Cancelled => AgentError::Cancelled,
             BenchError::Failed(msg) => AgentError::InvalidOperation(msg),
-        })?;
+        })?
+        .with_cpu_threads_bench(Arc::new(move |ct2| match threads_worker.bench_threads(ct2) {
+            Ok(res) => Ok(res),
+            Err(WorkerError::Cancelled) => Err(BenchError::Cancelled),
+            Err(e) => Err(BenchError::Failed(e.message().to_string())),
+        }));
         let report =
             BenchRunner::run(&target, Duration::from_millis(2500), Utc::now, ct).map_err(|e| {
                 match e {

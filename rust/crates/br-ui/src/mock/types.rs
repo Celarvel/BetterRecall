@@ -1125,6 +1125,8 @@ pub struct InferenceSettings {
     pub edition: String,
     /// 0.4.4 `npuElseCpu`, `igpuOnAcOnly` or `npuElseWindowsOcr`.
     pub laptop_mode: String,
+    /// 0.4.5 `inference.cpuThreads`: 0 is Auto.
+    pub cpu_threads: i32,
 }
 
 impl Default for InferenceSettings {
@@ -1138,6 +1140,7 @@ impl Default for InferenceSettings {
             fake: false,
             edition: "full".to_string(),
             laptop_mode: "npuElseCpu".to_string(),
+            cpu_threads: 0,
         }
     }
 }

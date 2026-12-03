@@ -4,11 +4,41 @@
 //! CPU topology for thread counts (0.4.4). Intel hybrid CPUs have efficiency cores; AMD and older
 //! Intel CPUs do not, so nothing in the worker may assume them.
 
+use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use br_contracts::{CpuThreadsBench, DataPaths};
 use windows::Win32::System::SystemInformation::{
     GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
 };
+
+/// Threads chosen at worker start ([`CpuTopology::set_session_threads`]); 0 until then.
+static SESSION_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Why a thread count was chosen (the `cpu threads:` log line).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadSource {
+    /// `inference.cpuThreads` set by the user.
+    Setting,
+    /// Auto on a hybrid CPU: the efficiency cores.
+    AutoHybrid,
+    /// Auto on a uniform CPU with a benchmark result.
+    AutoBench,
+    /// Auto on a uniform CPU before a benchmark: a quarter of the logical processors.
+    AutoDefault,
+}
+
+impl ThreadSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Setting => "setting",
+            Self::AutoHybrid => "auto-hybrid",
+            Self::AutoBench => "auto-bench",
+            Self::AutoDefault => "auto-default",
+        }
+    }
+}
 
 /// Logical processors and their efficiency classes, from `GetSystemCpuSetInformation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +102,69 @@ impl CpuTopology {
         }
     }
 
+    /// Threads for `inference.cpuThreads` (0.4.5). A user value (1 or more) wins on any CPU,
+    /// capped at the logical processors. Auto: [`Self::background_threads`] on a hybrid CPU; on a
+    /// uniform one the benchmark's pick when there is one (1..=logical), else
+    /// [`Self::background_threads`]. Pure.
+    pub fn resolve_threads(&self, setting: i32, bench: Option<usize>) -> (usize, ThreadSource) {
+        let logical = self.logical.max(1);
+        if setting > 0 {
+            return ((setting as usize).min(logical), ThreadSource::Setting);
+        }
+        if self.hybrid() {
+            return (self.background_threads(), ThreadSource::AutoHybrid);
+        }
+        match bench.filter(|n| (1..=logical).contains(n)) {
+            Some(n) => (n, ThreadSource::AutoBench),
+            None => (self.background_threads(), ThreadSource::AutoDefault),
+        }
+    }
+
+    /// Threads background sessions get now: the count set at worker start
+    /// ([`Self::set_session_threads`]), else [`Self::background_threads`].
+    pub fn session_threads(&self) -> usize {
+        match SESSION_THREADS.load(Ordering::Relaxed) {
+            0 => self.background_threads(),
+            n => n,
+        }
+    }
+
+    /// OpenVINO `SCHEDULING_CORE_TYPE` `ECORE_ONLY`: on a hybrid CPU, unless the user's
+    /// `inference.cpuThreads` asks for more threads than there are efficiency cores (0.4.5).
+    pub fn ecore_only(&self) -> bool {
+        self.ecore_only_with(self.session_threads())
+    }
+
+    /// [`Self::ecore_only`] for a given thread count. Pure.
+    pub fn ecore_only_with(&self, threads: usize) -> bool {
+        self.hybrid() && (threads <= self.efficiency || threads == self.background_threads())
+    }
+
+    /// Sets the thread count for sessions created from now on (0 goes back to the topology rule).
+    pub fn set_session_threads(n: usize) {
+        SESSION_THREADS.store(n, Ordering::Relaxed);
+    }
+
+    /// The thread line: `cpu threads: N (setting|auto-hybrid|auto-bench|auto-default)`.
+    pub fn threads_log_line(threads: usize, source: ThreadSource) -> String {
+        format!("cpu threads: {threads} ({})", source.as_str())
+    }
+
+    /// Worker start: resolves `inference.cpuThreads` against this CPU and the stored benchmark
+    /// result, sets it for every session created from now on and logs the count and why.
+    pub fn apply_setting(setting: i32, home: &Path) -> (usize, ThreadSource) {
+        let cpu = Self::current();
+        let bench = if setting > 0 || cpu.hybrid() {
+            None
+        } else {
+            read_bench(home).and_then(|b| b.recommended_for(cpu.logical))
+        };
+        let (n, source) = cpu.resolve_threads(setting, bench);
+        Self::set_session_threads(n);
+        crate::hosting::Log::info(&Self::threads_log_line(n, source));
+        (n, source)
+    }
+
     /// The start line: `cpu: hybrid|uniform, N logical, M efficiency`.
     pub fn log_line(&self) -> String {
         format!(
@@ -95,6 +188,24 @@ impl CpuTopology {
             .unwrap_or(4);
         Self::from_classes(&efficiency_classes(), fallback)
     }
+}
+
+/// The stored CPU thread benchmark (`cache\cpu-threads.json`), or `None` when missing or unreadable.
+pub fn read_bench(home: &Path) -> Option<CpuThreadsBench> {
+    let text = std::fs::read_to_string(DataPaths::cpu_threads_cache(home)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Stores the CPU thread benchmark for the next worker start (temp file, then replace).
+pub fn write_bench(home: &Path, bench: &CpuThreadsBench) -> std::io::Result<()> {
+    let path = DataPaths::cpu_threads_cache(home);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_string(bench).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, &path)
 }
 
 /// `EfficiencyClass` of every CPU set (one per logical processor), or empty when the call fails.

@@ -7,14 +7,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchDevice, BenchResult, DataPaths, LaptopMode, OcrEntity, OcrLine, OcrResult, PowerState,
+    BenchDevice, BenchResult, CpuThreadsBench, DataPaths, LaptopMode, OcrEntity, OcrLine, OcrResult, PowerState,
     TokenBench, TranscribeResult, WorkerHello,
 };
 use chrono::{SecondsFormat, Utc};
 
 use crate::audio::{SileroVad, WhisperGenAi};
 use crate::engine::{EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
-use crate::hosting::{FullSpeed, Log, PowerWatch, WorkerSettings};
+use crate::hosting::{CpuTopology, FullSpeed, Log, PowerWatch, WorkerSettings};
 use crate::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
 };
@@ -850,6 +850,101 @@ impl RealState {
             .filter(|d| !self.failed_devices.contains(&d.id))
             .cloned()
             .collect()
+    }
+
+    /// 0.4.5 `benchThreads`: on a CPU without efficiency cores, times CPU embedding (image, or
+    /// text for a text-only model) with the embedder in use at each
+    /// [`CpuThreadsBench::candidates`] count, stores [`CpuThreadsBench::recommend`]'s pick for the
+    /// next worker start and, under Auto, uses it for sessions created from now on.
+    fn bench_threads(&mut self) -> Result<Option<CpuThreadsBench>, WorkerError> {
+        let cpu = *CpuTopology::current();
+        if cpu.hybrid() {
+            Log::info("cpu threads bench: hybrid CPU, Auto uses the efficiency cores");
+            return Ok(None);
+        }
+        let counts = CpuThreadsBench::candidates(cpu.logical);
+        if counts.is_empty() {
+            return Ok(None);
+        }
+        let (primary, fallback, _key) = self.models()?;
+        let use_fallback = self
+            .choice
+            .as_ref()
+            .is_some_and(|c| c.model == ModelCatalog::SIGLIP);
+        let Some(m) = (if use_fallback {
+            fallback.or(primary)
+        } else {
+            primary.or(fallback)
+        }) else {
+            return Ok(None);
+        };
+        let text_only = m.is_text_only();
+        // As `embedder_backend` picks for the CPU: ONNX Runtime for a text-only graph, else main.
+        let backend = if text_only {
+            self.cpu_ort_backend()?
+        } else {
+            self.main_backend()?
+        };
+        let Some(dev) = backend
+            .devices()
+            .iter()
+            .find(|d| d.kind == DeviceKind::Cpu)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let image = RealEngine::bench_image();
+        let before = cpu.session_threads();
+        let mut runs: Vec<(usize, f64)> = Vec::new();
+        for n in counts {
+            CpuTopology::set_session_threads(n);
+            // No compile cache: a cached CPU blob may keep the thread count it was compiled with.
+            let timed = (|| -> Result<f64, WorkerError> {
+                let mut e = Embedder::new(
+                    Arc::clone(&backend),
+                    dev.clone(),
+                    m.clone(),
+                    self.s.image_tokens,
+                    None,
+                    Some(dev.clone()),
+                )?;
+                e.load_all(true, true)?;
+                let (_, ms) = if text_only {
+                    time_fn(|| e.embed_text(BENCH_TEXT, TextKind::Query), 3)?
+                } else {
+                    time_fn(|| e.embed_image(&image, None), 3)?
+                };
+                Ok(ms)
+            })();
+            match timed {
+                Ok(ms) => {
+                    Log::info(&format!("cpu threads bench: {n} threads {ms:.1} ms"));
+                    runs.push((n, ms));
+                }
+                Err(e) => Log::warn(&format!(
+                    "cpu threads bench: {n} threads failed ({})",
+                    e.wire_message()
+                )),
+            }
+        }
+        CpuTopology::set_session_threads(before);
+        let Some(bench) = CpuThreadsBench::from_runs(&runs, cpu.logical) else {
+            return Ok(None);
+        };
+        if let Err(e) = crate::hosting::cpu_topology::write_bench(&self.home, &bench) {
+            Log::warn(&format!("cpu threads bench not stored: {}", e.kind()));
+        }
+        Log::info(&format!(
+            "cpu threads bench: {} logical, recommended {}",
+            bench.logical, bench.recommended
+        ));
+        if self.s.cpu_threads == 0 {
+            let (n, source) =
+                cpu.resolve_threads(self.s.cpu_threads, Some(bench.recommended as usize));
+            CpuTopology::set_session_threads(n);
+            Log::info(&CpuTopology::threads_log_line(n, source));
+        }
+        Ok(Some(bench))
     }
 
     fn select_device(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
@@ -2185,6 +2280,15 @@ impl IWorkerEngine for RealEngine {
         // User's bench chooses afresh; its reply tells the agent the model it chose.
         st.replan_model = None;
         st.select_device(true)
+    }
+
+    fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
+        let st = self.state.lock().expect("real engine lock");
+        let mut st = self
+            .loaded
+            .wait_while(st, |st| st.preload.embedder)
+            .expect("real engine lock");
+        st.bench_threads()
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {

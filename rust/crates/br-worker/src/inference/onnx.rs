@@ -197,9 +197,9 @@ impl IInferenceBackend for OnnxBackend {
             )));
         }
 
-        // Thread count from the CPU topology; never pinned (no intra-op affinities), EcoQoS
+        // Thread count from `inference.cpuThreads` and the CPU topology; never pinned (no intra-op affinities), EcoQoS
         // keeps the session in the background on hybrid and uniform CPUs alike.
-        let threads = CpuTopology::current().background_threads();
+        let threads = CpuTopology::current().session_threads();
 
         let mut builder = Session::builder(&self.env)
             .map_err(|e| ort_err(device, e))?
