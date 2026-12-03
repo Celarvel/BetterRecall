@@ -23,3 +23,5 @@ graphify-out/
 
 # Rust build artifacts (real builds use CARGO_TARGET_DIR outside the repo)
 rust/target/
+.vercel
+.env*
