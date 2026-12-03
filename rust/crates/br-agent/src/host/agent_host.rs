@@ -54,7 +54,8 @@ use crate::native::{
 use crate::privacy::{AgentDescribeRedactor, RedactionMasks};
 use crate::replay::{ReplayLibrary, ReplaySampler};
 use crate::scheduling::{
-    EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, SystemProbe,
+    EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, ReindexRunner, ReindexStore,
+    SystemProbe,
 };
 use crate::seams::{CaptureSubsystem, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
@@ -191,6 +192,13 @@ impl AutoUpdateHandle {
     }
 }
 
+#[derive(Default)]
+struct ReindexPushState {
+    last_done: i64,
+    last_eta: Option<i64>,
+    last_push_ms: i64,
+}
+
 /// Composition root and `AgentControl`: wires `CoreHost`, worker supervision, embedding scheduler,
 /// guardrails, tray/message window, hotkeys, read gate, pause controller, capture, replay, and audio.
 pub struct AgentHost {
@@ -227,6 +235,7 @@ pub struct AgentHost {
     laptop_power: crate::host::laptop_power::LaptopPower,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
+    reindex: Mutex<Option<Arc<ReindexRunner>>>,
     probe: Mutex<Option<Arc<Mutex<SystemProbe>>>>,
     storage: Mutex<Option<Arc<StorageGuard>>>,
     storage_gate: Mutex<()>,
@@ -243,6 +252,7 @@ pub struct AgentHost {
     /// Client label of the current MCP pause ("Paused by <client>").
     mcp_paused_by: Mutex<String>,
     last_status_key: Mutex<String>,
+    last_reindex_push: Mutex<ReindexPushState>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     settings_snapshot: Mutex<Settings>,
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
@@ -366,6 +376,7 @@ impl AgentHost {
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
+            reindex: Mutex::new(None),
             probe: Mutex::new(None),
             storage: Mutex::new(None),
             storage_gate: Mutex::new(()),
@@ -381,6 +392,7 @@ impl AgentHost {
             mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
             mcp_paused_by: Mutex::new(String::new()),
             last_status_key: Mutex::new(String::new()),
+            last_reindex_push: Mutex::new(ReindexPushState::default()),
             stats_cache: Mutex::new(None),
             settings_snapshot: Mutex::new(initial_settings),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
@@ -441,6 +453,13 @@ impl AgentHost {
 
     pub fn scheduler(&self) -> Option<Arc<EmbeddingScheduler>> {
         self.scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn reindex(&self) -> Option<Arc<ReindexRunner>> {
+        self.reindex
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -714,6 +733,78 @@ impl AgentHost {
         );
         *self.scheduler.lock().unwrap_or_else(|e| e.into_inner()) = Some(scheduler.clone());
 
+        let core_for_rx = self.core.clone();
+        let me_for_rx_s = Arc::downgrade(self);
+        let probe_for_rx = probe.clone();
+        let pause_for_rx = self.pause.clone();
+        let sched_for_rx = Arc::downgrade(&scheduler);
+        let me_for_rx_prog = Arc::downgrade(self);
+        let reindex = ReindexRunner::new(
+            Arc::new(move || {
+                core_for_rx
+                    .store()
+                    .map(|st| st as Arc<dyn ReindexStore>)
+            }),
+            Arc::new(move || {
+                me_for_rx_s
+                    .upgrade()
+                    .map(|h| h.settings())
+                    .unwrap_or_default()
+            }),
+            Some(Arc::new(WorkerKeyframeReader::new(self.worker.clone()))),
+            Arc::new(ImageCodecDecoder),
+            Arc::new(move || {
+                let mut p = probe_for_rx.lock().unwrap_or_else(|e| e.into_inner());
+                GovernanceInputs {
+                    cpu_percent: p.cpu_percent(),
+                    igpu_percent: p.igpu_percent(),
+                    on_battery: SystemProbe::on_battery(),
+                    notification: SystemProbe::notification(),
+                    user_idle_ms: crate::native::idle_milliseconds(),
+                }
+            }),
+            Arc::new(move || {
+                pause_for_rx.has("user")
+                    || pause_for_rx.has("ipc")
+                    || pause_for_rx.has("mcp")
+                    || pause_for_rx.has("consent")
+                    || pause_for_rx.has("keylocked")
+                    || pause_for_rx.has("keylost")
+                    || pause_for_rx.has("storeerror")
+            }),
+            Arc::new(move || {
+                if let Some(sc) = sched_for_rx.upgrade() {
+                    sc.signal();
+                }
+            }),
+            Arc::new(move || {
+                if let Some(h) = me_for_rx_prog.upgrade() {
+                    h.raise_status(false);
+                }
+            }),
+        );
+        {
+            let rx_weak = Arc::downgrade(&reindex);
+            let lid = self.supervisor.on_hello_received(Arc::new(move |h| {
+                if let Some(rx) = rx_weak.upgrade() {
+                    rx.on_hello(h);
+                }
+            }));
+            reindex.set_hello_listener_id(lid);
+            if let Some(h) = self.supervisor.hello() {
+                reindex.on_hello(&h);
+            }
+        }
+        {
+            let rx_weak = Arc::downgrade(&reindex);
+            scheduler.set_on_space_ensured(Arc::new(move || {
+                if let Some(rx) = rx_weak.upgrade() {
+                    rx.on_space_changed();
+                }
+            }));
+        }
+        *self.reindex.lock().unwrap_or_else(|e| e.into_inner()) = Some(reindex.clone());
+
         let core_for_kf = self.core.clone();
         let me_for_kf_s = Arc::downgrade(self);
         let me_for_kf_stored = Arc::downgrade(self);
@@ -878,6 +969,7 @@ impl AgentHost {
 
         guard.start();
         scheduler.start();
+        reindex.start_thread();
 
         let core_for_storage = self.core.clone();
         let me_for_storage_s = Arc::downgrade(self);
@@ -1177,6 +1269,25 @@ impl AgentHost {
             MemoryIsolation::reserve_working_set(ring);
         }
         if let Some(guard) = self.guard() {
+            // 0.4.5: no UI Automation checks of browsers and password fields while nothing is
+            // recorded (screens and replay both paused).
+            let me_pg = Arc::downgrade(self);
+            guard.set_probes_paused(move || {
+                me_pg.upgrade().is_none_or(|h| {
+                    let st = h.settings();
+                    let screens_off = h.pause.keyframes_paused()
+                        || !st.capture.enabled
+                        || !st.capture.consented;
+                    let replay_off = !st.replay.enabled
+                        || Self::should_pause_replay(
+                            &h.pause,
+                            st.replay.during_fullscreen,
+                            h.store().is_some(),
+                            st.capture.consented,
+                        );
+                    screens_off && replay_off
+                })
+            });
             let me_s = Arc::downgrade(self);
             let me_kf = Arc::downgrade(self);
             let me_rp = Arc::downgrade(self);
@@ -2016,6 +2127,9 @@ impl AgentHost {
             if let Some(sc) = self.scheduler() {
                 sc.clear();
             }
+            if let Some(rx) = self.reindex() {
+                rx.on_space_changed();
+            }
             self.replays().on_purge_all();
             if self.settings().security.key_protection == KeyVault::MODE_PASSPHRASE {
                 self.pause.set("keylocked", None);
@@ -2056,6 +2170,9 @@ impl AgentHost {
         }
         if let Some(sc) = self.scheduler() {
             sc.set_defer_images(plan.defer_image_embedding);
+        }
+        if let Some(rx) = self.reindex() {
+            rx.set_defer_images(plan.defer_image_embedding);
         }
         if let Some(c) = self.capture() {
             c.set_keyframe_interval_factor(plan.keyframe_interval_factor);
@@ -2201,8 +2318,47 @@ impl AgentHost {
         // Sweep 12 Cc2: the pipes' own unlock window is part of the key, so its expiry (seen by
         // the 30 s storage tick) raises a status change even while the UI side stays put.
         let pipes_open = self.is_unlocked_for_pipes();
+        let now_ms = tick_count64();
+        let reindex_key = {
+            let mut rp = self
+                .last_reindex_push
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match st.reindex.as_ref() {
+                None => {
+                    *rp = ReindexPushState::default();
+                    String::new()
+                }
+                Some(rx) => {
+                    let (push_done, push_eta) = if !rx.active {
+                        (rx.done, rx.eta_secs)
+                    } else {
+                        let pct_changed = (rx.done - rp.last_done).abs() * 100 >= rx.total.max(1);
+                        let finished = rx.total > 0 && rx.done >= rx.total && rx.done != rp.last_done;
+                        let time_elapsed = (rx.done != rp.last_done || rx.eta_secs != rp.last_eta)
+                            && now_ms.saturating_sub(rp.last_push_ms) >= 10_000;
+                        if force || pct_changed || finished || time_elapsed {
+                            (rx.done, rx.eta_secs)
+                        } else {
+                            (rp.last_done, rp.last_eta)
+                        }
+                    };
+                    format!(
+                        "{},{},{},{:?},{:?},{},{},{:?}",
+                        rx.offer_ocr,
+                        rx.offer_embed,
+                        rx.active,
+                        rx.phase,
+                        rx.state,
+                        rx.total,
+                        push_done,
+                        push_eta
+                    )
+                }
+            }
+        };
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -2222,6 +2378,15 @@ impl AgentHost {
                 return;
             }
             *last = key;
+        }
+        if let Some(ref rx) = st.reindex {
+            let mut rp = self
+                .last_reindex_push
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            rp.last_done = rx.done;
+            rp.last_eta = rx.eta_secs;
+            rp.last_push_ms = now_ms;
         }
         let listeners: Vec<StatusListener> = self
             .status_listeners
@@ -2436,6 +2601,8 @@ impl AgentHost {
             let cap = self.capture();
             let kf = self.keyframes();
             let sched = self.scheduler();
+            let rx = self.reindex();
+            let sup = self.supervisor.clone();
 
             let t1 = thread::spawn(move || {
                 core.stop_pipes();
@@ -2458,10 +2625,20 @@ impl AgentHost {
                     s.stop();
                 }
             });
+            let t5 = thread::spawn(move || {
+                if let Some(r) = rx {
+                    let lid = r.take_hello_listener_id();
+                    if lid != 0 {
+                        sup.remove_hello_listener(lid);
+                    }
+                    r.shutdown();
+                }
+            });
             let _ = t1.join();
             let _ = t2.join();
             let _ = t3.join();
             let _ = t4.join();
+            let _ = t5.join();
 
             let mut st = self.stop_writers.lock().unwrap_or_else(|e| e.into_inner());
             st.done = true;
@@ -3038,6 +3215,7 @@ impl AgentControl for AgentHost {
                 None
             },
             wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
+            reindex: self.reindex().and_then(|r| r.status()),
         }
     }
 
@@ -3241,6 +3419,24 @@ impl AgentControl for AgentHost {
         }
         AgentLog::info("ocr retry: text recognition is tested again on the next keyframe");
         Ok(br_contracts::OcrRetry { retried: true, models_missing })
+    }
+
+    fn reindex_start(&self) -> Result<br_contracts::ReindexStatus, AgentError> {
+        let rx = self
+            .reindex()
+            .ok_or_else(|| AgentError::InvalidOperation("Reindex runner not ready.".to_string()))?;
+        let st = rx.start_reindex().map_err(AgentError::InvalidOperation)?;
+        self.raise_status(true);
+        Ok(st)
+    }
+
+    fn reindex_stop(&self) -> Result<br_contracts::ReindexStatus, AgentError> {
+        let rx = self
+            .reindex()
+            .ok_or_else(|| AgentError::InvalidOperation("Reindex runner not ready.".to_string()))?;
+        let st = rx.stop_reindex().map_err(AgentError::InvalidOperation)?;
+        self.raise_status(true);
+        Ok(st)
     }
 
     fn mcp_client(&self, server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {

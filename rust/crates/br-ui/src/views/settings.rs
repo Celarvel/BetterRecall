@@ -1355,6 +1355,43 @@ impl SettingsShellView {
             .into_any_element()
     }
 
+    fn render_reindex_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let st = self.agent.status();
+        let entity_start = cx.entity().downgrade();
+        let entity_stop = cx.entity().downgrade();
+        crate::views::reindex::render_reindex_card(
+            "settings-reindex",
+            st.reindex.as_ref(),
+            true,
+            false,
+            Some(Rc::new(move |_window, cx| {
+                let _ = entity_start.update(cx, |this, cx| {
+                    let agent = this.agent.clone();
+                    cx.spawn(async move |weak, cx| {
+                        let _ = cx
+                            .background_spawn(async move { agent.reindex_start() })
+                            .await;
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                });
+            })),
+            Rc::new(move |_window, cx| {
+                let _ = entity_stop.update(cx, |this, cx| {
+                    let agent = this.agent.clone();
+                    cx.spawn(async move |weak, cx| {
+                        let _ = cx
+                            .background_spawn(async move { agent.reindex_stop() })
+                            .await;
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                });
+            }),
+            t,
+        )
+    }
+
     fn render_bench_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         fluent_card(t)
             .px(px(16.0))
@@ -2378,6 +2415,9 @@ impl SettingsShellView {
             cards.push(self.render_setting_card(d, t, window, cx));
         }
 
+        if group == "index" {
+            cards.push(self.render_reindex_card(t, cx));
+        }
         if group == "inference" {
             cards.push(self.render_bench_card(t, cx));
         }

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use br_contracts::{
     AgentStatus, BenchReport, BenchResult, CaptureMeta, ModelsList, ModelsProgress, OcrRetry,
-    OsIntegrityState, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
+    OsIntegrityState, ReindexStatus, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
 };
 use thiserror::Error;
 
@@ -116,6 +116,16 @@ pub trait AgentControl: Send + Sync {
     /// Tries text recognition again now (0.4.3): clears the OCR failure state and restarts the
     /// worker when idle, unless the OCR model is not installed.
     fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// 0.4.5: starts background re-OCR and re-embedding of older captures.
+    fn reindex_start(&self) -> Result<ReindexStatus, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
+    /// 0.4.5: stops background re-OCR and re-embedding and clears the persisted active flag.
+    fn reindex_stop(&self) -> Result<ReindexStatus, AgentError> {
         Err(AgentError::NotSupported)
     }
 

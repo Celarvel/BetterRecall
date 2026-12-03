@@ -3,8 +3,13 @@
 
 pub mod embedding_scheduler;
 pub mod governance;
+pub mod reindex;
 
 pub use embedding_scheduler::{EmbeddingScheduler, EmbeddingStore};
 pub use governance::{
     Governance, GovernanceDecision, GovernanceInputs, SystemProbe, UserNotificationState,
+};
+pub use reindex::{
+    META_REINDEX_ACTIVE, RateTracker, ReindexRunner, ReindexStore, is_transient_ocr_error,
+    map_gate_state,
 };

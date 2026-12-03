@@ -215,6 +215,7 @@ pub fn screen(ts: DateTime<Utc>, app: &str, title: &str, keep: bool) -> NewScree
         change: None,
         switch: false,
         text: None,
+        ocr_rev: None,
     }
 }
 

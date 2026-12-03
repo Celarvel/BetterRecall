@@ -110,6 +110,8 @@ pub struct MainShell {
     /// so a warning that really goes away and comes back shows again (U11: a status without the
     /// code, as around a page change, no longer brings a closed banner back).
     closed_warnings: Vec<(String, std::time::Instant)>,
+    /// 0.4.5: "Later" clicked on the "Newer models are installed" bar (in-memory for this session).
+    reindex_dismissed: bool,
     /// Retry on a text recognition banner is running (0.4.3).
     ocr_retry_busy: bool,
     /// The last Retry found the OCR or NER model missing: the banners offer Settings > Models.
@@ -449,6 +451,7 @@ impl MainShell {
             offline_bar_closed: false,
             store_bar_closed: false,
             closed_warnings: Vec::new(),
+            reindex_dismissed: false,
             ocr_retry_busy: false,
             ocr_models_missing: false,
             last_warning_codes: Vec::new(),
@@ -722,6 +725,7 @@ impl MainShell {
                 HomeAgentCall::Resume => agent.resume(),
                 HomeAgentCall::Lock => agent.lock(),
                 HomeAgentCall::SetBool(key, value) => agent.set_bool_setting(key, value).map(|_| ()),
+                HomeAgentCall::ReindexStop => agent.reindex_stop().map(|_| ()),
             },
             |this, res, window, cx| {
                 this.home_error = res.err().map(|e| e.message);
@@ -1575,6 +1579,56 @@ impl Render for MainShell {
                     div().pb(px(9.0)).px(px(24.0)).child(bar)
                 }))
             })
+            // 0.4.5: "Update older captures" offer bar (session-dismissable via "Later").
+            .when(
+                show_banners
+                    && !show_unlock
+                    && crate::views::reindex::reindex_prompt_visible(
+                        st.reindex.as_ref(),
+                        self.reindex_dismissed,
+                    ),
+                |d| {
+                    let msg = st
+                        .reindex
+                        .as_ref()
+                        .map(crate::views::reindex::reindex_prompt_message)
+                        .unwrap_or_default();
+                    let bar = FluentInfoBar::new(
+                        "main-reindex-bar",
+                        InfoBarSeverity::Informational,
+                        tr("Newer models are installed"),
+                        msg,
+                    )
+                    .closable(false)
+                    .available_width(bar_avail_w)
+                    .action(
+                        tr("Update now"),
+                        cx.listener(|this, _, _window, cx| {
+                            let agent = this.agent.clone();
+                            cx.spawn(async move |weak, cx| {
+                                let res = cx
+                                    .background_spawn(async move { agent.reindex_start() })
+                                    .await;
+                                let _ = weak.update(cx, |this, cx| {
+                                    if let Err(e) = res {
+                                        this.home_error = Some(e.message);
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }),
+                    )
+                    .secondary_action(
+                        tr("Later"),
+                        cx.listener(|this, _, _window, cx| {
+                            this.reindex_dismissed = true;
+                            cx.notify();
+                        }),
+                    );
+                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+                },
+            )
             // V6 / V39: Home's own bars go in the same stack.
             .when(
                 self.active_page == Page::Home && show_banners && !show_unlock,

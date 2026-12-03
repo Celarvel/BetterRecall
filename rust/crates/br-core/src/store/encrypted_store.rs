@@ -126,6 +126,15 @@ pub struct EncryptedStore {
     boot_instant: Instant,
 }
 
+/// 0.4.5: capture row queued for background re-OCR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleOcrRow {
+    pub rid: i64,
+    pub id: String,
+    pub title: String,
+    pub app: String,
+}
+
 impl EncryptedStore {
     /// A range purge ending this close to now (or later) fences its window like "purge last N".
     pub const FENCE_SLACK_MS: i64 = 5 * 60 * 1000;
@@ -413,6 +422,9 @@ impl EncryptedStore {
         if !cols.contains("site") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN site TEXT NOT NULL DEFAULT ''")?;
         }
+        if !cols.contains("ocr_rev") {
+            w.exec_batch("ALTER TABLE captures ADD COLUMN ocr_rev TEXT")?;
+        }
         Self::migrate_storage(w, &cols)?;
         w.exec_batch(
             "CREATE INDEX IF NOT EXISTS ix_captures_site ON captures(site, ts);
@@ -652,21 +664,223 @@ impl EncryptedStore {
                 "INSERT OR IGNORE INTO jobs(rid, created)
                  SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
                  WHERE c.state = 1
-                   AND (v.rid IS NULL OR v.model_id <> $m OR v.revision <> $r)
+                   AND v.rid IS NULL
                    AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> ''))",
-                &[
-                    ("$now", Value::Int64(now)),
-                    ("$m", Value::Text(&info.model_id)),
-                    ("$r", Value::Text(&info.revision)),
-                ],
+                &[("$now", Value::Int64(now))],
             )?;
             tx.commit()?;
         }
         st.space = Some(info.clone());
-        Log::info("embedding model changed, rows queued for re-embedding");
+        Log::info("embedding model changed, space updated; old-space rows await reindex");
         let _rl = self.rl.lock().expect("rl");
         self.load_index_locked(&st)?;
         Ok(())
+    }
+
+    /// 0.4.5: eligible captures whose stored vector belongs to a different embedding space.
+    pub fn count_stale_vectors(&self) -> Result<i64, StoreError> {
+        let space = {
+            let st = self.wl.lock();
+            st.check_open()?;
+            st.space.clone()
+        };
+        let Some(info) = space else {
+            return Ok(0);
+        };
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64(
+            "SELECT count(*) FROM captures c JOIN vectors v ON v.rid = c.rid
+             WHERE c.state = 1
+               AND (v.model_id <> $m OR v.revision <> $r)
+               AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> ''))",
+            &[
+                ("$m", Value::Text(&info.model_id)),
+                ("$r", Value::Text(&info.revision)),
+            ],
+        )?
+        .unwrap_or(0))
+    }
+
+    /// 0.4.5: queues eligible captures whose vector is missing or from a different embedding space.
+    pub fn queue_stale_vectors(&self) -> Result<usize, StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let Some(ref info) = st.space else {
+            return Ok(0);
+        };
+        let now = Utc::now().timestamp_millis();
+        let w = st.w()?;
+        let tx = Self::begin_write(w)?;
+        let n = w.execute(
+            "INSERT OR IGNORE INTO jobs(rid, created)
+             SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             WHERE c.state = 1
+               AND (v.rid IS NULL OR v.model_id <> $m OR v.revision <> $r)
+               AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> ''))",
+            &[
+                ("$now", Value::Int64(now)),
+                ("$m", Value::Text(&info.model_id)),
+                ("$r", Value::Text(&info.revision)),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// 0.4.5: settled screen/replay captures with a keyframe whose OCR predates `cur`.
+    pub fn count_stale_ocr(&self, cur: &str) -> Result<i64, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64(
+            "SELECT count(*) FROM captures
+             WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1
+               AND (ocr_rev IS NULL OR ocr_rev <> $cur)",
+            &[("$cur", Value::Text(cur))],
+        )?
+        .unwrap_or(0))
+    }
+
+    /// 0.4.5: next batch of screen/replay captures needing re-OCR, in stable `rid` order.
+    pub fn stale_ocr_batch(&self, cur: &str, limit: usize) -> Result<Vec<StaleOcrRow>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare(
+            "SELECT rid, id, title, app FROM captures
+             WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1
+               AND (ocr_rev IS NULL OR ocr_rev <> $cur)
+             ORDER BY rid ASC LIMIT $limit",
+        )?;
+        stmt.bind_all(&[
+            ("$cur", Value::Text(cur)),
+            ("$limit", Value::Int64(limit as i64)),
+        ])?;
+        let mut out = Vec::new();
+        while stmt.step()? {
+            out.push(StaleOcrRow {
+                rid: stmt.get_i64(0)?,
+                id: stmt.get_string(1)?,
+                title: stmt.get_string(2)?,
+                app: stmt.get_string(3)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// 0.4.5: replaces a capture's OCR text and `ocr_rev`, updates FTS (secure-delete enabled),
+    /// and optionally queues the capture for text re-embedding.
+    pub fn replace_capture_text(
+        &self,
+        rid: i64,
+        text: &str,
+        ocr_rev: &str,
+        requeue_embedding: bool,
+    ) -> Result<(), StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let w = st.w()?;
+        let now = Utc::now().timestamp_millis();
+        let text_opt = (!text.trim().is_empty()).then_some(text);
+        let tx = Self::begin_write(w)?;
+        let row = {
+            let mut stmt = w.prepare("SELECT state, title, app FROM captures WHERE rid=$rid")?;
+            stmt.bind_named("$rid", Value::Int64(rid))?;
+            if stmt.step()? {
+                Some((stmt.get_i32(0)?, stmt.get_string(1)?, stmt.get_string(2)?))
+            } else {
+                None
+            }
+        };
+        if let Some((state, title, app)) = row {
+            w.execute(
+                "UPDATE captures SET text=$text, ocr_rev=$rev WHERE rid=$rid",
+                &[
+                    ("$text", text_opt.into()),
+                    ("$rev", Value::Text(ocr_rev)),
+                    ("$rid", Value::Int64(rid)),
+                ],
+            )?;
+            if state == 1 {
+                w.execute(
+                    "DELETE FROM fts WHERE rowid=$rid",
+                    &[("$rid", Value::Int64(rid))],
+                )?;
+                w.execute(
+                    "INSERT INTO fts(rowid, title, app, text) VALUES($rid, $t, $a, $x)",
+                    &[
+                        ("$rid", Value::Int64(rid)),
+                        ("$t", Value::Text(&title)),
+                        ("$a", Value::Text(&app)),
+                        ("$x", text_opt.into()),
+                    ],
+                )?;
+            }
+            if requeue_embedding {
+                w.execute(
+                    "INSERT OR IGNORE INTO jobs(rid, created) VALUES($rid, $now)",
+                    &[("$rid", Value::Int64(rid)), ("$now", Value::Int64(now))],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 0.4.5: stamps `ocr_rev` on a capture that cannot be re-read (keyframe gone or corrupt) so
+    /// re-OCR does not retry it forever.
+    pub fn mark_ocr_rev(&self, rid: i64, ocr_rev: &str) -> Result<(), StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let w = st.w()?;
+        let tx = Self::begin_write(w)?;
+        w.execute(
+            "UPDATE captures SET ocr_rev=$rev WHERE rid=$rid",
+            &[("$rev", Value::Text(ocr_rev)), ("$rid", Value::Int64(rid))],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reads a key from the `meta` table.
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_string(
+            "SELECT v FROM meta WHERE k=$k",
+            &[("$k", Value::Text(key))],
+        )?)
+    }
+
+    /// Writes or removes a key in the `meta` table.
+    pub fn set_meta(&self, key: &str, val: Option<&str>) -> Result<(), StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let w = st.w()?;
+        let tx = Self::begin_write(w)?;
+        match val {
+            Some(v) => {
+                w.execute(
+                    "INSERT INTO meta(k, v) VALUES($k, $v) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                    &[("$k", Value::Text(key)), ("$v", Value::Text(v))],
+                )?;
+            }
+            None => {
+                w.execute("DELETE FROM meta WHERE k=$k", &[("$k", Value::Text(key))])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Current number of rows waiting in the `jobs` embedding queue.
+    pub fn pending_embedding_count(&self) -> Result<i64, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64("SELECT count(*) FROM jobs", &[])?
+            .unwrap_or(0))
     }
 
     /// Sweep 10 R1: queues finished screens that kept a keyframe but have no vector (stored in
@@ -766,13 +980,14 @@ impl EncryptedStore {
             let tx = Self::begin_write(w)?;
             let rid = w
                 .query_scalar_i64(
-                    "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site, change_pct, is_switch)
-                     VALUES($id, $ts, 0, $app, $applc, $exe, $title, $text, $mon, $w, $h, $dh, 0, 0, 1, $keep, $month, $site, $chg, $sw) RETURNING rid",
+                    "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site, change_pct, is_switch, ocr_rev)
+                     VALUES($id, $ts, 0, $app, $applc, $exe, $title, $text, $mon, $w, $h, $dh, 0, 0, 1, $keep, $month, $site, $chg, $sw, $ocr_rev) RETURNING rid",
                     &[
                         ("$site", Value::Text(&site)),
                         ("$text", text_opt.into()),
                         ("$chg", chg.into()),
                         ("$sw", sw.into()),
+                        ("$ocr_rev", c.ocr_rev.as_deref().into()),
                         ("$id", Value::Text(&id)),
                         ("$ts", Value::Int64(ts)),
                         ("$app", Value::Text(&c.app)),

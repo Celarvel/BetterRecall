@@ -778,6 +778,7 @@ fn purged_capture_is_not_served_from_the_thumbnail_cache() {
         change: None,
         switch: false,
         text: None,
+        ocr_rev: None,
     });
     let st = store.clone();
     let thumbs = AgentThumbnailer::new(
@@ -809,6 +810,7 @@ fn thumbnail_read_while_a_purge_runs_is_not_cached() {
         change: None,
         switch: false,
         text: None,
+        ocr_rev: None,
     });
     let slot: Arc<Mutex<Option<Arc<AgentThumbnailer>>>> = Arc::new(Mutex::new(None));
     let once = Arc::new(AtomicBool::new(true));
@@ -1939,6 +1941,7 @@ fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
             change: None,
             switch: false,
             text: None,
+            ocr_rev: None,
         });
         let reader = SwitchReader::with_answer(|| {
             Ok(OcrResult {
@@ -1989,6 +1992,7 @@ fn cas1_unreadable_keyframe_leaves_the_image_not_checked() {
         change: None,
         switch: false,
         text: None,
+        ocr_rev: None,
     });
     let reader = SwitchReader::new();
     let st_cb = store.clone();
@@ -2431,6 +2435,7 @@ fn a2_describe_redactor_preserves_bytes_when_thumbnail_cache_clears() {
         change: None,
         switch: false,
         text: None,
+        ocr_rev: None,
     });
     let st_t = store.clone();
     let thumbs = AgentThumbnailer::new(
@@ -2624,6 +2629,7 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
             change: None,
             switch: false,
             text: None,
+            ocr_rev: None,
         })
         .unwrap();
     let id_b = store
@@ -2643,6 +2649,7 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
             change: None,
             switch: false,
             text: None,
+            ocr_rev: None,
         })
         .unwrap();
     let emb = EmbeddingInfo {

@@ -16,6 +16,8 @@ use crate::agent::client::{PipeTrust, RawAgentResult};
 use crate::agent::convert;
 use crate::mock::{AgentErrorKind, types as ui};
 
+// 0.4.5: the status variant grew with the re-index fields; events are rare, so no boxing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum SubscriptionEvent {
     Connected { server_pid: i32 },

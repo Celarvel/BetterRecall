@@ -2133,6 +2133,16 @@ impl IWorkerEngine for RealEngine {
         };
         // 0.4.4: `npuElseWindowsOcr` without an NPU: the agent embeds screens by their text.
         let image_embedding = st.image_models_off().then_some(false);
+        // 0.4.5: primary ONNX OCR recogniser identity; absent when OCR is off, Windows OCR is
+        // active, or OCR models are missing.
+        let ocr_model = if !st.s.ocr_enabled
+            || st.s.ocr_engine == "windows"
+            || (st.ocr.is_none() && st.paddle_deferred)
+        {
+            None
+        } else {
+            ModelCatalog::load(&st.s.model_dir, ModelCatalog::OCR).and_then(|m| m.ocr_model_id())
+        };
         Ok(WorkerHello {
             protocol: 1,
             device,
@@ -2146,6 +2156,7 @@ impl IWorkerEngine for RealEngine {
             nsfw_device,
             ocr_device,
             image_embedding,
+            ocr_model,
         })
     }
 

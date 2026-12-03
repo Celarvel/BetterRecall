@@ -134,6 +134,7 @@ pub fn new_screen_capture(image: Vec<u8>) -> NewScreenCapture {
         change: None,
         switch: false,
         text: None,
+        ocr_rev: None,
     }
 }
 
@@ -470,6 +471,7 @@ pub fn default_hello(rev: &str, dim: i32, device: &str) -> WorkerHello {
         nsfw_device: None,
         ocr_device: None,
         image_embedding: None,
+        ocr_model: None,
     }
 }
 

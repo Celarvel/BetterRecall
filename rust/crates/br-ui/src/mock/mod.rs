@@ -522,6 +522,14 @@ pub trait AgentApi: Send + Sync {
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         Err(AgentError::server("Not supported."))
     }
+    /// 0.4.5: starts background re-OCR and re-embedding of older captures.
+    fn reindex_start(&self) -> Result<ReindexStatus, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    /// 0.4.5: stops background re-OCR and re-embedding of older captures.
+    fn reindex_stop(&self) -> Result<ReindexStatus, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     /// Programs with stored MCP "Always" approvals.
     fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
         Ok(Vec::new())

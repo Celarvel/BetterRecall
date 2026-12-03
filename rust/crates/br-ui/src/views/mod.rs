@@ -21,6 +21,7 @@ pub mod mcp;
 pub mod models_page;
 pub mod onboarding;
 pub mod player;
+pub mod reindex;
 pub mod replays;
 pub mod settings;
 pub mod settings_schema;

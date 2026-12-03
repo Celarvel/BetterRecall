@@ -396,6 +396,7 @@ impl Default for CachedState {
                 unlock_needs: "none".to_string(),
                 pause_detail: None,
                 wrong_account: false,
+                reindex: None,
             },
             has_status: false,
             settings: ui::Settings::default(),
@@ -1652,6 +1653,20 @@ impl AgentApi for PipeAgent {
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         let ct = self.ct();
         let res = WireAgentApi::new(&*self.main_client).ocr_retry(&ct);
+        self.refresh_status();
+        res
+    }
+
+    fn reindex_start(&self) -> Result<br_contracts::ReindexStatus, AgentError> {
+        let ct = self.ct();
+        let res = WireAgentApi::new(&*self.main_client).reindex_start(&ct);
+        self.refresh_status();
+        res
+    }
+
+    fn reindex_stop(&self) -> Result<br_contracts::ReindexStatus, AgentError> {
+        let ct = self.ct();
+        let res = WireAgentApi::new(&*self.main_client).reindex_stop(&ct);
         self.refresh_status();
         res
     }

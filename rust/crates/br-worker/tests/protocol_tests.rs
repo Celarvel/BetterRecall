@@ -722,6 +722,7 @@ impl IWorkerEngine for OcrStubEngine {
             nsfw_device: None,
             ocr_device: None,
             image_embedding: None,
+            ocr_model: None,
         })
     }
     fn embed_image(

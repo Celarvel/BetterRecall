@@ -1717,8 +1717,72 @@ fn hello_json_says_image_embedding_only_when_off() {
         nsfw_device: None,
         ocr_device: None,
         image_embedding: None,
+        ocr_model: None,
     };
     assert!(!serde_json::to_string(&h).unwrap().contains("imageEmbedding"));
     h.image_embedding = Some(false);
     assert!(serde_json::to_string(&h).unwrap().contains("\"imageEmbedding\":false"));
+}
+
+#[test]
+fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
+    use br_worker::models::manifest::{ManifestFile, ModelManifest, OcrDetSpec, OcrRecSpec, OcrSpec};
+
+    let mut m = ModelManifest {
+        hash: "fedcba9876543210".into(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".into(),
+                ..OcrDetSpec::default()
+            },
+            rec: vec![
+                OcrRecSpec {
+                    name: "main".into(),
+                    file: "rec_main.onnx".into(),
+                    dict: "dict_main.txt".into(),
+                    replaces_main: false,
+                    ..OcrRecSpec::default()
+                },
+                OcrRecSpec {
+                    name: "vi".into(),
+                    file: "rec_vi.onnx".into(),
+                    dict: "dict_vi.txt".into(),
+                    replaces_main: true,
+                    ..OcrRecSpec::default()
+                },
+            ],
+        }),
+        files: vec![
+            ManifestFile {
+                file: "rec_main.onnx".into(),
+                size: 10,
+                sha256: "aaaaaaaaaaaaaaaa1111".into(),
+                source: None,
+            },
+            ManifestFile {
+                file: "rec_vi.onnx".into(),
+                size: 10,
+                sha256: "bbbbbbbbbbbb2222".into(),
+                source: None,
+            },
+        ],
+        ..ModelManifest::default()
+    };
+
+    // Both present -> replaces_main wins.
+    assert_eq!(
+        Some("rec_vi.onnx@bbbbbbbbbbbb".to_string()),
+        m.ocr_model_id()
+    );
+
+    // replaces_main absent -> falls back to main.
+    m.absent = vec!["rec_vi.onnx".into()];
+    assert_eq!(
+        Some("rec_main.onnx@aaaaaaaaaaaa".to_string()),
+        m.ocr_model_id()
+    );
+
+    // det absent -> None.
+    m.absent = vec!["det.onnx".into()];
+    assert_eq!(None, m.ocr_model_id());
 }

@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! 0.4.5: unit tests for `ReindexRunner` pure helpers (ETA/rate, state mapping) and step flow.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use br_agent::capture::keyframe_pipeline::KeyframeReader;
+use br_agent::scheduling::{
+    Governance, GovernanceDecision, GovernanceInputs, META_REINDEX_ACTIVE, RateTracker,
+    ReindexRunner, ReindexStore, UserNotificationState, map_gate_state,
+};
+use br_agent::seams::ImageDecoder;
+use br_agent::worker::WorkerError;
+use br_contracts::{OcrLine, OcrResult, Settings, ThumbData, WorkerHello};
+use br_core::{CancelToken, StaleOcrRow};
+
+#[test]
+fn rate_tracker_requires_30s_window_and_computes_ewma_eta() {
+    let mut rt = RateTracker::default();
+    assert_eq!(None, rt.eta_secs(100, true));
+
+    // Start window at t=0, 10 items over 20s (<30s) -> still no rate.
+    rt.on_running_tick(0, 0);
+    rt.on_running_tick(20_000, 10);
+    assert_eq!(None, rt.rate());
+    assert_eq!(None, rt.eta_secs(100, true));
+
+    // At t=30s with 30 items total -> rate = 1.0 items/s -> eta(100) = 100s.
+    rt.on_running_tick(30_000, 20);
+    let r1 = rt.rate().expect("rate after 30s");
+    assert!((r1 - 1.0).abs() < 1e-6);
+    assert_eq!(Some(100), rt.eta_secs(100, true));
+    assert_eq!(None, rt.eta_secs(100, false));
+    assert_eq!(None, rt.eta_secs(0, true));
+
+    // Next 30s window at t=60s with 60 items (2.0 items/s) -> EWMA = 0.3*2.0 + 0.7*1.0 = 1.3.
+    rt.on_running_tick(60_000, 60);
+    let r2 = rt.rate().expect("ewma rate");
+    assert!((r2 - 1.3).abs() < 1e-6);
+    assert_eq!(Some(77), rt.eta_secs(100, true));
+
+    // Pause discards open window without wiping learned rate.
+    rt.on_running_tick(70_000, 5);
+    rt.pause();
+    assert!((rt.rate().unwrap() - 1.3).abs() < 1e-6);
+    rt.reset();
+    assert_eq!(None, rt.rate());
+}
+
+#[test]
+fn map_gate_state_maps_paused_governance_and_laptop_deferral() {
+    let ok = GovernanceDecision {
+        run: true,
+        reason: "ok",
+        batch_size: 4,
+        next_check: Duration::from_secs(3),
+    };
+    let idle = GovernanceDecision {
+        run: true,
+        reason: "idle-drain",
+        batch_size: 32,
+        next_check: Duration::from_millis(500),
+    };
+    let battery = GovernanceDecision::defer("battery", Duration::from_secs(30));
+    let fullscreen = GovernanceDecision::defer("fullscreen", Duration::from_secs(15));
+    let cpu = GovernanceDecision::defer("cpu", Duration::from_secs(10));
+    let gpu = GovernanceDecision::defer("gpu", Duration::from_secs(10));
+
+    assert_eq!(Some("paused"), map_gate_state(true, &ok, false, 0, false));
+    assert_eq!(Some("battery"), map_gate_state(false, &battery, false, 0, false));
+    assert_eq!(Some("busy"), map_gate_state(false, &fullscreen, false, 0, false));
+    assert_eq!(Some("busy"), map_gate_state(false, &cpu, false, 0, false));
+    assert_eq!(Some("busy"), map_gate_state(false, &gpu, false, 0, false));
+
+    // Laptop-mode image deferral only gates embed-image phase when user is not idle.
+    assert_eq!(Some("battery"), map_gate_state(false, &ok, true, 1_000, true));
+    assert_eq!(None, map_gate_state(false, &ok, true, 1_000, false));
+    assert_eq!(
+        None,
+        map_gate_state(false, &idle, true, Governance::IDLE_DRAIN_MS, true)
+    );
+    assert_eq!(None, map_gate_state(false, &ok, false, 0, true));
+}
+
+#[derive(Default)]
+struct FakeStoreState {
+    ocr_rows: Vec<(StaleOcrRow, Option<String>)>, // (row, ocr_rev)
+    keyframes: HashMap<String, ThumbData>,
+    replaced: Vec<(i64, String, String, bool)>,
+    marked: Vec<(i64, String)>,
+    stale_vectors: i64,
+    pending_jobs: i64,
+    queued_calls: usize,
+    meta: HashMap<String, String>,
+}
+
+struct FakeReindexStore {
+    st: Mutex<FakeStoreState>,
+}
+
+impl FakeReindexStore {
+    fn new(st: FakeStoreState) -> Arc<Self> {
+        Arc::new(Self { st: Mutex::new(st) })
+    }
+}
+
+impl ReindexStore for FakeReindexStore {
+    fn store_identity(&self) -> usize {
+        (self as *const Self) as usize
+    }
+
+    fn count_stale_ocr(&self, cur: &str) -> Result<i64, String> {
+        let st = self.st.lock().unwrap();
+        Ok(st
+            .ocr_rows
+            .iter()
+            .filter(|(_, rev)| rev.as_deref() != Some(cur))
+            .count() as i64)
+    }
+
+    fn stale_ocr_batch(&self, cur: &str, limit: usize) -> Result<Vec<StaleOcrRow>, String> {
+        let st = self.st.lock().unwrap();
+        Ok(st
+            .ocr_rows
+            .iter()
+            .filter(|(_, rev)| rev.as_deref() != Some(cur))
+            .take(limit)
+            .map(|(r, _)| r.clone())
+            .collect())
+    }
+
+    fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, String> {
+        Ok(self.st.lock().unwrap().keyframes.get(id).cloned())
+    }
+
+    fn replace_capture_text(
+        &self,
+        rid: i64,
+        text: &str,
+        ocr_rev: &str,
+        requeue_embedding: bool,
+    ) -> Result<(), String> {
+        let mut st = self.st.lock().unwrap();
+        st.replaced
+            .push((rid, text.to_string(), ocr_rev.to_string(), requeue_embedding));
+        for (row, rev) in &mut st.ocr_rows {
+            if row.rid == rid {
+                *rev = Some(ocr_rev.to_string());
+            }
+        }
+        if requeue_embedding {
+            st.pending_jobs += 1;
+        }
+        Ok(())
+    }
+
+    fn mark_ocr_rev(&self, rid: i64, ocr_rev: &str) -> Result<(), String> {
+        let mut st = self.st.lock().unwrap();
+        st.marked.push((rid, ocr_rev.to_string()));
+        for (row, rev) in &mut st.ocr_rows {
+            if row.rid == rid {
+                *rev = Some(ocr_rev.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn count_stale_vectors(&self) -> Result<i64, String> {
+        Ok(self.st.lock().unwrap().stale_vectors)
+    }
+
+    fn queue_stale_vectors(&self) -> Result<usize, String> {
+        let mut st = self.st.lock().unwrap();
+        st.queued_calls += 1;
+        let n = st.stale_vectors as usize;
+        st.pending_jobs += st.stale_vectors;
+        Ok(n)
+    }
+
+    fn pending_embedding_count(&self) -> Result<i64, String> {
+        Ok(self.st.lock().unwrap().pending_jobs)
+    }
+
+    fn get_meta(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.st.lock().unwrap().meta.get(key).cloned())
+    }
+
+    fn set_meta(&self, key: &str, val: Option<&str>) -> Result<(), String> {
+        let mut st = self.st.lock().unwrap();
+        match val {
+            Some(v) => {
+                st.meta.insert(key.to_string(), v.to_string());
+            }
+            None => {
+                st.meta.remove(key);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct FakeReader {
+    text: String,
+}
+
+impl KeyframeReader for FakeReader {
+    fn read(
+        &self,
+        _bgra: &[u8],
+        _width: i32,
+        _height: i32,
+        _stride: i32,
+        _entities: bool,
+        _ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        Ok(OcrResult {
+            lines: vec![OcrLine {
+                text: self.text.clone(),
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 20,
+                confidence: 0.99,
+                cuts: Vec::new(),
+                entities: None,
+            }],
+            engine: "onnx".to_string(),
+            ms: 5.0,
+            entities_missing: false,
+        })
+    }
+}
+
+struct FakeDecoder;
+
+impl ImageDecoder for FakeDecoder {
+    fn decode_bgra(&self, _bytes: &[u8], _mime: &str) -> Result<(Vec<u8>, i32, i32), String> {
+        Ok((vec![0u8; 4 * 4 * 4], 4, 4))
+    }
+}
+
+fn idle_inputs() -> GovernanceInputs {
+    GovernanceInputs {
+        cpu_percent: 5.0,
+        igpu_percent: Some(5.0),
+        on_battery: false,
+        notification: UserNotificationState::AcceptsNotifications,
+        user_idle_ms: Governance::IDLE_DRAIN_MS + 10_000,
+    }
+}
+
+fn sample_hello(ocr_model: Option<&str>, image_embedding: Option<bool>) -> WorkerHello {
+    WorkerHello {
+        protocol: 1,
+        device: "CPU".into(),
+        ep: "fake".into(),
+        model: "m".into(),
+        revision: "r2".into(),
+        dim: 768,
+        asr: false,
+        vad: false,
+        missing: Vec::new(),
+        nsfw_device: None,
+        ocr_device: Some("onnx CPU".into()),
+        image_embedding,
+        ocr_model: ocr_model.map(String::from),
+    }
+}
+
+#[test]
+fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
+    let mut fs = FakeStoreState::default();
+    fs.ocr_rows.push((
+        StaleOcrRow {
+            rid: 1,
+            id: "s_1".into(),
+            title: "Doc".into(),
+            app: "code.exe".into(),
+        },
+        None,
+    ));
+    fs.ocr_rows.push((
+        StaleOcrRow {
+            rid: 2,
+            id: "s_missing_kf".into(),
+            title: "Gone".into(),
+            app: "code.exe".into(),
+        },
+        None,
+    ));
+    fs.keyframes.insert(
+        "s_1".into(),
+        ThumbData {
+            id: "s_1".into(),
+            mime: "image/webp".into(),
+            width: 4,
+            height: 4,
+            bytes: vec![1, 2, 3, 4],
+        },
+    );
+    fs.stale_vectors = 2;
+    let store = FakeReindexStore::new(fs);
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let queue_signals = Arc::new(AtomicUsize::new(0));
+
+    let s_for_r = store.clone();
+    let q_sig = queue_signals.clone();
+    let clk = clock.clone();
+    let runner = ReindexRunner::with_clock(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(Settings::default),
+        Some(Arc::new(FakeReader {
+            text: "fresh ocr text".into(),
+        })),
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(move || {
+            q_sig.fetch_add(1, Ordering::AcqRel);
+        }),
+        Arc::new(|| {}),
+        Arc::new(move || clk.load(Ordering::Acquire)),
+    );
+
+    runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), Some(false)));
+    let ct = CancelToken::none();
+
+    // First idle step refreshes offer counts.
+    let _ = runner.step(&ct);
+    let offer = runner.status().expect("offer status");
+    assert!(!offer.active);
+    assert_eq!(2, offer.offer_ocr);
+    assert_eq!(2, offer.offer_embed);
+
+    // User accepts -> meta persisted.
+    let started = runner.start_reindex().expect("start");
+    assert!(started.active);
+    assert_eq!(
+        Some("1".to_string()),
+        store.get_meta(META_REINDEX_ACTIVE).unwrap()
+    );
+
+    // Step 1: OCR batch processes rid 1 (replaces text with requeue=true since image_embedding=false)
+    // and marks rid 2 (missing keyframe).
+    let _ = runner.step(&ct);
+    {
+        let st = store.st.lock().unwrap();
+        assert_eq!(1, st.replaced.len());
+        assert_eq!((1, "fresh ocr text".into(), "rec_v2.onnx@1234567890ab".into(), true), st.replaced[0]);
+        assert_eq!(vec![(2, "rec_v2.onnx@1234567890ab".into())], st.marked);
+    }
+
+    // Step 2: OCR batch empty -> transitions to embed phase.
+    let _ = runner.step(&ct);
+    assert_eq!(Some("embed".to_string()), runner.status().unwrap().phase);
+
+    // Step 3: Embed phase calls queue_stale_vectors once and signals scheduler.
+    let _ = runner.step(&ct);
+    assert_eq!(1, store.st.lock().unwrap().queued_calls);
+    assert!(queue_signals.load(Ordering::Acquire) >= 1);
+
+    // Drain simulated embeddings to 0 -> runner finishes and clears meta.
+    {
+        let mut st = store.st.lock().unwrap();
+        st.pending_jobs = 0;
+        st.stale_vectors = 0;
+    }
+    let _ = runner.step(&ct);
+    assert_eq!(None, runner.status());
+    assert_eq!(None, store.get_meta(META_REINDEX_ACTIVE).unwrap());
+}
+
+#[test]
+fn stop_reindex_clears_meta_and_returns_remaining_as_offer() {
+    let fs = FakeStoreState {
+        stale_vectors: 5,
+        ..Default::default()
+    };
+    let store = FakeReindexStore::new(fs);
+    let s_for_r = store.clone();
+    let runner = ReindexRunner::new(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(Settings::default),
+        None,
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    runner.on_hello(&sample_hello(None, None));
+    let _ = runner.start_reindex().expect("start");
+    assert_eq!(
+        Some("1".to_string()),
+        store.get_meta(META_REINDEX_ACTIVE).unwrap()
+    );
+
+    let stopped = runner.stop_reindex().expect("stop");
+    assert!(!stopped.active);
+    assert_eq!(5, stopped.offer_embed);
+    assert_eq!(None, store.get_meta(META_REINDEX_ACTIVE).unwrap());
+}

@@ -179,6 +179,8 @@ fn purge_all_runs_while_the_store_waits_for_a_forgotten_passphrase() {
         },
         false,
     );
+    // 0.4.5: the default log level is Error; the wait line below is an Info line.
+    Log::set_level(br_core::LogLevel::Info);
     let open_cancel = CancelSource::new();
     let open_ct = open_cancel.token();
     let host_bg = host.clone();

@@ -33,6 +33,8 @@ pub struct MockOptions {
     pub edition: Option<String>,
     /// `--mock-ocr failing|no-models|ner` (0.4.3 Retry on the text recognition banners).
     pub ocr: Option<String>,
+    /// `--mock-reindex`: starts with an "Update older captures" offer (0.4.5).
+    pub reindex: bool,
 }
 
 impl Default for MockOptions {
@@ -50,6 +52,7 @@ impl Default for MockOptions {
             onboarded: None,
             edition: None,
             ocr: None,
+            reindex: false,
         }
     }
 }
@@ -192,6 +195,10 @@ struct MockState {
     /// `--mock-ocr`: failing (cleared by Retry) | no-models (OCR model missing, Retry cannot
     /// help until it is downloaded) | ner (name detector missing).
     ocr_state: Option<String>,
+    /// 0.4.5: mock reindex offer/progress state.
+    reindex: Option<ReindexStatus>,
+    reindex_ocr_target: i64,
+    reindex_started_at: Option<Instant>,
 }
 
 pub struct MockAgent {
@@ -734,6 +741,18 @@ impl MockAgent {
                 osi_ran: options.os_integrity.is_some(),
                 osi_ignored: HashSet::new(),
                 ocr_state: options.ocr.clone(),
+                reindex: options.reindex.then_some(ReindexStatus {
+                    offer_ocr: 12_345,
+                    offer_embed: 45_678,
+                    active: false,
+                    phase: None,
+                    total: 0,
+                    done: 0,
+                    eta_secs: None,
+                    state: None,
+                }),
+                reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
+                reindex_started_at: None,
                 mcp_approvals: vec![McpStandingApproval {
                     client: "signer:Anthropic, PBC|claude.exe".to_string(),
                     display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
@@ -752,6 +771,36 @@ fn expire_unlock(st: &mut MockState, now: DateTime<Utc>) {
         st.locked = true;
         st.unlocked_until = None;
     }
+}
+
+fn advance_mock_reindex(st: &mut MockState, paused: bool) -> Option<ReindexStatus> {
+    let mut rx = st.reindex.clone()?;
+    if !rx.active {
+        return Some(rx);
+    }
+    if paused {
+        rx.state = Some("paused".to_string());
+        rx.eta_secs = None;
+        st.reindex = Some(rx.clone());
+        return Some(rx);
+    }
+    let elapsed_s = st
+        .reindex_started_at
+        .map(|t| t.elapsed().as_secs() as i64)
+        .unwrap_or(0);
+    let rate = 120i64;
+    let done = (elapsed_s * rate).min(rx.total);
+    if done >= rx.total && rx.total > 0 {
+        st.reindex = None;
+        st.reindex_started_at = None;
+        return None;
+    }
+    rx.done = done;
+    rx.phase = Some(if done < st.reindex_ocr_target { "ocr" } else { "embed" }.to_string());
+    rx.state = Some("running".to_string());
+    rx.eta_secs = Some(((rx.total - done) / rate).max(1));
+    st.reindex = Some(rx.clone());
+    Some(rx)
 }
 
 fn check_data_unlocked(st: &mut MockState, now: DateTime<Utc>) -> Result<(), AgentError> {
@@ -876,6 +925,8 @@ impl AgentApi for MockAgent {
             "hello"
         };
 
+        let reindex = advance_mock_reindex(&mut st, paused);
+
         AgentStatus {
             capturing: !paused && st.settings.capture.enabled,
             paused,
@@ -932,6 +983,7 @@ impl AgentApi for MockAgent {
             },
             wrong_account: st.pause_reason.as_deref() == Some("keylost")
                 && st.key_state.as_deref() == Some("wrong-account"),
+            reindex,
         }
     }
 
@@ -2136,6 +2188,78 @@ impl AgentApi for MockAgent {
             st.ocr_state = None;
         }
         Ok(br_contracts::OcrRetry { retried, models_missing })
+    }
+
+    fn reindex_start(&self) -> Result<ReindexStatus, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let (ocr, embed) = st
+            .reindex
+            .as_ref()
+            .map(|r| (r.offer_ocr, r.offer_embed))
+            .unwrap_or((0, 0));
+        let total = ocr + embed;
+        if total == 0 {
+            let empty = ReindexStatus {
+                offer_ocr: 0,
+                offer_embed: 0,
+                active: false,
+                phase: None,
+                total: 0,
+                done: 0,
+                eta_secs: None,
+                state: None,
+            };
+            st.reindex = None;
+            return Ok(empty);
+        }
+        let next = ReindexStatus {
+            offer_ocr: 0,
+            offer_embed: 0,
+            active: true,
+            phase: Some(if ocr > 0 { "ocr" } else { "embed" }.to_string()),
+            total,
+            done: 0,
+            eta_secs: Some((total / 120).max(1)),
+            state: Some(if st.paused { "paused" } else { "running" }.to_string()),
+        };
+        st.reindex_ocr_target = ocr;
+        st.reindex_started_at = Some(Instant::now());
+        st.reindex = Some(next.clone());
+        Ok(next)
+    }
+
+    fn reindex_stop(&self) -> Result<ReindexStatus, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let paused = st.paused;
+        let _ = advance_mock_reindex(&mut st, paused);
+        let next = if let Some(cur) = st.reindex.as_ref() {
+            let rem_ocr = (st.reindex_ocr_target - cur.done).max(0);
+            let rem_embed = (cur.total - cur.done - rem_ocr).max(0);
+            ReindexStatus {
+                offer_ocr: rem_ocr,
+                offer_embed: rem_embed,
+                active: false,
+                phase: None,
+                total: 0,
+                done: 0,
+                eta_secs: None,
+                state: None,
+            }
+        } else {
+            ReindexStatus {
+                offer_ocr: 0,
+                offer_embed: 0,
+                active: false,
+                phase: None,
+                total: 0,
+                done: 0,
+                eta_secs: None,
+                state: None,
+            }
+        };
+        st.reindex_started_at = None;
+        st.reindex = (next.offer_ocr + next.offer_embed > 0).then(|| next.clone());
+        Ok(next)
     }
 
     fn notice_dismiss(&self, code: &str) {

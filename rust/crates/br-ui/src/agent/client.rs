@@ -1066,6 +1066,20 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
+    /// `reindex start` (0.4.5).
+    pub fn reindex_start(&self, ct: &CancelToken) -> Result<c::ReindexStatus, AgentError> {
+        self.client
+            .send("reindex start", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    /// `reindex stop` (0.4.5).
+    pub fn reindex_stop(&self, ct: &CancelToken) -> Result<c::ReindexStatus, AgentError> {
+        self.client
+            .send("reindex stop", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn ai_status(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {
         self.client.send("ai", ct).into_typed(|d| {
             let ai: c::AiStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;

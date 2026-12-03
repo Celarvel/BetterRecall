@@ -100,6 +100,7 @@ pub enum HomeAgentCall {
     Resume,
     Lock,
     SetBool(&'static str, bool),
+    ReindexStop,
 }
 
 pub type AgentCallFn = Rc<dyn Fn(HomeAgentCall, &mut Window, &mut App)>;
@@ -601,6 +602,19 @@ pub fn render_home_page(
             .priority(10)
         });
 
+    let reindex_card = st.reindex.as_ref().filter(|r| r.active).map(|rx| {
+        let call_stop = callbacks.on_agent_call.clone();
+        crate::views::reindex::render_reindex_card(
+            "home-reindex",
+            Some(rx),
+            false,
+            call_busy,
+            None,
+            Rc::new(move |window, cx| call_stop(HomeAgentCall::ReindexStop, window, cx)),
+            &t,
+        )
+    });
+
     div()
         .id("home-scroll")
         .size_full()
@@ -615,6 +629,7 @@ pub fn render_home_page(
                         .mb(px(12.0)),
                 )
                 .child(status_card)
+                .when_some(reindex_card, |d, card| d.child(card))
                 .child(lower_section),
         )
         .when_some(warning_dialog, |d, dlg| d.child(dlg))

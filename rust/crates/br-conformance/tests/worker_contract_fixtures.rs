@@ -183,6 +183,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 nsfw_device: Some("NPU".into()),
                 ocr_device: Some("onnx iGPU".into()),
                 image_embedding: None,
+                ocr_model: None,
             }),
         ),
         ("TranscriptSegment", ser(&segment())),
@@ -289,6 +290,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 unlock_needs: Some("none".into()),
                 pause_detail: None,
                 wrong_account: false,
+                reindex: None,
             }),
         ),
         (

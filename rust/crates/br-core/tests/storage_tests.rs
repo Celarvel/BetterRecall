@@ -43,6 +43,7 @@ fn add_scored(
         change,
         switch: sw,
         text: None,
+        ocr_rev: None,
     };
     let id = s.add_screen_capture(&cap).expect("add");
     s.take_pending_embeddings(10).expect("take");

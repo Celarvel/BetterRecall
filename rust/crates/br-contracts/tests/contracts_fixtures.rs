@@ -11,9 +11,9 @@ use br_contracts::{
     AgentStatus, BenchDevice, BenchResult, BinaryFrame, DataPaths, Envelope, ErrorReply,
     FrameError, HotkeySettings, InstallLayout, LineError, LineProtocol, LineReader, McpToolList,
     ModelsList, ModelsProgress, OcrEntity, OcrLine, OcrResult, PipeNames, PurgeResult,
-    SearchResponse, Settings, ThumbData, TokenBench, TranscribeResult, TranscriptSegment,
-    UpdateProgress, UpdateStatus, WhisperLanguages, WorkerHello, WorkerRequest, WorkerResponse,
-    full_path, hotkey_ok, to_json_string, valid_ai_endpoint,
+    ReindexStatus, SearchResponse, Settings, ThumbData, TokenBench, TranscribeResult,
+    TranscriptSegment, UpdateProgress, UpdateStatus, WhisperLanguages, WorkerHello, WorkerRequest,
+    WorkerResponse, full_path, hotkey_ok, to_json_string, valid_ai_endpoint,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -478,4 +478,69 @@ fn valid_ai_endpoint_rejects_path_whitespace_control_and_unbracketed_colons_s6_1
     assert!(valid_ai_endpoint("https://api.example.com:443/v1"));
     assert!(valid_ai_endpoint("https://[::1]:8443/v1"));
     assert!(valid_ai_endpoint("http://[::1]:8080/v1"));
+}
+
+#[test]
+fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
+    let offer = ReindexStatus {
+        offer_ocr: 42,
+        offer_embed: 17,
+        active: false,
+        phase: None,
+        total: 0,
+        done: 0,
+        eta_secs: None,
+        state: None,
+    };
+    let json = to_json_string(&offer).expect("ser offer");
+    assert!(json.contains("\"offerOcr\":42"));
+    assert!(json.contains("\"offerEmbed\":17"));
+    assert!(!json.contains("phase"));
+    assert!(!json.contains("etaSecs"));
+    assert!(!json.contains("state"));
+    let back: ReindexStatus = serde_json::from_str(&json).expect("de offer");
+    assert_eq!(offer, back);
+
+    let running = ReindexStatus {
+        offer_ocr: 0,
+        offer_embed: 0,
+        active: true,
+        phase: Some("ocr".to_string()),
+        total: 100,
+        done: 25,
+        eta_secs: Some(90),
+        state: Some("running".to_string()),
+    };
+    let json_run = to_json_string(&running).expect("ser running");
+    assert!(json_run.contains("\"phase\":\"ocr\""));
+    assert!(json_run.contains("\"etaSecs\":90"));
+    assert!(json_run.contains("\"state\":\"running\""));
+    let back_run: ReindexStatus = serde_json::from_str(&json_run).expect("de running");
+    assert_eq!(running, back_run);
+
+    let mut hello = WorkerHello {
+        protocol: 1,
+        device: "CPU".to_string(),
+        ep: "OpenVINO".to_string(),
+        model: "m".to_string(),
+        revision: "r".to_string(),
+        dim: 768,
+        asr: false,
+        vad: false,
+        missing: Vec::new(),
+        nsfw_device: None,
+        ocr_device: Some("onnx CPU".to_string()),
+        image_embedding: None,
+        ocr_model: None,
+    };
+    let j_absent = to_json_string(&hello).expect("ser hello absent");
+    assert!(!j_absent.contains("ocrModel"));
+    let h_absent: WorkerHello = serde_json::from_str(&j_absent).expect("de hello absent");
+    assert_eq!(None, h_absent.ocr_model);
+
+    hello.ocr_model = Some("rec_vi.onnx@0123456789ab".to_string());
+    let j_present = to_json_string(&hello).expect("ser hello present");
+    assert!(j_present.contains("\"ocrModel\":\"rec_vi.onnx@0123456789ab\""));
+    let h_present: WorkerHello = serde_json::from_str(&j_present).expect("de hello present");
+    assert_eq!(hello.ocr_model, h_present.ocr_model);
 }

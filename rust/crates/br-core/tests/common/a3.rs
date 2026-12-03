@@ -372,6 +372,7 @@ impl FakeAgent {
                 unlock_needs: None,
                 pause_detail: None,
                 wrong_account: false,
+                reindex: None,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),
