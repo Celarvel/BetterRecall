@@ -599,16 +599,22 @@ impl PipeAgent {
     /// Before a Windows Hello prompt: let the agent come to the front, and tell it which of our
     /// windows is in front so the prompt opens above it (0.4.4: it opened behind the topmost
     /// search window and behind the main window). An older agent answers "Unknown command".
-    fn before_hello(&self) {
+    ///
+    /// 0.4.4 hotfix2: the prompt is drawn by another Windows process, and our always-on-top search
+    /// window still covered it. While the returned guard lives, our always-on-top windows are
+    /// normal ones, and any process (the prompt's included) may take the foreground we hold.
+    fn before_hello(&self) -> crate::platform::TopmostLowered {
         let pid = self.main_client.server_pid();
-        if pid > 0 {
-            unsafe {
+        unsafe {
+            if pid > 0 {
                 let _ = AllowSetForegroundWindow(pid as u32);
             }
+            let _ = AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
         }
         if let Some(hwnd) = crate::platform::own_foreground_window() {
             let _ = self.send_main_raw(&format!("hello-owner {hwnd}"));
         }
+        crate::platform::lower_own_topmost()
     }
 
     fn send_main_raw(&self, line: &str) -> crate::agent::client::RawAgentResult {
@@ -1032,9 +1038,9 @@ impl AgentApi for PipeAgent {
     }
 
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError> {
-        if secret.is_none_or(str::is_empty) {
-            self.before_hello();
-        }
+        let _topmost = secret
+            .is_none_or(str::is_empty)
+            .then(|| self.before_hello());
         let line = match secret {
             Some(p) if !p.is_empty() => format!("unlock {p}"),
             _ => "unlock".to_string(),
@@ -1264,9 +1270,9 @@ impl AgentApi for PipeAgent {
         _wipe_locked: bool,
     ) -> Result<ui::PurgeAllResult, AgentError> {
         let ct = self.ct();
-        if secret.is_none_or(str::is_empty) {
-            self.before_hello();
-        }
+        let _topmost = secret
+            .is_none_or(str::is_empty)
+            .then(|| self.before_hello());
         let u_line = match secret {
             Some(p) if !p.is_empty() => format!("unlock {p}"),
             _ => "unlock".to_string(),
@@ -1528,10 +1534,8 @@ impl AgentApi for PipeAgent {
     }
 
     fn password_reset(&self, code: Option<&str>, next: &str) -> Result<bool, AgentError> {
-        if code.is_none() {
-            // Windows Hello asks in front of BetterRecall.
-            self.before_hello();
-        }
+        // Windows Hello asks in front of BetterRecall.
+        let _topmost = code.is_none().then(|| self.before_hello());
         let ct = self.ct();
         let reply = WireAgentApi::new(&*self.main_client).password_reset(code, next, &ct)?;
         self.refresh_password_status();

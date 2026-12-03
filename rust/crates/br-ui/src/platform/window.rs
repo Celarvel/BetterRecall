@@ -463,6 +463,51 @@ pub fn own_window_shown() -> bool {
 /// Sweep 12 Dc2: whether the foreground window belongs to this process (a common file dialog
 /// BetterRecall opened is in-process; it must not count as leaving BetterRecall).
 /// 0.4.4: the foreground window when it is one of ours, as a raw handle.
+/// 0.4.4 hotfix2: this process's always-on-top windows, lowered to normal while a Windows Hello
+/// prompt is up and raised again when the guard drops. The prompt is an ordinary window of another
+/// process, so the search window ("Search always on top") stayed above it whatever owned it
+/// (main PC: the prompt opened behind BetterRecall).
+pub struct TopmostLowered(Vec<isize>);
+
+/// Lowers every visible always-on-top top-level window of this process; see [`TopmostLowered`].
+pub fn lower_own_topmost() -> TopmostLowered {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOPMOST,
+    };
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(lparam.0 as *mut (u32, Vec<isize>)) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == out.0 && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            if ex & WS_EX_TOPMOST.0 != 0 {
+                out.1.push(hwnd.0 as isize);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut acc: (u32, Vec<isize>) = (unsafe { GetCurrentProcessId() }, Vec::new());
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut acc as *mut _ as isize));
+    }
+    for &h in &acc.1 {
+        set_launcher_topmost(HWND(h as *mut c_void), false);
+    }
+    TopmostLowered(acc.1)
+}
+
+impl Drop for TopmostLowered {
+    fn drop(&mut self) {
+        for &h in &self.0 {
+            set_launcher_topmost(HWND(h as *mut c_void), true);
+        }
+    }
+}
+
 pub fn own_foreground_window() -> Option<isize> {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
