@@ -1169,6 +1169,60 @@ fn background_threads_follow_the_topology() {
     assert_eq!(2, topo(&[0u8; 1]).background_threads());
 }
 
+// ---- 0.4.5: `inference.cpuThreads` ----
+
+#[test]
+fn cpu_threads_setting_and_auto_resolve_per_cpu() {
+    use br_worker::hosting::ThreadSource;
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    let uniform = topo(&[0u8; 16]);
+    // Auto on a hybrid CPU: every efficiency core; a benchmark result is not used there.
+    assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0, None));
+    assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0, Some(3)));
+    // Auto on a uniform CPU: the benchmark's pick, else a quarter of the logical processors.
+    assert_eq!((6, ThreadSource::AutoBench), uniform.resolve_threads(0, Some(6)));
+    assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, None));
+    // A pick outside 1..=logical (another PC's file) is ignored.
+    assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, Some(0)));
+    assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, Some(32)));
+    // A user value wins on any CPU, capped at the logical processors.
+    assert_eq!((3, ThreadSource::Setting), topo(&hybrid).resolve_threads(3, None));
+    assert_eq!((10, ThreadSource::Setting), uniform.resolve_threads(10, Some(6)));
+    assert_eq!((16, ThreadSource::Setting), uniform.resolve_threads(64, None));
+    // A negative value (never valid) is Auto.
+    assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(-1, None));
+}
+
+#[test]
+fn ecore_only_unless_the_user_wants_more_threads_than_efficiency_cores() {
+    let mut hybrid = vec![1u8; 8];
+    hybrid.extend([0u8; 12]);
+    let h = topo(&hybrid);
+    assert!(h.ecore_only_with(12));
+    assert!(h.ecore_only_with(4));
+    assert!(!h.ecore_only_with(16));
+    // Two efficiency cores: Auto's 2 to 4 threads keep ECORE_ONLY as in 0.4.4.
+    let two = topo(&[2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
+    assert!(two.ecore_only_with(two.background_threads()));
+    assert!(!topo(&[0u8; 16]).ecore_only_with(4));
+}
+
+#[test]
+fn cpu_threads_log_line_names_the_reason() {
+    use br_worker::hosting::{CpuTopology, ThreadSource};
+    assert_eq!(
+        "cpu threads: 12 (auto-hybrid)",
+        CpuTopology::threads_log_line(12, ThreadSource::AutoHybrid)
+    );
+    assert_eq!("cpu threads: 6 (auto-bench)", CpuTopology::threads_log_line(6, ThreadSource::AutoBench));
+    assert_eq!(
+        "cpu threads: 4 (auto-default)",
+        CpuTopology::threads_log_line(4, ThreadSource::AutoDefault)
+    );
+    assert_eq!("cpu threads: 3 (setting)", CpuTopology::threads_log_line(3, ThreadSource::Setting));
+}
+
 #[test]
 fn openvino_cpu_props_use_ecore_only_on_hybrid_cpus_only() {
     use br_worker::inference::openvino::OpenVinoBackend;

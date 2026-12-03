@@ -58,6 +58,7 @@ fn worker_settings_keys_are_pinned() {
             "inference.idleExitS",
             "inference.fake",
             "inference.laptopMode",
+            "inference.cpuThreads",
             "index.dim",
             "audio.language",
             "governance.ecoQos",
@@ -84,4 +85,16 @@ fn laptop_mode_goes_to_the_worker_and_restarts_it() {
     assert_eq!(Some("inference.laptopMode"), WorkerSettingsDiff::changed(&a, &b));
     let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&b)).unwrap();
     assert_eq!("igpuOnAcOnly", root["inference"]["laptopMode"].as_str().unwrap());
+}
+
+#[test]
+fn cpu_threads_goes_to_the_worker_and_restarts_it() {
+    let a = Settings::default();
+    let mut b = a.clone();
+    b.inference.cpu_threads = 6;
+    assert_eq!(Some("inference.cpuThreads"), WorkerSettingsDiff::changed(&a, &b));
+    let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&b)).unwrap();
+    assert_eq!(6, root["inference"]["cpuThreads"].as_i64().unwrap());
+    let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&a)).unwrap();
+    assert_eq!(0, root["inference"]["cpuThreads"].as_i64().unwrap());
 }

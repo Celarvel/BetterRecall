@@ -100,6 +100,7 @@ fn report(hw: HardwareInfo, inf: Option<BenchResult>, encoders: Vec<EncoderBench
         }),
         search: None,
         recommendations: Vec::new(),
+        cpu_threads: None,
     }
 }
 

@@ -3,14 +3,17 @@
 
 //! Port of `tests\BetterRecall.Agent.Tests\BenchTests.cs` (8 tests).
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use br_agent::capture::{AdapterInfo, GpuDevices};
 use br_agent::host::{BenchError, BenchRunner, BenchTarget, EncoderBenchSpec, EncoderOption};
 use br_agent::replay::{EncoderFactory, VideoCodec};
-use br_contracts::{BenchDevice, BenchResult, CaptureBench, EncoderBench, HardwareInfo};
+use br_contracts::{
+    BenchDevice, BenchResult, CaptureBench, CpuThreadsBench, CpuThreadsRun, EncoderBench,
+    HardwareInfo,
+};
 use br_core::{CancelSource, CancelToken};
 use chrono::Utc;
 
@@ -21,6 +24,8 @@ type IntFn = Box<dyn Fn() -> i32 + Send + Sync>;
 type RunEncoderFn =
     Box<dyn Fn(&EncoderBenchSpec, Duration, &CancelToken) -> Result<EncoderBench, BenchError> + Send + Sync>;
 type RunCaptureFn = Box<dyn Fn(&CancelToken) -> Result<Option<CaptureBench>, BenchError> + Send + Sync>;
+type CpuThreadsFn =
+    Box<dyn Fn(&CancelToken) -> Result<Option<CpuThreadsBench>, BenchError> + Send + Sync>;
 
 struct FakeBenchTarget {
     pause_count: AtomicI32,
@@ -33,6 +38,9 @@ struct FakeBenchTarget {
     on_monitor_count: IntFn,
     on_run_encoder: RunEncoderFn,
     on_run_capture: RunCaptureFn,
+    on_cpu_threads: CpuThreadsFn,
+    /// Set when the worker device bench runs; the CPU thread step must come first.
+    worker_bench_ran: Arc<AtomicBool>,
 }
 
 impl Default for FakeBenchTarget {
@@ -130,6 +138,8 @@ impl Default for FakeBenchTarget {
                     keyframe_encoder: None,
                 }))
             }),
+            on_cpu_threads: Box::new(|_| Ok(None)),
+            worker_bench_ran: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -154,7 +164,15 @@ impl BenchTarget for FakeBenchTarget {
     }
 
     fn worker_bench(&self, ct: &CancelToken) -> Result<Option<BenchResult>, BenchError> {
+        self.worker_bench_ran.store(true, Ordering::Release);
         (self.on_worker_bench)(ct)
+    }
+
+    fn cpu_threads_bench(
+        &self,
+        ct: &CancelToken,
+    ) -> Result<Option<CpuThreadsBench>, BenchError> {
+        (self.on_cpu_threads)(ct)
     }
 
     fn encoder_options(&self) -> Vec<EncoderOption> {
@@ -386,4 +404,129 @@ fn run_when_run_capture_throws_capture_null_and_resumes_replay() {
     assert!(report.capture.is_none());
     assert_eq!(1, fake.pause_count());
     assert_eq!(1, fake.resume_count());
+}
+
+// ---- 0.4.5 CPU threads (`inference.cpuThreads` Auto on a uniform CPU) ----
+
+#[test]
+fn cpu_thread_candidates_are_2_4_half_and_all_but_one() {
+    assert_eq!(vec![2, 4, 8, 15], CpuThreadsBench::candidates(16));
+    assert_eq!(vec![2, 4, 6, 11], CpuThreadsBench::candidates(12));
+    // Repeats and counts outside 1..=logical drop out.
+    assert_eq!(vec![2, 3, 4], CpuThreadsBench::candidates(4));
+    assert_eq!(vec![1, 2], CpuThreadsBench::candidates(2));
+    assert!(CpuThreadsBench::candidates(1).is_empty());
+    assert_eq!(vec![2, 4, 16, 31], CpuThreadsBench::candidates(32));
+}
+
+#[test]
+fn cpu_threads_recommend_the_fewest_within_ten_percent_of_the_fastest() {
+    // 15 is fastest (55); 57 <= 60.5 and 70 > 60.5, so 8.
+    let r = [(2, 100.0), (4, 70.0), (8, 57.0), (15, 55.0)];
+    assert_eq!(Some(8), CpuThreadsBench::recommend(&r, 16));
+    // 60 is also within 10% of 55 (60.5), so the fewest such count, 4, wins.
+    let r = [(2, 100.0), (4, 60.0), (8, 57.0), (15, 55.0)];
+    assert_eq!(Some(4), CpuThreadsBench::recommend(&r, 16));
+    // The edge counts: exactly 10% above the fastest is in.
+    let r = [(2, 110.0), (4, 100.0)];
+    assert_eq!(Some(2), CpuThreadsBench::recommend(&r, 8));
+}
+
+#[test]
+fn cpu_threads_recommendation_is_capped_at_half_the_logical_processors() {
+    // Only 15 is within 10%, but Auto never takes more than half: 8 of 16.
+    let r = [(2, 200.0), (4, 120.0), (8, 80.0), (15, 50.0)];
+    assert_eq!(Some(8), CpuThreadsBench::recommend(&r, 16));
+    // Two logical processors: at most 1.
+    assert_eq!(Some(1), CpuThreadsBench::recommend(&[(1, 90.0), (2, 50.0)], 2));
+}
+
+#[test]
+fn cpu_threads_ties_go_to_the_fewest_and_bad_runs_are_ignored() {
+    let r = [(2, 50.0), (4, 50.0), (8, 50.0)];
+    assert_eq!(Some(2), CpuThreadsBench::recommend(&r, 16));
+    // Unordered input, a failed (NaN) and a zero time, a count above the logical processors.
+    let r = [(8, 40.0), (2, f64::NAN), (4, 0.0), (32, 1.0)];
+    assert_eq!(Some(8), CpuThreadsBench::recommend(&r, 16));
+    assert_eq!(None, CpuThreadsBench::recommend(&[], 16));
+    assert_eq!(None, CpuThreadsBench::recommend(&[(2, f64::INFINITY)], 16));
+}
+
+#[test]
+fn cpu_threads_result_is_stale_on_another_cpu() {
+    let b = CpuThreadsBench::from_runs(&[(2, 100.0), (4, 61.04), (8, 60.0)], 16).unwrap();
+    assert_eq!(4, b.recommended);
+    assert_eq!(16, b.logical);
+    assert_eq!(61.0, b.runs[1].ms);
+    assert_eq!(Some(4), b.recommended_for(16));
+    assert_eq!(None, b.recommended_for(8));
+    assert!(CpuThreadsBench::from_runs(&[], 16).is_none());
+}
+
+fn threads_bench() -> CpuThreadsBench {
+    CpuThreadsBench {
+        logical: 16,
+        runs: vec![
+            CpuThreadsRun { threads: 2, ms: 100.0 },
+            CpuThreadsRun { threads: 4, ms: 70.0 },
+            CpuThreadsRun { threads: 8, ms: 57.0 },
+            CpuThreadsRun { threads: 15, ms: 55.0 },
+        ],
+        recommended: 8,
+    }
+}
+
+#[test]
+fn run_times_cpu_threads_before_the_device_bench_and_keeps_the_result() {
+    let ran = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&ran);
+    let fake = FakeBenchTarget {
+        on_cpu_threads: Box::new(move |_| {
+            assert!(!seen.load(Ordering::Acquire), "device bench ran first");
+            Ok(Some(threads_bench()))
+        }),
+        worker_bench_ran: ran,
+        ..Default::default()
+    };
+    let report = BenchRunner::run(&fake, Duration::from_secs(1), Utc::now, &CancelToken::none())
+        .unwrap();
+    assert_eq!(Some(threads_bench()), report.cpu_threads);
+    assert!(report.inference.is_some());
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(8, json["cpuThreads"]["recommended"]);
+    assert_eq!(15, json["cpuThreads"]["runs"][3]["threads"]);
+}
+
+#[test]
+fn run_without_cpu_threads_result_leaves_it_out() {
+    let fake = FakeBenchTarget::default();
+    let report = BenchRunner::run(&fake, Duration::from_secs(1), Utc::now, &CancelToken::none())
+        .unwrap();
+    assert_eq!(None, report.cpu_threads);
+    let json = serde_json::to_value(&report).unwrap();
+    assert!(json.get("cpuThreads").is_none());
+}
+
+#[test]
+fn run_continues_when_the_cpu_threads_step_fails_and_stops_when_cancelled() {
+    let fake = FakeBenchTarget {
+        on_cpu_threads: Box::new(|_| Err(BenchError::Failed("no CPU device".to_string()))),
+        ..Default::default()
+    };
+    let report = BenchRunner::run(&fake, Duration::from_secs(1), Utc::now, &CancelToken::none())
+        .unwrap();
+    assert_eq!(None, report.cpu_threads);
+    assert!(report.inference.is_some());
+
+    let fake = FakeBenchTarget {
+        on_cpu_threads: Box::new(|_| Err(BenchError::Cancelled)),
+        ..Default::default()
+    };
+    assert_eq!(
+        Err(BenchError::Cancelled),
+        BenchRunner::run(&fake, Duration::from_secs(1), Utc::now, &CancelToken::none())
+            .map(|_| ())
+    );
+    assert!(!fake.worker_bench_ran.load(Ordering::Acquire));
+    assert!(fake.calls().is_empty());
 }

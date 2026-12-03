@@ -2828,8 +2828,21 @@ fn is_store_locked(err: &crate::mock::AgentError) -> bool {
 /// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
 /// Recheck W9: without Hello it is never offered, not even while it is the stored value (the
 /// method goes back to Hello when the password is removed); the box then shows Password.
-fn choice_offered(key: &str, value: &str, _current: &str, hello_available: bool) -> bool {
+fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
+    if key == "inference.cpuThreads" {
+        return cpu_threads_offered(value, current, logical_processors());
+    }
     !(key == "security.unlockMethod" && value == "hello" && !hello_available)
+}
+
+/// 0.4.5: CPU thread counts up to this PC's logical processors, plus Auto and the stored value.
+fn cpu_threads_offered(value: &str, current: &str, logical: usize) -> bool {
+    value == current || value.parse::<usize>().is_ok_and(|n| n <= logical)
+}
+
+fn logical_processors() -> usize {
+    static LOGICAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LOGICAL.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
 }
 
 /// The value the box shows: on a PC without Hello the unlock method reads Password (the only
@@ -2934,6 +2947,16 @@ fn password_dialog_text(hello_available: bool) -> &'static str {
 #[cfg(test)]
 mod password_text_tests {
     use super::{password_dialog_text, resolve_group};
+
+    #[test]
+    fn cpu_thread_counts_stop_at_the_logical_processors() {
+        use super::cpu_threads_offered;
+        assert!(cpu_threads_offered("0", "0", 8));
+        assert!(cpu_threads_offered("8", "0", 8));
+        assert!(!cpu_threads_offered("9", "0", 8));
+        // A stored count above this PC's processors stays visible.
+        assert!(cpu_threads_offered("12", "12", 8));
+    }
 
     #[test]
     fn hello_choice_and_password_warning_follow_the_pc() {

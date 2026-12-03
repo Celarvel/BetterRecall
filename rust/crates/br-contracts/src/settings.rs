@@ -555,6 +555,9 @@ pub struct InferenceSettings {
     /// (`laptop_power::LAPTOP_MODES`). An explicit device choice still wins.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub laptop_mode: String,
+    /// 0.4.5: threads for background AI work on the CPU; 0 is Auto (efficiency cores on a hybrid
+    /// CPU, else the benchmark's pick or a quarter of the logical processors).
+    pub cpu_threads: i32,
 }
 
 impl Default for InferenceSettings {
@@ -568,6 +571,7 @@ impl Default for InferenceSettings {
             fake: false,
             edition: "full".to_string(),
             laptop_mode: "npuElseCpu".to_string(),
+            cpu_threads: 0,
         }
     }
 }
@@ -1009,7 +1013,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 81] = [
+    let rules: [(&'static str, bool); 82] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1100,6 +1104,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         (
             "inference.laptopMode",
             crate::laptop_power::LAPTOP_MODES.contains(&s.inference.laptop_mode.as_str()),
+        ),
+        (
+            "inference.cpuThreads",
+            range_i32(s.inference.cpu_threads, 0, crate::cpu_threads::CPU_THREADS_MAX),
         ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),

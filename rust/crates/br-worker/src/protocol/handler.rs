@@ -264,6 +264,17 @@ impl<'a> RequestHandler<'a> {
                     shutdown: false,
                 })
             }
+            "benchThreads" => {
+                let b = self.engine.bench_threads()?;
+                let mut resp = WorkerResponse::ok(r.id);
+                resp.ms = Some(ms(sw));
+                resp.cpu_threads = b;
+                Ok(WorkerReply {
+                    header: resp,
+                    payload: Vec::new(),
+                    shutdown: false,
+                })
+            }
             "shutdown" => Ok(WorkerReply {
                 header: WorkerResponse::ok(r.id),
                 payload: Vec::new(),

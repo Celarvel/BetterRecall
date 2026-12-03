@@ -440,6 +440,7 @@ pub fn resp_ok(id: i64) -> WorkerResponse {
         model: None,
         revision: None,
         device: None,
+        cpu_threads: None,
     }
 }
 

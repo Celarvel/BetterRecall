@@ -6,7 +6,9 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use br_contracts::{BenchResult, BinaryFrame, OcrResult, TranscribeResult, WorkerRequest};
+use br_contracts::{
+    BenchResult, BinaryFrame, CpuThreadsBench, OcrResult, TranscribeResult, WorkerRequest,
+};
 use br_core::{CancelToken, EmbedError, QueryEmbedder};
 use zeroize::Zeroize;
 
@@ -340,6 +342,36 @@ impl WorkerClient {
             .header
             .bench
             .ok_or_else(|| WorkerError::Transport("Internal error.".to_string()))
+    }
+
+    /// 0.4.5 `benchThreads`: the worker times CPU embedding at a few thread counts and keeps
+    /// Auto's pick. `None` on a hybrid CPU or when nothing was timed. Cancelling aborts the worker
+    /// as [`Self::bench`] does.
+    pub fn bench_threads(&self, ct: &CancelToken) -> Result<Option<CpuThreadsBench>, WorkerError> {
+        let conn = self.supervisor.ensure(ct)?;
+        let req = WorkerRequest {
+            id: 0,
+            op: "benchThreads".to_string(),
+            ..Default::default()
+        };
+        let reply = match conn.send(req, &[], ct, false) {
+            Ok(r) => r,
+            Err(WorkerError::Cancelled) if ct.is_cancelled() => {
+                self.supervisor.abort(&conn, "bench cancelled");
+                return Err(WorkerError::Cancelled);
+            }
+            Err(e) => return Err(e),
+        };
+        if !reply.header.ok {
+            return Err(WorkerError::Reply(
+                reply
+                    .header
+                    .error
+                    .unwrap_or_else(|| "Internal error.".to_string()),
+            ));
+        }
+        self.supervisor.mark_healthy();
+        Ok(reply.header.cpu_threads)
     }
 }
 
