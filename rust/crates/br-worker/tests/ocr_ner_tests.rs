@@ -763,6 +763,61 @@ fn real_ocr_and_ner_when_models_installed() {
     );
 }
 
+/// 0.4.5 sandbox check: reads every `<name>.bgra` in `BR_OCR_IMAGES` (raw BGRA, size in
+/// `<name>.size` as "W H") with the installed models and writes `name<TAB>expected<TAB>got`
+/// lines to `BR_OCR_REPORT` (expected from `<name>.txt`, lines joined by " | "). Languages from
+/// `BR_OCR_LANGS` (default "en-US", a PC without the page's language in its profile).
+#[test]
+#[ignore = "needs BR_OCR_MODELS, BR_OCR_IMAGES and BR_OCR_REPORT"]
+fn real_ocr_reads_image_files() {
+    let var = |k: &str| PathBuf::from(std::env::var_os(k).unwrap_or_else(|| panic!("{k} must be set")));
+    let model_dir = var("BR_OCR_MODELS");
+    let images = var("BR_OCR_IMAGES");
+    let report = var("BR_OCR_REPORT");
+    let dir = ScopedDir::new("real-ocr-files");
+    let mut s = Settings::default();
+    s.inference.model_dir = model_dir.to_string_lossy().into_owned();
+    s.inference.device = "cpu".into();
+    s.ocr.enabled = true;
+    s.ocr.engine = "onnx".into();
+    s.ocr.languages = std::env::var("BR_OCR_LANGS").unwrap_or_else(|_| "en-US".into());
+    let ws = WorkerSettings::from(&s, dir.path());
+    let engine = RealEngine::new(ws, dir.path().to_path_buf());
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&images)
+        .expect("BR_OCR_IMAGES")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "bgra"))
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no .bgra files in {}", images.display());
+    let mut out = String::new();
+    for p in names {
+        let size = std::fs::read_to_string(p.with_extension("size")).expect("size file");
+        let mut it = size.split_whitespace().map(|v| v.parse::<i32>().expect("size"));
+        let (w, h) = (it.next().expect("w"), it.next().expect("h"));
+        let bgra = std::fs::read(&p).expect("bgra");
+        let want = std::fs::read_to_string(p.with_extension("txt")).unwrap_or_default();
+        let input = ImageInput {
+            format: "bgra8",
+            bytes: &bgra,
+            width: w,
+            height: h,
+            stride: w * 4,
+        };
+        let res = engine.ocr(&input, false).expect("real ocr");
+        let mut lines = res.lines.clone();
+        lines.sort_by_key(|l| (l.y, l.x));
+        let got: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+        let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_string();
+        out.push_str(&format!(
+            "{name}\t{}\t{}\n",
+            want.trim().replace('\n', " | "),
+            got.join(" | ")
+        ));
+    }
+    std::fs::write(&report, out).expect("write report");
+}
+
 #[test]
 #[ignore = "needs BR_OCR_MODELS and BR_OCR_DEVICES"]
 fn ocr_on_requested_devices_when_available() {
