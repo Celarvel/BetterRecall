@@ -3236,6 +3236,64 @@ fn warning_clock_follows_each_screen_not_any_screen() {
     pipe.stop();
 }
 
+/// 0.4.4 hotfix3 (main PC): a screen the guardrails hold (Windows Hello prompt on it) is left out
+/// of the warning's clock, and its clock starts again when it is let back in.
+#[test]
+fn held_screen_is_left_out_of_the_warning_clock() {
+    let fail = Arc::new(AtomicBool::new(true));
+    let f2 = fail.clone();
+    let reader = SwitchReader::with_answer(move || {
+        if f2.load(Ordering::Acquire) {
+            Err(WorkerError::Reply("busy".to_string()))
+        } else {
+            Ok(OcrResult {
+                lines: Vec::new(),
+                engine: "fake".to_string(),
+                ms: 1.0,
+                entities_missing: false,
+            })
+        }
+    });
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        Some(Duration::from_secs(300)),
+    );
+    pipe.track_monitors(&[0, 1]);
+    pipe.post(white_grab(1, 64, 32, None, 1, None));
+    assert!(until(|| pipe.monitor_unchecked(1), Duration::from_secs(5)));
+    fail.store(false, Ordering::Release);
+    pipe.post(white_grab(1, 64, 32, None, 2, None));
+    pipe.post(white_grab(0, 64, 32, None, 3, None));
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+
+    // Screen 0 goes unchecked and is then held (no grab reaches it) for a minute.
+    fail.store(true, Ordering::Release);
+    pipe.post(white_grab(0, 64, 32, None, 4, None));
+    assert!(until(|| pipe.monitor_unchecked(0), Duration::from_secs(5)));
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - 60_000);
+    assert!(pipe.unchecked_for_ms() >= 60_000);
+    assert_eq!(0, pipe.unchecked_for_ms_except(&[0]), "only the held screen waits");
+    assert!(pipe.unchecked_for_ms_except(&[1]) >= 60_000, "a held other screen changes nothing");
+
+    // Let back in: its delay starts again, so no warning before its first read.
+    pipe.restart_unchecked_clock_for(0);
+    assert!(
+        pipe.unchecked_for_ms() < CaptureService::WARN_AFTER_MS,
+        "clock restarted: {} ms",
+        pipe.unchecked_for_ms()
+    );
+    fail.store(false, Ordering::Release);
+    pipe.post(white_grab(0, 64, 32, None, 5, None));
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    pipe.stop();
+}
+
 /// 0.4.4 hotfix2 (user rule: screen reads first, then Whisper).
 #[test]
 fn transcription_waits_for_screen_reads() {

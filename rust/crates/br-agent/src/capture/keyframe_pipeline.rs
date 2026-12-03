@@ -769,6 +769,43 @@ impl KeyframePipeline {
         }
     }
 
+    /// 0.4.4 hotfix3: [`Self::unchecked_for_ms`] without the monitors in `held` (screens the
+    /// guardrails keep out of capture, which get no text read until they are let back in).
+    pub fn unchecked_for_ms_except(&self, held: &[i32]) -> i64 {
+        if held.is_empty() {
+            return self.unchecked_for_ms();
+        }
+        if !self.inner.any_unchecked.load(Ordering::Acquire) {
+            return 0;
+        }
+        let ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        ms.unchecked_at
+            .iter()
+            .filter(|(m, _)| !held.contains(m))
+            .map(|(_, &at)| at)
+            .min()
+            .map_or(0, |at| tick_count64() - at)
+    }
+
+    /// 0.4.4 hotfix3: starts the replay-text warning's delay again for `monitor`, when the
+    /// guardrails let it back into capture: its first text read is still to come.
+    pub fn restart_unchecked_clock_for(&self, monitor: i32) {
+        let mut ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = tick_count64();
+        if let Some(at) = ms.unchecked_at.get_mut(&monitor) {
+            *at = now;
+        }
+        self.inner.recompute_masks_locked(&mut ms);
+    }
+
     /// Test helper: backdate the unchecked start timestamp to verify `WarnAfterMs`.
     pub fn set_any_unchecked_at_ms_for_test(&self, ms: i64) {
         let mut st = self

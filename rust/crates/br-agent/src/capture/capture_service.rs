@@ -74,6 +74,10 @@ pub struct CaptureService {
     skipped_by_guard: AtomicI64,
     /// 0.4.4: the replay-text warning's diagnostics were logged for this warning period.
     text_unchecked_logged: AtomicBool,
+    /// 0.4.4 hotfix3: monitors the guardrails keep out of capture (a denied window such as the
+    /// Windows Hello prompt on them, or all of them). They get no text read, so the replay-text
+    /// warning leaves them out.
+    guard_held: Mutex<Vec<i32>>,
     /// 0.4.4-beta: the benchmark's encoder runs hold keyframe capture, so its CPU reading is the
     /// encoder's and not also the keyframe encodes'.
     bench_hold: AtomicBool,
@@ -178,6 +182,7 @@ impl CaptureService {
             replay_paused_cached: AtomicBool::new(false),
             skipped_by_guard: AtomicI64::new(0),
             text_unchecked_logged: AtomicBool::new(false),
+            guard_held: Mutex::new(Vec::new()),
             bench_hold: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
@@ -262,6 +267,65 @@ impl CaptureService {
     /// tracked, which keeps the masks closed). Pure.
     pub fn text_warning_applies(unchecked: &[i32], stalled: &[i32]) -> bool {
         unchecked.is_empty() || unchecked.iter().any(|m| !stalled.contains(m))
+    }
+
+    /// 0.4.4 hotfix3: monitors a guard decision keeps out of capture. A denial whose masks are
+    /// refreshed holds only the monitors a denied window is visible on (or that have no guard
+    /// entry); any other denial holds every monitor. Pure.
+    pub fn guard_held_monitors(
+        allow: bool,
+        refreshes_masks: bool,
+        monitors: &[(i32, Option<bool>)],
+    ) -> Vec<i32> {
+        monitors
+            .iter()
+            .filter(|(_, denied_visible)| {
+                (!allow && !refreshes_masks) || denied_visible.is_none_or(|d| d)
+            })
+            .map(|(m, _)| *m)
+            .collect()
+    }
+
+    /// Stores the monitors the guardrails hold now; a monitor let back in starts its
+    /// replay-text warning delay again.
+    fn set_guard_held(&self, held: Vec<i32>) {
+        let mut cur = self.guard_held.lock().unwrap_or_else(|e| e.into_inner());
+        if *cur == held {
+            return;
+        }
+        if let Some(p) = self.pipeline.as_ref() {
+            for m in cur.iter().filter(|m| !held.contains(m)) {
+                p.restart_unchecked_clock_for(*m);
+            }
+        }
+        *cur = held;
+    }
+
+    /// Monitors the guardrails hold now; see [`Self::guard_held_monitors`].
+    pub fn guard_held(&self) -> Vec<i32> {
+        self.guard_held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn update_guard_held(&self, snap: &GuardSnapshot) {
+        let monitors: Vec<(i32, Option<bool>)> = {
+            let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
+            st.outputs
+                .iter()
+                .map(|o| {
+                    let index = o.info().index;
+                    let key = Self::guard_key(st.layout_gen, index);
+                    (index, snap.per_monitor.get(&key).map(|mt| mt.denied_visible))
+                })
+                .collect()
+        };
+        self.set_guard_held(Self::guard_held_monitors(
+            snap.decision.allow,
+            Self::refresh_masks_while_denied(snap.decision.reason),
+            &monitors,
+        ));
     }
 
     /// 0.4.4 item 2: whether a request skips the "nothing changed" gate. A replay sample for a
@@ -676,16 +740,19 @@ impl CaptureService {
                 .pipeline
                 .as_ref()
                 .is_some_and(|p| {
+                    // 0.4.4 hotfix3: a screen the guardrails keep out of capture (the Windows
+                    // Hello prompt is a denied process) gets no text read by design; it is not
+                    // text recognition failing (main PC: the warning came on 36 s after Unlock).
+                    let held = self.guard_held();
+                    let mut skip = self.stalled_outputs();
+                    skip.extend_from_slice(&held);
                     p.masks_unchecked()
                         && Self::text_warning_due(
-                            p.unchecked_for_ms(),
+                            p.unchecked_for_ms_except(&held),
                             p.worker_starting(),
                             p.reads_working(),
                         )
-                        && Self::text_warning_applies(
-                            &p.unchecked_monitors(),
-                            &self.stalled_outputs(),
-                        )
+                        && Self::text_warning_applies(&p.unchecked_monitors(), &skip)
                 })
             && Self::text_masks_needed(&s);
         // 0.4.4: once per warning period, log why (which monitor never had a text read, and
@@ -866,6 +933,7 @@ impl CaptureService {
     pub fn request_keyframes(&self, force: bool, keyframe: bool, sample: bool, trigger: bool) {
         let s = (self.settings)();
         let snap = self.guard.current_for_keyframe(2000);
+        self.update_guard_held(&snap);
         if !snap.decision.allow {
             self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
             *self

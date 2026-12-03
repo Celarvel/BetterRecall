@@ -1359,6 +1359,26 @@ fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
     assert!(CaptureService::text_warning_applies(&[], &[1]));
 }
 
+/// 0.4.4 hotfix3 (main PC): the Windows Hello prompt is a denied process. Capture skipped the
+/// screen it was on, which then had no text read, and the replay-text warning came on 36 s after
+/// Unlock although every read worked.
+#[test]
+fn guard_held_monitors_follow_the_denied_window() {
+    use br_agent::capture::CaptureService;
+    let mons = [(0, Some(true)), (1, Some(false)), (2, None)];
+    // Hello prompt on screen 0 (denial with mask refresh): screen 0 and the one with no guard
+    // entry are held; screen 1 still gets its masks refreshed.
+    assert_eq!(vec![0, 2], CaptureService::guard_held_monitors(false, true, &mons));
+    // Any other denial (display affinity, session locked): every screen is held.
+    assert_eq!(vec![0, 1, 2], CaptureService::guard_held_monitors(false, false, &mons));
+    // Allowed: only a screen showing a denied window (or with no entry) is held.
+    assert_eq!(vec![0, 2], CaptureService::guard_held_monitors(true, false, &mons));
+    let free = [(0, Some(false)), (1, Some(false))];
+    assert!(CaptureService::guard_held_monitors(true, false, &free).is_empty());
+    // The warning skips held screens like stalled ones.
+    assert!(!CaptureService::text_warning_applies(&[0], &[0]));
+}
+
 /// 0.4.4 item 2 (main PC, three screens): a still screen with unchecked text masks gets a forced
 /// sample, so "nothing changed" cannot keep the replay text warning on for good.
 #[test]
