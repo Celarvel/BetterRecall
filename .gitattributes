@@ -1,2 +1,4 @@
 # Signed integrity fixtures: exact bytes are hashed and signed; never convert line endings.
 tests/fixtures/integrity/** -text
+# Vendored third-party crates: keep the published bytes.
+rust/vendor/** -text
