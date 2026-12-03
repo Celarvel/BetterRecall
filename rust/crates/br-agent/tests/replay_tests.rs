@@ -1824,7 +1824,8 @@ fn encoder_plan_orders_codecs_apis_and_adapters() {
         std::slice::from_ref(&out),
         Some("auto"),
     );
-    assert_eq!(vec![intel.clone(), nvidia.clone()], auto);
+    // 0.4.5: the GPU driving the captured monitor encodes.
+    assert_eq!(vec![nvidia.clone(), intel.clone()], auto);
 
     let named = EncoderPlan::adapter_order(
         &[warp, nvidia.clone(), intel.clone()],
@@ -1902,14 +1903,15 @@ fn encoder_plan_candidates_selection_order() {
 
     let candidates_a =
         EncoderPlan::candidates(&adapters, &outputs, Some("auto"), Some("auto"), available_a);
+    // 0.4.5: NVIDIA drives two monitors, AMD one, Intel none.
     let expected_a = [
-        (1i64, VideoCodec::Av1, "vpl"),
-        (1, VideoCodec::Hevc, "mf"),
-        (1, VideoCodec::H264, "mf"),
-        (2, VideoCodec::Hevc, "mf"),
+        (2i64, VideoCodec::Hevc, "mf"),
         (2, VideoCodec::H264, "mf"),
         (3, VideoCodec::Hevc, "mf"),
         (3, VideoCodec::H264, "mf"),
+        (1, VideoCodec::Av1, "vpl"),
+        (1, VideoCodec::Hevc, "mf"),
+        (1, VideoCodec::H264, "mf"),
     ];
     assert_eq!(expected_a.len(), candidates_a.len());
     for (i, &(luid, codec, api)) in expected_a.iter().enumerate() {
@@ -1989,11 +1991,11 @@ fn encoder_plan_candidates_selection_order() {
     let expected_e1 = [
         (2i64, VideoCodec::Hevc, "mf"),
         (2, VideoCodec::H264, "mf"),
+        (3, VideoCodec::Hevc, "mf"),
+        (3, VideoCodec::H264, "mf"),
         (1, VideoCodec::Av1, "vpl"),
         (1, VideoCodec::Hevc, "mf"),
         (1, VideoCodec::H264, "mf"),
-        (3, VideoCodec::Hevc, "mf"),
-        (3, VideoCodec::H264, "mf"),
     ];
     assert_eq!(expected_e1.len(), candidates_e1.len());
     for (i, &(luid, codec, api)) in expected_e1.iter().enumerate() {
@@ -2005,9 +2007,9 @@ fn encoder_plan_candidates_selection_order() {
     let candidates_e2 =
         EncoderPlan::candidates(&adapters, &outputs, Some("auto"), Some("h264"), available_a);
     let expected_e2 = [
-        (1i64, VideoCodec::H264, "mf"),
-        (2, VideoCodec::H264, "mf"),
+        (2i64, VideoCodec::H264, "mf"),
         (3, VideoCodec::H264, "mf"),
+        (1, VideoCodec::H264, "mf"),
     ];
     assert_eq!(expected_e2.len(), candidates_e2.len());
     for (i, &(luid, codec, api)) in expected_e2.iter().enumerate() {

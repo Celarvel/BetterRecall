@@ -169,8 +169,11 @@ impl EncoderPlan {
         }
     }
 
-    /// `replay.encoderAdapter`: `auto` = integrated GPU first, then GPU driving the most captured
-    /// monitors, then the rest; any other value is a case-insensitive substring of adapter name.
+    /// `replay.encoderAdapter`: `auto` = the GPU driving the most captured monitors first (0.4.5;
+    /// was the integrated GPU first), integrated before dedicated on a tie, then the rest; any
+    /// other value is a case-insensitive substring of adapter name. Encoding where the monitor
+    /// is drawn keeps frames on that GPU: an iGPU encoder for a monitor on a dedicated GPU made
+    /// every frame cross to system memory and back, which stuttered games on that GPU.
     pub fn adapter_order(
         adapters: &[AdapterInfo],
         captured: &[OutputInfo],
@@ -182,9 +185,9 @@ impl EncoderPlan {
         };
         let mut auto: Vec<(usize, AdapterInfo)> = hw.into_iter().enumerate().collect();
         auto.sort_by(|(ia, a), (ib, b)| {
-            b.integrated
-                .cmp(&a.integrated)
-                .then_with(|| driven(b).cmp(&driven(a)))
+            driven(b)
+                .cmp(&driven(a))
+                .then_with(|| b.integrated.cmp(&a.integrated))
                 .then_with(|| ia.cmp(ib))
         });
         let auto: Vec<AdapterInfo> = auto.into_iter().map(|(_, a)| a).collect();

@@ -217,7 +217,9 @@ impl Recommender {
             .map(|e| (e.width, e.height))
     }
 
-    /// Encoder adapters in preference order: integrated first, then the GPU driving the fewest monitors.
+    /// Encoder adapters in preference order (0.4.5): the GPU driving the most monitors first, so
+    /// frames are encoded where they are drawn; integrated first on a tie. Was integrated first,
+    /// which sent every frame of a dedicated-GPU monitor through system memory.
     pub fn adapter_order(r: &BenchReport) -> Vec<String> {
         let mut names = Vec::new();
         for e in &r.encoders {
@@ -240,7 +242,7 @@ impl Recommender {
                 .is_some_and(|g| g.integrated);
             let ma = r.hardware.monitors.iter().filter(|m| m.adapter == *a).count();
             let mb = r.hardware.monitors.iter().filter(|m| m.adapter == *b).count();
-            ib.cmp(&ia).then_with(|| ma.cmp(&mb)).then_with(|| a.cmp(b))
+            mb.cmp(&ma).then_with(|| ib.cmp(&ia)).then_with(|| a.cmp(b))
         });
         names
     }

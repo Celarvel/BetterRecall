@@ -8,6 +8,7 @@ pub mod canvas_blit;
 pub mod cursor_overlay;
 pub mod encoder_watchdog;
 pub mod fmp4_writer;
+pub mod gpu_composite;
 pub mod mf_video_encoder;
 pub mod packet_ring;
 pub mod replay_engine;

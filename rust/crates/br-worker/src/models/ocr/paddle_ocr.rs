@@ -172,7 +172,9 @@ impl PaddleOcr {
                 "ocr manifest has no recogniser".into(),
             ));
         }
-        let per_shape = device.kind == DeviceKind::Npu;
+        // 0.4.5: one static session per padded input shape on the GPU too (compiled on first
+        // use and cached); dynamic shapes took OpenVINO GPU's slow path.
+        let per_shape = device.kind != DeviceKind::Cpu;
         let fixed_shapes = fixed_shapes.unwrap_or(device.kind != DeviceKind::Cpu);
         let cache_pb = cache_dir.map(Path::to_path_buf);
 

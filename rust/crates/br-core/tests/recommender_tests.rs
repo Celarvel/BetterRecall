@@ -557,14 +557,17 @@ fn this_pc_profile() {
     assert_eq!(r["inference.imageTokens"].reason, Recommender::R_TOKENS);
     assert_eq!(r["inference.imageTokens"].args, vec!["280", "650", "0.45", "29.3"]);
     assert!(!r.contains_key("capture.intervalMs"));
-    assert_eq!(r["replay.encoder"].value, "\"av1\"");
+    // 0.4.5: the GPU driving the most monitors (the RX 6600) encodes; it has no AV1.
+    assert_eq!(r["replay.encoder"].value, "\"hevc\"");
     assert_eq!(r["replay.encoder"].current, "\"auto\"");
     assert_eq!(r["replay.encoder"].reason, Recommender::R_ENCODER);
-    assert_eq!(r["replay.encoderAdapter"].value, "\"Intel(R) Graphics\"");
+    assert_eq!(r["replay.encoderAdapter"].value, "\"AMD Radeon RX 6600\"");
     assert!(!r.contains_key("replay.layout"));
     assert!(!r.contains_key("replay.resolution"));
-    assert!(!r.contains_key("replay.fps"));
-    assert_eq!(r["replay.bitrateKbps"].value, "9500");
+    // The RX 6600 encodes the 6400x1440 frame in 4 ms p95, inside half of a 60 fps period.
+    assert_eq!(r["replay.fps"].value, "60");
+    assert_eq!(r["replay.fps"].current, "30");
+    assert_eq!(r["replay.bitrateKbps"].value, "27500"); // HEVC 0.05 bpp at 6400x1440, 60 fps
     assert_eq!(r["replay.bitrateKbps"].reason, Recommender::R_BITRATE);
     assert!(!r.contains_key("replay.seconds"));
     assert!(!r.contains_key("index.dim"));

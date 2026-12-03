@@ -560,3 +560,56 @@ fn badge_cache_rechecks_on_title_change() {
         "private stays private"
     );
 }
+
+// 0.4.5: browser checks no longer stall tab opening and closing
+#[test]
+fn badge_title_change_settles_before_recheck() {
+    assert!(BrowserBadgeDetector::title_settling(BadgeResult::NoBadge, 0));
+    assert!(BrowserBadgeDetector::title_settling(BadgeResult::NoBadge, 999));
+    assert!(!BrowserBadgeDetector::title_settling(BadgeResult::NoBadge, 1_000));
+    assert!(!BrowserBadgeDetector::title_settling(BadgeResult::CheckFailed, 0));
+    assert!(!BrowserBadgeDetector::title_settling(BadgeResult::NotBrowser, 0));
+}
+
+#[test]
+fn badge_walk_skips_web_content() {
+    let document = windows::Win32::UI::Accessibility::UIA_DocumentControlTypeId.0;
+    let pane = windows::Win32::UI::Accessibility::UIA_PaneControlTypeId.0;
+    assert!(BrowserBadgeDetector::prune_subtree(document, ""));
+    assert!(BrowserBadgeDetector::prune_subtree(pane, "Chrome_RenderWidgetHostHWND"));
+    assert!(!BrowserBadgeDetector::prune_subtree(pane, "BrowserView"));
+}
+
+#[test]
+fn badge_walk_marks_private_elements() {
+    assert!(BrowserBadgeDetector::element_marks_private(
+        "AvatarToolbarButton",
+        "Incognito (2)"
+    ));
+    assert!(BrowserBadgeDetector::element_marks_private(
+        "BraveAvatarToolbarButton",
+        "You\u{2019}re Private"
+    ));
+    assert!(!BrowserBadgeDetector::element_marks_private(
+        "AvatarToolbarButton",
+        "Work"
+    ));
+    assert!(BrowserBadgeDetector::element_marks_private("View", "InPrivate"));
+    assert!(!BrowserBadgeDetector::element_marks_private(
+        "View",
+        "Privacy settings"
+    ));
+}
+
+#[test]
+fn password_search_due_rules() {
+    // new window: at once
+    assert!(PasswordFieldProbe::due(false, false, 0, 0));
+    // same window and title: every 5 s
+    assert!(!PasswordFieldProbe::due(true, true, 4_999, 0));
+    assert!(PasswordFieldProbe::due(true, true, 5_000, 0));
+    // changed title: once it has stayed 1 s
+    assert!(!PasswordFieldProbe::due(true, false, 10_000, 500));
+    assert!(PasswordFieldProbe::due(true, false, 10_000, 1_000));
+    assert!(!PasswordFieldProbe::due(true, false, 200, 1_000));
+}

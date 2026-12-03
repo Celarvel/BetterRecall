@@ -62,7 +62,12 @@ struct GuardInner {
     password_probe_failures: AtomicI64,
     password_warn_at: AtomicI64,
     fg_listeners: Mutex<Vec<ForegroundCallback>>,
+    /// 0.4.5: true while nothing is recorded (screens and replay paused); the UI Automation
+    /// checks of browsers and password fields are skipped then.
+    probes_paused: Mutex<Option<ProbesPaused>>,
 }
+
+type ProbesPaused = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Re-evaluates guardrails on every foreground change and twice a second, on its own MTA thread.
 pub struct GuardrailService {
@@ -100,9 +105,21 @@ impl GuardrailService {
                 password_probe_failures: AtomicI64::new(0),
                 password_warn_at: AtomicI64::new(i64::MIN),
                 fg_listeners: Mutex::new(Vec::new()),
+                probes_paused: Mutex::new(None),
             }),
             thread: Mutex::new(None),
         })
+    }
+
+    /// 0.4.5: tells the service when nothing is being recorded, so it can skip the UI
+    /// Automation checks (they run on the checked app's UI thread). While skipped, a browser in
+    /// front counts as not checked, which hides it.
+    pub fn set_probes_paused(&self, paused: impl Fn() -> bool + Send + Sync + 'static) {
+        *self
+            .inner
+            .probes_paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(paused));
     }
 
     pub fn on_foreground_changed(&self, cb: ForegroundCallback) {
@@ -349,12 +366,18 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                 Err(e) => AgentLog::warn_err("UI Automation unavailable", &e),
             }
         }
+        let probes_off = inner
+            .probes_paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .is_some_and(|f| f());
         let t0 = Instant::now();
         let epoch = inner.fg_epoch.load(Ordering::Acquire);
         let fg = WindowInspector::foreground();
         let monitors = (inner.monitors)();
 
-        let scan = if s.privacy.browser_badge_detection {
+        let scan = if s.privacy.browser_badge_detection && !probes_off {
             WindowInspector::scan(
                 &s.privacy,
                 &inner.install_dir,
@@ -384,7 +407,9 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             && s.privacy.browser_badge_detection
             && GuardrailPolicy::is_chromium_browser(fg_w.process_name())
         {
-            if let Some(ref mut b) = badge {
+            if probes_off {
+                badge_result = BadgeResult::NotChecked;
+            } else if let Some(ref mut b) = badge {
                 badge_result = b.check(fg_w.hwnd);
                 inner
                     .last_badge_ms
@@ -397,6 +422,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
         let mut site = String::new();
         if let Some(ref fg_w) = fg
             && s.privacy.record_site
+            && !probes_off
             && badge_result != BadgeResult::Private
             && GuardrailPolicy::is_chromium_browser(fg_w.process_name())
             && let Some(ref mut b) = badge
@@ -420,7 +446,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
         }
 
         let mut secrets = None;
-        if s.privacy.redact_passwords && decision.allow
+        if s.privacy.redact_passwords && decision.allow && !probes_off
             && let Some(ref fg_w) = fg
         {
             if passwords.is_none() {
@@ -432,7 +458,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                 }
             }
             if let Some(ref mut p) = passwords {
-                secrets = p.find(fg_w.hwnd);
+                secrets = p.find_for(fg_w.hwnd, &fg_w.title);
                 inner
                     .last_password_ms
                     .store(p.last_ms().to_bits(), Ordering::Release);

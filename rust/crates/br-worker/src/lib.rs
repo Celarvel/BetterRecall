@@ -161,7 +161,9 @@ fn bench_once(args: &[String]) -> i32 {
     let settings = WorkerSettings::load(&home);
     // Sweep 9 F3 (recheck): Setup's speed check runs this worker too; it gets the same DLL
     // search hardening as a normal worker before any model runtime loads.
-    ProcessHardening::apply(settings.memory_isolation, false);
+    // 0.4.5: the same throttling as a running worker, so the device choice uses the speeds
+    // the worker really gets (benched unthrottled, the iGPU looked 4x faster than it ran).
+    ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
     Log::info(&format!(
         "bench-once modelDir={} device={} tokens={}",
         settings.model_dir.display(),
