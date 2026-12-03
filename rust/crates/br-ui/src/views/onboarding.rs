@@ -539,6 +539,8 @@ pub struct OnboardingView {
     /// New unlock password and confirmation, made on first render (a PC with no Windows Hello
     /// and no password sets one on the security page).
     pw_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    /// Language the password placeholders were set in; they are set again when it changes.
+    pw_lang: &'static str,
     pw_busy: bool,
     /// `(ok, text)` after Set password.
     pw_msg: Option<(bool, String)>,
@@ -561,6 +563,7 @@ impl OnboardingView {
             error: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             pw_inputs: None,
+            pw_lang: crate::i18n::current(),
             pw_busy: false,
             pw_msg: None,
             lang_open: false,
@@ -572,6 +575,14 @@ impl OnboardingView {
     /// a lock, so the unlock card asks for it here (agent `password setup`).
     fn render_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = FluentTheme::of(cx);
+        let lang = crate::i18n::current();
+        if self.pw_lang != lang {
+            self.pw_lang = lang;
+            if let Some((a, b)) = &self.pw_inputs {
+                a.update(cx, |i, cx| i.set_placeholder(tr("New password"), window, cx));
+                b.update(cx, |i, cx| i.set_placeholder(tr("Confirm password"), window, cx));
+            }
+        }
         let (new_in, confirm_in) = self
             .pw_inputs
             .get_or_insert_with(|| {

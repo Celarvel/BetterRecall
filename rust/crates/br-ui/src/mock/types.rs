@@ -1724,16 +1724,14 @@ pub fn format_date_time_g(ts: DateTime<Utc>) -> String {
     crate::i18n::local_short_date_time(ts)
 }
 
-/// Short date + time with seconds, like `ToLocalTime().ToString("G")`. Seconds keep the
-/// `h:mm:ss` shape; the date part follows the Regional Format.
+/// Short date + time with seconds in the Regional Format, like `ToLocalTime().ToString("G")`
+/// (en-US `11/25/2026 8:35:12 PM`).
 pub fn format_date_time_upper_g(ts: DateTime<Utc>) -> String {
     let local = ts.with_timezone(&Local);
     format!(
-        "{} {}:{:02}:{:02}",
+        "{} {}",
         crate::i18n::short_date(local.date_naive()),
-        local.hour(),
-        local.minute(),
-        local.second()
+        crate::i18n::long_time(local.hour(), local.minute(), local.second())
     )
 }
 

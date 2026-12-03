@@ -165,6 +165,8 @@ pub struct LauncherView {
     /// Remembered client width for arrow-key column math.
     last_viewport_w: f32,
     last_viewport_h: f32,
+    /// Language the placeholder was set in; it is set again when it changes.
+    last_lang: &'static str,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -371,6 +373,7 @@ impl LauncherView {
             focus_region: FocusRegion::Search,
             last_viewport_w: 1204.0,
             last_viewport_h: 732.0,
+            last_lang: crate::i18n::current(),
             _subscriptions: subscriptions,
         };
 
@@ -2776,6 +2779,13 @@ impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A1: free atlas tiles of images nothing holds any more (before this frame paints).
         flush_retired_images(Some(window), cx);
+        let lang = crate::i18n::current();
+        if self.last_lang != lang {
+            self.last_lang = lang;
+            self.search_input.update(cx, |inp, cx| {
+                inp.set_placeholder(tr("Search everything you have seen or heard"), window, cx)
+            });
+        }
         // U21/U12: drop hover colours the pointer left behind when it left or the window hid.
         if !window.is_window_hovered() {
             platform::schedule_hover_check(window, cx);

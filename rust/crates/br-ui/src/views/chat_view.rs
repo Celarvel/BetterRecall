@@ -49,6 +49,8 @@ pub struct ChatView {
     /// Cancels the running stream (Stop, launcher hidden, page left).
     stream_cancel: Option<CancelSource>,
     focus_handle: FocusHandle,
+    /// Language the input placeholder was set in; it is set again when it changes.
+    last_lang: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -96,6 +98,7 @@ impl ChatView {
             on_turn_done,
             stream_cancel: None,
             focus_handle,
+            last_lang: crate::i18n::current(),
             _subscriptions: vec![sub],
         }
     }
@@ -394,6 +397,13 @@ pub fn format_usage(u: &AiUsage) -> String {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = crate::i18n::current();
+        if self.last_lang != lang {
+            self.last_lang = lang;
+            self.input.update(cx, |inp, cx| {
+                inp.set_placeholder(tr("Ask about anything you saw or heard..."), window, cx)
+            });
+        }
         let t = FluentTheme::of(cx);
         // Live check so toggling ai.enabled anywhere updates ChatView immediately (S8-5).
         let ai_status = self.agent.ai_status();

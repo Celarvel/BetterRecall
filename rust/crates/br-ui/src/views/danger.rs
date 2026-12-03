@@ -150,6 +150,10 @@ pub struct DangerZoneView {
     all_confirm_open: bool,
     all_phrase_input: Entity<InputState>,
     all_pass_input: Entity<InputState>,
+    /// English text of `all_pass_input`'s placeholder ("Passphrase" or "Unlock password").
+    all_pass_hint: &'static str,
+    /// Language the placeholder was set in; it is set again when it changes.
+    last_lang: &'static str,
 
     dialog: Option<DangerDialog>,
     focus_handle: FocusHandle,
@@ -224,6 +228,8 @@ impl DangerZoneView {
             all_confirm_open: false,
             all_phrase_input,
             all_pass_input,
+            all_pass_hint: "Passphrase",
+            last_lang: crate::i18n::current(),
             dialog: None,
             focus_handle,
             dialog_focus: cx.focus_handle(),
@@ -395,11 +401,12 @@ impl DangerZoneView {
         self.force_pass = self.agent.is_live()
             && mode == EffectiveUnlockMode::Hello
             && !self.agent.password_status().hello_available;
-        let hint = if mode == EffectiveUnlockMode::Password || self.force_pass {
-            tr("Unlock password")
+        self.all_pass_hint = if mode == EffectiveUnlockMode::Password || self.force_pass {
+            "Unlock password"
         } else {
-            tr("Passphrase")
+            "Passphrase"
         };
+        let hint = tr(self.all_pass_hint);
         self.all_phrase_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.all_pass_input.update(cx, |i, cx| {
@@ -494,6 +501,7 @@ impl DangerZoneView {
                             wipe_refused_text(pw_set).to_string(),
                         ));
                         if pw_set {
+                            this.all_pass_hint = "Unlock password";
                             this.all_pass_input.update(cx, |i, cx| {
                                 i.set_placeholder(tr("Unlock password"), window, cx);
                                 i.focus(window, cx);
@@ -507,6 +515,7 @@ impl DangerZoneView {
                             // S8-6: Hello could not unlock; keep the confirmation open and ask for
                             // the password (WinUI `ShowPass()`).
                             this.force_pass = true;
+                            this.all_pass_hint = "Unlock password";
                             this.all_pass_input.update(cx, |i, cx| {
                                 i.set_placeholder(tr("Unlock password"), window, cx);
                                 i.focus(window, cx);
@@ -821,6 +830,13 @@ impl DangerZoneView {
 
 impl Render for DangerZoneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = crate::i18n::current();
+        if self.last_lang != lang {
+            self.last_lang = lang;
+            let hint = tr(self.all_pass_hint);
+            self.all_pass_input
+                .update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+        }
         let t = FluentTheme::of(cx);
         // WinUI `OnLockedChanged`: locking stops a running export.
         if self.export_cancel.is_some() && self.agent.status().locked {

@@ -176,6 +176,11 @@ impl AboutView {
     }
 
     fn diagnostics_text(&self, cx: &Context<Self>) -> String {
+        // Bug reports stay English whatever the UI language (sweep).
+        crate::i18n::in_english(|| self.diagnostics_text_en(cx))
+    }
+
+    fn diagnostics_text_en(&self, cx: &Context<Self>) -> String {
         let theme_mode = match cx.try_global::<NativeThemeInfo>() {
             Some(NativeThemeInfo { label: Some(l), .. }) => l,
             Some(i) if i.high_contrast => "High Contrast",

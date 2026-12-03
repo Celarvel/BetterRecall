@@ -94,6 +94,8 @@ pub struct BypassFlow {
     pub error: Option<String>,
     /// Sweep 11: neither Hello nor a password can confirm; the Hello/password line is hidden.
     pub no_method: bool,
+    /// Language the placeholder was set in; it is set again when the dialog opens in another.
+    last_lang: &'static str,
 }
 
 impl BypassFlow {
@@ -116,6 +118,7 @@ impl BypassFlow {
             busy: false,
             error: None,
             no_method: false,
+            last_lang: crate::i18n::current(),
         }
     }
 
@@ -158,7 +161,14 @@ impl BypassFlow {
     }
 
     /// U7: typing right after the dialog opens goes into the password box.
-    pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
+    /// Runs on every open, so the placeholder follows a language change here too.
+    pub fn focus_first(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        let lang = crate::i18n::current();
+        if self.last_lang != lang {
+            self.last_lang = lang;
+            self.pass_input
+                .update(cx, |i, cx| i.set_placeholder(tr("Unlock password"), window, cx));
+        }
         if self.show_pass {
             self.pass_input.update(cx, |i, cx| i.focus(window, cx));
         }

@@ -162,6 +162,8 @@ pub struct SettingsShellView {
 
     dialog: Option<SettingsDialog>,
     focus_handle: FocusHandle,
+    /// Language the input placeholders were set in; they are set again when it changes.
+    last_lang: &'static str,
     _subscriptions: Vec<Subscription>,
     /// 0.4.2 item 7.2: turn-on dialog for `ai.bypassPermissions`.
     bypass: crate::views::bypass::BypassFlow,
@@ -249,6 +251,7 @@ impl SettingsShellView {
             dialog: None,
             agent_busy: false,
             focus_handle,
+            last_lang: crate::i18n::current(),
             _subscriptions: Vec::new(),
             bypass: crate::views::bypass::BypassFlow::new(window, cx),
         };
@@ -416,6 +419,33 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    /// The UI language changed since the placeholders were set: set them again.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = crate::i18n::current();
+        if self.last_lang == lang {
+            return;
+        }
+        self.last_lang = lang;
+        for (inp, text) in [
+            (&self.pw_current_input, "Current password"),
+            (&self.pw_new_input, "New password"),
+            (&self.passphrase_input, "Passphrase"),
+            (&self.pw_again_input, "New password again"),
+            (&self.ai_key_input, "Paste the API key"),
+        ] {
+            inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
+        }
+        for (key, inp) in &self.inputs {
+            if let Some(d) = find_descriptor(key) {
+                let hint = input_placeholder(d);
+                inp.update(cx, |inp, cx| inp.set_placeholder(hint, window, cx));
+            }
+        }
+        for inp in self.list_add_inputs.values() {
+            inp.update(cx, |inp, cx| inp.set_placeholder(tr("Add an entry"), window, cx));
+        }
+    }
+
     fn ensure_group_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.active_group.clone();
         let descs: Vec<&'static SettingDescriptor> = descriptors_in_group(&group).collect();
@@ -433,18 +463,7 @@ impl SettingsShellView {
                             .get(d.key)
                             .cloned()
                             .unwrap_or_else(|| format_setting_for_input(&self.editor.working, d));
-                        let placeholder = match d.kind {
-                            SettingKind::Path => tr("Default location").to_string(),
-                            SettingKind::IntList => tr("All monitors").to_string(),
-                            SettingKind::Int | SettingKind::Double => {
-                                if let (Some(lo), Some(hi)) = (d.min, d.max) {
-                                    trf("{0} to {1}", &[&format_num(lo), &format_num(hi)])
-                                } else {
-                                    String::new()
-                                }
-                            }
-                            _ => String::new(),
-                        };
+                        let placeholder = input_placeholder(d);
                         let ent = cx.new(|cx| {
                             let mut st = InputState::new(window, cx).placeholder(placeholder);
                             if !initial.is_empty() {
@@ -2449,6 +2468,22 @@ const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
 
+/// Placeholder of a Text/Number/Path/IntList setting box, in the current language.
+fn input_placeholder(d: &SettingDescriptor) -> String {
+    match d.kind {
+        SettingKind::Path => tr("Default location").to_string(),
+        SettingKind::IntList => tr("All monitors").to_string(),
+        SettingKind::Int | SettingKind::Double => {
+            if let (Some(lo), Some(hi)) = (d.min, d.max) {
+                trf("{0} to {1}", &[&format_num(lo), &format_num(hi)])
+            } else {
+                String::new()
+            }
+        }
+        _ => String::new(),
+    }
+}
+
 fn agent_recovery_placeholder() -> RecoveryStatus {
     RecoveryStatus::default()
 }
@@ -2475,6 +2510,7 @@ fn resolve_group(candidate: Option<&str>, fallback: &str) -> String {
 
 impl Render for SettingsShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_placeholders(window, cx);
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         // Main nav pane is folded to 48px compact rail when Settings is active.

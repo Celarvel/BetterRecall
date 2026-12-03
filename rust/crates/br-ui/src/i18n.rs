@@ -7,6 +7,7 @@
 //! The language comes from `ui.language` ("auto" = the Windows display language); dates, times
 //! and numbers follow the Windows Regional Format whatever the language.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::OnceLock;
@@ -47,6 +48,23 @@ const CATALOGS: &[(&str, &str)] = &[
 type Catalog = HashMap<&'static str, &'static str>;
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    /// Set inside [`in_english`]: `tr` returns the English text on this thread.
+    static ENGLISH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f` with English UI text on this thread (diagnostics copied into bug reports).
+pub fn in_english<R>(f: impl FnOnce() -> R) -> R {
+    let prev = ENGLISH.with(|e| e.replace(true));
+    let r = f();
+    ENGLISH.with(|e| e.set(prev));
+    r
+}
+
+fn active() -> usize {
+    if ENGLISH.with(Cell::get) { 0 } else { CURRENT.load(Ordering::Relaxed) }
+}
 static LOADED: OnceLock<Vec<OnceLock<Catalog>>> = OnceLock::new();
 
 /// Parses one catalog. Strings are leaked once per language so `tr` can hand out `&'static str`.
@@ -115,7 +133,7 @@ pub fn apply_language_setting(setting: &str, cx: &mut App) {
 
 /// Translates an English UI string. Unknown strings come back unchanged.
 pub fn tr(en: &str) -> &str {
-    match catalog(CURRENT.load(Ordering::Relaxed)) {
+    match catalog(active()) {
         Some(c) => c.get(en).copied().unwrap_or(en),
         None => en,
     }
@@ -168,13 +186,14 @@ pub fn trn(n: i64, one: &str, other: &str) -> String {
     fill(form.unwrap_or_else(|| tr(other)), &[&shown])
 }
 
+#[cfg(test)]
 /// The English key a catalog entry translates: `"{0} days#few"` -> `"{0} days"`.
 pub fn base_key(k: &str) -> &str {
     k.strip_suffix("#one").or_else(|| k.strip_suffix("#few")).unwrap_or(k)
 }
 
 fn lookup_variant(other: &str, suffix: &str) -> Option<&'static str> {
-    let c = catalog(CURRENT.load(Ordering::Relaxed))?;
+    let c = catalog(active())?;
     c.get(format!("{other}{suffix}").as_str()).copied()
 }
 
@@ -241,6 +260,17 @@ pub fn long_date(d: NaiveDate) -> String {
 /// Month and year, Regional Format (`November 2026`).
 pub fn month_year(d: NaiveDate) -> String {
     win::date(d, win::DateStyle::YearMonth).unwrap_or_else(|| d.format("%B %Y").to_string())
+}
+
+/// Time with seconds, Regional Format (`8:35:12 PM`, `20:35:12`).
+pub fn long_time(h: u32, m: u32, s: u32) -> String {
+    win::time_secs(h, m, s).unwrap_or_else(|| {
+        let h12 = match h % 12 {
+            0 => 12,
+            v => v,
+        };
+        format!("{h12}:{m:02}:{s:02} {}", if h >= 12 { "PM" } else { "AM" })
+    })
 }
 
 /// Short time without seconds, Regional Format (`8:35 PM`, `20:35`).
@@ -362,6 +392,22 @@ mod win {
         text(&buf, n)
     }
 
+    pub fn time_secs(h: u32, m: u32, s: u32) -> Option<String> {
+        let st = SYSTEMTIME {
+            wYear: 2000,
+            wMonth: 1,
+            wDay: 1,
+            wHour: h as u16,
+            wMinute: m as u16,
+            wSecond: s as u16,
+            ..Default::default()
+        };
+        let mut buf = [0u16; 64];
+        // SAFETY: as above.
+        let n = unsafe { GetTimeFormatEx(PCWSTR::null(), Default::default(), Some(&st), PCWSTR::null(), Some(&mut buf)) };
+        text(&buf, n)
+    }
+
     fn locale_info(lctype: u32) -> Option<String> {
         let mut buf = [0u16; 32];
         // SAFETY: valid buffer; null locale = the user's Regional Format.
@@ -413,6 +459,9 @@ mod win {
         None
     }
     pub fn time(_: u32, _: u32) -> Option<String> {
+        None
+    }
+    pub fn time_secs(_: u32, _: u32, _: u32) -> Option<String> {
         None
     }
     pub fn thousand_sep() -> Option<String> {

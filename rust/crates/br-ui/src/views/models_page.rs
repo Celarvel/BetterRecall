@@ -951,11 +951,11 @@ impl ModelsView {
             return None;
         }
         let (done, total) = (p.done_bytes as f64, p.total_bytes as f64);
-        let speed = trf("{0} MB/s", &[&format!("{:.1}", self.bytes_per_second.max(0.0) / 1_000_000.0)]);
+        let speed = trf("{0} MB/s", &[&crate::i18n::decimal(self.bytes_per_second.max(0.0) / 1_000_000.0, 1)]);
         let text = if total >= 1_000_000_000.0 {
-            trf("{0} of {1} GB, {2}", &[&format!("{:.1}", done / 1e9), &format!("{:.1}", total / 1e9), &speed])
+            trf("{0} of {1} GB, {2}", &[&crate::i18n::decimal(done / 1e9, 1), &crate::i18n::decimal(total / 1e9, 1), &speed])
         } else {
-            trf("{0} of {1} MB, {2}", &[&format!("{:.1}", done / 1e6), &format!("{:.1}", total / 1e6), &speed])
+            trf("{0} of {1} MB, {2}", &[&crate::i18n::decimal(done / 1e6, 1), &crate::i18n::decimal(total / 1e6, 1), &speed])
         };
         Some(((done.min(total) / total) as f32, text))
     }

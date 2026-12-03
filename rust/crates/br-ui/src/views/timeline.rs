@@ -180,6 +180,8 @@ pub struct TimelineView {
     filter_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<FilterBox, gpui::Bounds<gpui::Pixels>>>>,
     /// The text filter box, made on the first render (it needs the window).
     filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
+    /// Language the filter placeholder was set in; it is set again when it changes.
+    last_lang: &'static str,
 }
 
 /// 0.4.4 item 6: the Timeline's filter ComboBoxes.
@@ -223,6 +225,7 @@ impl TimelineView {
             filter_open: None,
             filter_bounds: Default::default(),
             filter_input: None,
+            last_lang: crate::i18n::current(),
             truncated: false,
             card_menu: None,
             dialog: None,
@@ -993,6 +996,16 @@ impl TimelineView {
                 }
             });
             self.filter_input = Some((input, sub));
+            self.last_lang = crate::i18n::current();
+        }
+        let lang = crate::i18n::current();
+        if self.last_lang != lang {
+            self.last_lang = lang;
+            if let Some((input, _)) = &self.filter_input {
+                input.update(cx, |st, cx| {
+                    st.set_placeholder(tr("Filter by title, app or text"), window, cx)
+                });
+            }
         }
         let input = self.filter_input.as_ref().map(|(i, _)| i.clone());
         let combo = |this: &Self, which: FilterBox, id: &'static str, min_w: f32, cx: &mut Context<Self>| {
