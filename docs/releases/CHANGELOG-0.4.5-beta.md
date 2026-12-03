@@ -36,6 +36,13 @@ Status is "fixed" unless an entry says otherwise. Plan: [v0.4.5-plan.md](../v0.4
 
 - OCR: unit tests for the coverage rule, script hints, retry order, recogniser order with `replacesMain`, the Windows-OCR language rule and Setup's selection; worker tests with a mock backend: a wide box main reads as one character is read by the second recogniser, which loads once; good reads never load it. The agent test for pruning now keeps OCR scripts.
 
+- Languages: unit tests that every catalog parses, has every extracted key with the same placeholders and line breaks, Russian plural forms, placeholder fill, and en-US fallbacks for Regional Format dates, times and numbers; br-ui 164 tests and clippy clean. Sweep fixes: placeholders follow a language change, audit times keep seconds, copied diagnostics stay English, download sizes use the Regional Format decimal mark.
+- OCR route fix: real recognisers on rendered pages (Russian, Ukrainian, Greek, Korean, Arabic, mixed, numbers after Russian); right on the first read, later reads 0.07 to 0.19 s.
+
 - Unit tests for the setting (defaults, validation, worker hand-off), the thread rule and the pick (candidates, 10% rule, cap, ties), the benchmark step order, the `benchThreads` worker op and its client.
 - Real benchmark on a uniform CPU: pending (not run on the build PC).
 - Settings card look: pending (UI not started on the build PC).
+
+## Known
+
+- The approval prompt for MCP actions (the agent's own window) stays English: the agent does not know the UI language yet.

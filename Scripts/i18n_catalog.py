@@ -123,6 +123,23 @@ def positional(s):
     return re.sub(r"\{\{|\}\}|\{[^{}]*\}", rep, s)
 
 
+def strip_test_mods(text):
+    """Blanks every `#[cfg(test)] mod x { ... }` (keeps line numbers); code after it stays."""
+    out, pos = [], 0
+    for m in re.finditer(r"#\[cfg\(test\)\]\s*mod \w+\s*\{", text):
+        if m.start() < pos:
+            continue
+        depth, j = 1, m.end()
+        while j < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[j], 0)
+            j += 1
+        out.append(text[pos:m.start()])
+        out.append(re.sub(r"[^\n]", " ", text[m.start():j]))
+        pos = j
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def extract():
     items = {}
 
@@ -140,9 +157,7 @@ def extract():
             if rel in SKIP_FILES or f == "tests.rs" or f.endswith("_tests.rs") or f == "i18n.rs":
                 continue
             text = open(p, encoding="utf-8").read().replace("\r\n", "\n")
-            cut = re.search(r"\n#\[cfg\(test\)\]\s*\n\s*mod \w*tests", text)
-            if cut:
-                text = text[:cut.start()]
+            text = strip_test_mods(text)
             lines = text.split("\n")
             for ln, val, before in lex(text):
                 ref = f"{rel.replace(os.sep, '/')}:{ln}"
