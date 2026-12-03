@@ -1070,6 +1070,7 @@ impl AgentApi for MockAgent {
             "ui.language" => s.ui.language = value,
             "ui.onboarded" => s.ui.onboarded = value,
             "ui.donateShown" => s.ui.donate_shown = value,
+            "ui.settingsCollapsed" => s.ui.settings_collapsed = value,
             "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
                 s.inference.edition = value
             }

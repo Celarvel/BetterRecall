@@ -1316,7 +1316,7 @@ pub struct LogSettings {
 impl Default for LogSettings {
     fn default() -> Self {
         Self {
-            level: "info".to_string(),
+            level: "error".to_string(),
         }
     }
 }
@@ -1336,6 +1336,8 @@ pub struct UiSettings {
     pub donate_shown: String,
     /// "Don't show this again" on the donation prompt.
     pub donate_hidden: bool,
+    /// 0.4.5: collapsed Settings sections, comma-separated section ids.
+    pub settings_collapsed: String,
 }
 
 impl Default for UiSettings {
@@ -1349,6 +1351,7 @@ impl Default for UiSettings {
             onboarded: String::new(),
             donate_shown: String::new(),
             donate_hidden: false,
+            settings_collapsed: String::new(),
         }
     }
 }

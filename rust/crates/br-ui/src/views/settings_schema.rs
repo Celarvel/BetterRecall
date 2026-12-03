@@ -11,14 +11,15 @@ use std::path::Path;
 use gpui::Keystroke;
 
 use crate::fluent::icons::{
-    CLOCK, CLOUD, COLOR_PALETTE, DOCUMENT, DOWNLOAD, FONT_SIZE, HELP, INFO, LIGHTNING, LINK, LOCK,
-    MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH, STORAGE, SYNC, VIDEO, VOLUME,
+    CLOUD, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FILTER, FONT_SIZE, HELP, HIDE, INFO,
+    KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH,
+    STORAGE, SYNC, VIDEO, VOLUME,
 };
 use crate::i18n::{tr, trf};
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
-/// Navigation entry in `SettingsShellPage` (16 schema groups + `osIntegrity` + `models` + `update`,
-/// then the Benchmark, Help and About pages, which moved here from the main nav in 0.4.3).
+/// Navigation entry in `SettingsShellPage`: a schema group, `osIntegrity`, `models` or `update`,
+/// or a page owned by the main shell (`PAGE_GROUPS`).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsNavGroup {
     pub id: &'static str,
@@ -26,35 +27,106 @@ pub struct SettingsNavGroup {
     pub glyph: &'static str,
 }
 
+/// 0.4.5: the group list in the order the sections show it (narrow windows show it flat).
 pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
+    // General
     SettingsNavGroup { id: "appearance", label: "Appearance", glyph: COLOR_PALETTE },
+    SettingsNavGroup { id: "shortcuts", label: "Shortcuts", glyph: KEYBOARD },
+    SettingsNavGroup { id: "update", label: "Update", glyph: SYNC },
+    // Capture
     SettingsNavGroup { id: "capture", label: "Capture", glyph: MONITOR },
     SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
     SettingsNavGroup { id: "replay", label: "Instant replay", glyph: VIDEO },
     SettingsNavGroup { id: "audio", label: "Audio", glyph: VOLUME },
+    SettingsNavGroup { id: "storage", label: "Storage and retention", glyph: STORAGE },
+    // Privacy and security
     SettingsNavGroup { id: "privacy", label: "Privacy", glyph: SHIELD },
-    SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
-    SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
-    SettingsNavGroup { id: "inference", label: "Inference", glyph: LIGHTNING },
-    SettingsNavGroup { id: "governance", label: "Performance", glyph: STOPWATCH },
+    SettingsNavGroup { id: "redaction", label: "Redaction", glyph: HIDE },
+    SettingsNavGroup { id: "nsfw", label: "Explicit images", glyph: FILTER },
     SettingsNavGroup { id: "security", label: "Security", glyph: LOCK },
     SettingsNavGroup { id: "osIntegrity", label: "OS Integrity", glyph: SHIELD },
-    SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
-    SettingsNavGroup { id: "storage", label: "Storage", glyph: STORAGE },
-    SettingsNavGroup { id: "retention", label: "Retention", glyph: CLOCK },
-    SettingsNavGroup { id: "log", label: "Logs", glyph: DOCUMENT },
-    SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
+    // Search and recognition
+    SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
+    SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
     SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
-    SettingsNavGroup { id: "update", label: "Update", glyph: SYNC },
+    // AI and integrations
+    SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
+    SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
+    // Performance
+    SettingsNavGroup { id: "inference", label: "Inference", glyph: LIGHTNING },
+    SettingsNavGroup { id: "governance", label: "Power and load", glyph: STOPWATCH },
+    // Diagnostics
+    SettingsNavGroup { id: "log", label: "Logs", glyph: DOCUMENT },
     SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
+    SettingsNavGroup { id: "audit", label: "Audit log", glyph: DIAGNOSTIC },
+    // Help and about
     SettingsNavGroup { id: "help", label: "Help", glyph: HELP },
     SettingsNavGroup { id: "about", label: "About", glyph: INFO },
 ];
 
+/// 0.4.5: a collapsible heading over some groups in the wide group list.
+#[derive(Debug, Clone, Copy)]
+pub struct SettingsNavSection {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub groups: &'static [&'static str],
+}
+
+/// Every group is in exactly one section, in `SETTINGS_NAV_GROUPS` order (a test checks).
+pub const SETTINGS_NAV_SECTIONS: &[SettingsNavSection] = &[
+    SettingsNavSection { id: "general", label: "General", groups: &["appearance", "shortcuts", "update"] },
+    SettingsNavSection {
+        id: "capture",
+        label: "Capture",
+        groups: &["capture", "keyframes", "replay", "audio", "storage"],
+    },
+    SettingsNavSection {
+        id: "privacy",
+        label: "Privacy and security",
+        groups: &["privacy", "redaction", "nsfw", "security", "osIntegrity"],
+    },
+    SettingsNavSection { id: "search", label: "Search and recognition", groups: &["ocr", "index", "models"] },
+    SettingsNavSection { id: "ai", label: "AI and integrations", groups: &["ai", "ipc"] },
+    SettingsNavSection { id: "performance", label: "Performance", groups: &["inference", "governance"] },
+    SettingsNavSection { id: "diagnostics", label: "Diagnostics", groups: &["log", "bench", "audit"] },
+    SettingsNavSection { id: "about", label: "Help and about", groups: &["help", "about"] },
+];
+
+/// The section that holds group `id`.
+pub fn section_of_group(id: &str) -> Option<&'static SettingsNavSection> {
+    SETTINGS_NAV_SECTIONS.iter().find(|s| s.groups.contains(&id))
+}
+
+/// `ui.settingsCollapsed` (comma-separated section ids) as the set of known collapsed sections.
+pub fn parse_collapsed(raw: &str) -> Vec<&'static str> {
+    SETTINGS_NAV_SECTIONS
+        .iter()
+        .filter(|s| raw.split(',').any(|p| p.trim() == s.id))
+        .map(|s| s.id)
+        .collect()
+}
+
+/// The value saved in `ui.settingsCollapsed`, in section order.
+pub fn format_collapsed(collapsed: &[&str]) -> String {
+    SETTINGS_NAV_SECTIONS
+        .iter()
+        .filter(|s| collapsed.contains(&s.id))
+        .map(|s| s.id)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Group ids from before 0.4.5 (deep links, `--page settings:<id>`) and where they went.
+pub fn renamed_group(id: &str) -> Option<&'static str> {
+    if id.eq_ignore_ascii_case("retention") { Some("storage") } else { None }
+}
+
 /// Settings groups that show a whole page owned by the main shell (its own lifecycle: Benchmark
 /// stops its run on leave, and so on). Picking one navigates to that page.
-pub const PAGE_GROUPS: [(&str, crate::args::Page); 3] = [
+pub const PAGE_GROUPS: [(&str, crate::args::Page); 5] = [
+    ("shortcuts", crate::args::Page::Shortcuts),
     ("bench", crate::args::Page::Bench),
+    ("audit", crate::args::Page::Audit),
     ("help", crate::args::Page::Help),
     ("about", crate::args::Page::About),
 ];
@@ -709,44 +781,44 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwFilter", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.nsfwFilter", group: "nsfw", kind: SettingKind::Bool,
         label: "Filter explicit images",
         description: Some("Explicit frames are deleted and never indexed."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwThreshold", group: "privacy", kind: SettingKind::Double,
+        key: "privacy.nsfwThreshold", group: "nsfw", kind: SettingKind::Double,
         label: "Filter threshold",
         description: Some("Default 0.8 was chosen by testing; change it only if needed. Lower blocks more."),
         min: Some(0.01), max: Some(0.99), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwGrid", group: "privacy", kind: SettingKind::IntChoice,
+        key: "privacy.nsfwGrid", group: "nsfw", kind: SettingKind::IntChoice,
         label: "Filter detail",
         description: Some("The filter looks at the whole screen at low resolution, then at smaller parts, so explicit images in small windows or thumbnails are caught. More detail uses more CPU: up to 6 checks per screenshot for quarters, 10 for ninths."),
         min: None, max: None, choices: CHOICES_NSFW_GRID, warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwDetector", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.nsfwDetector", group: "nsfw", kind: SettingKind::Bool,
         label: "Also detect partial nudity",
         description: Some("A second model looks for exposed and covered body parts, so suggestive images are caught too."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwDetectorThreshold", group: "privacy", kind: SettingKind::Double,
+        key: "privacy.nsfwDetectorThreshold", group: "nsfw", kind: SettingKind::Double,
         label: "Partial nudity threshold",
         description: Some("Default 0.4 was chosen by testing; change it only if needed. Lower blocks more, including suggestive images."),
         min: Some(0.01), max: Some(0.99), choices: &[], warning: None,
         enabled_when: Some(("privacy.nsfwDetector", "true")),
     },
     SettingDescriptor {
-        key: "privacy.nsfwDevice", group: "privacy", kind: SettingKind::Choice,
+        key: "privacy.nsfwDevice", group: "nsfw", kind: SettingKind::Choice,
         label: "Filter device",
         description: Some("Where the filter runs. If the chosen device fails, the CPU is used."),
         min: None, max: None, choices: CHOICES_NSFW_DEV, warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.nsfwGpuAdapter", group: "privacy", kind: SettingKind::Adapter,
+        key: "privacy.nsfwGpuAdapter", group: "nsfw", kind: SettingKind::Adapter,
         label: "Graphics card for the filter",
         description: Some("Automatic picks the first graphics card that is not integrated. Or pick one, or type part of its name."),
         min: None, max: None, choices: &[], warning: None,
@@ -778,50 +850,50 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("privacy.searchHistory", "true")),
     },
     SettingDescriptor {
-        key: "privacy.redactPasswords", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactPasswords", group: "redaction", kind: SettingKind::Bool,
         label: "Hide passwords",
         description: Some("Black out password boxes in the active window and text after labels such as \"Password:\" in screenshots and replays."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactCards", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactCards", group: "redaction", kind: SettingKind::Bool,
         label: "Hide card numbers",
         description: Some("Black out payment card numbers that pass the Luhn check."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactIds", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactIds", group: "redaction", kind: SettingKind::Bool,
         label: "Hide IBANs and ID numbers",
         description: Some("Black out IBANs, US social security numbers and numbers after labels such as \"ID\", \"passport\" or \"tax number\"."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactBirthDates", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactBirthDates", group: "redaction", kind: SettingKind::Bool,
         label: "Hide birth dates",
         description: Some("Black out dates after labels such as \"Date of birth\"."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactEmails", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactEmails", group: "redaction", kind: SettingKind::Bool,
         label: "Hide email addresses",
         description: Some("Black out email addresses. Search no longer finds them."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactPhones", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactPhones", group: "redaction", kind: SettingKind::Bool,
         label: "Hide phone numbers",
         description: Some("Black out phone numbers."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "privacy.redactNames", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactNames", group: "redaction", kind: SettingKind::Bool,
         label: "Hide people's names",
         description: Some("Black out names found by the name detector model. Needs text recognition. Can miss names and hide ordinary words."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ocr.enabled", "true")),
     },
     SettingDescriptor {
-        key: "privacy.redactAddresses", group: "privacy", kind: SettingKind::Bool,
+        key: "privacy.redactAddresses", group: "redaction", kind: SettingKind::Bool,
         label: "Hide street addresses",
         description: Some("Black out street addresses, postcodes and cities found by the name detector model. Needs text recognition."),
         min: None, max: None, choices: &[], warning: None,
@@ -1129,19 +1201,19 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
 
     // ---- retention ----
     SettingDescriptor {
-        key: "retention.days", group: "retention", kind: SettingKind::Int,
+        key: "retention.days", group: "storage", kind: SettingKind::Int,
         label: "Keep captures for (days)",
         description: None,
         min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "retention.progressiveAfterDays", group: "retention", kind: SettingKind::Int,
+        key: "retention.progressiveAfterDays", group: "storage", kind: SettingKind::Int,
         label: "Start thinning after (days)",
         description: Some("From this age, captures with the smallest change are deleted first, a little more each day. Window and app switches are kept. 0 turns thinning off."),
         min: Some(0.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "retention.progressiveOverDays", group: "retention", kind: SettingKind::Int,
+        key: "retention.progressiveOverDays", group: "storage", kind: SettingKind::Int,
         label: "Thin over (days)",
         description: Some("After this many more days only window and app switches are left, until the retention limit deletes them."),
         min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
@@ -2234,7 +2306,7 @@ mod tests {
     }
 
     #[test]
-    fn all_sixteen_schema_groups_have_descriptors() {
+    fn every_schema_group_has_descriptors() {
         for g in SETTINGS_NAV_GROUPS.iter().filter(|g| {
             !matches!(g.id, "osIntegrity" | "models" | "update") && page_of_group(g.id).is_none()
         }) {
@@ -2244,6 +2316,28 @@ mod tests {
                 g.id
             );
         }
+    }
+
+    #[test]
+    fn sections_cover_every_group_once_in_list_order() {
+        let flat: Vec<&str> = SETTINGS_NAV_SECTIONS.iter().flat_map(|s| s.groups.iter().copied()).collect();
+        let groups: Vec<&str> = SETTINGS_NAV_GROUPS.iter().map(|g| g.id).collect();
+        assert_eq!(groups, flat);
+        for d in ALL_SETTINGS {
+            assert!(groups.contains(&d.group), "{} is in a listed group", d.key);
+        }
+        for (g, _) in PAGE_GROUPS {
+            assert!(groups.contains(&g), "{g}");
+        }
+    }
+
+    #[test]
+    fn collapsed_sections_round_trip_and_drop_unknown_ids() {
+        assert_eq!(parse_collapsed(""), Vec::<&str>::new());
+        assert_eq!(parse_collapsed("diagnostics, capture,nope"), vec!["capture", "diagnostics"]);
+        assert_eq!(format_collapsed(&["diagnostics", "general"]), "general,diagnostics");
+        assert_eq!(renamed_group("Retention"), Some("storage"));
+        assert_eq!(section_of_group("nsfw").map(|s| s.id), Some("privacy"));
     }
 
     #[test]

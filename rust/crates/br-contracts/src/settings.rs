@@ -226,6 +226,10 @@ pub struct UiSettings {
     pub donate_shown: String,
     /// "Don't show this again" on the donation prompt: it then opens only from About or Home.
     pub donate_hidden: bool,
+    /// 0.4.5: Settings sections the user collapsed in the group list (comma-separated section
+    /// ids); empty = all open.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub settings_collapsed: String,
 }
 
 impl Default for UiSettings {
@@ -239,6 +243,7 @@ impl Default for UiSettings {
             onboarded: String::new(),
             donate_shown: String::new(),
             donate_hidden: false,
+            settings_collapsed: String::new(),
         }
     }
 }
@@ -747,7 +752,7 @@ pub struct LogSettings {
 impl Default for LogSettings {
     fn default() -> Self {
         Self {
-            level: "info".to_string(),
+            level: "error".to_string(),
         }
     }
 }
@@ -1166,6 +1171,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "ui.donateShown",
             s.ui.donate_shown.len() <= 32
                 && s.ui.donate_shown.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+        ),
+        (
+            "ui.settingsCollapsed",
+            s.ui.settings_collapsed.len() <= 256
+                && s.ui.settings_collapsed.bytes().all(|b| b.is_ascii_alphabetic() || b == b','),
         ),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),
