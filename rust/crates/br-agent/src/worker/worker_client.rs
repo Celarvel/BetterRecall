@@ -3,7 +3,8 @@
 
 //! Typed worker operations on top of [`WorkerSupervisor`] (`WorkerClient.cs`).
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use br_contracts::{BenchResult, BinaryFrame, OcrResult, TranscribeResult, WorkerRequest};
 use br_core::{CancelToken, EmbedError, QueryEmbedder};
@@ -47,14 +48,89 @@ fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
     }
 }
 
+/// 0.4.4 hotfix2 (user rule: screen reads first, then Whisper): the worker answers one request
+/// at a time, so a transcription sent while a screen read waits runs first and the read (and the
+/// replay's text masks) wait behind it. Transcriptions wait here while a screen read is waiting
+/// or running, at most [`Self::MAX_WAIT`], so speech is still transcribed on a busy screen.
+pub struct ScreenReadsFirst {
+    reads: Mutex<usize>,
+    cv: Condvar,
+}
+
+impl Default for ScreenReadsFirst {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScreenReadsFirst {
+    pub const MAX_WAIT: Duration = Duration::from_secs(30);
+    const POLL: Duration = Duration::from_millis(100);
+
+    pub fn new() -> Self {
+        Self {
+            reads: Mutex::new(0),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Marks a screen read as waiting or running until the guard drops.
+    pub fn read(&self) -> ScreenReadGuard<'_> {
+        *self.reads.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        ScreenReadGuard { gate: self }
+    }
+
+    pub fn reads(&self) -> usize {
+        *self.reads.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until no screen read is waiting or running, `max_wait` passed, or `ct` fired.
+    /// Returns false only when `ct` fired.
+    pub fn wait_for_reads(&self, max_wait: Duration, ct: &CancelToken) -> bool {
+        let until = Instant::now() + max_wait;
+        let mut n = self.reads.lock().unwrap_or_else(|e| e.into_inner());
+        while *n > 0 {
+            if ct.is_cancelled() {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            n = self
+                .cv
+                .wait_timeout(n, left.min(Self::POLL))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        !ct.is_cancelled()
+    }
+}
+
+pub struct ScreenReadGuard<'a> {
+    gate: &'a ScreenReadsFirst,
+}
+
+impl Drop for ScreenReadGuard<'_> {
+    fn drop(&mut self) {
+        let mut n = self.gate.reads.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        self.gate.cv.notify_all();
+    }
+}
+
 /// Typed worker operations on top of [`WorkerSupervisor`]. Starts the worker on demand.
 pub struct WorkerClient {
     supervisor: Arc<WorkerSupervisor>,
+    screen_reads: ScreenReadsFirst,
 }
 
 impl WorkerClient {
     pub fn new(supervisor: Arc<WorkerSupervisor>) -> Self {
-        Self { supervisor }
+        Self {
+            supervisor,
+            screen_reads: ScreenReadsFirst::new(),
+        }
     }
 
     pub fn supervisor(&self) -> &Arc<WorkerSupervisor> {
@@ -181,6 +257,12 @@ impl WorkerClient {
         language: &str,
         ct: &CancelToken,
     ) -> Result<TranscribeResult, WorkerError> {
+        if !self
+            .screen_reads
+            .wait_for_reads(ScreenReadsFirst::MAX_WAIT, ct)
+        {
+            return Err(WorkerError::Cancelled);
+        }
         let mut bytes = BinaryFrame::floats_to_bytes(pcm_16k_mono);
         let req = WorkerRequest {
             id: 0,
@@ -220,6 +302,7 @@ impl WorkerClient {
             entities: if entities { Some(true) } else { None },
             ..Default::default()
         };
+        let _read = self.screen_reads.read();
         let reply = self.call(req, bgra, ct, false)?;
         reply
             .header

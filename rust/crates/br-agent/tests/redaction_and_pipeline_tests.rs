@@ -1757,7 +1757,10 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
     assert!(until(|| pipe.masks_unchecked(), Duration::from_secs(5)));
     assert!(!cs.replay_text_unchecked());
+    // 0.4.4 hotfix2: a read succeeded a moment ago, so 5 s is slow, not broken.
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert!(!cs.replay_text_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_READING_MS);
     assert!(cs.replay_text_unchecked());
     settings.lock().unwrap().ocr.enabled = false;
     assert!(!cs.replay_text_unchecked());
@@ -2070,9 +2073,9 @@ fn m2_worker_start_and_queue_drops_mark_masks_unchecked_until_a_newer_grab_reads
         || reader.calls.load(Ordering::Acquire) >= reads + 7,
         Duration::from_secs(5)
     ));
-    // A negative check: give a wrongly cleared flag time to show.
-    thread::sleep(Duration::from_millis(80));
-    assert!(pipe.masks_unchecked());
+    // 0.4.4 hotfix2: the full queue dropped its oldest grab and kept the newest, so the
+    // queued reads check the screen (before, the refused newest grab kept it unchecked).
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
 
     pipe.post(non_forced_grab(0, 64, 32, 120, true, false, None));
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
@@ -3142,4 +3145,126 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     assert!(!pipe.masks_unchecked());
     assert!(!cs.replay_text_unchecked());
     pipe.stop();
+}
+
+/// 0.4.4 hotfix2: a full queue drops its oldest grab. Refusing the newest kept six old grabs while
+/// every refusal raised the monitor's "unchecked since" stamp past them, so their reads never
+/// counted and the screen stayed unchecked (main PC, reads slowed down behind Whisper).
+#[test]
+fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
+    let reader = BlockedReader::new();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        Some(Duration::from_secs(300)),
+    );
+    pipe.track_monitors(&[0]);
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+    for i in 1..=20u64 {
+        pipe.post(white_grab(0, 64, 32, None, i, None));
+    }
+    assert_eq!(14, pipe.dropped());
+    assert!(pipe.monitor_unchecked(0));
+    reader.release();
+    assert!(
+        until(|| !pipe.monitor_unchecked(0), Duration::from_secs(10)),
+        "the newest grabs were read, so the screen counts as checked"
+    );
+    pipe.stop();
+}
+
+/// 0.4.4 hotfix2: the replay-text warning times the longest-unchecked screen. Before, it timed
+/// "some screen unchecked", which never ended while three screens were read in turn.
+#[test]
+fn warning_clock_follows_each_screen_not_any_screen() {
+    let fail = Arc::new(AtomicBool::new(false));
+    let f2 = fail.clone();
+    let reader = SwitchReader::with_answer(move || {
+        if f2.load(Ordering::Acquire) {
+            Err(WorkerError::Reply("busy".to_string()))
+        } else {
+            Ok(OcrResult {
+                lines: Vec::new(),
+                engine: "fake".to_string(),
+                ms: 1.0,
+                entities_missing: false,
+            })
+        }
+    });
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        Some(Duration::from_secs(300)),
+    );
+    pipe.track_monitors(&[0, 1]);
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    pipe.post(white_grab(1, 64, 32, None, 2, None));
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    assert!(pipe.reads_working());
+
+    fail.store(true, Ordering::Release);
+    pipe.post(white_grab(0, 64, 32, None, 3, None));
+    assert!(until(|| pipe.monitor_unchecked(0), Duration::from_secs(5)));
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - 60_000);
+    assert!(pipe.unchecked_for_ms() >= 60_000, "screen 0 really waits a minute");
+
+    pipe.post(white_grab(1, 64, 32, None, 4, None));
+    assert!(until(|| pipe.monitor_unchecked(1), Duration::from_secs(5)));
+    fail.store(false, Ordering::Release);
+    pipe.post(white_grab(0, 64, 32, None, 5, None));
+    assert!(until(|| !pipe.monitor_unchecked(0), Duration::from_secs(5)));
+    assert!(pipe.masks_unchecked(), "screen 1 still waits");
+    assert!(
+        pipe.unchecked_for_ms() < CaptureService::WARN_AFTER_MS,
+        "screen 1 only just became unchecked: {} ms",
+        pipe.unchecked_for_ms()
+    );
+    pipe.stop();
+}
+
+/// 0.4.4 hotfix2 (user rule: screen reads first, then Whisper).
+#[test]
+fn transcription_waits_for_screen_reads() {
+    use br_agent::worker::ScreenReadsFirst;
+    use br_core::CancelSource;
+    let gate = Arc::new(ScreenReadsFirst::new());
+    let cs = CancelSource::new();
+    assert!(gate.wait_for_reads(Duration::from_secs(5), &cs.token()), "no read: goes at once");
+
+    let read = gate.read();
+    assert_eq!(1, gate.reads());
+    let g2 = gate.clone();
+    let tok = cs.token();
+    let waiter = thread::spawn(move || {
+        let t0 = std::time::Instant::now();
+        let ok = g2.wait_for_reads(Duration::from_secs(10), &tok);
+        (ok, t0.elapsed())
+    });
+    thread::sleep(Duration::from_millis(300));
+    drop(read);
+    let (ok, waited) = waiter.join().unwrap();
+    assert!(ok);
+    assert!(waited >= Duration::from_millis(250) && waited < Duration::from_secs(5));
+    assert_eq!(0, gate.reads());
+
+    let _held = gate.read();
+    let t0 = std::time::Instant::now();
+    assert!(gate.wait_for_reads(Duration::from_millis(200), &cs.token()), "max wait: goes anyway");
+    assert!(t0.elapsed() >= Duration::from_millis(150));
+    cs.cancel();
+    assert!(!gate.wait_for_reads(Duration::from_secs(10), &cs.token()), "cancelled");
 }
