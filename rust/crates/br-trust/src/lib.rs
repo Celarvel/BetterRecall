@@ -9,6 +9,7 @@
 
 mod base64;
 mod canonical;
+pub mod pq;
 mod time;
 
 #[cfg(feature = "testkit")]
@@ -26,8 +27,11 @@ use sha2::{Digest, Sha256};
 
 pub use time::parse_rfc3339_utc;
 
-/// Current trust file format version.
+/// Classical trust file format (ECDSA P-256 only), read by every version.
 pub const TRUST_FORMAT: u32 = 1;
+/// 0.4.5 hybrid trust file format (`trust-pq-N.json`): every key also has an ML-DSA-65 half and
+/// every signature needs both halves.
+pub const TRUST_FORMAT_PQ: u32 = 2;
 /// Release signature threshold currently enforced (`release.threshold` exists for future multi-sig).
 pub const RELEASE_THRESHOLD_V1: u32 = 1;
 /// Maximum number of release keys that may be `active` at the same time.
@@ -158,6 +162,9 @@ pub struct KeyEntry {
     pub added: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<Vec<String>>,
+    /// 0.4.5: base64 ML-DSA-65 public key; required in format 2, absent in format 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65: Option<String>,
 }
 
 impl KeyEntry {
@@ -199,6 +206,10 @@ pub struct SigEntry {
     pub keyid: String,
     /// Base64-encoded raw 64-byte IEEE P1363 signature (`r || s`).
     pub sig: String,
+    /// 0.4.5: base64 ML-DSA-65 signature over the same bytes (hybrid `*.pq.sig.json` and
+    /// `trust-pq-N.sig.json` only; never in the classical files 0.4.4 and older read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65: Option<String>,
 }
 
 /// Verification context that decides which release key statuses, channels, and expiry rules apply.
@@ -240,9 +251,9 @@ impl TrustFile {
 
     /// Validates all structural, key-ID, role, status, channel, and threshold invariants.
     pub fn validate(&self) -> Result<(), TrustError> {
-        if self.format != TRUST_FORMAT {
+        if self.format != TRUST_FORMAT && self.format != TRUST_FORMAT_PQ {
             return Err(TrustError::BadFormat(format!(
-                "unsupported trust format {} (expected {TRUST_FORMAT})",
+                "unsupported trust format {} (expected {TRUST_FORMAT} or {TRUST_FORMAT_PQ})",
                 self.format
             )));
         }
@@ -289,6 +300,20 @@ impl TrustFile {
                 return Err(TrustError::BadFormat(format!(
                     "key map id '{map_id}' does not match public key id '{derived}'"
                 )));
+            }
+            match (self.format, &entry.mldsa65) {
+                (TRUST_FORMAT_PQ, Some(p)) => pq::check_public(p)?,
+                (TRUST_FORMAT_PQ, None) => {
+                    return Err(TrustError::BadFormat(format!(
+                        "key '{map_id}' needs an mldsa65 public key in a format {TRUST_FORMAT_PQ} trust file"
+                    )));
+                }
+                (_, Some(_)) => {
+                    return Err(TrustError::BadFormat(format!(
+                        "key '{map_id}' must not have mldsa65 in a format {TRUST_FORMAT} trust file"
+                    )));
+                }
+                (_, None) => {}
             }
 
             match entry.role {
@@ -461,7 +486,7 @@ impl VerifiedTrust {
                 continue;
             };
 
-            if verify_p256_sig(bytes, &entry.sig, &key_entry.public).is_err() {
+            if verify_entry(bytes, entry, key_entry).is_err() {
                 if matches!(first_err, None | Some(TrustError::UnknownKey)) {
                     first_err = Some(TrustError::BadSignature);
                 }
@@ -562,7 +587,7 @@ pub fn verify_root(
         if key_entry.role != Role::Root {
             continue;
         }
-        if verify_p256_sig(file_bytes, &entry.sig, &key_entry.public).is_ok() {
+        if verify_entry(file_bytes, entry, key_entry).is_ok() {
             valid_signers.insert(entry.keyid.as_str());
         }
     }
@@ -594,6 +619,12 @@ pub fn verify_next(
         .ok_or(TrustError::VersionNotNext)?;
     if next.version != expected {
         return Err(TrustError::VersionNotNext);
+    }
+    if next.format != prev.format {
+        return Err(TrustError::BadFormat(format!(
+            "trust format changed from {} to {} inside one chain",
+            prev.format, next.format
+        )));
     }
 
     verify_root(next_bytes, next_sig, prev)?;
@@ -658,7 +689,20 @@ pub fn sign_bytes(bytes: &[u8], private_pkcs8_pem: &str) -> Result<SigEntry, Tru
     Ok(SigEntry {
         keyid: id,
         sig: sig_b64,
+        mldsa65: None,
     })
+}
+
+/// 0.4.5: hybrid signature entry: the P-256 signature of [`sign_bytes`] plus the ML-DSA-65
+/// signature of the key whose seed is `mldsa_seed`.
+pub fn sign_bytes_hybrid(
+    bytes: &[u8],
+    private_pkcs8_pem: &str,
+    mldsa_seed: &[u8; pq::SEED_LEN],
+) -> Result<SigEntry, TrustError> {
+    let mut entry = sign_bytes(bytes, private_pkcs8_pem)?;
+    entry.mldsa65 = Some(pq::sign(bytes, mldsa_seed)?);
+    Ok(entry)
 }
 
 /// Adds `entry` to `sig`, replacing any existing signature entry with the same `keyid`.
@@ -668,6 +712,7 @@ pub fn add_signature(sig: &mut SigFile, entry: SigEntry) {
         if existing.keyid == entry.keyid {
             if !replaced {
                 existing.sig = entry.sig.clone();
+                existing.mldsa65 = entry.mldsa65.clone();
                 replaced = true;
                 true
             } else {
@@ -689,6 +734,17 @@ fn root_set_differs(a: &RootSet, b: &RootSet) -> bool {
     let set_a: BTreeSet<&str> = a.keys.iter().map(String::as_str).collect();
     let set_b: BTreeSet<&str> = b.keys.iter().map(String::as_str).collect();
     set_a != set_b
+}
+
+/// One signature entry against one key: the P-256 part always; the ML-DSA-65 part too when the
+/// key has one (format 2), so a hybrid key never accepts a P-256-only signature.
+fn verify_entry(bytes: &[u8], entry: &SigEntry, key: &KeyEntry) -> Result<(), TrustError> {
+    verify_p256_sig(bytes, &entry.sig, &key.public)?;
+    if let Some(public) = &key.mldsa65 {
+        let sig = entry.mldsa65.as_deref().ok_or(TrustError::BadSignature)?;
+        pq::verify(bytes, sig, public)?;
+    }
+    Ok(())
 }
 
 fn verify_p256_sig(bytes: &[u8], sig_b64: &str, public_pem: &str) -> Result<(), TrustError> {

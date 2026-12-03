@@ -14,14 +14,18 @@ use rand_core::OsRng;
 
 use crate::{
     KeyEntry, KeyStatus, RELEASE_THRESHOLD_V1, ReleasePolicy, RevokeReason, Role, RootSet, SigFile,
-    TRUST_FORMAT, TrustFile, add_signature, keyid, sign_bytes,
+    TRUST_FORMAT, TRUST_FORMAT_PQ, TrustFile, add_signature, keyid, pq, sign_bytes,
+    sign_bytes_hybrid,
 };
+use rand_core::RngCore;
 
 /// One generated P-256 key pair with its trust keyid.
 pub struct KeyPair {
     pub id: String,
     pub priv_pem: String,
     pub pub_pem: String,
+    /// 0.4.5: ML-DSA-65 seed of this key's post-quantum half.
+    pub mldsa_seed: [u8; 32],
 }
 
 impl KeyPair {
@@ -36,10 +40,13 @@ impl KeyPair {
             .to_public_key_pem(LineEnding::LF)
             .expect("encode spki pem");
         let id = keyid(&pub_pem).expect("keyid");
+        let mut mldsa_seed = [0u8; 32];
+        OsRng.fill_bytes(&mut mldsa_seed);
         Self {
             id,
             priv_pem,
             pub_pem,
+            mldsa_seed,
         }
     }
 
@@ -55,6 +62,7 @@ impl KeyPair {
             owner: None,
             added: None,
             channels: None,
+            mldsa65: None,
         }
     }
 
@@ -70,6 +78,7 @@ impl KeyPair {
             owner: Some(owner.to_string()),
             added: Some(since),
             channels,
+            mldsa65: None,
         }
     }
 
@@ -77,6 +86,34 @@ impl KeyPair {
     pub fn sign_json(&self, bytes: &[u8]) -> Vec<u8> {
         sign_with(bytes, &[self]).to_canonical_bytes().expect("sig bytes")
     }
+
+    /// Canonical hybrid `SigFile` JSON (P-256 + ML-DSA-65) over `bytes` by this key alone.
+    pub fn sign_json_pq(&self, bytes: &[u8]) -> Vec<u8> {
+        sign_with_pq(bytes, &[self]).to_canonical_bytes().expect("sig bytes")
+    }
+
+    /// Base64 ML-DSA-65 public key of this key's post-quantum half.
+    pub fn mldsa_public(&self) -> String {
+        pq::public_from_seed(&self.mldsa_seed)
+    }
+
+    /// `entry` with this key's ML-DSA-65 public key added (format 2).
+    pub fn with_pq(&self, mut entry: KeyEntry) -> KeyEntry {
+        entry.mldsa65 = Some(self.mldsa_public());
+        entry
+    }
+}
+
+/// Hybrid `SigFile` over `bytes` signed by every key in `signers`.
+pub fn sign_with_pq(bytes: &[u8], signers: &[&KeyPair]) -> SigFile {
+    let mut sig = SigFile::default();
+    for kp in signers {
+        add_signature(
+            &mut sig,
+            sign_bytes_hybrid(bytes, &kp.priv_pem, &kp.mldsa_seed).expect("sign_bytes_hybrid"),
+        );
+    }
+    sig
 }
 
 /// `SigFile` over `bytes` signed by every key in `signers`.
@@ -109,21 +146,34 @@ pub struct TestChain {
     /// `(trust-N.json, trust-N.sig.json)` bytes, index 0 = version 1.
     pub versions: Vec<(Vec<u8>, Vec<u8>)>,
     pub current: TrustFile,
+    /// 0.4.5: hybrid chain (`trust-pq-N`, format 2, every signature P-256 + ML-DSA-65).
+    pub pq: bool,
 }
 
 impl TestChain {
     /// Version 1 with `release` keys active (`(key, owner)`), expiring at `expires` (RFC 3339 UTC).
     pub fn new(release: &[(&KeyPair, &str)], expires: &str) -> Self {
+        Self::build(release, expires, false)
+    }
+
+    /// 0.4.5: hybrid chain, format 2, every key with an ML-DSA-65 half.
+    pub fn new_pq(release: &[(&KeyPair, &str)], expires: &str) -> Self {
+        Self::build(release, expires, true)
+    }
+
+    fn build(release: &[(&KeyPair, &str)], expires: &str, pq: bool) -> Self {
         let roots = [KeyPair::generate(), KeyPair::generate(), KeyPair::generate()];
         let mut keys = BTreeMap::new();
         for r in &roots {
-            keys.insert(r.id.clone(), r.root_entry());
+            let e = r.root_entry();
+            keys.insert(r.id.clone(), if pq { r.with_pq(e) } else { e });
         }
         for (kp, owner) in release {
-            keys.insert(kp.id.clone(), kp.release_entry(owner, 1, None));
+            let e = kp.release_entry(owner, 1, None);
+            keys.insert(kp.id.clone(), if pq { kp.with_pq(e) } else { e });
         }
         let current = TrustFile {
-            format: TRUST_FORMAT,
+            format: if pq { TRUST_FORMAT_PQ } else { TRUST_FORMAT },
             version: 1,
             expires: expires.to_string(),
             root: RootSet {
@@ -139,6 +189,7 @@ impl TestChain {
             roots,
             versions: Vec::new(),
             current,
+            pq,
         };
         chain.seal();
         chain
@@ -155,7 +206,9 @@ impl TestChain {
 
     fn seal(&mut self) {
         let bytes = self.current.to_canonical_bytes().expect("trust bytes");
-        let sig = sign_with(&bytes, &[&self.roots[0], &self.roots[1]])
+        let signers = [&self.roots[0], &self.roots[1]];
+        let sig = if self.pq { sign_with_pq(&bytes, &signers) } else { sign_with(&bytes, &signers) };
+        let sig = sig
             .to_canonical_bytes()
             .expect("sig bytes");
         self.versions.push((bytes, sig));
@@ -172,8 +225,9 @@ impl TestChain {
         fs::create_dir_all(dir).expect("create trust dir");
         for v in from..=to {
             let (t, s) = self.files(v);
-            fs::write(dir.join(format!("trust-{v}.json")), t).expect("write trust");
-            fs::write(dir.join(format!("trust-{v}.sig.json")), s).expect("write trust sig");
+            let stem = if self.pq { "trust-pq" } else { "trust" };
+            fs::write(dir.join(format!("{stem}-{v}.json")), t).expect("write trust");
+            fs::write(dir.join(format!("{stem}-{v}.sig.json")), s).expect("write trust sig");
         }
     }
 }

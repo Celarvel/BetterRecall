@@ -355,6 +355,11 @@ impl DataPaths {
         Self::updates_dir(home).join("trust")
     }
 
+    /// 0.4.5: stored hybrid (post-quantum) trust chain, kept apart from the classical one.
+    pub fn trust_pq_dir(home: &Path) -> PathBuf {
+        Self::updates_dir(home).join("trust-pq")
+    }
+
     pub fn logs_dir(home: &Path) -> PathBuf {
         home.join("logs")
     }

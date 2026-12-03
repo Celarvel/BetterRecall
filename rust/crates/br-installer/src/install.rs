@@ -1258,7 +1258,7 @@ fn persist_payload_trust(
     if max_ver <= existing_ver {
         return;
     }
-    let trust_dir = DataPaths::trust_dir(home);
+    let trust_dir = v1.local_trust_dir(home);
     if let Err(e) = fs::create_dir_all(&trust_dir) {
         log_line(
             home,

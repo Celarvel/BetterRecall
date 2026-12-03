@@ -1312,7 +1312,7 @@ impl UpdateManager {
         v1: &TrustRoot,
         now: SystemTime,
     ) -> Result<VerifiedTrust, br_integrity::IntegrityError> {
-        let trust_dir = DataPaths::trust_dir(&self.home);
+        let trust_dir = v1.local_trust_dir(&self.home);
         let from_home = br_integrity::load_trust_from_dir(
             v1,
             Some(&trust_dir),
@@ -1446,15 +1446,16 @@ impl UpdateManager {
             .load_current_trust(v1, now_sys)
             .map_err(|e| TrustFetchErr::InvalidRoot(e.to_string()))?;
         let mut current = initial.trust;
-        let trust_dir = DataPaths::trust_dir(&self.home);
+        let trust_dir = v1.local_trust_dir(&self.home);
         let trust_prefix = format!("{}download/trust/", cfg.allowed_prefix);
+        let stem = v1.remote_trust_stem();
 
         for _ in 0..MAX_TRUST_STEPS_PER_CHECK {
             let Some(next_ver) = current.version.checked_add(1) else {
                 break;
             };
-            let json_url = format!("{trust_prefix}trust-{next_ver}.json");
-            let sig_url = format!("{trust_prefix}trust-{next_ver}.sig.json");
+            let json_url = format!("{trust_prefix}{stem}-{next_ver}.json");
+            let sig_url = format!("{trust_prefix}{stem}-{next_ver}.sig.json");
             if !json_url.starts_with(&cfg.allowed_prefix)
                 || !sig_url.starts_with(&cfg.allowed_prefix)
             {
@@ -1588,6 +1589,11 @@ impl UpdateManager {
 
         // K3: Fetch the trust chain before checking the release feed.
         let now_sys = system_time_from_utc(now);
+        // 0.4.5: a hybrid trust root reads the hybrid signature asset.
+        let sig_name = cfg
+            .trust_root
+            .as_ref()
+            .map_or(UPDATE_SIG_JSON, |r| r.update_sig_asset());
         let verified_trust = match cfg.trust_root.as_ref() {
             Some(v1) => match self.fetch_trust_chain(cfg, v1, &dl, &asset_headers, now_sys, &cancel) {
                 Ok(t) => Some(t),
@@ -1640,7 +1646,7 @@ impl UpdateManager {
                 continue;
             }
             let has_manifest = rel.assets.iter().any(|a| a.name == UPDATE_JSON);
-            let has_sig = rel.assets.iter().any(|a| a.name == UPDATE_SIG_JSON);
+            let has_sig = rel.assets.iter().any(|a| a.name == sig_name);
             if !has_manifest || !has_sig {
                 continue;
             }
@@ -1675,8 +1681,8 @@ impl UpdateManager {
         let Some(manifest_asset) = rel.assets.iter().find(|a| a.name == UPDATE_JSON) else {
             return CheckOutcome::Rejected("Release is missing update.json.".to_string());
         };
-        let Some(sig_asset) = rel.assets.iter().find(|a| a.name == UPDATE_SIG_JSON) else {
-            return CheckOutcome::Rejected("Release is missing update.sig.json.".to_string());
+        let Some(sig_asset) = rel.assets.iter().find(|a| a.name == sig_name) else {
+            return CheckOutcome::Rejected(format!("Release is missing {sig_name}."));
         };
 
         if !manifest_asset
@@ -2040,7 +2046,10 @@ fn clean_other_version_dirs(updates_root: &Path, keep_version: &str) {
         }
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.eq_ignore_ascii_case(keep_version) || name_str.eq_ignore_ascii_case("trust") {
+        if name_str.eq_ignore_ascii_case(keep_version)
+            || name_str.eq_ignore_ascii_case("trust")
+            || name_str.eq_ignore_ascii_case("trust-pq")
+        {
             continue;
         }
         let _ = fs::remove_dir_all(entry.path());
