@@ -1229,6 +1229,7 @@ fn thumbnailer_resizes_to_webp_and_caches_in_ram() {
         change: None,
         switch: false,
         text: None,
+        ocr_rev: None,
     });
     let s_for_t = store.clone();
     let thumbs = AgentThumbnailer::new(

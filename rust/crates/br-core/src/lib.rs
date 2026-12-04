@@ -53,7 +53,7 @@ pub use recommender::{EncoderProbe, Recommender};
 pub use settings_store::SettingsStore;
 pub use sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 pub use store::{
-    BinaryVectorIndex, CaptureExporter, EncryptedStore, ExportJournal, Ids, StoreError,
-    VectorCandidate, VectorFilter, VectorIndex,
+    BinaryVectorIndex, CaptureExporter, EncryptedStore, ExportJournal, Ids, StaleOcrRow,
+    StoreError, VectorCandidate, VectorFilter, VectorIndex,
 };
 pub use traits::{AgentControl, AgentError, EmbedError, QueryEmbedder, Thumbnailer};

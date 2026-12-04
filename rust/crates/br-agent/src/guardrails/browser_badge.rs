@@ -11,12 +11,12 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
-    IUIAutomationTreeWalker, TreeScope_Descendants, UIA_ClassNamePropertyId,
-    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_NamePropertyId, UIA_ToolBarControlTypeId, UIA_ValueValuePropertyId,
+    AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
+    IUIAutomationCondition, IUIAutomationElement, TreeScope_Children, TreeScope_Descendants,
+    TreeScope_Element, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_NamePropertyId,
+    UIA_ToolBarControlTypeId, UIA_ValueValuePropertyId,
 };
-use windows::core::BSTR;
 
 use crate::guardrails::policy::{BadgeResult, GuardrailPolicy};
 use crate::native::{get_window_text, tick_count64};
@@ -25,12 +25,16 @@ use crate::util::AgentLog;
 /// Must be created and used on a COM-initialised (MTA) thread.
 pub struct BrowserBadgeDetector {
     uia: IUIAutomation,
-    badge_condition: IUIAutomationCondition,
-    toolbar_condition: IUIAutomationCondition,
     edit_condition: IUIAutomationCondition,
-    walker: IUIAutomationTreeWalker,
+    true_condition: IUIAutomationCondition,
+    /// Name, class and control type of each child, fetched in one call per container.
+    cache_request: IUIAutomationCacheRequest,
     /// Per window: result, when it was found, and a hash of the window title then.
     cache: HashMap<isize, (BadgeResult, i64, u64)>,
+    /// Per window: a title hash not yet checked and when it was first seen (0.4.5 settle).
+    title_seen: HashMap<isize, (u64, i64)>,
+    /// Per window: its first toolbar (address bar host), found by the badge walk.
+    toolbars: HashMap<isize, IUIAutomationElement>,
     sites: HashMap<isize, (String, i64)>,
     last_check_ms: f64,
     short_cache: bool,
@@ -91,13 +95,6 @@ impl BrowserBadgeDetector {
         let uia: IUIAutomation =
             unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| format!("CoCreateInstance CUIAutomation: {e}"))?;
-        let toolbar_condition = unsafe {
-            uia.CreatePropertyCondition(
-                UIA_ControlTypePropertyId,
-                &VARIANT::from(UIA_ToolBarControlTypeId.0),
-            )
-        }
-        .map_err(|e| format!("CreatePropertyCondition toolbar: {e}"))?;
         let edit_condition = unsafe {
             uia.CreatePropertyCondition(
                 UIA_ControlTypePropertyId,
@@ -106,34 +103,35 @@ impl BrowserBadgeDetector {
         }
         .map_err(|e| format!("CreatePropertyCondition edit: {e}"))?;
 
-        let mut cond: Option<IUIAutomationCondition> = None;
-        let props = Self::BADGE_NAMES
-            .iter()
-            .map(|&n| (UIA_NamePropertyId, n))
-            .chain(
-                Self::AVATAR_CLASSES
-                    .iter()
-                    .map(|&c| (UIA_ClassNamePropertyId, c)),
-            );
-        for (prop, value) in props {
-            let c = unsafe { uia.CreatePropertyCondition(prop, &VARIANT::from(BSTR::from(value))) }
-                .map_err(|e| format!("CreatePropertyCondition name: {e}"))?;
-            cond = Some(match cond {
-                None => c,
-                Some(prev) => unsafe { uia.CreateOrCondition(&prev, &c) }
-                    .map_err(|e| format!("CreateOrCondition: {e}"))?,
-            });
+        let true_condition =
+            unsafe { uia.CreateTrueCondition() }.map_err(|e| format!("CreateTrueCondition: {e}"))?;
+        let cache_request = unsafe { uia.CreateCacheRequest() }
+            .map_err(|e| format!("CreateCacheRequest: {e}"))?;
+        unsafe {
+            for prop in [
+                UIA_NamePropertyId,
+                UIA_ClassNamePropertyId,
+                UIA_ControlTypePropertyId,
+            ] {
+                cache_request
+                    .AddProperty(prop)
+                    .map_err(|e| format!("AddProperty: {e}"))?;
+            }
+            cache_request
+                .SetTreeScope(TreeScope_Element)
+                .map_err(|e| format!("SetTreeScope: {e}"))?;
+            cache_request
+                .SetAutomationElementMode(AutomationElementMode_Full)
+                .map_err(|e| format!("SetAutomationElementMode: {e}"))?;
         }
-        let badge_condition = cond.ok_or_else(|| "empty badge list".to_string())?;
-        let walker = unsafe { uia.ControlViewWalker() }
-            .map_err(|e| format!("ControlViewWalker: {e}"))?;
         Ok(Self {
             uia,
-            badge_condition,
-            toolbar_condition,
             edit_condition,
-            walker,
+            true_condition,
+            cache_request,
             cache: HashMap::new(),
+            title_seen: HashMap::new(),
+            toolbars: HashMap::new(),
             sites: HashMap::new(),
             last_check_ms: 0.0,
             short_cache: false,
@@ -147,17 +145,36 @@ impl BrowserBadgeDetector {
     pub fn check(&mut self, hwnd: isize) -> BadgeResult {
         let now = tick_count64();
         let title = Self::title_hash(&get_window_text(hwnd));
-        if let Some(&(res, at, seen)) = self.cache.get(&hwnd)
-            && Self::cached_still_good(res, now.saturating_sub(at), seen == title)
-        {
-            return res;
+        if let Some(&(res, at, seen)) = self.cache.get(&hwnd) {
+            if Self::cached_still_good(res, now.saturating_sub(at), seen == title) {
+                self.title_seen.remove(&hwnd);
+                return res;
+            }
+            // 0.4.5: a tab opening or closing changes the title while the browser rebuilds its
+            // tree; checking then stalls it. A not-private answer holds until the new title has
+            // stayed for TITLE_SETTLE_MS (a window does not turn private by changing tabs).
+            if seen != title {
+                let since = match self.title_seen.get(&hwnd) {
+                    Some(&(h, t)) if h == title => t,
+                    _ => {
+                        self.title_seen.insert(hwnd, (title, now));
+                        now
+                    }
+                };
+                if Self::title_settling(res, now.saturating_sub(since)) {
+                    return res;
+                }
+            }
         }
+        self.title_seen.remove(&hwnd);
         let t0 = Instant::now();
         self.short_cache = false;
         let r = self.probe(hwnd);
         self.last_check_ms = t0.elapsed().as_secs_f64() * 1000.0;
         if self.cache.len() > 256 {
             self.cache.clear();
+            self.title_seen.clear();
+            self.toolbars.clear();
         }
         let stamp = if self.short_cache && r == BadgeResult::NoBadge {
             now - (Self::NO_BADGE_TTL_MS - 5_000)
@@ -170,6 +187,33 @@ impl BrowserBadgeDetector {
 
     /// How long a "not private" answer is kept for one window (was 30 s).
     pub const NO_BADGE_TTL_MS: i64 = 10_000;
+
+    /// 0.4.5: how long a new window title must stay before a not-private window is checked again.
+    pub const TITLE_SETTLE_MS: i64 = 1_000;
+
+    /// 0.4.5: the walk of the browser's own controls stops after this many elements.
+    pub const MAX_WALK_ELEMENTS: usize = 600;
+
+    /// 0.4.5: whether a cached answer still holds while a changed title settles. Only a
+    /// not-private answer waits; a failed check or no answer is checked at once.
+    pub fn title_settling(res: BadgeResult, ms_since_title_change: i64) -> bool {
+        res == BadgeResult::NoBadge && ms_since_title_change < Self::TITLE_SETTLE_MS
+    }
+
+    /// 0.4.5: whether a walked element's children are skipped: web page content (a Document)
+    /// and the window that hosts it. Searching them made the browser build its whole page tree.
+    pub fn prune_subtree(control_type: i32, class: &str) -> bool {
+        control_type == UIA_DocumentControlTypeId.0 || class == "Chrome_RenderWidgetHostHWND"
+    }
+
+    /// 0.4.5: whether a walked element outside web content marks a private window.
+    pub fn element_marks_private(class: &str, name: &str) -> bool {
+        if Self::AVATAR_CLASSES.contains(&class) {
+            Self::avatar_name_is_private(name)
+        } else {
+            Self::BADGE_NAMES.contains(&name)
+        }
+    }
 
     /// 0.4.4 hotfix2: whether a cached answer for a window still holds. A private window stays
     /// private; any other answer is checked again once the window title changes (a new page or
@@ -196,21 +240,64 @@ impl BrowserBadgeDetector {
         Self::PRIVATE_WORDS.iter().any(|w| n.contains(w))
     }
 
-    /// True when `el` lies inside web page content (a Document), where a link or heading may be
-    /// named "Private" without the window being private.
-    fn inside_document(&self, el: &IUIAutomationElement) -> bool {
-        let mut cur = el.clone();
-        for _ in 0..64 {
-            let Ok(parent) = (unsafe { self.walker.GetParentElement(&cur) }) else {
-                return false;
+    /// 0.4.5: walks the browser's own controls (title bar, tab strip, toolbars, profile button)
+    /// depth first, one cached-children call per container, never entering web content.
+    /// Returns whether a toolbar was seen and whether a private marker was found; the first
+    /// toolbar is kept for [`Self::read_site`]. `Err` when a call failed.
+    fn walk_chrome(&mut self, hwnd: isize, root: &IUIAutomationElement) -> Result<(bool, bool), ()> {
+        let mut stack: Vec<IUIAutomationElement> = vec![root.clone()];
+        let mut seen = 0usize;
+        let mut toolbar: Option<IUIAutomationElement> = None;
+        while let Some(node) = stack.pop() {
+            let kids = match unsafe {
+                node.FindAllBuildCache(TreeScope_Children, &self.true_condition, &self.cache_request)
+            } {
+                Ok(k) => k,
+                // A null array (nothing found) comes back as an error whose code is S_OK.
+                Err(e) if e.code().is_ok() => continue,
+                Err(e) => {
+                    AgentLog::debug(&format!("uia badge walk failed: {e}"));
+                    return Err(());
+                }
             };
-            if unsafe { parent.CurrentControlType() }.is_ok_and(|t| t == UIA_DocumentControlTypeId)
-            {
-                return true;
+            let n = unsafe { kids.Length() }.unwrap_or(0);
+            let mut next = Vec::new();
+            for i in 0..n {
+                let Ok(el) = (unsafe { kids.GetElement(i) }) else {
+                    return Err(());
+                };
+                seen += 1;
+                let class = unsafe { el.CachedClassName() }
+                    .map(|b| b.to_string())
+                    .unwrap_or_default();
+                let name = cached_name(&el);
+                let control = unsafe { el.CachedControlType() }.map(|t| t.0).unwrap_or(0);
+                if Self::element_marks_private(&class, &name) {
+                    return Ok((true, true));
+                }
+                if control == UIA_ToolBarControlTypeId.0 && toolbar.is_none() {
+                    toolbar = Some(el.clone());
+                }
+                if !Self::prune_subtree(control, &class) {
+                    next.push(el);
+                }
             }
-            cur = parent;
+            if seen >= Self::MAX_WALK_ELEMENTS {
+                break;
+            }
+            // Depth first in document order, like the FindFirst it replaces.
+            stack.extend(next.into_iter().rev());
         }
-        false
+        let has_toolbar = toolbar.is_some();
+        match toolbar {
+            Some(t) => {
+                self.toolbars.insert(hwnd, t);
+            }
+            None => {
+                self.toolbars.remove(&hwnd);
+            }
+        }
+        Ok((has_toolbar, false))
     }
 
     fn probe(&mut self, hwnd: isize) -> BadgeResult {
@@ -225,48 +312,18 @@ impl BrowserBadgeDetector {
         if Self::root_name_is_private(Some(&root_name)) {
             return BadgeResult::Private;
         }
-        match unsafe { root.FindFirst(TreeScope_Descendants, &self.toolbar_condition) } {
-            Ok(_) => {}
-            // windows-rs maps a null result (S_OK, nothing found) to an error whose code is S_OK.
-            Err(e) if e.code().is_ok() => {
+        // 0.4.4 hotfix2 searched the whole window, web page included, with FindAll; Chromium
+        // answers on its UI thread and builds the page's accessibility tree for it, which made
+        // tab opening and closing stutter. 0.4.5 walks only the browser's own controls.
+        match self.walk_chrome(hwnd, &root) {
+            Err(()) => BadgeResult::CheckFailed,
+            Ok((_, true)) => BadgeResult::Private,
+            Ok((false, false)) => {
                 self.short_cache = true;
-                return Self::no_toolbar_result(Some(&root_name));
+                Self::no_toolbar_result(Some(&root_name))
             }
-            Err(e) => {
-                AgentLog::debug(&format!("uia toolbar search failed: {e}"));
-                return Self::search_error_result(false, BadgeResult::NoBadge);
-            }
+            Ok((true, false)) => BadgeResult::NoBadge,
         }
-        // 0.4.4 hotfix2: the whole window, not only its first toolbar (the badge may sit in the
-        // title bar or a second toolbar), and the profile button by class as well as by name.
-        let hits = match unsafe { root.FindAll(TreeScope_Descendants, &self.badge_condition) } {
-            Ok(h) => h,
-            Err(e) => {
-                let not_found = e.code().is_ok();
-                if !not_found {
-                    AgentLog::debug(&format!("uia badge search failed: {e}"));
-                }
-                return Self::search_error_result(not_found, BadgeResult::NoBadge);
-            }
-        };
-        let n = unsafe { hits.Length() }.unwrap_or(0);
-        for i in 0..n {
-            let Ok(el) = (unsafe { hits.GetElement(i) }) else {
-                return BadgeResult::CheckFailed;
-            };
-            let class = unsafe { el.CurrentClassName() }
-                .map(|b| b.to_string())
-                .unwrap_or_default();
-            let name = element_name(&el);
-            if Self::AVATAR_CLASSES.contains(&class.as_str()) {
-                if Self::avatar_name_is_private(&name) {
-                    return BadgeResult::Private;
-                }
-            } else if !self.inside_document(&el) {
-                return BadgeResult::Private;
-            }
-        }
-        BadgeResult::NoBadge
     }
 
     /// A8: a UI Automation search that found nothing gives `if_not_found`; a search that
@@ -353,23 +410,32 @@ impl BrowserBadgeDetector {
         site
     }
 
-    fn probe_site(&self, hwnd: isize) -> String {
+    fn probe_site(&mut self, hwnd: isize) -> String {
+        if let Some(site) = self
+            .toolbars
+            .get(&hwnd)
+            .and_then(|t| self.site_in_toolbar(t))
+        {
+            return site;
+        }
         let Ok(root) = (unsafe { self.uia.ElementFromHandle(HWND(hwnd as *mut c_void)) }) else {
             return String::new();
         };
-        let Ok(toolbar) = (unsafe { root.FindFirst(TreeScope_Descendants, &self.toolbar_condition) })
-        else {
+        if self.walk_chrome(hwnd, &root).is_err() {
             return String::new();
-        };
-        let Ok(edit) = (unsafe { toolbar.FindFirst(TreeScope_Descendants, &self.edit_condition) })
-        else {
-            return String::new();
-        };
-        let Ok(val) = (unsafe { edit.GetCurrentPropertyValue(UIA_ValueValuePropertyId) }) else {
-            return String::new();
-        };
+        }
+        self.toolbars
+            .get(&hwnd)
+            .and_then(|t| self.site_in_toolbar(t))
+            .unwrap_or_default()
+    }
+
+    /// Host in the address bar inside `toolbar`; `None` when the toolbar is gone.
+    fn site_in_toolbar(&self, toolbar: &IUIAutomationElement) -> Option<String> {
+        let edit = unsafe { toolbar.FindFirst(TreeScope_Descendants, &self.edit_condition) }.ok()?;
+        let val = unsafe { edit.GetCurrentPropertyValue(UIA_ValueValuePropertyId) }.ok()?;
         let s = variant_to_string(&val);
-        GuardrailPolicy::site_from_address(Some(&s))
+        Some(GuardrailPolicy::site_from_address(Some(&s)))
     }
 }
 
@@ -379,6 +445,13 @@ fn normalize(s: &str) -> String {
         .filter(|c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
         .map(|c| if c == '\u{2013}' || c == '\u{2014}' { '-' } else { c })
         .collect()
+}
+
+fn cached_name(element: &IUIAutomationElement) -> String {
+    match unsafe { element.GetCachedPropertyValue(UIA_NamePropertyId) } {
+        Ok(v) => variant_to_string(&v),
+        Err(_) => String::new(),
+    }
 }
 
 fn element_name(element: &IUIAutomationElement) -> String {

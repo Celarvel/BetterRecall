@@ -83,6 +83,7 @@ impl IWorkerEngine for FakeEngine {
             nsfw_device: None,
             ocr_device: None,
             image_embedding: None,
+            ocr_model: None,
         })
     }
 

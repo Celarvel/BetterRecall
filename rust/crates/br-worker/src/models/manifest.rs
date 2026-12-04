@@ -127,6 +127,36 @@ impl ModelManifest {
     pub fn is_absent(&self, file: &str) -> bool {
         self.absent.iter().any(|f| f == file)
     }
+
+    /// 0.4.5: stable identity of the primary OCR recogniser (`"<rec file>@<first 12 hex sha256>"`).
+    /// Uses a present `replaces_main` recogniser when one is active, else `main` (`rec[0]`).
+    /// Returns `None` when the detector or primary recogniser files are missing.
+    pub fn ocr_model_id(&self) -> Option<String> {
+        let spec = self.ocr.as_ref()?;
+        if spec.det.file.is_empty() || self.is_absent(&spec.det.file) {
+            return None;
+        }
+        let present = |r: &&OcrRecSpec| {
+            !r.file.is_empty()
+                && !r.dict.is_empty()
+                && !self.is_absent(&r.file)
+                && !self.is_absent(&r.dict)
+        };
+        let primary = spec
+            .rec
+            .iter()
+            .find(|r| r.replaces_main && present(r))
+            .or_else(|| spec.rec.first().filter(|r| present(r)))?;
+        let sha = self
+            .files
+            .iter()
+            .find(|f| f.file == primary.file)
+            .map(|f| f.sha256.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.hash.as_str());
+        let short: String = sha.chars().take(12).collect();
+        Some(format!("{}@{}", primary.file, short))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

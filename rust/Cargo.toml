@@ -25,7 +25,7 @@ resolver = "3"
 gpui-ce = { path = "vendor/gpui-ce" }
 
 [workspace.package]
-version = "0.4.5-beta"
+version = "0.4.5-beta.part1"
 edition = "2024"
 authors = ["BetterRecall contributors"]
 

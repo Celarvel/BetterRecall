@@ -662,7 +662,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "replay.encoderAdapter", group: "replay", kind: SettingKind::Adapter,
         label: "Encoder graphics adapter",
-        description: Some("Automatic uses the integrated GPU first. Or pick an adapter, or type part of its name."),
+        description: Some("Automatic uses the GPU your monitors are connected to. Or pick an adapter, or type part of its name."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

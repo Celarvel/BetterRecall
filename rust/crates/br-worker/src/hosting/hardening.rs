@@ -22,7 +22,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessMitigationPolicy, OpenProcessToken,
-    PROCESS_MITIGATION_POLICY, PROCESS_MODE_BACKGROUND_BEGIN, PROCESS_MODE_BACKGROUND_END,
+    BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_MITIGATION_POLICY,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     ProcessChildProcessPolicy, ProcessImageLoadPolicy, ProcessPowerThrottling,
     ProcessStrictHandleCheckPolicy, SetPriorityClass, SetProcessInformation,
@@ -85,10 +85,13 @@ impl ProcessHardening {
         }
         if eco_qos {
             step(&mut r, "ecoqos", || set_eco_qos(true));
-            step(&mut r, "background-mode", || set_background_mode(true));
+            // 0.4.5: below-normal priority instead of background mode. Background mode also
+            // lowers I/O and memory-page priority; on a busy PC that made OCR about 16 s a frame
+            // and image embedding 4x slower than the same model benched without it.
+            step(&mut r, "below-normal", || set_background_mode(true));
             ECO_APPLIED.store(r.applied.iter().any(|a| a == "ecoqos"), Ordering::Release);
             BACKGROUND_APPLIED.store(
-                r.applied.iter().any(|a| a == "background-mode"),
+                r.applied.iter().any(|a| a == "below-normal"),
                 Ordering::Release,
             );
         }
@@ -144,7 +147,7 @@ static BACKGROUND_APPLIED: AtomicBool = AtomicBool::new(false);
 static FULL_SPEED_DEPTH: Mutex<usize> = Mutex::new(0);
 
 /// While alive, the worker runs at full speed: EcoQoS (`ControlMask` EXECUTION_SPEED with
-/// `StateMask` 0) and background mode (`PROCESS_MODE_BACKGROUND_END`) are lifted. Held around a
+/// `StateMask` 0) and below-normal priority (0.4.5; was background mode) are lifted. Held around a
 /// first OpenVINO compile: the GPU and NPU compilers run on the CPU, and a real user's first
 /// iGPU compile took over five minutes while throttled. Reference counted, so overlapping
 /// compiles (OCR on the request thread, the embedder in the background) lift once and restore
@@ -200,7 +203,7 @@ fn set_throttled(on: bool, why: &str) {
         failed.push(format!("ecoqos:{code}"));
     }
     if background && let Err(code) = set_background_mode(on) {
-        failed.push(format!("background-mode:{code}"));
+        failed.push(format!("below-normal:{code}"));
     }
     let what = if on { "throttled again" } else { "full speed" };
     if failed.is_empty() {
@@ -212,9 +215,9 @@ fn set_throttled(on: bool, why: &str) {
 
 fn set_background_mode(on: bool) -> Result<(), u32> {
     let mode = if on {
-        PROCESS_MODE_BACKGROUND_BEGIN
+        BELOW_NORMAL_PRIORITY_CLASS
     } else {
-        PROCESS_MODE_BACKGROUND_END
+        NORMAL_PRIORITY_CLASS
     };
     unsafe { SetPriorityClass(GetCurrentProcess(), mode).map_err(win32_code_from_error) }
 }

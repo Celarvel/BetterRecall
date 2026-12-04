@@ -513,6 +513,7 @@ impl CommandProcessor {
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
     pub const USAGE_OCR: &'static str = "Usage: ocr retry";
+    pub const USAGE_REINDEX: &'static str = "Usage: reindex start|stop";
     pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all";
     pub const ERR_WRONG_RECOVERY_CODE: &'static str = "Wrong recovery code.";
     pub const ERR_NO_RECOVERY_CODE: &'static str = "No recovery code is set.";
@@ -556,7 +557,7 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 29] = [
+    const UI_ONLY_VERBS: [&'static str; 30] = [
         "unlock",
         "hello-owner",
         "logs-export",
@@ -577,6 +578,7 @@ impl CommandProcessor {
         "recovery",
         "notice",
         "ocr",
+        "reindex",
         "ai",
         "describe",
         "export",
@@ -1500,6 +1502,7 @@ impl CommandProcessor {
             "recovery" => self.recovery_verb(s, raw_rest(line)),
             "notice" => self.notice_verb(&args),
             "ocr" => self.ocr_verb(&args),
+            "reindex" => self.reindex_verb(&args),
             "ai" => self.ai_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
@@ -3408,6 +3411,29 @@ impl CommandProcessor {
         }
     }
 
+    /// `reindex start|stop` (0.4.5): starts or stops background re-OCR and re-embedding.
+    fn reindex_verb(&self, args: &[&str]) -> Reply {
+        if args.len() != 1 {
+            return Reply::err(Self::USAGE_REINDEX);
+        }
+        let res = if args[0].eq_ignore_ascii_case("start") {
+            self.d.agent.reindex_start()
+        } else if args[0].eq_ignore_ascii_case("stop") {
+            self.d.agent.reindex_stop()
+        } else {
+            return Reply::err(Self::USAGE_REINDEX);
+        };
+        match res {
+            Ok(r) => Reply::ok(CoreJson::to_string(&r).unwrap()),
+            Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+            Err(AgentError::NotSupported) => Reply::err("Not supported."),
+            Err(e) => {
+                Log::error_err("reindex verb failed", &e.to_string());
+                Reply::err(Self::ERR_INTERNAL)
+            }
+        }
+    }
+
     // ---- ai, describe ----
 
     fn ai_state(&self) -> AiStatus {
@@ -4438,6 +4464,7 @@ fn status_for_parts(
         return st;
     }
     st.unlock_needs = None;
+    st.reindex = None;
     // 0.4.3: MCP and CLI see their own window, not the UI's relock state. Sweep 13 N23: the
     // same test the pipe's tools pass (with `ipc.requireUnlocked` off they answer outside the
     // unlock window, so status says unlocked too).

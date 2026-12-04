@@ -534,6 +534,8 @@ pub struct StoreStats {
     pub vectors: i64,
 }
 
+pub use br_contracts::ReindexStatus;
+
 #[derive(Debug, Clone)]
 pub struct AgentStatus {
     pub capturing: bool,
@@ -555,6 +557,8 @@ pub struct AgentStatus {
     pub pause_detail: Option<String>,
     /// The data belongs to another Windows account: no wipe action is offered.
     pub wrong_account: bool,
+    /// 0.4.5: background re-OCR and re-embedding offer / progress.
+    pub reindex: Option<ReindexStatus>,
 }
 
 /// Recovery code state (`recovery` verb).

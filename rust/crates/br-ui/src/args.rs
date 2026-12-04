@@ -87,6 +87,8 @@ pub struct LaunchArgs {
     pub mock_passphrase: bool,
     pub mock_firstrun: bool,
     pub mock_storage: bool,
+    /// `--mock-reindex`: starts mock with a reindex offer (0.4.5).
+    pub mock_reindex: bool,
     /// `--mock-key-state <at-risk|dpapi|keylost|wrong-account|recovery-set>`: key protection states
     /// for screenshots (Hello/TPM fixes, 0.4.2).
     pub mock_key_state: Option<String>,
@@ -137,6 +139,7 @@ impl Default for LaunchArgs {
             mock_passphrase: false,
             mock_firstrun: false,
             mock_storage: false,
+            mock_reindex: false,
             mock_key_state: None,
             mock_os_integrity: None,
             mock_ocr: None,
@@ -182,13 +185,14 @@ impl LaunchArgs {
             onboarded: (self.mock_onboarding.as_deref() == Some("new")).then(|| "0.4.1".to_string()),
             edition: self.mock_edition.clone(),
             ocr: self.mock_ocr.clone(),
+            reindex: self.mock_reindex,
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:group]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner] [--mock-onboarding 1-8|new] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -257,6 +261,10 @@ impl LaunchArgs {
                 "--mock-storage" => {
                     args.mock = true;
                     args.mock_storage = true;
+                }
+                "--mock-reindex" => {
+                    args.mock = true;
+                    args.mock_reindex = true;
                 }
                 "--mock-onboarding" => {
                     args.mock = true;

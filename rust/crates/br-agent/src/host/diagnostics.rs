@@ -61,6 +61,21 @@ impl Diagnostics {
                 sc.queued()
             );
         }
+        if let Some(rx) = host.reindex() {
+            let st = rx.diagnostics_status();
+            let _ = writeln!(
+                sb,
+                "reindex: {}, {}, {}/{}, {}, {}",
+                st.active,
+                st.phase.as_deref().unwrap_or("none"),
+                st.done,
+                st.total,
+                st.eta_secs
+                    .map(|e| format!("{e}s"))
+                    .unwrap_or_else(|| "none".to_string()),
+                st.state.as_deref().unwrap_or("none"),
+            );
+        }
         if let Some(g) = host.guard() {
             let _ = writeln!(
                 sb,

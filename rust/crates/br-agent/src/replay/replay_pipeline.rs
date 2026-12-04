@@ -9,10 +9,12 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
-    D3D11_CPU_ACCESS_WRITE, D3D11_MAP_READ, D3D11_MAP_READ_WRITE, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_CPU_ACCESS_WRITE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_MAP_READ_WRITE,
+    D3D11_MAPPED_SUBRESOURCE,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11Resource,
     ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::core::Interface;
@@ -26,6 +28,7 @@ use crate::replay::cursor_overlay::{
     CursorDrawParams, CursorPainter, CursorProbe, CursorShape, CursorState,
 };
 use crate::replay::encoder_watchdog::EncoderWatchdog;
+use crate::replay::gpu_composite::GpuComposite;
 use crate::replay::replay_layout::{CanvasLayout, MonitorPlacement, dirty_to_dest};
 use crate::replay::video_encoders::{
     EncoderCandidate, EncoderCreateParams, EncoderFactory, VideoEncoder,
@@ -67,6 +70,9 @@ pub struct ReplayPipeline {
     enc_dev: Arc<GpuDevice>,
     mirror: ID3D11Texture2D,
     pool: Option<[ID3D11Texture2D; 4]>,
+    /// 0.4.5: set when every monitor and the encoder share one device; compositing then stays on
+    /// the GPU (no per-frame readback).
+    gpu: Option<GpuComposite>,
     slots: Vec<Slot>,
     pool_index: isize,
     canvas_changed: bool,
@@ -324,6 +330,23 @@ impl ReplayPipeline {
             });
         }
 
+        let gpu = if Self::gpu_path_possible(
+            !encoder.copies_input() && pool.is_some(),
+            &enc_dev,
+            spec.sources.iter().filter_map(|s| s.device()),
+        ) {
+            let _g = enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+            match GpuComposite::new(enc_dev.clone(), surf_w, surf_h) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    crate::util::AgentLog::warn_err("replay GPU compositing unavailable", &e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let mut freq = 0i64;
         unsafe {
             let _ = QueryPerformanceFrequency(&mut freq);
@@ -339,6 +362,7 @@ impl ReplayPipeline {
             enc_dev,
             mirror,
             pool,
+            gpu,
             slots,
             pool_index: -1,
             canvas_changed: true,
@@ -373,6 +397,147 @@ impl ReplayPipeline {
         &self.enc_dev
     }
 
+    /// Whether compositing runs on the GPU (diagnostics).
+    pub fn gpu_compositing(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// 0.4.5: the GPU path needs an encoder that takes a GPU texture (not one that copies its
+    /// input through system memory) and every captured monitor on the encoder's own device.
+    pub fn gpu_path_possible(
+        encoder_takes_texture: bool,
+        enc_dev: &Arc<GpuDevice>,
+        mut source_devices: impl Iterator<Item = Arc<GpuDevice>>,
+    ) -> bool {
+        encoder_takes_texture && source_devices.all(|d| Arc::ptr_eq(&d, enc_dev))
+    }
+
+    /// Privacy masks of `slot` in canvas coordinates.
+    fn slot_masks(slot: &Slot, desktop_masks: &[Rect]) -> Vec<Rect> {
+        let src_left = slot.source.info().left;
+        let src_top = slot.source.info().top;
+        let src_w = slot.source_width;
+        let src_h = slot.source_height;
+        let dest_w = slot.dest.width();
+        let dest_h = slot.dest.height();
+        let mut out = Vec::new();
+        for m in desktop_masks {
+            let l = m.left.max(src_left);
+            let t = m.top.max(src_top);
+            let r = m.right.min(src_left + src_w);
+            let b = m.bottom.min(src_top + src_h);
+            if r > l && b > t {
+                let src_local = Rect::new(l - src_left, t - src_top, r - src_left, b - src_top);
+                let d = dirty_to_dest(src_local, src_w, src_h, dest_w, dest_h, 0);
+                out.push(Rect::new(
+                    d.left + slot.dest.left,
+                    d.top + slot.dest.top,
+                    d.right + slot.dest.left,
+                    d.bottom + slot.dest.top,
+                ));
+            }
+        }
+        out
+    }
+
+    /// 0.4.5 GPU path of [`Self::tick`]: scaled monitor regions and masks are copied into the
+    /// canvas on the GPU; the frame handed to the encoder is a copy of the canvas plus pointer.
+    fn tick_gpu(&mut self, pts_100ns: i64, desktop_masks: &[Rect], force_all: bool) {
+        let t0 = qpc();
+        let cursor = CursorProbe::current();
+        let cursor_moved = cursor != self.cursor;
+        self.cursor = cursor;
+        let mut copied_anything = false;
+        let mut canvas_changed = false;
+        if let Some(gpu) = self.gpu.as_ref() {
+            let _g = self.enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+            for slot in self.slots.iter_mut() {
+                let new_masks = Self::slot_masks(slot, desktop_masks);
+                let mask_changed = slot.masks != new_masks;
+                if mask_changed {
+                    slot.masks = new_masks;
+                    slot.force_full = true;
+                    canvas_changed = true;
+                }
+                let src_w = slot.source_width;
+                let src_h = slot.source_height;
+                let mut dirty = slot.source.take_feed_dirty();
+                if slot.force_full || force_all {
+                    dirty = Rect::new(0, 0, src_w, src_h);
+                }
+                slot.force_full = false;
+                let mut wrote = false;
+                if !DirtyMapper::is_empty(dirty)
+                    && let Some(latest) = slot.source.latest()
+                {
+                    let rect =
+                        dirty_to_dest(dirty, src_w, src_h, slot.dest.width(), slot.dest.height(), 2);
+                    if slot.scaler.run(&latest, false).is_ok()
+                        && gpu.copy_in(
+                            &slot.scaler.output,
+                            rect,
+                            slot.dest.left + rect.left,
+                            slot.dest.top + rect.top,
+                        )
+                    {
+                        wrote = true;
+                        copied_anything = true;
+                        canvas_changed = true;
+                    }
+                }
+                // Masks go on after the content they cover, in the same tick.
+                if (wrote || mask_changed) && !slot.masks.is_empty() {
+                    for &m in &slot.masks {
+                        gpu.fill_black(m);
+                    }
+                }
+            }
+        }
+        if copied_anything {
+            self.copy_ticks += qpc() - t0;
+            self.copy_count += 1;
+        }
+        self.canvas_changed |= canvas_changed || (cursor_moved && cursor.visible);
+
+        let half_frame = 5_000_000 / self.spec.fps.max(1) as i64;
+        let new_picture = self.canvas_changed || force_all;
+        if !new_picture && pts_100ns - self.last_submit_pts < 10_000_000 - half_frame {
+            self.repeat_count += 1;
+            return;
+        }
+        self.watchdog.attempt(tick_count64());
+        if !self.encoder.ready_for_input() {
+            self.busy_count += 1;
+            return;
+        }
+        let force_key = self.submit_count == 0
+            || pts_100ns - self.stream.last_key_pts().max(self.last_forced_pts)
+                >= 10_000_000 - half_frame;
+        let next_pool = ((self.pool_index + 1) % 4) as usize;
+        let Some(tex) = self.pool.as_ref().map(|p| p[next_pool].clone()) else {
+            return;
+        };
+        if let Some(gpu) = self.gpu.as_ref() {
+            let _g = self.enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+            gpu.copy_out(&tex);
+        }
+        if cursor.visible
+            && let Some((shape, params)) = find_cursor_slot(&self.slots, cursor)
+            && let Some(gpu) = self.gpu.as_mut()
+        {
+            gpu.draw_cursor(&tex, &shape, params);
+        }
+        self.pool_index = next_pool as isize;
+        if self.encoder.try_submit(&tex, pts_100ns, force_key) {
+            self.canvas_changed = false;
+            self.last_submit_pts = pts_100ns;
+            if force_key {
+                self.last_forced_pts = pts_100ns;
+            }
+            self.submit_count += 1;
+        }
+    }
+
     pub fn tick(&mut self, pts_100ns: i64, desktop_masks: &[Rect], force_all: bool) {
         for slot in &self.slots {
             if slot.source.disposed()
@@ -393,6 +558,12 @@ impl ReplayPipeline {
         {
             self.encoder_failure = Some(failure);
             self.needs_rebuild = true;
+            return;
+        }
+
+        // The bench's synthetic motion paints on the CPU canvas.
+        if self.gpu.is_some() && !self.synthetic_motion.load(Ordering::Acquire) {
+            self.tick_gpu(pts_100ns, desktop_masks, force_all);
             return;
         }
 
@@ -462,13 +633,23 @@ impl ReplayPipeline {
                 let staging = &slot.stagings[slot.pending as usize];
                 if let Ok(st_res) = staging.cast::<ID3D11Resource>() {
                     let mut sm = D3D11_MAPPED_SUBRESOURCE::default();
-                    if unsafe {
-                        src_dev
-                            .context
-                            .Map(&st_res, 0, D3D11_MAP_READ, 0, Some(&mut sm))
-                    }
-                    .is_ok()
+                    // 0.4.5: do not wait for the source GPU (it may be busy with a game); a copy
+                    // still in flight is taken on the next tick.
+                    let map = unsafe {
+                        src_dev.context.Map(
+                            &st_res,
+                            0,
+                            D3D11_MAP_READ,
+                            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                            Some(&mut sm),
+                        )
+                    };
+                    if let Err(ref e) = map
+                        && e.code() == DXGI_ERROR_WAS_STILL_DRAWING
                     {
+                        continue;
+                    }
+                    if map.is_ok() {
                         if mirror_mapped {
                             unsafe {
                                 CanvasBlit::copy_rect(
@@ -622,8 +803,19 @@ impl ReplayPipeline {
                         unsafe {
                             src_dev.context.CopyResource(&st_res, &out_res);
                         }
+                        // A copy not yet read back is replaced by this newer full copy; keep
+                        // its area too.
+                        slot.pending_rect = if slot.pending >= 0 {
+                            Rect::new(
+                                slot.pending_rect.left.min(rect.left),
+                                slot.pending_rect.top.min(rect.top),
+                                slot.pending_rect.right.max(rect.right),
+                                slot.pending_rect.bottom.max(rect.bottom),
+                            )
+                        } else {
+                            rect
+                        };
                         slot.pending = k as i32;
-                        slot.pending_rect = rect;
                         copied_anything = true;
                     }
                 }

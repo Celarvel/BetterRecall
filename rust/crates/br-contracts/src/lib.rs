@@ -45,7 +45,7 @@ pub use models::{
     NpuInfo, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
     OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice,
     PurgeResult, PurgeScope, PurgedWindowError, QueueState, Recommendation, RecoveryCodeReply,
-    RecoveryStatus, RemovedEvent, ReplayClip, SearchBench, SearchHit, SearchMode, SearchRequest,
+    RecoveryStatus, ReindexStatus, RemovedEvent, ReplayClip, SearchBench, SearchHit, SearchMode, SearchRequest,
     SearchResponse, StorageUse, StoreStats, ThumbData, TokenBench, TranscribeResult,
     TranscriptSegment, UnlockReply, UpdateProgress, UpdateStatus, VersionReply, WorkerHello,
     WorkerRequest, WorkerResponse,

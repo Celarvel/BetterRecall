@@ -385,7 +385,7 @@ Vector search needs no ANN library at v1 sizes: 30 days of 2 s keyframes after d
 | `replay.bitrateKbps` | 6000 | 500 to 50000, per encoded video (the canvas, or each monitor in `perMonitor`) |
 | `replay.audio` | true | desktop audio in the ring |
 | `replay.encoder` | `auto` | `auto` (AV1, then HEVC, then H.264), `av1`, `hevc`, `h264`. On Intel, AV1 goes through oneVPL because the driver exposes no AV1 Media Foundation encoder; other codecs and vendors (NVENC, AMF) go through Media Foundation hardware encoders |
-| `replay.encoderAdapter` | `auto` | `auto` (integrated GPU first, else the GPU driving the most captured monitors) or a substring of the adapter name |
+| `replay.encoderAdapter` | `auto` | `auto` (0.4.5: the GPU driving the most captured monitors, integrated first on a tie; was integrated first) or a substring of the adapter name |
 | `replay.layout` | `composited` | `composited`: one video, all monitors on one canvas at their desktop positions. `perMonitor`: one video stream per monitor, one encoder each (more CPU and RAM, full quality per screen) |
 | `replay.resolution` | `native` | `native`, `2160p`, `1440p`, `1080p`, `900p`, `720p`, `540p`, `scale`. A height target for each encoded video (canvas or monitor), aspect kept, never upscaled |
 | `replay.scalePercent` | 100 | 25 to 100, used when `replay.resolution` is `scale` |
@@ -481,7 +481,7 @@ Recommendation rules (`Recommender` in Core, a pure function of `BenchReport` an
 | `inference.gpuAdapter` | when the fastest passing row is a named GPU (more than one GPU): its name, or `auto` when it is the GPU `auto` picks; skipped when the current value is already part of that name. `inference.device` then becomes `gpu` (or stays `auto` under the auto policy) | `R_gpu_fastest` |
 | `inference.imageTokens` | the largest of 280, 140, 70 whose image ms on that device keeps the embed duty under 50%: `imageMs x expectedKeyframesPerSecond <= 0.5`, with `expectedKeyframesPerSecond = monitors x 0.3 / (capture.intervalMs / 1000)` | `R_tokens_budget` |
 | `capture.intervalMs` | when even 70 tokens break the duty rule, the smallest of 2000, 3000, 5000, 10000 that satisfies it | `R_interval_slow_inference` |
-| `replay.encoder`, `replay.encoderAdapter` | the first of av1, hevc, h264 whose P95 encode time at the chosen layout, size and fps is under 50% of the frame period, on the adapter that is not driving a game (integrated first) | `R_encoder_realtime` |
+| `replay.encoder`, `replay.encoderAdapter` | the first of av1, hevc, h264 whose P95 encode time at the chosen layout, size and fps is under 50% of the frame period, on the adapter driving the captured monitors (0.4.5; was the integrated GPU, which sent every frame of a dedicated-GPU monitor through system memory) | `R_encoder_realtime` |
 | `replay.layout` | `composited` when it passes the realtime rule at native size; else `perMonitor` when that passes; else `composited` with a lower resolution | `R_layout` |
 | `replay.fps` | the highest of 60, 30, 24, 15 (and the monitor refresh rate when 120 or more and the encoder has headroom under 25% of the period) that passes the realtime rule and keeps agent CPU under 1% of one core on a static screen | `R_fps_headroom` |
 | `replay.resolution` | `native` when it passes; else the largest of 1440p, 1080p, 720p that passes | `R_resolution_realtime` |

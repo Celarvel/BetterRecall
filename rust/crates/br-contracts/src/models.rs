@@ -84,6 +84,8 @@ pub struct NewScreenCapture {
     pub switch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_rev: Option<String>,
 }
 
 /// Store files on disk and the free pages inside them.
@@ -339,6 +341,23 @@ pub struct QueueState {
     pub pending: i32,
 }
 
+/// 0.4.5: background re-OCR and re-embedding of older captures after a model update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReindexStatus {
+    pub offer_ocr: i64,
+    pub offer_embed: i64,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    pub total: i64,
+    pub done: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatus {
@@ -376,6 +395,8 @@ pub struct AgentStatus {
     pub pause_detail: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub wrong_account: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reindex: Option<ReindexStatus>,
 }
 
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.
@@ -1147,6 +1168,10 @@ pub struct WorkerHello {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_embedding: Option<bool>,
+    /// 0.4.5: stable id of the primary OCR text recogniser (`"<rec file>@<12-hex sha256>"`).
+    /// Absent when OCR models are missing or ONNX OCR is not active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_model: Option<String>,
 }
 
 /// Entity found by the NER model in an OCR line: UTF-16 Start and Length in the line text.

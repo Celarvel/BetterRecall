@@ -762,8 +762,14 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
     rs.add(2);
     let before = sched.processed();
     sched.step(&CancelToken::none());
-    assert_eq!(3, sched.processed() - before);
+    // 0.4.5: a new model no longer re-queues old rows by itself; the user's re-index does.
+    assert_eq!(1, sched.processed() - before);
     assert_eq!(0, rs.pending());
+    assert_eq!(2, rs.store.count_stale_vectors().unwrap());
+    assert_eq!(2, rs.store.queue_stale_vectors().unwrap());
+    sched.step(&CancelToken::none());
+    assert_eq!(3, sched.processed() - before);
+    assert_eq!(0, rs.store.count_stale_vectors().unwrap());
     assert_eq!(3, rs.store.stats().unwrap().vectors);
     sched.stop();
     sup.dispose();

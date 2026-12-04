@@ -56,6 +56,11 @@ pub trait KeyframeReader: Send + Sync {
     fn ready(&self, _ct: &CancelToken) -> Result<i32, WorkerError> {
         Ok(0)
     }
+
+    /// 0.4.5: stable id of the primary OCR text recogniser reported in `WorkerHello.ocr_model`.
+    fn ocr_model(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Real [`KeyframeReader`] backed by [`WorkerClient`].
@@ -89,6 +94,13 @@ impl KeyframeReader for WorkerKeyframeReader {
     fn ready(&self, ct: &CancelToken) -> Result<i32, WorkerError> {
         let conn = self.worker.supervisor().ensure(ct)?;
         Ok(conn.pending() as i32)
+    }
+
+    fn ocr_model(&self) -> Option<String> {
+        self.worker
+            .supervisor()
+            .hello()
+            .and_then(|h| h.ocr_model)
     }
 }
 
@@ -280,6 +292,7 @@ struct PendingEncode {
     reason: KeepReason,
     title: String,
     text: Option<String>,
+    ocr_rev: Option<String>,
 }
 
 type StoreProvider = Arc<dyn Fn() -> Option<Arc<dyn KeyframeStore>> + Send + Sync>;
@@ -345,6 +358,7 @@ struct StoreKeyframeArgs<'a> {
     reason: KeepReason,
     title: String,
     text: Option<String>,
+    ocr_rev: Option<String>,
     bytes: Vec<u8>,
     format: &'a str,
     w: i32,
@@ -449,6 +463,7 @@ impl PipelineInner {
             reason,
             title,
             text,
+            ocr_rev,
             mut bytes,
             format,
             w,
@@ -475,6 +490,7 @@ impl PipelineInner {
             },
             switch: matches!(reason, KeepReason::First | KeepReason::Switch),
             text,
+            ocr_rev,
         };
         let mut cap = cap;
         let res = store.add_screen_capture(&cap);
@@ -1421,6 +1437,11 @@ fn process_grab(
         .redacted_spans
         .fetch_add(r.spans as i64, Ordering::AcqRel);
     let text = if ocr.is_some() { Some(r.text) } else { None };
+    let ocr_rev = if ocr.as_ref().is_some_and(|o| o.engine == "onnx") {
+        inner.reader.as_ref().and_then(|rd| rd.ocr_model())
+    } else {
+        None
+    };
 
     let sample_format = if s.keyframes.format == "jpeg" {
         "jpeg"
@@ -1514,6 +1535,7 @@ fn process_grab(
                 reason,
                 title: r.title,
                 text,
+                ocr_rev,
                 bytes: copy,
                 format: sample_format,
                 w: g.width,
@@ -1540,6 +1562,7 @@ fn process_grab(
         reason,
         title: r.title,
         text,
+        ocr_rev,
     };
     let mut gov_g = inner.governor.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut gov) = *gov_g {
@@ -1699,6 +1722,7 @@ fn encode_and_store(inner: &PipelineInner, p: &mut PendingEncode, level: EncodeL
         reason: p.reason,
         title: p.title.clone(),
         text: p.text.clone(),
+        ocr_rev: p.ocr_rev.clone(),
         bytes,
         format,
         w,

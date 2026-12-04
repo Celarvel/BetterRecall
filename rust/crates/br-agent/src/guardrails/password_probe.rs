@@ -25,11 +25,37 @@ pub struct PasswordFieldProbe {
     last_at: i64,
     last: Option<Vec<Rect>>,
     last_ms: f64,
+    /// 0.4.5: title hash at the last search, and a changed title with when it was first seen.
+    last_title: u64,
+    pending_title: Option<(u64, i64)>,
 }
 
 impl PasswordFieldProbe {
     pub const MAX_FIELDS: i32 = 32;
     pub const MIN_INTERVAL_MS: i64 = 1000;
+    /// 0.4.5: the same window with the same title is searched again after this long. The
+    /// search walks the whole window (web page included in a browser) on the app's UI thread.
+    pub const REPROBE_MS: i64 = 5_000;
+    /// 0.4.5: a changed title (new page or tab) is searched once it has stayed this long.
+    pub const TITLE_SETTLE_MS: i64 = 1_000;
+
+    /// 0.4.5: whether to search again. A new window is searched at once; a changed title once
+    /// it settles; otherwise every [`Self::REPROBE_MS`].
+    pub fn due(
+        same_hwnd: bool,
+        same_title: bool,
+        ms_since_search: i64,
+        ms_since_title_change: i64,
+    ) -> bool {
+        if !same_hwnd {
+            return true;
+        }
+        if !same_title {
+            return ms_since_title_change >= Self::TITLE_SETTLE_MS
+                && ms_since_search >= Self::MIN_INTERVAL_MS;
+        }
+        ms_since_search >= Self::REPROBE_MS
+    }
 
     pub fn new() -> Result<Self, String> {
         let uia: IUIAutomation =
@@ -46,6 +72,8 @@ impl PasswordFieldProbe {
             last_at: i64::MIN,
             last: Some(Vec::new()),
             last_ms: 0.0,
+            last_title: 0,
+            pending_title: None,
         })
     }
 
@@ -68,6 +96,43 @@ impl PasswordFieldProbe {
         self.last_ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.last_hwnd = hwnd;
         self.last_at = now;
+        self.last = r.clone();
+        r
+    }
+
+    /// 0.4.5: like [`Self::find`], but searches only when [`Self::due`] says so for `title`.
+    pub fn find_for(&mut self, hwnd: isize, title: &str) -> Option<Vec<Rect>> {
+        let now = tick_count64();
+        let th = title_hash(title);
+        let same_hwnd = hwnd == self.last_hwnd && self.last_at != i64::MIN;
+        let same_title = th == self.last_title;
+        let since_change = if same_title {
+            self.pending_title = None;
+            0
+        } else {
+            match self.pending_title {
+                Some((h, t)) if h == th => now.saturating_sub(t),
+                _ => {
+                    self.pending_title = Some((th, now));
+                    0
+                }
+            }
+        };
+        if !Self::due(
+            same_hwnd,
+            same_title,
+            now.saturating_sub(self.last_at),
+            since_change,
+        ) {
+            return self.last.clone();
+        }
+        let t0 = Instant::now();
+        let r = self.probe(hwnd);
+        self.last_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.last_hwnd = hwnd;
+        self.last_at = now;
+        self.last_title = th;
+        self.pending_title = None;
         self.last = r.clone();
         r
     }
@@ -105,4 +170,11 @@ impl PasswordFieldProbe {
         }
         Some(list)
     }
+}
+
+fn title_hash(title: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    title.hash(&mut h);
+    h.finish()
 }

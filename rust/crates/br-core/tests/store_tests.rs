@@ -681,6 +681,10 @@ fn embedding_space_dim_truncation_and_model_change() {
             dim: 768,
         })
         .expect("new model");
+    // 0.4.5: old-space rows are not auto-queued on space change; they wait for user reindex.
+    assert_eq!(t.store().stats().expect("s").pending_embeddings, 0);
+    assert_eq!(t.store().count_stale_vectors().expect("stale"), 1);
+    assert_eq!(t.store().queue_stale_vectors().expect("queue"), 1);
     assert_eq!(t.store().stats().expect("s").pending_embeddings, 1);
     let jobs = t.store().take_pending_embeddings(10).expect("jobs");
     assert_eq!(jobs.len(), 1);
@@ -1560,14 +1564,17 @@ fn ensure_embedding_space_is_atomic_with_job_requeue_s3_7() {
     let t = TempStore::new();
     let old_info = vec_info();
     t.store().ensure_embedding_space(&old_info).expect("space1");
-    let _id = add_ready(
-        t.store(),
-        Utc::now() - ChronoDuration::hours(1),
-        "s3-7 capture",
-        &vec_seeded(7),
-        "chrome.exe",
-        true,
-    );
+    let id = t
+        .store()
+        .add_screen_capture(&screen(
+            Utc::now() - ChronoDuration::hours(1),
+            "chrome.exe",
+            "s3-7 capture",
+            true,
+        ))
+        .expect("add");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store().settle_without_vector(&id).expect("settle");
     assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
 
     // Inject a failure during INSERT INTO jobs via a trigger on a separate connection.
@@ -1690,4 +1697,189 @@ fn vectorless_screens_are_queued_without_a_space_change() {
     assert_eq!(1, t.store().queue_vectorless_screens().expect("queue"));
     let jobs = t.store().take_pending_embeddings(10).expect("take");
     assert_eq!(vec![bare.clone()], jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>());
+}
+
+
+#[test]
+fn replace_capture_text_updates_text_fts_and_optional_requeue() {
+    let t = TempStore::new();
+    t.store().ensure_embedding_space(&vec_info()).expect("space");
+    let ts = Utc::now() - ChronoDuration::minutes(10);
+    let mut cap = screen(ts, "notes.exe", "Draft", true);
+    cap.text = Some("alphaoldtoken in document".to_string());
+    cap.ocr_rev = Some("rec_old.onnx@111111111111".to_string());
+    let id = t.store().add_screen_capture(&cap).expect("add");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&id, &vec_seeded(1), &vec_info())
+        .expect("embed");
+
+    assert_eq!(
+        1,
+        find(t.store(), "alphaoldtoken", &[], SearchMode::Text, 10, 1 << 20)
+            .results
+            .len()
+    );
+    assert_eq!(
+        0,
+        find(t.store(), "betanewtoken", &[], SearchMode::Text, 10, 1 << 20)
+            .results
+            .len()
+    );
+
+    let batch = t
+        .store()
+        .stale_ocr_batch("rec_new.onnx@222222222222", 10)
+        .expect("batch");
+    assert_eq!(1, batch.len());
+    assert_eq!(id, batch[0].id);
+
+    // Replace text without requeuing embedding.
+    t.store()
+        .replace_capture_text(
+            batch[0].rid,
+            "betanewtoken refreshed",
+            "rec_new.onnx@222222222222",
+            false,
+        )
+        .expect("replace");
+    assert_eq!(
+        0,
+        find(t.store(), "alphaoldtoken", &[], SearchMode::Text, 10, 1 << 20)
+            .results
+            .len(),
+        "old word must no longer match FTS"
+    );
+    assert_eq!(
+        1,
+        find(t.store(), "betanewtoken", &[], SearchMode::Text, 10, 1 << 20)
+            .results
+            .len(),
+        "new word must match FTS"
+    );
+    assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
+    assert_eq!(
+        0,
+        t.store()
+            .count_stale_ocr("rec_new.onnx@222222222222")
+            .expect("count")
+    );
+    assert_eq!(
+        "betanewtoken refreshed".to_string(),
+        t.store().get(&id).expect("get").expect("row").text
+    );
+
+    // Replace again with requeue_embedding = true.
+    t.store()
+        .replace_capture_text(
+            batch[0].rid,
+            "gammathirdtoken",
+            "rec_v3.onnx@333333333333",
+            true,
+        )
+        .expect("replace requeue");
+    assert_eq!(1, t.store().stats().expect("stats").pending_embeddings);
+    assert_eq!(
+        1,
+        find(t.store(), "gammathirdtoken", &[], SearchMode::Text, 10, 1 << 20)
+            .results
+            .len()
+    );
+}
+
+#[test]
+fn stale_ocr_count_batch_and_mark_ocr_rev() {
+    let t = TempStore::new();
+    t.store().ensure_embedding_space(&vec_info()).expect("space");
+    let t0 = Utc::now() - ChronoDuration::minutes(30);
+
+    // 1. NULL ocr_rev, keep_keyframe = true -> stale.
+    let mut c1 = screen(t0, "app1.exe", "Title 1", true);
+    c1.ocr_rev = None;
+    let id1 = t.store().add_screen_capture(&c1).expect("c1");
+
+    // 2. Old ocr_rev, keep_keyframe = true -> stale.
+    let mut c2 = screen(t0 + ChronoDuration::seconds(10), "app2.exe", "Title 2", true);
+    c2.ocr_rev = Some("old@aaaaaaaaaaaa".to_string());
+    let id2 = t.store().add_screen_capture(&c2).expect("c2");
+
+    // 3. Current ocr_rev -> NOT stale.
+    let mut c3 = screen(t0 + ChronoDuration::seconds(20), "app3.exe", "Title 3", true);
+    c3.ocr_rev = Some("cur@bbbbbbbbbbbb".to_string());
+    let id3 = t.store().add_screen_capture(&c3).expect("c3");
+
+    // 4. keep_keyframe = false (has_keyframe becomes 0 on set_embedding) -> NOT stale.
+    let c4 = screen(t0 + ChronoDuration::seconds(30), "app4.exe", "Title 4", false);
+    let id4 = t.store().add_screen_capture(&c4).expect("c4");
+
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    for (i, id) in [&id1, &id2, &id3, &id4].iter().enumerate() {
+        t.store()
+            .set_embedding(id, &vec_seeded(i as i32 + 1), &vec_info())
+            .expect("embed");
+    }
+
+    assert_eq!(2, t.store().count_stale_ocr("cur@bbbbbbbbbbbb").expect("count"));
+    let batch = t
+        .store()
+        .stale_ocr_batch("cur@bbbbbbbbbbbb", 10)
+        .expect("batch");
+    assert_eq!(2, batch.len());
+    assert_eq!(id1, batch[0].id);
+    assert_eq!(id2, batch[1].id);
+    assert!(batch[0].rid < batch[1].rid);
+
+    t.store()
+        .mark_ocr_rev(batch[0].rid, "cur@bbbbbbbbbbbb")
+        .expect("mark");
+    assert_eq!(1, t.store().count_stale_ocr("cur@bbbbbbbbbbbb").expect("count2"));
+    let batch2 = t
+        .store()
+        .stale_ocr_batch("cur@bbbbbbbbbbbb", 10)
+        .expect("batch2");
+    assert_eq!(vec![id2], batch2.into_iter().map(|r| r.id).collect::<Vec<_>>());
+}
+
+#[test]
+fn ensure_embedding_space_new_revision_defers_old_space_but_queues_vectorless() {
+    let t = TempStore::new();
+    // Fresh store first space behaves as before.
+    t.store().ensure_embedding_space(&vec_info()).expect("first space");
+    assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
+    assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
+
+    let t0 = Utc::now() - ChronoDuration::minutes(20);
+    let embedded = add_ready(t.store(), t0, "embedded", &vec_seeded(5), "code.exe", true);
+    let bare = t
+        .store()
+        .add_screen_capture(&screen(
+            t0 + ChronoDuration::seconds(5),
+            "photos.exe",
+            "bare",
+            true,
+        ))
+        .expect("bare");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store().settle_without_vector(&bare).expect("settle");
+    assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
+
+    let next_rev = EmbeddingInfo {
+        model_id: vec_info().model_id,
+        revision: "rev-2".to_string(),
+        dim: 768,
+    };
+    t.store()
+        .ensure_embedding_space(&next_rev)
+        .expect("new revision");
+
+    // Only the vectorless row is queued automatically; the old-space row waits for reindex.
+    let jobs = t.store().take_pending_embeddings(10).expect("take");
+    assert_eq!(vec![bare], jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>());
+    assert_eq!(1, t.store().count_stale_vectors().expect("stale count"));
+
+    // Explicit queue_stale_vectors queues the old-space row.
+    let queued = t.store().queue_stale_vectors().expect("queue stale");
+    assert!(queued >= 1);
+    let jobs2 = t.store().take_pending_embeddings(10).expect("take2");
+    assert!(jobs2.iter().any(|j| j.id == embedded));
 }

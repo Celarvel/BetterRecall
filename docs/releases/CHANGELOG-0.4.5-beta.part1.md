@@ -1,10 +1,12 @@
-# BetterRecall 0.4.5-beta: changelog
+# BetterRecall 0.4.5-beta.part1: changelog
 
 Covers `v045` on top of 0.4.4-beta.hotfix3 (`35b92d8`).
 
+0.4.5-beta ships in two parts (user decision 2026-12-04): part 1 carries every fix and change below; the fine-tuned BetterRecall OCR (Vietnamese recogniser) and BetterRecall Embedding models follow in 0.4.5-beta.part2. Part 1 uses the same model files as 0.4.4.
+
 Status is "fixed" unless an entry says otherwise. Plan: [v0.4.5-plan.md](../v0.4.5-plan.md); OCR details: [v0.4.5-vi-ocr-plan.md](../v0.4.5-vi-ocr-plan.md).
 
-## From 0.4.4-beta.hotfix3 (never released on its own)
+## From 0.4.4-beta.hotfix3 (published on GitHub as notes only, no installer)
 
 - **Windows Hello prompt behind BetterRecall** and **"Replay cannot check screen text" during Unlock**: see [CHANGELOG-0.4.4-beta.hotfix3.md](CHANGELOG-0.4.4-beta.hotfix3.md).
 
@@ -31,6 +33,25 @@ Status is "fixed" unless an entry says otherwise. Plan: [v0.4.5-plan.md](../v0.4
 ## Inference
 
 - **CPU threads**. New setting `inference.cpuThreads` (Settings > Inference > "CPU threads for background AI"): Auto (0, the default) or a fixed count from 1 up to the PC's logical processors (at most 64). A fixed count applies on any CPU and covers image and text embedding, PaddleOCR, the NSFW gate and Whisper on the CPU. On a hybrid CPU, a fixed count above the number of efficiency cores also lets OpenVINO use the performance cores. Auto keeps the 0.4.4-beta.hotfix1 rule on hybrid CPUs (every efficiency core). On CPUs without efficiency cores, Auto now uses the benchmark's pick: the benchmark times CPU embedding at 2, 4, half and all but one of the logical processors and keeps the fewest threads within 10% of the fastest, at most half the logical processors. Before a benchmark, Auto uses a quarter of the logical processors, at least 2, as before. The pick is stored in `cache\cpu-threads.json` for the worker and in the benchmark report (`cpuThreads`). The worker logs `cpu threads: N (setting|auto-hybrid|auto-bench|auto-default)` after its `cpu:` line. Changing the setting restarts the worker.
+
+## Games and background load (user report 2026-12-03: lag spikes in Roblox and on tab changes)
+
+Exported logs from an i7-14700K + RTX 4060 + UHD 770 PC (0.4.4-beta.hotfix2): the lag stopped while BetterRecall was paused; agent about one CPU core all the time, OCR 16 s a screen, image embedding 7.8 s.
+
+- **Instant replay encodes on the GPU that drives the monitor**. `replay.encoderAdapter` Automatic used the integrated GPU first, so on a PC whose monitor hangs off a dedicated GPU every changed frame was read back from that GPU (the game's), copied in system memory and uploaded to the iGPU, about 11 MB a frame at 1440p and 30 fps; large changes (a game menu opening) stuttered the game. Automatic now picks the GPU driving the most captured monitors (integrated first only on a tie); the benchmark's encoder recommendation follows the same order.
+- **Replay compositing stays on the GPU** when every captured monitor and the encoder share one GPU (one monitor, or all on one card) and the encoder takes GPU textures (Media Foundation encoders; Intel's oneVPL AV1 keeps the old path). Changed regions are copied into the frame on the GPU, privacy masks are copied in from a black texture, and only the pointer goes through a 256x256 patch whose readback never holds up capture (skipped for that frame after 20 ms). The old path (monitors on different GPUs) no longer waits for a busy GPU: a copy still in flight is read on the next tick, its area kept.
+- **Browser privacy checks no longer stall tab changes**. The private-window badge check (0.4.4-beta.hotfix2 searched the whole window, web page included, on every title change) walks only the browser's own controls and never enters web content; a changed title is checked once it has stayed 1 s (a window that was not private does not become private by changing tabs). The password-field search runs at once for a new window, 1 s after a title change, otherwise every 5 s (was every second). The address-bar read reuses the toolbar the badge walk found. While nothing is recorded (screens and replay paused) none of these UI Automation checks run; a browser in front then counts as not checked and is hidden.
+- **Worker at below-normal priority instead of Windows background mode**. Background mode also lowers I/O and memory-page priority; on a busy PC it made OCR, image embedding and cached model loads several times slower than benchmarked (image embedding 1.4 s benchmarked, 5.4 s in the worker). EcoQoS stays. The worker log's hardening line says `below-normal` instead of `background-mode`.
+- **OCR on the GPU uses fixed input shapes** (one compiled session per padded shape, compiled on first use and cached), as on the NPU; dynamic shapes took OpenVINO GPU's slow path.
+- **Benchmark runs under the worker's throttling** (`bench-once` applies the worker's EcoQoS setting), so the device choice uses the speeds the worker really gets.
+
+## Older captures after a model update
+
+- **Prompt to update older captures**. When a newer text-reading (OCR) model or search model is installed, Home shows "Newer models are installed" with how many older captures can be read again and how many can be updated for search, and **Update now** / **Later** (Later asks again at the next app start). Settings > Search > "Update older captures" starts it any time.
+- **Nothing heavy starts without the prompt**. A new search model no longer re-queues every stored capture by itself: new captures use it at once, older ones are found by their words (not by meaning) until updated.
+- **Re-reading text** uses the stored screenshot (already masked, so hidden text stays hidden), the current redaction settings and the current recogniser, and keeps the stored window title. Captures read by Windows OCR while PaddleOCR was loading, or before 0.4.5, count as older. Screens without a stored screenshot (keyframes off) keep their text.
+- **Progress and ETA** on Home and in Settings: "{done} of {total} · about {time} left", the phase (Reading text again / Updating search) or why it waits (Paused, Waiting for power, Waiting while the PC is busy), and **Stop**. It runs only when the PC is idle enough (same rules as indexing), honours Pause, waits for AC power in laptop mode, and paces itself while you work. A run in progress resumes after a restart.
+- New store column `captures.ocr_rev` (recogniser id `<file>@<12 hex of its SHA-256>`, reported by the worker hello as `ocrModel`); agent status `reindex`; UI-only verbs `reindex start` / `reindex stop`; diagnostics line `reindex:`.
 
 ## Settings and navigation
 

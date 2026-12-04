@@ -110,6 +110,8 @@ struct SchedulerInner {
     image_embedding: AtomicBool,
     /// 0.4.4 laptop mode on battery: image embedding waits for AC or an idle user.
     defer_images: AtomicBool,
+    /// 0.4.5: notified after `ensure_embedding_space` succeeds for a store.
+    on_space_ensured: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 pub struct EmbeddingScheduler {
@@ -185,6 +187,7 @@ impl EmbeddingScheduler {
             hello_listener_id: AtomicI64::new(0),
             image_embedding: AtomicBool::new(true),
             defer_images: AtomicBool::new(false),
+            on_space_ensured: Mutex::new(None),
         });
 
         let sched = Arc::new(Self {
@@ -351,6 +354,14 @@ impl EmbeddingScheduler {
         }
     }
 
+    pub fn set_on_space_ensured(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .inner
+            .on_space_ensured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    }
+
     /// A screen job goes to the image model (not by its OCR text): Full edition, and the worker
     /// embeds images.
     fn embeds_image(&self, job: &PendingJob, s: &Settings) -> bool {
@@ -439,7 +450,19 @@ impl EmbeddingScheduler {
             return;
         }
         match store.ensure_embedding_space(info) {
-            Ok(()) => sp.space_store_id = Some(id),
+            Ok(()) => {
+                sp.space_store_id = Some(id);
+                drop(sp);
+                if let Some(cb) = self
+                    .inner
+                    .on_space_ensured
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    cb();
+                }
+            }
             Err(e) => AgentLog::warn_err("EnsureEmbeddingSpace", &e),
         }
     }
