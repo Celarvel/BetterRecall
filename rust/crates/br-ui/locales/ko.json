@@ -438,7 +438,7 @@
  "Failed to start decode thread: {0}": "디코드 스레드 시작 실패: {0}",
  "Fake inference (developers)": "가상 추론 (개발자용)",
  "Faster. A little less accurate on unusual fonts and on photos of text.": "더 빠릅니다. 특이한 글꼴이나 텍스트 사진에서는 정확도가 약간 떨어집니다.",
- "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate. Processor only.": "프로세서에서 가장 빠르고 다운로드 크기가 가장 작습니다. 정확도는 약 0.5~1.5점 낮습니다. 프로세서 전용.",
+ "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only.": "프로세서에서 가장 빠르고 다운로드 크기가 가장 작습니다. 화면 텍스트는 정확도가 약 0.5~1.5포인트, 사진은 최대 2.6포인트 낮습니다. 프로세서 전용.",
  "Features": "기능",
  "Files are checked against pinned SHA-256 hashes before use.": "파일은 사용 전에 고정된 SHA-256 해시로 검증됩니다.",
  "Filter by title, app or text": "제목, 앱, 텍스트 필터",

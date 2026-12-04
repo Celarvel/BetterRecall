@@ -438,7 +438,7 @@
  "Failed to start decode thread: {0}": "デコード スレッドの開始に失敗しました: {0}",
  "Fake inference (developers)": "疑似推論 (開発者向け)",
  "Faster. A little less accurate on unusual fonts and on photos of text.": "より高速。珍しいフォントやテキストの写真では精度がわずかに下がります。",
- "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate. Processor only.": "プロセッサで最速、ダウンロード最小。精度は約 0.5〜1.5 ポイント低下します。プロセッサ専用。",
+ "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only.": "プロセッサーで最速、ダウンロードも最小。画面の文字では精度が約 0.5～1.5 ポイント、写真では最大 2.6 ポイント下がります。プロセッサー専用。",
  "Features": "機能",
  "Files are checked against pinned SHA-256 hashes before use.": "ファイルは使用前に固定の SHA-256 ハッシュと照合して検証されます。",
  "Filter by title, app or text": "タイトル・アプリ・文字で絞る",

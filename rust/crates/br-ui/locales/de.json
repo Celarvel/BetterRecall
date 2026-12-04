@@ -438,7 +438,7 @@
  "Failed to start decode thread: {0}": "Dekodier-Thread konnte nicht gestartet werden: {0}",
  "Fake inference (developers)": "Test-Inferenz (Entwickler)",
  "Faster. A little less accurate on unusual fonts and on photos of text.": "Schneller. Etwas weniger genau bei ungewöhnlichen Schriftarten und Fotos von Text.",
- "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate. Processor only.": "Am schnellsten auf dem Prozessor, kleinster Download. Etwa 0,5 bis 1,5 Punkte weniger genau. Nur Prozessor.",
+ "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only.": "Am schnellsten auf dem Prozessor, kleinster Download. Bei Bildschirmtext etwa 0,5 bis 1,5 Punkte weniger genau, bei Fotos bis zu 2,6. Nur Prozessor.",
  "Features": "Funktionen",
  "Files are checked against pinned SHA-256 hashes before use.": "Dateien werden vor Nutzung gegen feste SHA-256-Hashes geprüft.",
  "Filter by title, app or text": "Titel, App oder Text filtern",

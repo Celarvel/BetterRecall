@@ -74,7 +74,7 @@ fn ocr_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
         )),
         "int8" => Some((
             tr("int8"),
-            tr("Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate. Processor only."),
+            tr("Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only."),
         )),
         _ => None,
     }

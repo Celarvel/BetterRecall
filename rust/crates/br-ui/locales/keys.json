@@ -438,7 +438,7 @@
 "Failed to start decode thread: {0}",
 "Fake inference (developers)",
 "Faster. A little less accurate on unusual fonts and on photos of text.",
-"Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate. Processor only.",
+"Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only.",
 "Features",
 "Files are checked against pinned SHA-256 hashes before use.",
 "Filter by title, app or text",

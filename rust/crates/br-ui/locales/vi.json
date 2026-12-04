@@ -438,7 +438,7 @@
  "Failed to start decode thread: {0}": "Không thể khởi chạy luồng giải mã: {0}",
  "Fake inference (developers)": "Suy luận giả (lập trình viên)",
  "Faster. A little less accurate on unusual fonts and on photos of text.": "Nhanh hơn. Ít chính xác hơn một chút với phông chữ lạ và ảnh chụp văn bản.",
- "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate. Processor only.": "Nhanh nhất trên bộ xử lý, dung lượng tải nhỏ nhất. Kém chính xác hơn khoảng 0,5 đến 1,5 điểm. Chỉ chạy trên bộ xử lý.",
+ "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only.": "Nhanh nhất trên bộ xử lý, dung lượng tải nhỏ nhất. Kém chính xác hơn khoảng 0,5 đến 1,5 điểm với chữ trên màn hình, tới 2,6 điểm với ảnh chụp. Chỉ chạy trên bộ xử lý.",
  "Features": "Tính năng",
  "Files are checked against pinned SHA-256 hashes before use.": "Tệp được kiểm tra với mã băm SHA-256 cố định trước khi dùng.",
  "Filter by title, app or text": "Lọc tiêu đề, ứng dụng, chữ",
