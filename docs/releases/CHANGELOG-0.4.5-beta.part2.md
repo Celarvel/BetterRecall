@@ -1,6 +1,6 @@
 # BetterRecall 0.4.5-beta.part2: changelog
 
-Covers `v045` after 0.4.5-beta.part1 (`ee1f9f2`). The fine-tuned BetterRecall OCR and BetterRecall Embedding models, and more models, move to part 3 (user decision 2026-12-04).
+Covers `v045` after 0.4.5-beta.part1 (`ee1f9f2`). BetterRecall OCR (Medium and Lite, with a model and quantization choice) ships here; BetterRecall Embedding and more models move to part 3 (user decisions 2026-12-04).
 
 Status is "fixed" unless an entry says otherwise.
 
@@ -26,6 +26,15 @@ Status is "fixed" unless an entry says otherwise.
   - Arrow keys, Home and End scroll the selected tile into view; changing the day goes back to the top.
 - **Busy days were cut at 5,000 captures**. The Timeline asked for the newest 5,000 captures of a day, so on a busy day the morning was missing from the grid and from the hour bars ("the first 5,000 of the day"). The day now loads page by page, newest first, each page shown as it arrives, up to 50,000 captures ("the newest 50,000 of the day" beyond that).
 - Checked: unit tests for the windows (still, slow, fast up and down, caps, ends of the grid), the speed estimate, scroll-into-view, page joining at a shared timestamp, thumbnail release; br-ui 178 tests and clippy clean. Not checked yet: a real scroll test in the app (sandbox).
+
+## Text recognition (new)
+
+- **BetterRecall OCR Medium and Lite, with a model and quantization choice.** New settings `ocr.model` (`auto`, `medium`, `lite`, `original`) and `ocr.precision` (`auto`, `fp32`, `fp16`, `int8`), chosen on the Models page. `auto` model: Medium on the full edition, Lite on Lite. `auto` quantization: int8 on the CPU, fp32 on OpenVINO (Intel NPU and iGPU), fp16 on DirectML; on Lite always int8. fp16 on the CPU reads the fp32 file; int8 runs on the CPU only.
+  - Files in the `ocr` component: `rec-br.onnx`, `rec-br.fp16.onnx`, `rec-br.int8.onnx` (Medium), `rec-br-lite.onnx`, `rec-br-lite.fp16.onnx`, `rec-br-lite.int8.onnx` (Lite), `dict-vi.txt` (18,798 classes). Manifest entries carry `model` and `replacesMain`.
+  - Accuracy (exact-line %, stock PP-OCRv6 small / Lite / Medium): val 51.5 / 97.7 / 97.6; eval-fonts 19.8 / 92.7 / 93.4; gate-ja 50.2 / 94.0 / 93.6. Photos of text are worse than the original: bctr 62.6 / 24.7 / 29.7; mlt-zh 72.1 / 36.9 / 42.9. Lite int8 against Lite fp32: -0.4 val, -0.6 eval-fonts, -1.3 gate-ja. Medium int8 (plain dynamic) against Medium fp32: -1.6 eval-fonts, -1.2 gate-ja. The UI says smaller and int8 models trade accuracy for speed.
+  - The worker loads the chosen file; a missing one falls back to another precision of the same model on disk (or to the original when none is there) and is listed in `models-needed.json`, so the Models page offers it. int8 is skipped on NPU and GPU.
+  - Agent and installer write the choice into `selection.json` (`keep_only_in`): only the chosen file is downloaded and other recogniser files are removed; the original stays until the chosen file is on disk. A settings change applies the choice at once.
+  - Checked: worker tests for auto, fp32, fp16 on the CPU, fallback with a download request, first run with only the original, the original by choice; br-contracts tests for resolution and keep lists; agent, fetch and installer suites; clippy clean. Not checked: speed per model on real PCs, the sandbox flow.
 
 ## GPU sharing (new)
 

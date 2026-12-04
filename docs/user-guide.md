@@ -19,6 +19,8 @@ Lite leaves out instant replay and the Replays page, mic and PC sound transcript
 
 To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models only once all the Lite ones are in, so a switch made offline or cancelled keeps them; switching to Full downloads the full models, and screens Lite stored without text get searchable by look after the switch. The full edition needs Windows 11. Settings > Models also lists each model on its own: Download fetches it, Uninstall deletes an installed or partly downloaded one (what it does stops working until you download it again; your history stays).
 
+Text recognition (OCR) has its own card in Settings > Models. Model: BetterRecall OCR (default on the full edition), BetterRecall OCR Lite (faster, a little less accurate; default on Lite), or the original PP-OCRv6 small (no Vietnamese accents, better on photos of Chinese and Japanese text). Quantization: Automatic, Full (fp32), Half (fp16) or int8. Smaller and int8 models read faster but make a few more mistakes. Only the chosen file is downloaded; the one it replaces is removed once it is in.
+
 On a PC without a TPM both editions run, but BetterRecall says there is no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. Set a passphrase in Settings > Security to close that gap.
 
 ## Everyday use

@@ -1372,6 +1372,8 @@ pub struct OcrSettings {
     pub engine: String,
     pub languages: String,
     pub device: String,
+    pub model: String,
+    pub precision: String,
 }
 
 impl Default for OcrSettings {
@@ -1381,6 +1383,8 @@ impl Default for OcrSettings {
             engine: "onnx".to_string(),
             languages: "auto".to_string(),
             device: "auto".to_string(),
+            model: "auto".to_string(),
+            precision: "auto".to_string(),
         }
     }
 }

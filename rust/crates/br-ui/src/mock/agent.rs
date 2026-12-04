@@ -1127,6 +1127,14 @@ impl AgentApi for MockAgent {
             "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
                 s.inference.edition = value
             }
+            "ocr.model" if br_contracts::ocr_models::OCR_MODELS.contains(&value.as_str()) => {
+                s.ocr.model = value
+            }
+            "ocr.precision"
+                if br_contracts::ocr_models::OCR_PRECISIONS.contains(&value.as_str()) =>
+            {
+                s.ocr.precision = value
+            }
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
             "hotkeys.replay" => s.hotkeys.replay = value,
