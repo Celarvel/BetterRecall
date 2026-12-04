@@ -1071,3 +1071,103 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     assert_eq!(phases, vec!["done".to_string()]);
     host.shutdown();
 }
+
+#[test]
+fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
+    let dir = TempDir::new("ocr-choice-race");
+    let home = dir.path().join("home");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions {
+            home: home.clone(),
+            install_dir: install.clone(),
+        },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        Arc::clone(&core),
+        br_agent::host::AgentOptions {
+            install_dir: install,
+            home: home.clone(),
+            autostart: false,
+        },
+    );
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"ocr"}"#.to_vec();
+    let det = b"det-onnx".to_vec();
+    let dict_vi = b"dict-vi".to_vec();
+    let rec_med = b"rec-br-int8".to_vec();
+    let rec_lite = b"rec-br-lite-int8".to_vec();
+    let rec_main = b"rec-main".to_vec();
+    let dict_main = b"dict-main".to_vec();
+    let mut files = HashMap::new();
+    files.insert("/ocr/manifest.json".to_string(), manifest.clone());
+    files.insert("/ocr/det.onnx".to_string(), det.clone());
+    files.insert("/ocr/dict-vi.txt".to_string(), dict_vi.clone());
+    files.insert("/ocr/rec-br.int8.onnx".to_string(), rec_med.clone());
+    files.insert("/ocr/rec-br-lite.int8.onnx".to_string(), rec_lite.clone());
+    files.insert("/ocr/rec-main.onnx".to_string(), rec_main.clone());
+    files.insert("/ocr/dict-main.txt".to_string(), dict_main.clone());
+    let server = LocalHttpServer::start(files);
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "ocr".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("det.onnx", &det),
+                catalog_file("dict-vi.txt", &dict_vi),
+                catalog_file("rec-br.int8.onnx", &rec_med),
+                catalog_file("rec-br-lite.int8.onnx", &rec_lite),
+                catalog_file("rec-main.onnx", &rec_main),
+                catalog_file("dict-main.txt", &dict_main),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    // Seed Medium int8 on disk (no rec-main.onnx / dict-main.txt).
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
+    fs::write(models.join("ocr").join("det.onnx"), &det).unwrap();
+    fs::write(models.join("ocr").join("dict-vi.txt"), &dict_vi).unwrap();
+    fs::write(models.join("ocr").join("rec-br.int8.onnx"), &rec_med).unwrap();
+
+    // Switch to Lite int8 and race apply_ocr_choice against models_download("ocr").
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({
+                "ocr": { "model": "lite", "precision": "int8", "device": "cpu" }
+            }))
+            .is_none()
+    );
+    let h_choice = Arc::clone(&host);
+    let choice_thread = thread::spawn(move || h_choice.apply_ocr_choice());
+    let mut done_saw_pruned = false;
+    host.models_download(
+        "ocr",
+        &mut |p| {
+            if p.phase == "done" {
+                done_saw_pruned = !models.join("ocr").join("rec-br.int8.onnx").exists();
+            }
+        },
+        &CancelToken::none(),
+    )
+    .expect("download ocr must succeed without InUse race");
+    choice_thread.join().unwrap();
+
+    assert!(models.join("ocr").join("rec-br-lite.int8.onnx").is_file());
+    assert!(
+        !models.join("ocr").join("rec-br.int8.onnx").exists(),
+        "previous recogniser must be pruned"
+    );
+    assert!(done_saw_pruned, "previous recogniser must be pruned before 'done'");
+    // B4: original recogniser must not be downloaded when not already on disk.
+    assert!(!models.join("ocr").join("rec-main.onnx").exists());
+    assert!(!models.join("ocr").join("dict-main.txt").exists());
+    host.shutdown();
+}

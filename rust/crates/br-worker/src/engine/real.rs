@@ -353,6 +353,20 @@ impl RealEngine {
             .cloned()
     }
 
+    /// Device setting for `PiiNer`: CPU by default (runs on every OCR frame when any redaction
+    /// category is on, and must stay off the Intel iGPU during GPU yield), or an explicit
+    /// `igpu`/`gpu` choice on `ocr.device` when `inference.device` is not pinning models off GPU.
+    pub fn ner_device_setting(ocr_device: &str, inference_device: &str) -> &'static str {
+        if matches!(inference_device, "cpu" | "npu") {
+            return "cpu";
+        }
+        match ocr_device {
+            "igpu" => "igpu",
+            "gpu" => "gpu",
+            _ => "cpu",
+        }
+    }
+
     /// Snapshot of accelerators marked failed in this process (for tests).
     pub fn failed_devices(&self) -> Vec<String> {
         self.state
@@ -1790,9 +1804,21 @@ impl RealState {
         // 0.4.3: files missing on this PC are skipped and offered for download; the rest read.
         // 0.4.5: every recogniser present takes part (the others load on first use), so text in
         // a script outside the profile languages is still read.
+        // When a `replacesMain` recogniser is chosen and has not failed to load, omit `main`
+        // (`spec.rec[0]`) from the needed list; if the chosen recogniser later fails to load,
+        // `main` is marked needed again below.
+        let main_replaced = rec_all.iter().any(|r| {
+            r.replaces_main
+                && !self
+                    .failed_replaces_main
+                    .contains(&(m.hash.clone(), r.name.clone()))
+        });
+        let main_name = spec.rec.first().map(|r| r.name.as_str());
         let absent: Vec<&str> = rec_all
             .iter()
-            .filter(|r| r.model.is_empty())
+            .filter(|r| {
+                r.model.is_empty() && !(main_replaced && main_name == Some(r.name.as_str()))
+            })
             .flat_map(|r| [r.file.as_str(), r.dict.as_str()])
             .chain(rec_all.iter().filter(|r| !r.model.is_empty()).map(|r| r.dict.as_str()))
             .filter(|f| m.is_absent(f))
@@ -1874,6 +1900,16 @@ impl RealState {
                             self.ocr = Some(o);
                             return Ok(());
                         }
+                    } else if !matches!(&err, WorkerError::DeviceFailed(d) if d == "ocr has no device")
+                        && let Some(main) = spec.rec.first()
+                    {
+                        let main_absent: Vec<&str> = [main.file.as_str(), main.dict.as_str()]
+                            .into_iter()
+                            .filter(|f| m.is_absent(f))
+                            .collect();
+                        if !main_absent.is_empty() {
+                            crate::models::needs::need(&m, &main_absent);
+                        }
                     }
                 }
                 self.paddle_npu_failed |= npu_failed;
@@ -1927,6 +1963,9 @@ impl RealState {
                             want.as_str(),
                             NsfwDevicePlan::label(&c.device)
                         ));
+                        if c.device.kind == DeviceKind::Npu {
+                            npu_failed = true;
+                        }
                         continue;
                     }
                 }
@@ -2011,7 +2050,9 @@ impl RealState {
         }
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()))?;
-        let cands = self.candidates("auto", "auto", "ner", &m.hash, false, false)?;
+        let setting = RealEngine::ner_device_setting(&self.s.ocr_device, &self.s.device);
+        let gpu_adapter = self.s.gpu_adapter.clone();
+        let cands = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false)?;
         let mut last: Option<String> = None;
         for c in cands {
             let started = Instant::now();
@@ -2620,7 +2661,17 @@ impl IWorkerEngine for RealEngine {
                             Log::info("ocr: Windows OCR reads while PaddleOCR loads");
                         }
                     }
-                    OcrRoute::Paddle => break st.ocr_onnx(rgb).map(|l| (l, "onnx")),
+                    OcrRoute::Paddle => match st.ocr_onnx(rgb) {
+                        Ok(l) => break Ok((l, "onnx")),
+                        Err(e) if !prefer_windows && st.ocr_prefers_windows() => {
+                            Log::info(&format!(
+                                "ocr: PaddleOCR unavailable on NPU ({}): falling back to Windows OCR",
+                                e.wire_message()
+                            ));
+                            continue;
+                        }
+                        Err(e) => break Err(e),
+                    },
                     OcrRoute::WaitForPaddle => {
                         let left = wait_until.saturating_duration_since(Instant::now());
                         if left.is_zero() {

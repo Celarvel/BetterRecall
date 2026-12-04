@@ -1455,6 +1455,7 @@ fn fresh_snap(per_monitor: HashMap<i32, MonitorTop>, decision: GuardDecision) ->
         secrets: None,
         fg_epoch: 0,
         is_closed_sentinel: false,
+        probes_off: false,
     }
 }
 
@@ -1479,6 +1480,7 @@ fn a1_stale_snapshot_masks_the_new_foreground_window_not_the_canvas() {
         secrets: None,
         fg_epoch: 3,
         is_closed_sentinel: false,
+        probes_off: false,
     };
     let bounds = Rect::new(100, 100, 900, 700);
     assert!(GuardrailService::unscanned_foreground_pure(&snap, 3, 42, Some(bounds)).is_none());

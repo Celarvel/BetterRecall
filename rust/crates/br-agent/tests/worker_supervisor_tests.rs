@@ -785,3 +785,56 @@ o-such-dir"), || 120);
     assert!(err.is_reply());
     sup.dispose();
 }
+
+#[test]
+fn restart_now_stops_busy_worker_before_returning() {
+    let launcher = FakeWorker::new();
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release_c = Arc::clone(&release);
+    launcher.set_handler(move |req, _| {
+        if req.op == "embed_text" {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !release_c.load(std::sync::atomic::Ordering::Acquire)
+                && std::time::Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        None
+    });
+    let sup = WorkerSupervisor::with_options(
+        launcher.clone(),
+        PathBuf::from("x"),
+        || 600,
+        SupervisorOptions {
+            start_timer: false,
+            ..Default::default()
+        },
+    );
+    let client = WorkerClient::new(sup.clone());
+    let ct = cancel_after(Duration::from_secs(30));
+    client.prewarm(&ct.token()).unwrap();
+    assert!(sup.is_running());
+
+    // Start a request that keeps c.pending() > 0 on the old worker.
+    let bg_client = WorkerClient::new(sup.clone());
+    let bg = thread::spawn(move || {
+        let ct = cancel_after(Duration::from_secs(10));
+        let _ = bg_client.embed_text("busy", "query", &ct.token());
+    });
+    assert!(launcher.wait_seen("embed_text", None, Duration::from_secs(5)));
+
+    // B1: restart_now must stop the worker immediately without waiting for c.pending() == 0.
+    sup.restart_now("gpu-yield");
+    assert!(!sup.is_running(), "worker must be stopped before restart_now returns");
+    assert!(!sup.restart_pending());
+
+    release.store(true, std::sync::atomic::Ordering::Release);
+    let _ = bg.join();
+
+    // Next request starts a fresh worker (e.g., off the GPU).
+    let v = client.embed_text("fresh", "query", &ct.token()).unwrap();
+    assert_eq!(vec![5.0, 0.0, 0.0, 1.0], v);
+    assert_eq!(2, launcher.starts());
+    sup.dispose();
+}

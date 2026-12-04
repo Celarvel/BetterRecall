@@ -17,7 +17,7 @@ use br_contracts::GpuProgram;
 use br_contracts::gpu_yield::{
     ai_runtime_of, is_compute_engine, pdh_instance_engtype, pdh_instance_pid, uses_gpu,
 };
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, ERROR_BAD_LENGTH};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
     TH32CS_SNAPMODULE32,
@@ -129,17 +129,37 @@ impl GpuApps {
                 .is_none_or(|k| k.runtime.is_none() && now - k.checked_ms >= Self::RECHECK_MS);
             if stale {
                 let own = path.to_ascii_lowercase().starts_with(&self.own_dir);
-                let runtime = if own { None } else { ai_runtime_of_process(pid) };
                 let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
-                self.known.insert(
-                    key,
-                    Known {
-                        name,
-                        runtime,
-                        own,
-                        checked_ms: now,
-                    },
-                );
+                if own {
+                    self.known.insert(
+                        key,
+                        Known {
+                            name,
+                            runtime: None,
+                            own: true,
+                            checked_ms: now,
+                        },
+                    );
+                } else {
+                    match ai_runtime_of_process(pid) {
+                        Ok(runtime) => {
+                            self.known.insert(
+                                key,
+                                Known {
+                                    name,
+                                    runtime,
+                                    own: false,
+                                    checked_ms: now,
+                                },
+                            );
+                        }
+                        Err(()) => {
+                            // Do not cache a failed module snapshot for RECHECK_MS (60 s):
+                            // drop any stale entry so the next scan retries.
+                            self.known.remove(&key);
+                        }
+                    }
+                }
             }
             if let Some(k) = self.known.get(&key)
                 && !k.own
@@ -250,11 +270,37 @@ fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     out
 }
 
-/// The AI runtime a process loaded, from its module list (`None` when it has none or its
-/// modules cannot be read, such as an elevated process).
-fn ai_runtime_of_process(pid: u32) -> Option<&'static str> {
-    let snap =
-        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) }.ok()?;
+/// Retries a Toolhelp snapshot call on `ERROR_BAD_LENGTH` (Win32 returns it transiently while
+/// the target process is loading DLLs).
+pub fn retry_on_bad_length<T, E>(
+    max_attempts: usize,
+    is_bad_length: impl Fn(&E) -> bool,
+    mut f: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let attempts = max_attempts.max(1);
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) if attempt < attempts && is_bad_length(&e) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+const TOOLHELP_BAD_LENGTH_TRIES: usize = 5;
+
+/// The AI runtime a process loaded, from its module list (`Ok(None)` when it has none; `Err(())`
+/// when its modules could not be read, e.g. elevated process or persistent `ERROR_BAD_LENGTH`).
+fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
+    let bad_len = windows::core::HRESULT::from_win32(ERROR_BAD_LENGTH.0);
+    let snap = retry_on_bad_length(
+        TOOLHELP_BAD_LENGTH_TRIES,
+        |e: &windows::core::Error| e.code() == bad_len,
+        || unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) },
+    )
+    .map_err(|_| ())?;
     let mut names = Vec::new();
     let mut entry = MODULEENTRY32W {
         dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
@@ -280,5 +326,45 @@ fn ai_runtime_of_process(pid: u32) -> Option<&'static str> {
     unsafe {
         let _ = CloseHandle(snap);
     }
-    ai_runtime_of(names.iter().map(String::as_str))
+    Ok(ai_runtime_of(names.iter().map(String::as_str)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_on_bad_length_retries_transient_errors_and_stops_on_other_errors() {
+        let mut calls = 0usize;
+        let ok = retry_on_bad_length(5, |&e: &u32| e == ERROR_BAD_LENGTH.0, || {
+            calls += 1;
+            if calls < 3 {
+                Err(ERROR_BAD_LENGTH.0)
+            } else {
+                Ok("ok")
+            }
+        });
+        assert_eq!(Ok("ok"), ok);
+        assert_eq!(3, calls);
+
+        // Non-BAD_LENGTH error stops immediately without retrying.
+        let mut calls = 0usize;
+        let denied: Result<(), u32> =
+            retry_on_bad_length(5, |&e: &u32| e == ERROR_BAD_LENGTH.0, || {
+                calls += 1;
+                Err(5)
+            });
+        assert_eq!(Err(5), denied);
+        assert_eq!(1, calls);
+
+        // Exhausting all attempts returns the last ERROR_BAD_LENGTH.
+        let mut calls = 0usize;
+        let exhausted: Result<(), u32> =
+            retry_on_bad_length(4, |&e: &u32| e == ERROR_BAD_LENGTH.0, || {
+                calls += 1;
+                Err(ERROR_BAD_LENGTH.0)
+            });
+        assert_eq!(Err(ERROR_BAD_LENGTH.0), exhausted);
+        assert_eq!(4, calls);
+    }
 }

@@ -943,13 +943,13 @@ mod tests {
         };
         let mut planned = br_fetch::Selection::default();
         crate::install::apply_hardware_selection(&mut planned, &intel, false, false);
-        // 0.4.5-beta.part2: no settings yet, full edition, CPU only: BetterRecall OCR int8, and the
-        // original until it is on disk; the other recogniser files are not downloaded.
+        // 0.4.5-beta.part2: no settings yet, full edition, CPU only: BetterRecall OCR int8; the
+        // other recogniser files are not downloaded, nor the original on a fresh install (sweep 14 B4).
         let none = std::path::Path::new("K:/__br_no_such_dir__");
         crate::install::apply_ocr_selection(&mut planned, none, none, &intel, false);
         let ocr_out = planned.exclude_files.get("ocr").cloned().unwrap_or_default();
         assert!(ocr_out.contains("rec-br.onnx") && ocr_out.contains("rec-br-lite.int8.onnx"));
-        assert!(!ocr_out.contains("rec-br.int8.onnx") && !ocr_out.contains("rec-main.onnx"));
+        assert!(!ocr_out.contains("rec-br.int8.onnx") && ocr_out.contains("rec-main.onnx"));
         let full = crate::install::set_download_bytes(&cat, br_fetch::ModelSet::Full, Some(&planned));
         assert!(
             (2_500_000_000..3_600_000_000).contains(&full),

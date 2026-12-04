@@ -155,15 +155,24 @@ impl BrowserBadgeDetector {
         self.last_check_ms
     }
 
+    /// Whether an owner window's badge result hides a pop-up owned by it: `Private`, `CheckFailed`
+    /// and `NotChecked` all fail closed so a pop-up is never left unmasked while its owner is hidden.
+    pub fn owner_hides_popup(owner: BadgeResult) -> Option<BadgeResult> {
+        crate::guardrails::policy::GuardrailPolicy::badge_hides(owner).then_some(owner)
+    }
+
     pub fn check(&mut self, hwnd: isize) -> BadgeResult {
         // 0.4.5 part 2: a browser pop-up (Translate, permission, download bubbles) is its own
         // top-level window with no profile button; it takes its owner window's answer when
-        // that one is private (a bubble can reach past the private window's mask).
+        // that one hides (private or check failed/skipped — fail closed).
         let owner = unsafe { GetWindow(HWND(hwnd as *mut c_void), GW_OWNER) }
             .map(|h| h.0 as isize)
             .unwrap_or(0);
-        if owner != 0 && owner != hwnd && self.check_one(owner) == BadgeResult::Private {
-            return BadgeResult::Private;
+        if owner != 0 && owner != hwnd {
+            let owner_res = self.check_one(owner);
+            if let Some(res) = Self::owner_hides_popup(owner_res) {
+                return res;
+            }
         }
         self.check_one(hwnd)
     }

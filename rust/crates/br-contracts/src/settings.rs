@@ -606,6 +606,7 @@ pub struct GovernanceSettings {
     pub pause_on_battery: bool,
     /// 0.4.5: what BetterRecall does while another program runs AI work on the GPU (one of
     /// `GPU_YIELD_MODES`): `cpu` moves its models to the NPU or CPU, `pause` also holds indexing.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
     pub gpu_yield: String,
 }
 
@@ -1245,4 +1246,16 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         return Some("ai.dailyTokens");
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_yield_null_deserializes_to_empty_string() {
+        let s: Settings = serde_json::from_str(r#"{"governance":{"gpuYield":null}}"#).unwrap();
+        assert_eq!(s.governance.gpu_yield, "");
+        assert_eq!(validate_settings(&s), Some("governance.gpuYield"));
+    }
 }

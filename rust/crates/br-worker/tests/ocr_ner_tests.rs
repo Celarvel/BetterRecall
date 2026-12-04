@@ -2686,4 +2686,178 @@ fn replaces_main_class_mismatch_falls_back_to_main() {
     let h2 = RequestHandler::new(&engine2, || s_no_main.clone());
     let resp_err = send_req(&h2, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
     assert!(!resp_err.ok, "expected error when neither replacesMain nor main is usable");
+    // C4: when replacesMain fails to load and main is absent, main is marked needed for fallback.
+    let needed_err =
+        br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir_no_main.path()));
+    let need_err: Vec<String> = needed_err
+        .components
+        .get(ModelCatalog::OCR)
+        .map(|s| s.iter().cloned().collect())
+        .unwrap_or_default();
+    assert!(
+        need_err.iter().any(|f| f == "rec.onnx"),
+        "expected rec.onnx in needed after replacesMain load failure, got {need_err:?}"
+    );
+}
+
+#[test]
+fn replaces_main_omits_main_from_needed_when_present() {
+    let dir = ScopedDir::new("ocr-br-no-main-needed");
+    let models = dir.path().join("models");
+    install_br_ocr(&models, &["rec-br.int8.onnx"]);
+    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    // Simulate default install where main's files were not downloaded / were pruned.
+    fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
+    fs::remove_file(ocr_dir.join("dict-main.txt")).unwrap();
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.ocr.model = "auto".into();
+        x.ocr.precision = "auto".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b = recording_backend(Arc::clone(&loaded));
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp.ok, "{:?}", resp.error);
+    assert_eq!(vec!["rec-br.int8.onnx".to_string()], *loaded.lock().unwrap());
+    let needed = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir.path()));
+    let need: Vec<String> = needed
+        .components
+        .get(ModelCatalog::OCR)
+        .map(|s| s.iter().cloned().collect())
+        .unwrap_or_default();
+    assert!(need.is_empty(), "main files must not be needed while replacesMain works: {need:?}");
+}
+
+#[test]
+fn npu_else_windows_ocr_with_only_int8_falls_back_to_windows_ocr() {
+    if WindowsOcr::try_create(&[]).is_none() {
+        eprintln!("no Windows OCR language pack on this PC: skipped");
+        return;
+    }
+    let dir = ScopedDir::new("laptop-ocr-npu-int8-only");
+    let models = dir.path().join("models");
+    install_br_ocr(&models, &["rec-br.int8.onnx"]);
+    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
+    fs::remove_file(ocr_dir.join("dict-main.txt")).unwrap();
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.laptop_mode = "npuElseWindowsOcr".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.ocr.model = "auto".into();
+        x.ocr.precision = "int8".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cpu_b = recording_backend(Arc::clone(&loaded));
+    let main: Arc<dyn IInferenceBackend> = Arc::new(IgpuBackend {
+        inner: Arc::clone(&cpu_b),
+        devices: vec![common::dev_npu(), common::dev_cpu()],
+    });
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, cpu_b).with_power(
+        br_contracts::PowerState {
+            power_limited: true,
+            on_battery: false,
+        },
+    );
+    let hello = engine.hello(768).unwrap();
+    assert!(hello.ocr_device.is_none(), "{:?}", hello.ocr_device);
+    let bytes = bgra_pixel_bytes(64, 64);
+    assert_eq!(
+        "windows",
+        engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine
+    );
+}
+
+#[test]
+fn ner_stays_on_cpu_by_default_and_during_gpu_yield() {
+    assert_eq!("cpu", RealEngine::ner_device_setting("auto", "auto"));
+    assert_eq!("cpu", RealEngine::ner_device_setting("npu", "npu"));
+    assert_eq!("cpu", RealEngine::ner_device_setting("igpu", "npu"));
+    assert_eq!("cpu", RealEngine::ner_device_setting("gpu", "cpu"));
+    assert_eq!("igpu", RealEngine::ner_device_setting("igpu", "auto"));
+    assert_eq!("gpu", RealEngine::ner_device_setting("gpu", "auto"));
+
+    // Even with an OpenVINO iGPU present, NER loads on CPU by default and when yielding.
+    for (label, ocr_dev, inf_dev) in [("default", "auto", "auto"), ("yielding", "npu", "npu")] {
+        let dir = ScopedDir::new(&format!("ner-device-{label}"));
+        let models = dir.path().join("models");
+        install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+        install_mock_ner(&models, None);
+        let s = test_settings(dir.path(), |x| {
+            x.inference.device = inf_dev.into();
+            x.ocr.enabled = true;
+            x.ocr.engine = "onnx".into();
+            x.ocr.device = ocr_dev.into();
+            x.privacy.nsfw_filter = false;
+        });
+        let ner_devices = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let ner_devices_c = Arc::clone(&ner_devices);
+        let inner = ocr_ner_mock_backend(
+            true,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        struct RecordingNerDevice {
+            inner: Arc<dyn IInferenceBackend>,
+            devices: Vec<DeviceInfo>,
+            is_ov: bool,
+            ner_devices: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        impl IInferenceBackend for RecordingNerDevice {
+            fn name(&self) -> &str {
+                if self.is_ov { "OpenVINO" } else { "CPU" }
+            }
+            fn version(&self) -> &str {
+                "1"
+            }
+            fn npu_driver_version(&self) -> &str {
+                "1"
+            }
+            fn devices(&self) -> &[DeviceInfo] {
+                &self.devices
+            }
+            fn is_openvino_backend(&self) -> bool {
+                self.is_ov
+            }
+            fn load(
+                &self,
+                model_path: &Path,
+                device: &DeviceInfo,
+                cache_dir: Option<&Path>,
+                static_shapes: Option<&HashMap<String, Vec<i64>>>,
+            ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+                if model_path.file_name().and_then(|s| s.to_str()) == Some("model.onnx") {
+                    self.ner_devices.lock().unwrap().push(device.id.clone());
+                }
+                self.inner.load(model_path, device, cache_dir, static_shapes)
+            }
+        }
+        let main: Arc<dyn IInferenceBackend> = Arc::new(RecordingNerDevice {
+            inner: Arc::clone(&inner),
+            devices: vec![common::dev_igpu(), common::dev_cpu()],
+            is_ov: true,
+            ner_devices: Arc::clone(&ner_devices_c),
+        });
+        let cpu: Arc<dyn IInferenceBackend> = Arc::new(RecordingNerDevice {
+            inner,
+            devices: vec![common::dev_cpu()],
+            is_ov: false,
+            ner_devices: Arc::clone(&ner_devices_c),
+        });
+        let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, cpu);
+        let bytes = bgra_pixel_bytes(64, 64);
+        let res = engine.ocr(&ocr_input(&bytes, 64, 64), true).unwrap();
+        assert!(!res.lines.is_empty());
+        assert_eq!(vec!["CPU".to_string()], *ner_devices.lock().unwrap(), "{label}");
+    }
 }

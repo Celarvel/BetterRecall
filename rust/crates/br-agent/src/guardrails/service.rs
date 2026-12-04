@@ -266,6 +266,9 @@ impl GuardrailService {
         if s.is_closed_sentinel {
             return s.clone();
         }
+        if s.probes_off {
+            return GuardSnapshot::closed();
+        }
         let fg_hwnd = s.foreground.as_ref().map(|w| w.hwnd).unwrap_or(0);
         if s.fg_epoch != fg_epoch_now || fg_hwnd != foreground_now {
             GuardSnapshot::foreground_moved()
@@ -507,6 +510,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             secrets,
             fg_epoch: epoch,
             is_closed_sentinel: false,
+            probes_off,
         });
         *inner.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = snap;
 

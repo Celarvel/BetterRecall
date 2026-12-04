@@ -341,6 +341,8 @@ struct SupervisorInner {
     integrity_failed: AtomicBool,
     /// Sweep 10 L10: while > 0 no worker starts (model cleanup holds the models folder).
     holds: AtomicI32,
+    /// Serializes `shutdown()` so callers waiting for GPU release wait until the worker exits.
+    shutdown_gate: Mutex<()>,
 }
 
 /// Owns the worker process: private pipe (DACL current user only, NETWORK denied), launch with
@@ -395,6 +397,7 @@ impl WorkerSupervisor {
             timer_cv: Condvar::new(),
             integrity_failed: AtomicBool::new(false),
             holds: AtomicI32::new(0),
+            shutdown_gate: Mutex::new(()),
         });
 
         let sup = Arc::new(Self {
@@ -896,6 +899,56 @@ impl WorkerSupervisor {
         self.check_idle();
     }
 
+    /// Stops any running or starting worker promptly so the next request starts a fresh one
+    /// with updated settings (e.g. `gpu-yield` freeing VRAM without waiting for a backlog to
+    /// drain or the 5 s idle tick). Also waits for any in-flight `shutdown()` to finish.
+    pub fn restart_now(self: &Arc<Self>, why: &str) {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        *self
+            .inner
+            .restart_for
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        let active = {
+            let st = self
+                .inner
+                .start_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            st.in_flight.is_some() || st.conn.as_ref().is_some_and(|c| !c.is_closed())
+        };
+        if active {
+            AgentLog::info(&format!("worker restart: {why} changed (immediate)"));
+            let _hold = self.hold_stopped();
+        } else {
+            let _sd = self
+                .inner
+                .shutdown_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Schedules [`Self::restart_now`] on a background thread (marks `restart_for` first so a
+    /// concurrent synchronous `restart_now` knows a restart is pending).
+    pub fn request_restart_now(self: &Arc<Self>, why: &str) {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        *self
+            .inner
+            .restart_for
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+        let sup = self.clone();
+        let why_owned = why.to_string();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.WorkerRestart".to_string())
+            .spawn(move || sup.restart_now(&why_owned));
+    }
+
     pub fn check_now(self: &Arc<Self>) {
         self.check_idle();
     }
@@ -1094,6 +1147,11 @@ impl WorkerSupervisor {
     }
 
     pub fn shutdown(&self) {
+        let _sd = self
+            .inner
+            .shutdown_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (c, pid) = {
             let mut st = self
                 .inner

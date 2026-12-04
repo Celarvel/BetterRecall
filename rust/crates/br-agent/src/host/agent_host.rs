@@ -269,6 +269,7 @@ pub struct AgentHost {
     on_stop_pipes_for_test: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     end_session_writer_budget_ms_for_test: AtomicU64,
     models_downloading: Arc<AtomicBool>,
+    ocr_choice_gate: Mutex<()>,
     update_downloading: Arc<AtomicBool>,
     updater: Arc<UpdateManager>,
     auto_update_thread: Mutex<Option<AutoUpdateHandle>>,
@@ -415,6 +416,7 @@ impl AgentHost {
             on_stop_pipes_for_test: Mutex::new(None),
             end_session_writer_budget_ms_for_test: AtomicU64::new(2500),
             models_downloading,
+            ocr_choice_gate: Mutex::new(()),
             update_downloading,
             updater,
             auto_update_thread: Mutex::new(None),
@@ -2204,13 +2206,25 @@ impl AgentHost {
     /// 0.4.5 `governance.gpuYield`, every 5 s: a yield that starts or ends restarts the worker
     /// when that moves a model (some device could use a GPU), and indexing picks up again.
     fn gpu_yield_tick(&self) {
+        self.gpu_yield_tick_inner(false);
+    }
+
+    fn gpu_yield_tick_inner(&self, sync_stop: bool) {
         let s = self.settings();
         let Some(c) = self.gpu_yield.tick(&s, Utc::now()) else {
             return;
         };
         AgentLog::info(&self.gpu_yield.describe(c, &s));
         if Self::worker_json(&s, true) != Self::worker_json(&s, false) {
-            self.supervisor.request_restart("gpu-yield");
+            if c.active {
+                if sync_stop {
+                    self.supervisor.restart_now("gpu-yield");
+                } else {
+                    self.supervisor.request_restart_now("gpu-yield");
+                }
+            } else {
+                self.supervisor.request_restart("gpu-yield");
+            }
         }
         if !c.active
             && let Some(sc) = self.scheduler()
@@ -2221,6 +2235,8 @@ impl AgentHost {
     }
 
     /// 0.4.5 `gpu yield <seconds> [name]` / `gpu release` (IPC): an add-on asks for the GPU.
+    /// Waits for any GPU-holding worker to stop before returning so VRAM is free when `gpu yield`
+    /// replies `yielding: true`.
     pub fn request_gpu(&self, seconds: Option<u64>, by: &str) {
         match seconds {
             Some(sec) => self.gpu_yield.request(
@@ -2229,7 +2245,15 @@ impl AgentHost {
             ),
             None => self.gpu_yield.release(),
         }
-        self.gpu_yield_tick();
+        self.gpu_yield_tick_inner(seconds.is_some());
+        if seconds.is_some() && self.gpu_yield.active() {
+            let s = self.settings();
+            if Self::worker_json(&s, true) != Self::worker_json(&s, false)
+                && (self.supervisor.restart_pending() || !self.supervisor.is_running())
+            {
+                self.supervisor.restart_now("gpu-yield");
+            }
+        }
     }
 
     /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
@@ -3073,8 +3097,14 @@ impl AgentHost {
     }
 
     /// 0.4.5-beta.part2: after an OCR setting change, writes the OCR choice into
-    /// `selection.json` and removes recogniser files no longer chosen.
-    fn apply_ocr_choice(&self) {
+    /// `selection.json` and removes recogniser files no longer chosen. Serialized with
+    /// `models_download` via `ocr_choice_gate` so a settings change right before or during
+    /// `models download ocr` never races `ModelsDirLock` or leaves the old recogniser behind.
+    pub fn apply_ocr_choice(&self) {
+        let _gate = self
+            .ocr_choice_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Ok((catalog, _)) = self.effective_catalog() else {
             return;
         };
@@ -3391,6 +3421,9 @@ impl AgentControl for AgentHost {
 
     fn resume(&self, reason: &str) {
         Self::clear_for_resume(&self.pause, reason);
+        if let Some(g) = self.guard.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            g.refresh();
+        }
         if let Some(st) = self.store()
             && let Err(e) = st.end_pause_spans(Utc::now())
         {
@@ -3900,6 +3933,21 @@ impl AgentControl for AgentHost {
             ));
         }
         let (catalog, is_test) = self.effective_catalog()?;
+        // B3: serialize with any in-flight `apply_ocr_choice` so `selection.json` and the
+        // models folder lock never race, and read `live_settings` under the gate so the
+        // download matches the final OCR choice. Skip when another download is already active
+        // so `download_models` fails fast instead of blocking.
+        let _ocr_gate = if !target.eq_ignore_ascii_case("needed")
+            && !self.models_downloading.load(Ordering::Acquire)
+        {
+            Some(
+                self.ocr_choice_gate
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            )
+        } else {
+            None
+        };
         let live_settings = self.core.settings().current();
         // Sweep 10 M13: in Lite a single component outside the Lite set would be deleted again
         // at the next start; refuse it (whole sets stay allowed: the Full switch downloads
@@ -4030,6 +4078,17 @@ impl AgentControl for AgentHost {
             // An edition switch deletes the other edition's models once its own set is in.
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
                 self.prune_stale_models();
+            } else if target.eq_ignore_ascii_case("ocr") {
+                // B3: refresh selection.json now that the chosen recogniser is on disk, then
+                // prune the previous recogniser before reporting "done".
+                let cur = self.core.settings().current();
+                let keep = Self::ocr_keep(&models_dir, &cur);
+                if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+                    sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+                }) {
+                    AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+                }
+                self.tidy_models(&models_dir, &catalog);
             }
             if target.eq_ignore_ascii_case("full") {
                 self.queue_vectorless_screens_in_full();

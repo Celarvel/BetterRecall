@@ -52,6 +52,7 @@ fn freshness_snap(fg: isize, epoch: i64) -> GuardSnapshot {
         secrets: None,
         fg_epoch: epoch,
         is_closed_sentinel: false,
+        probes_off: false,
     }
 }
 
@@ -328,6 +329,7 @@ fn audio_verdict_follows_the_guard_snapshot() {
         secrets: None,
         fg_epoch: epoch,
         is_closed_sentinel: false,
+        probes_off: false,
     };
 
     assert_eq!(
@@ -634,4 +636,31 @@ fn paused_checks_mask_every_browser_window() {
     assert!(GuardrailPolicy::hides_browser_window(&brave, Some(|_| BadgeResult::NotChecked)));
     let notepad = win("notepad.exe", "notes.txt - Notepad");
     assert!(!GuardrailPolicy::hides_browser_window(&notepad, Some(|_| BadgeResult::NotChecked)));
+}
+
+#[test]
+fn paused_probe_snapshot_is_rejected_by_fresh_for_grab() {
+    let mut snap = freshness_snap(100, 1);
+    snap.probes_off = true;
+    let out = GuardrailService::fresh_for_grab(&snap, 1, 100);
+    assert!(out.is_closed_sentinel);
+    assert!(!out.decision.allow);
+}
+
+#[test]
+fn popup_inherits_check_failed_and_not_checked_from_owner() {
+    assert_eq!(
+        Some(BadgeResult::Private),
+        BrowserBadgeDetector::owner_hides_popup(BadgeResult::Private)
+    );
+    assert_eq!(
+        Some(BadgeResult::CheckFailed),
+        BrowserBadgeDetector::owner_hides_popup(BadgeResult::CheckFailed)
+    );
+    assert_eq!(
+        Some(BadgeResult::NotChecked),
+        BrowserBadgeDetector::owner_hides_popup(BadgeResult::NotChecked)
+    );
+    assert_eq!(None, BrowserBadgeDetector::owner_hides_popup(BadgeResult::NoBadge));
+    assert_eq!(None, BrowserBadgeDetector::owner_hides_popup(BadgeResult::NotBrowser));
 }

@@ -238,7 +238,7 @@ pub fn keep_files(
         let ready = wanted.iter().all(|f| on_disk(f));
         if rec_wanted && !ready {
             for f in [OcrModel::Original.file(OcrPrecision::Fp32), OcrModel::Original.dict()] {
-                if !keep.contains(&f) {
+                if on_disk(f) && !keep.contains(&f) {
                     keep.push(f);
                 }
             }
@@ -263,6 +263,9 @@ mod tests {
             ["rec-br.int8.onnx", "rec-br.onnx", DICT_VI].contains(&f)
         });
         assert_eq!(vec!["rec-br.int8.onnx", DICT_VI, "rec-br.onnx"], keep);
+        // Fresh install (nothing on disk): do not add the original recogniser to the download set.
+        let keep = keep_files("auto", false, &wanted, |_| false);
+        assert_eq!(vec!["rec-br.int8.onnx", DICT_VI], keep);
         // The original by choice keeps only its own files.
         let w = wanted_files("original", "auto", "auto", false, false, false);
         assert_eq!(w, keep_files("original", false, &w, |_| true));
