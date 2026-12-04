@@ -158,6 +158,9 @@ pub struct MainShell {
     donate_focus: DonateFocus,
     /// The prompt was checked once this session (it opens by itself at most once).
     donate_checked: bool,
+    /// A1: auto-prompt waited for Unlock / Recovery / Reset to finish.
+    donate_deferred: bool,
+    donate_after_onboarding: bool,
     /// `--mock-no-shell`: links are logged, not opened.
     no_shell: bool,
     /// Keeps the window's focus path inside Root, so Tab / Shift+Tab reach the first tab stop.
@@ -320,6 +323,7 @@ impl MainShell {
                         this.explicit_unlock_overlay = false;
                         this.reload_active_data_page(window, cx);
                         (this.on_settings_changed)(window, cx);
+                        this.maybe_show_deferred_donate(window, cx);
                         cx.notify();
                     });
                 }),
@@ -489,6 +493,8 @@ impl MainShell {
             donate_hide: false,
             donate_focus: DonateFocus::new(cx),
             donate_checked: false,
+            donate_deferred: false,
+            donate_after_onboarding: false,
             no_shell,
             focus_handle,
             nav_toggle_focus,
@@ -597,6 +603,7 @@ impl MainShell {
         } else {
             self.explicit_unlock_overlay = false;
             self.reload_active_data_page(window, cx);
+            self.maybe_show_deferred_donate(window, cx);
         }
         cx.notify();
     }
@@ -771,6 +778,13 @@ impl MainShell {
         }
     }
 
+    fn is_show_unlock(&self, locked: bool) -> bool {
+        !self.show_intro_wizard
+            && locked
+            && (self.explicit_unlock_overlay
+                || (is_data_page(self.active_page) && !self.danger_wipe_mode))
+    }
+
     /// 0.4.4: opens the donation prompt by itself once after onboarding and once after each
     /// update, unless "Don't show this again" is ticked. `after_onboarding`: onboarding (or
     /// "What's new") just ended, so its marker may not be in the settings yet.
@@ -784,6 +798,20 @@ impl MainShell {
         if !crate::views::donate::should_auto_show(s.ui.donate_hidden, &s.ui.donate_shown, onboarded, current) {
             return;
         }
+        let locked = self.agent.status().locked;
+        let show_unlock = self.is_show_unlock(locked);
+        if !donate_prompt_allowed(
+            self.show_intro_wizard,
+            locked,
+            show_unlock,
+            self.recovery_open,
+            self.reset_confirm_open,
+        ) {
+            self.donate_deferred = true;
+            self.donate_after_onboarding |= after_onboarding;
+            return;
+        }
+        self.donate_deferred = false;
         self.donate_checked = true;
         let agent = self.agent.clone();
         cx.background_spawn(async move {
@@ -793,13 +821,21 @@ impl MainShell {
         self.open_donate(true, window, cx);
     }
 
+    fn maybe_show_deferred_donate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.donate_deferred {
+            let after = self.donate_after_onboarding;
+            self.maybe_show_donate(after, window, cx);
+        }
+    }
+
     /// Opens the donation prompt with focus on Close. `auto`: it opened by itself.
     pub fn open_donate(&mut self, auto: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_intro_wizard {
+        if self.show_intro_wizard || self.recovery_open || self.reset_confirm_open {
             return;
         }
         if !auto {
             self.donate_checked = true;
+            self.donate_deferred = false;
         }
         self.donate_hide = self.agent.settings().ui.donate_hidden;
         self.donate_open = true;
@@ -1324,10 +1360,7 @@ impl Render for MainShell {
 
         // MainWindow.xaml.cs UpdateLock: show UnlockPanel over data pages while locked
         // (except danger:wipe), or whenever Unlock was explicitly clicked from Home/StatusBar.
-        let show_unlock = !self.show_intro_wizard
-            && st.locked
-            && (self.explicit_unlock_overlay
-                || (is_data_page(self.active_page) && !self.danger_wipe_mode));
+        let show_unlock = self.is_show_unlock(st.locked);
 
         let page_body: gpui::AnyElement = if self.show_intro_wizard {
             self.onboarding_view.clone().into_any_element()
@@ -1611,7 +1644,7 @@ impl Render for MainShell {
                                     .await;
                                 let _ = weak.update(cx, |this, cx| {
                                     if let Err(e) = res {
-                                        this.home_error = Some(e.message);
+                                        this.action_bar = Some((InfoBarSeverity::Error, e.message));
                                     }
                                     cx.notify();
                                 });
@@ -1699,7 +1732,11 @@ impl Render for MainShell {
                     ),
                 )
             });
-        let donate = self.donate_open && !self.show_intro_wizard;
+        let donate = self.donate_open
+            && !self.show_intro_wizard
+            && !show_unlock
+            && !self.recovery_open
+            && !self.reset_confirm_open;
         let content_host = v_flex()
             .id("content-host")
             .size_full()
@@ -1821,8 +1858,9 @@ impl Render for MainShell {
                                                 .child(
                                                     FluentButton::new("reset-cancel-btn")
                                                         .label(tr("Cancel"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_click(cx.listener(|this, _, window, cx| {
                                                             this.reset_confirm_open = false;
+                                                            this.maybe_show_deferred_donate(window, cx);
                                                             cx.notify();
                                                         })),
                                                 )
@@ -1830,8 +1868,9 @@ impl Render for MainShell {
                                                     FluentButton::new("reset-confirm-btn")
                                                         .accent()
                                                         .label(tr("Reset"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_click(cx.listener(|this, _, window, cx| {
                                                             this.reset_confirm_open = false;
+                                                            this.maybe_show_deferred_donate(window, cx);
                                                             let agent = this.agent.clone();
                                                             cx.spawn(async move |weak, cx| {
                                                                 let res = cx
@@ -1913,6 +1952,7 @@ impl MainShell {
                                                 i.set_value(String::new(), window, cx)
                                             });
                                             this.recovery_open = false;
+                                            this.maybe_show_deferred_donate(window, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -1947,6 +1987,7 @@ impl MainShell {
                                                                 InfoBarSeverity::Success,
                                                                 tr("Your history is open again.").to_string(),
                                                             ));
+                                                            this.maybe_show_deferred_donate(window, cx);
                                                         }
                                                         Err(e) => {
                                                             this.recovery_error = Some(e.message);
@@ -2150,6 +2191,17 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
     out
 }
 
+/// A1: whether the automatic donation prompt may open now without covering Unlock or shell dialogs.
+fn donate_prompt_allowed(
+    show_intro_wizard: bool,
+    locked: bool,
+    show_unlock: bool,
+    recovery_open: bool,
+    reset_confirm_open: bool,
+) -> bool {
+    !show_intro_wizard && !locked && !show_unlock && !recovery_open && !reset_confirm_open
+}
+
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
@@ -2250,5 +2302,15 @@ mod warning_banner_tests {
         assert!(b[1].error && b[1].can_reset);
         assert!(b[1].message.contains("settings.json"));
         assert_eq!(b[2].message, "Warning code: new-thing. The log has details.");
+    }
+
+    #[test]
+    fn donate_prompt_waits_for_unlock_and_shell_dialogs() {
+        assert!(donate_prompt_allowed(false, false, false, false, false));
+        assert!(!donate_prompt_allowed(true, false, false, false, false));
+        assert!(!donate_prompt_allowed(false, true, false, false, false));
+        assert!(!donate_prompt_allowed(false, false, true, false, false));
+        assert!(!donate_prompt_allowed(false, false, false, true, false));
+        assert!(!donate_prompt_allowed(false, false, false, false, true));
     }
 }

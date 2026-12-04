@@ -99,11 +99,54 @@ struct DownloadConfirm {
     target_label: String,
 }
 
+/// A2: serializes OCR model/quantization picks so rapid changes never race `settings set`
+/// against `models download ocr`; the download starts only after the final queued pick is saved.
+#[derive(Debug, Default)]
+struct OcrPickQueue {
+    saving: bool,
+    pending: Option<(&'static str, &'static str)>,
+}
+
+impl OcrPickQueue {
+    fn enqueue(
+        &mut self,
+        key: &'static str,
+        value: &'static str,
+    ) -> Option<(&'static str, &'static str)> {
+        if self.saving {
+            self.pending = Some((key, value));
+            None
+        } else {
+            self.saving = true;
+            Some((key, value))
+        }
+    }
+
+    fn finish_one(&mut self, ok: bool) -> Option<(&'static str, &'static str)> {
+        if !ok {
+            self.saving = false;
+            self.pending = None;
+            return None;
+        }
+        if let Some(next) = self.pending.take() {
+            Some(next)
+        } else {
+            self.saving = false;
+            None
+        }
+    }
+
+    fn is_saving(&self) -> bool {
+        self.saving
+    }
+}
+
 pub struct ModelsView {
     agent: Arc<dyn AgentApi>,
     list: ModelsList,
     busy: bool,
     downloading: bool,
+    ocr_picks: OcrPickQueue,
     /// Last progress line of the running download, and the smoothed speed (`ModelsDownloadService`).
     progress: Option<br_contracts::ModelsProgress>,
     bytes_per_second: f64,
@@ -166,6 +209,7 @@ impl ModelsView {
             list,
             busy: false,
             downloading: false,
+            ocr_picks: OcrPickQueue::default(),
             progress: None,
             bytes_per_second: 0.0,
             download_cancel: None,
@@ -275,18 +319,29 @@ impl ModelsView {
 
     fn select_ocr_setting(&mut self, key: &'static str, value: &'static str, cx: &mut Context<Self>) {
         self.open_dropdown = None;
+        if self.busy || self.downloading || self.list.downloading || self.load_failed {
+            cx.notify();
+            return;
+        }
         let ocr = self.agent.settings().ocr;
         let current = match key {
             "ocr.model" => ocr.model.as_str(),
             "ocr.precision" => ocr.precision.as_str(),
             _ => "",
         };
-        if current == value {
+        if current == value && !self.ocr_picks.is_saving() {
             cx.notify();
             return;
         }
         self.ocr_error = None;
         self.ocr_error_locked = false;
+        if let Some((k, v)) = self.ocr_picks.enqueue(key, value) {
+            self.save_ocr_pick(k, v, cx);
+        }
+        cx.notify();
+    }
+
+    fn save_ocr_pick(&mut self, key: &'static str, value: &'static str, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         let val = value.to_string();
         cx.spawn(async move |weak, cx| {
@@ -295,8 +350,15 @@ impl ModelsView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
-                    Ok(_) => this.execute_download("ocr", cx),
+                    Ok(_) => {
+                        if let Some((next_k, next_v)) = this.ocr_picks.finish_one(true) {
+                            this.save_ocr_pick(next_k, next_v, cx);
+                        } else {
+                            this.execute_download("ocr", cx);
+                        }
+                    }
                     Err(e) => {
+                        this.ocr_picks.finish_one(false);
                         this.ocr_error = Some(e.message);
                         this.ocr_error_locked = this.agent.status().locked;
                     }
@@ -305,7 +367,6 @@ impl ModelsView {
             });
         })
         .detach();
-        cx.notify();
     }
 
     fn combo_bounds_probe(&self, key: &'static str) -> impl IntoElement {
@@ -840,7 +901,11 @@ impl Render for ModelsView {
             self.ocr_error = None;
             self.ocr_error_locked = false;
         }
-        let is_busy = self.busy || self.downloading || self.list.downloading || self.load_failed;
+        let is_busy = self.busy
+            || self.downloading
+            || self.list.downloading
+            || self.load_failed
+            || self.ocr_picks.is_saving();
         // WinUI `RenderList`: a set with nothing left to download stays disabled (S8-12).
         let can_minimal = !is_busy && self.list.minimal_bytes > 0;
         let can_full = !is_busy && self.list.full_bytes > 0;
@@ -1371,7 +1436,7 @@ mod edition_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{ocr_model_choice, ocr_precision_choice, ocr_precision_enabled};
+    use super::{OcrPickQueue, ocr_model_choice, ocr_precision_choice, ocr_precision_enabled};
     use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
 
     #[test]
@@ -1420,5 +1485,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ocr_pick_queue_serializes_concurrent_picks_before_download() {
+        let mut q = OcrPickQueue::default();
+        assert!(!q.is_saving());
+        assert_eq!(q.enqueue("ocr.model", "v5"), Some(("ocr.model", "v5")));
+        assert!(q.is_saving());
+        // A second pick while saving is queued, not started concurrently.
+        assert_eq!(q.enqueue("ocr.precision", "int8"), None);
+        assert!(q.is_saving());
+        // A third pick replaces the pending one.
+        assert_eq!(q.enqueue("ocr.precision", "fp16"), None);
+        // First save finishes -> runs queued pick instead of downloading yet.
+        assert_eq!(q.finish_one(true), Some(("ocr.precision", "fp16")));
+        assert!(q.is_saving());
+        // Second save finishes -> queue drained, ready to download.
+        assert_eq!(q.finish_one(true), None);
+        assert!(!q.is_saving());
+    }
+
+    #[test]
+    fn ocr_pick_queue_clears_pending_on_error() {
+        let mut q = OcrPickQueue::default();
+        assert_eq!(q.enqueue("ocr.model", "v5"), Some(("ocr.model", "v5")));
+        assert_eq!(q.enqueue("ocr.precision", "int8"), None);
+        assert_eq!(q.finish_one(false), None);
+        assert!(!q.is_saving());
     }
 }

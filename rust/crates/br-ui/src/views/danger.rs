@@ -297,6 +297,11 @@ impl DangerZoneView {
             .eq_ignore_ascii_case(CONFIRM_PHRASE)
     }
 
+    fn open_dialog(&mut self, dialog: DangerDialog) {
+        self.open_picker = None;
+        self.dialog = Some(dialog);
+    }
+
     fn start_export(&mut self, cx: &mut Context<Self>) {
         let from = self.export_from.to_utc();
         let to = self.export_to.to_utc();
@@ -329,7 +334,7 @@ impl DangerZoneView {
                         ));
                     }
                     Ok((res, app)) => {
-                        this.dialog = Some(DangerDialog::ExportWarn {
+                        this.open_dialog(DangerDialog::ExportWarn {
                             from,
                             to,
                             app,
@@ -372,7 +377,7 @@ impl DangerZoneView {
                             "Delete everything captured from {0} to {1}?",
                             &[&format_date_time_g(from), &format_date_time_g(to)],
                         );
-                        this.dialog = Some(DangerDialog::PurgeConfirm {
+                        this.open_dialog(DangerDialog::PurgeConfirm {
                             what,
                             rows,
                             scope: PurgeScope::Range { from, to },
@@ -406,7 +411,7 @@ impl DangerZoneView {
                     Ok((reply, app)) => {
                         let rows = reply.rows.unwrap_or(0);
                         let what = trf("Delete everything captured from {0}?", &[&app]);
-                        this.dialog = Some(DangerDialog::PurgeConfirm {
+                        this.open_dialog(DangerDialog::PurgeConfirm {
                             what,
                             rows,
                             scope: PurgeScope::App(app),
@@ -424,6 +429,7 @@ impl DangerZoneView {
     }
 
     fn start_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker = None;
         self.all_confirm_open = true;
         let mode = effective_unlock_mode(self.agent.as_ref());
         // S8-6 `ShowPassWithoutHelloAsync`: no Windows Hello on this PC, ask for the password.
@@ -848,6 +854,9 @@ impl DangerZoneView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, AnyElement)> {
+        if self.dialog.is_some() {
+            return None;
+        }
         let (slot, kind) = self.open_picker?;
         let popup = match kind {
             PickerKind::Date => {
@@ -930,6 +939,7 @@ impl DangerZoneView {
                         .id("danger-picker-backdrop")
                         .w(vp.width)
                         .h(vp.height)
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -985,7 +995,7 @@ impl DangerZoneView {
         match res {
             FreshPurge::Done(r) => self.finish_purge_confirm(r, window, cx),
             FreshPurge::More(rows) if round < PURGE_CONFIRM_ROUNDS => {
-                self.dialog = Some(DangerDialog::PurgeConfirm { what, rows, scope, round: round + 1 });
+                self.open_dialog(DangerDialog::PurgeConfirm { what, rows, scope, round: round + 1 });
                 cx.notify();
             }
             FreshPurge::More(_) => cx.notify(),

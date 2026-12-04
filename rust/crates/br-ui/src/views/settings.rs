@@ -149,6 +149,9 @@ pub struct SettingsShellView {
     gpu_adapters: Vec<String>,
     /// Inline inference bench result (`BenchCard`).
     bench_result: Option<Result<BenchResult, String>>,
+    /// A3: reindex start/stop request state in Settings > Search and index.
+    reindex_busy: bool,
+    reindex_error: Option<String>,
 
     /// Security password status + modal inputs.
     pw_status: PasswordStatus,
@@ -250,6 +253,8 @@ impl SettingsShellView {
             on_unlock: None,
             gpu_adapters,
             bench_result: None,
+            reindex_busy: false,
+            reindex_error: None,
             pw_status,
             pw_current_input,
             passphrase_input,
@@ -1363,27 +1368,48 @@ impl SettingsShellView {
             "settings-reindex",
             st.reindex.as_ref(),
             true,
-            false,
+            self.reindex_busy,
+            self.reindex_error.as_deref(),
             Some(Rc::new(move |_window, cx| {
                 let _ = entity_start.update(cx, |this, cx| {
+                    if this.reindex_busy {
+                        return;
+                    }
+                    this.reindex_busy = true;
+                    this.reindex_error = None;
+                    cx.notify();
                     let agent = this.agent.clone();
                     cx.spawn(async move |weak, cx| {
-                        let _ = cx
+                        let res = cx
                             .background_spawn(async move { agent.reindex_start() })
                             .await;
-                        let _ = weak.update(cx, |_, cx| cx.notify());
+                        let _ = weak.update(cx, |this, cx| {
+                            this.reindex_busy = false;
+                            this.reindex_error = res.err().map(|e| e.message);
+                            cx.notify();
+                        });
                     })
                     .detach();
                 });
             })),
             Rc::new(move |_window, cx| {
                 let _ = entity_stop.update(cx, |this, cx| {
+                    if this.reindex_busy {
+                        return;
+                    }
+                    this.reindex_busy = true;
+                    this.reindex_error = None;
+                    cx.notify();
                     let agent = this.agent.clone();
                     cx.spawn(async move |weak, cx| {
-                        let _ = cx
+                        let res = cx
                             .background_spawn(async move { agent.reindex_stop() })
                             .await;
-                        let _ = weak.update(cx, |_, cx| cx.notify());
+                        let _ = weak.update(cx, |this, cx| {
+                            this.reindex_busy = false;
+                            this.reindex_error = res.err().map(|e| e.message);
+                            cx.notify();
+                        });
                     })
                     .detach();
                 });

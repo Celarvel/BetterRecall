@@ -614,6 +614,7 @@ pub fn render_home_page(
             false,
             call_busy,
             None,
+            None,
             Rc::new(move |window, cx| call_stop(HomeAgentCall::ReindexStop, window, cx)),
             &t,
         )
