@@ -410,7 +410,7 @@ impl KeyframeBudgetRun {
                                 g.width,
                                 g.height,
                                 g.stride,
-                                red.entities(),
+                                red.ner_wanted(),
                                 &timeout.token(),
                             ) {
                                 Ok(r) => Some(r),

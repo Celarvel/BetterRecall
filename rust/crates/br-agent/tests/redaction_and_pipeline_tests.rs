@@ -323,6 +323,379 @@ fn a1_ner_utf16_offsets_with_astral_characters() {
 }
 
 #[test]
+fn ner_wanted_vs_entities() {
+    assert!(!RedactionOptions::NONE.ner_wanted());
+    assert!(!RedactionOptions::NONE.entities());
+
+    let mut only_pw = RedactionOptions::NONE;
+    only_pw.passwords = true;
+    assert!(only_pw.ner_wanted());
+    assert!(!only_pw.entities());
+
+    let mut only_names = RedactionOptions::NONE;
+    only_names.names = true;
+    assert!(only_names.ner_wanted());
+    assert!(only_names.entities());
+}
+
+#[test]
+fn entity_labels_follow_their_own_switch_only() {
+    fn single_switch(idx: usize) -> RedactionOptions {
+        let mut o = RedactionOptions::NONE;
+        match idx {
+            0 => o.names = true,
+            1 => o.addresses = true,
+            2 => o.passwords = true,
+            3 => o.cards = true,
+            4 => o.ids = true,
+            5 => o.birth_dates = true,
+            6 => o.emails = true,
+            7 => o.phones = true,
+            _ => unreachable!(),
+        }
+        o
+    }
+
+    let cases: [(&str, &str, i32, i32, usize, &str); 10] = [
+        ("person", "Hi John Carter", 3, 11, 0, "Hi"),
+        ("address", "At 742 Evergreen Terrace", 3, 21, 1, "At"),
+        ("location", "In Hanoi", 3, 5, 1, "In"),
+        ("password", "Secret hunter2", 7, 7, 2, "Secret"),
+        ("card", "Pay 4111 1111 1111 1111", 4, 19, 3, "Pay"),
+        ("iban", "Acct NL91ABNA0417164300", 5, 18, 4, "Acct"),
+        ("id", "Ref AB123456", 4, 8, 4, "Ref"),
+        ("birthDate", "Event 12/03/1990", 6, 10, 5, "Event"),
+        ("email", "Contact user@local", 8, 10, 6, "Contact"),
+        ("phone", "Dial 1234567890", 5, 10, 7, "Dial"),
+    ];
+
+    for (label, text, start, length, expected_switch, expected_redacted) in cases {
+        let line = ocr_line(
+            text,
+            0,
+            0,
+            20,
+            Some(vec![OcrEntity {
+                start,
+                length,
+                label: label.to_string(),
+                score: 0.95,
+            }]),
+        );
+        assert_eq!(
+            text,
+            Redactor::apply(std::slice::from_ref(&line), &[], RedactionOptions::NONE, "").text,
+            "label={label} with NONE"
+        );
+        for sw in 0..8 {
+            let res = Redactor::apply(std::slice::from_ref(&line), &[], single_switch(sw), "");
+            if sw == expected_switch {
+                assert_eq!(expected_redacted, res.text, "label={label} with switch {sw}");
+            } else {
+                assert_eq!(text, res.text, "label={label} with other switch {sw}");
+            }
+        }
+    }
+
+    let unknown = ocr_line(
+        "Keep FooBar",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 5,
+            length: 6,
+            label: "organization".to_string(),
+            score: 0.99,
+        }]),
+    );
+    assert_eq!(
+        "Keep FooBar",
+        Redactor::apply(&[unknown], &[], RedactionOptions::ALL, "").text
+    );
+}
+
+#[test]
+fn entity_deterministic_gates() {
+    // card: model span "Card 4111 1111 1111 1111" keeps only Luhn digits; "Order 1234 5678" keeps nothing
+    let mut cards = RedactionOptions::NONE;
+    cards.cards = true;
+    let card_line = ocr_line(
+        "Card 4111 1111 1111 1111",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 0,
+            length: 24,
+            label: "card".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!("Card", Redactor::apply(&[card_line], &[], cards, "").text);
+
+    let bad_card = ocr_line(
+        "Order 1234 5678",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 0,
+            length: 15,
+            label: "card".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!(
+        "Order 1234 5678",
+        Redactor::apply(&[bad_card], &[], cards, "").text
+    );
+
+    // iban: valid IBAN kept, invalid mod-97 dropped
+    let mut ids = RedactionOptions::NONE;
+    ids.ids = true;
+    let valid_iban = ocr_line(
+        "Acct NL91ABNA0417164300",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 5,
+            length: 18,
+            label: "iban".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!("Acct", Redactor::apply(&[valid_iban], &[], ids, "").text);
+
+    let invalid_iban = ocr_line(
+        "Acct NL91ABNA0417164301",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 5,
+            length: 18,
+            label: "iban".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!(
+        "Acct NL91ABNA0417164301",
+        Redactor::apply(&[invalid_iban], &[], ids, "").text
+    );
+
+    // id: "AB12" (2 digits) dropped, "AB123456" kept
+    let short_id = ocr_line(
+        "Ref AB12",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 4,
+            length: 4,
+            label: "id".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!("Ref AB12", Redactor::apply(&[short_id], &[], ids, "").text);
+
+    let good_id = ocr_line(
+        "Ref AB123456",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 4,
+            length: 8,
+            label: "id".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!("Ref", Redactor::apply(&[good_id], &[], ids, "").text);
+
+    // birthDate: only the date part of "born 12/03/1990 in Hanoi" is kept
+    let mut bday = RedactionOptions::NONE;
+    bday.birth_dates = true;
+    let bday_line = ocr_line(
+        "born 12/03/1990 in Hanoi",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 0,
+            length: 24,
+            label: "birthDate".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!(
+        "born in Hanoi",
+        Redactor::apply(&[bday_line], &[], bday, "").text
+    );
+
+    let bday_unlabeled = ocr_line(
+        "note 12/03/1990 in Hanoi",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 0,
+            length: 24,
+            label: "birthDate".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!(
+        "note in Hanoi",
+        Redactor::apply(&[bday_unlabeled], &[], bday, "").text
+    );
+
+    // email: without '@' dropped, with '@' or '＠' kept
+    let mut emails = RedactionOptions::NONE;
+    emails.emails = true;
+    let bad_email = ocr_line(
+        "Mail not-an-email",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 5,
+            length: 12,
+            label: "email".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!(
+        "Mail not-an-email",
+        Redactor::apply(&[bad_email], &[], emails, "").text
+    );
+
+    let fullwidth_email = ocr_line(
+        "Mail user＠local",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 5,
+            length: 10,
+            label: "email".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!(
+        "Mail",
+        Redactor::apply(&[fullwidth_email], &[], emails, "").text
+    );
+
+    // phone: "0912 345 678" kept; order number "#1234567890" dropped; 7 digits dropped
+    let mut phones = RedactionOptions::NONE;
+    phones.phones = true;
+    let good_phone = ocr_line(
+        "0912 345 678",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 0,
+            length: 12,
+            label: "phone".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!("", Redactor::apply(&[good_phone], &[], phones, "").text);
+
+    let order_num = ocr_line(
+        "#1234567890",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 1,
+            length: 10,
+            label: "phone".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!(
+        "#1234567890",
+        Redactor::apply(&[order_num], &[], phones, "").text
+    );
+
+    let short_phone = ocr_line(
+        "Call 1234567",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 5,
+            length: 7,
+            label: "phone".to_string(),
+            score: 0.95,
+        }]),
+    );
+    assert_eq!(
+        "Call 1234567",
+        Redactor::apply(&[short_phone], &[], phones, "").text
+    );
+}
+
+#[test]
+fn entity_and_regex_spans_union_and_merge() {
+    let mut cards = RedactionOptions::NONE;
+    cards.cards = true;
+
+    // Without model spans, regex still redacts the card number.
+    let regex_only = ocr_line("Card 4111 1111 1111 1111", 0, 0, 20, None);
+    let r1 = Redactor::apply(&[regex_only], &[], cards, "");
+    assert_eq!("Card", r1.text);
+    assert_eq!(1, r1.spans);
+
+    // Overlapping model span merges with the regex span into a single span/box.
+    let mut both = RedactionOptions::NONE;
+    both.cards = true;
+    both.passwords = true;
+    let overlap = ocr_line(
+        "Card 4111 1111 1111 1111",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 0,
+            length: 14,
+            label: "password".to_string(),
+            score: 0.95,
+        }]),
+    );
+    let r2 = Redactor::apply(&[overlap], &[], both, "");
+    assert_eq!("", r2.text);
+    assert_eq!(1, r2.spans);
+    assert_eq!(1, r2.boxes.len());
+}
+
+#[test]
+fn entity_utf16_after_emoji_maps_to_right_chars() {
+    let mut emails = RedactionOptions::NONE;
+    emails.emails = true;
+    // "🔑 " is 2 UTF-16 code units + 1 space = 3 UTF-16 units.
+    // "user@local" is 10 UTF-16 units.
+    let line = ocr_line(
+        "🔑 user@local ok",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 3,
+            length: 10,
+            label: "email".to_string(),
+            score: 0.95,
+        }]),
+    );
+    let res = Redactor::apply(&[line], &[], emails, "");
+    assert_eq!("🔑 ok", res.text);
+}
+
+#[test]
 fn password_fields_black_out_and_drop_the_characters_inside() {
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let field = PixelBox::new(118, 0, 62, 24);
@@ -480,7 +853,7 @@ fn stored_keyframe_has_black_boxes_and_redacted_text() {
     pipe.stop();
     let cap = store.inner.lock().unwrap().screens.values().next().unwrap().clone();
     assert_eq!(Some("Card:\nPassword:\nMeeting notes"), cap.text.as_deref());
-    assert_eq!(Some(false), *reader.last_entities.lock().unwrap());
+    assert_eq!(Some(true), *reader.last_entities.lock().unwrap());
     assert!(decode_pixel_r(&cap.image, 100, 20) < 40);
     assert!(decode_pixel_r(&cap.image, 170, 60) < 40);
     assert!(decode_pixel_r(&cap.image, 320, 160) < 40);

@@ -865,7 +865,7 @@ impl ReindexRunner {
                 }
             };
 
-            let ocr_res = reader.read(&bgra, w, h, w * 4, red.entities(), ct);
+            let ocr_res = reader.read(&bgra, w, h, w * 4, red.ner_wanted(), ct);
             bgra.zeroize();
             match ocr_res {
                 Ok(res) => {

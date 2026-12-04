@@ -211,12 +211,12 @@ impl DescribeRedactor for AgentDescribeRedactor {
         };
 
         let ocr_res = if let Some(ref f) = full {
-            read_with_timeout(&*self.reader, (f, fw, fh, fw * 4), red.entities(), wait, ct)
+            read_with_timeout(&*self.reader, (f, fw, fh, fw * 4), red.ner_wanted(), wait, ct)
         } else {
             read_with_timeout(
                 &*self.reader,
                 (&pixels, w, h, stride),
-                red.entities(),
+                red.ner_wanted(),
                 wait,
                 ct,
             )
