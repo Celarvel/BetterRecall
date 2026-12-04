@@ -1467,7 +1467,7 @@
  "{0} apps, {1} window titles": "{0} 件のアプリ、{1} 件のウィンドウ タイトル",
  "{0} capture this day": "この日: {0} 件のキャプチャ",
  "{0} capture today": "今日: {0} 件のキャプチャ",
- "{0} captures (the first 5,000 of the day)": "{0} 件のキャプチャ (その日の最初の 5,000 件)",
+ "{0} captures (the newest 50,000 of the day)": "{0} 件のキャプチャ (その日の新しい順に 50,000 件)",
  "{0} captures ({1} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.": "{0} 件のキャプチャ (画像 {1} 枚) が暗号化されていない zip ファイルに書き込まれます。そのフォルダーを開ける人なら誰でも閲覧できます。不要になったらコピーを削除してください。",
  "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.": "{1} の {0} 件のキャプチャがデータストアと検索から削除されます。元に戻すことはできません。",
  "{0} captures this day": "この日: {0} 件のキャプチャ",

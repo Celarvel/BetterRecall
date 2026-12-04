@@ -15,3 +15,13 @@ Status is "fixed" unless an entry says otherwise.
 ## Update
 
 - **"An update download is already running" after the download finished (user report 2026-12-04)**. Symptom: Download and install fetched 0.4.5-beta.part1, then showed that error instead of installing; pressing the button again installed it. Cause: the agent sent the final "done" progress line while the download still counted as running (the flag cleared only when the download call returned), and the app sends `update apply` the moment it reads "done", so apply refused. Fix: the download counts as finished before "done" goes out. Checked: the update test now applies at "done" time.
+
+## Timeline
+
+- **Timeline lag on a big day (user report 2026-12-04, about 15,800 captures in the store)**. Cause: the grid built a tile element for every capture of the day (up to 5,000, each with its handlers) and laid them all out on every frame, including each scroll step and each thumbnail that arrived; the app and website filter lists counted every capture on every frame too. Fix:
+  - Only the rows near the viewport are built; the rest of the grid is two spacers of the right height, so the scroll bar and positions stay the same.
+  - Thumbnails load ahead in the direction you scroll, further the faster you scroll (about 0.6 s of scrolling, up to 30 rows ahead), nearest first, at most 12 at once. Rows left behind are released (6 rows kept when scrolling slowly, 2 when fast) and load again when you scroll back.
+  - The filter lists and the "x of y" count are worked out when the day's captures change, not on every frame.
+  - Arrow keys, Home and End scroll the selected tile into view; changing the day goes back to the top.
+- **Busy days were cut at 5,000 captures**. The Timeline asked for the newest 5,000 captures of a day, so on a busy day the morning was missing from the grid and from the hour bars ("the first 5,000 of the day"). The day now loads page by page, newest first, each page shown as it arrives, up to 50,000 captures ("the newest 50,000 of the day" beyond that).
+- Checked: unit tests for the windows (still, slow, fast up and down, caps, ends of the grid), the speed estimate, scroll-into-view, page joining at a shared timestamp, thumbnail release; br-ui 178 tests and clippy clean. Not checked yet: a real scroll test in the app (sandbox).

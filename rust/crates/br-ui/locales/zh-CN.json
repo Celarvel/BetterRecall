@@ -1467,7 +1467,7 @@
  "{0} apps, {1} window titles": "{0} 个应用，{1} 个窗口标题",
  "{0} capture this day": "当天：{0} 条捕获",
  "{0} capture today": "今天：{0} 条捕获",
- "{0} captures (the first 5,000 of the day)": "{0} 条捕获（当天前 5,000 条）",
+ "{0} captures (the newest 50,000 of the day)": "{0} 条捕获（当天最新的 50,000 条）",
  "{0} captures ({1} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.": "{0} 条捕获（{1} 张图像）将写入未加密的 zip 文件。任何能打开该文件夹的人均可查看。使用完后请删除该副本。",
  "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.": "来自 {1} 的 {0} 条捕获将从存储库和搜索中删除，且无法撤销。",
  "{0} captures this day": "当天：{0} 条捕获",

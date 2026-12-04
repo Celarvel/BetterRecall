@@ -1467,7 +1467,7 @@
  "{0} apps, {1} window titles": "{0} apps, {1} titres de fenêtres",
  "{0} capture this day": "{0} capture ce jour",
  "{0} capture today": "{0} capture aujourd'hui",
- "{0} captures (the first 5,000 of the day)": "{0} captures (les 5 000 premières du jour)",
+ "{0} captures (the newest 50,000 of the day)": "{0} captures (les 50 000 plus récentes du jour)",
  "{0} captures ({1} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.": "{0} captures ({1} images) seront écrites dans un fichier zip non chiffré. Toute personne accédant à ce dossier pourra les voir. Supprimez la copie après usage.",
  "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.": "{0} captures de {1} seront supprimées du stockage et de la recherche. Action irréversible.",
  "{0} captures this day": "{0} captures ce jour",

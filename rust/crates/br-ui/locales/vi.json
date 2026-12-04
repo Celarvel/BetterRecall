@@ -1467,7 +1467,7 @@
  "{0} apps, {1} window titles": "{0} ứng dụng, {1} tiêu đề cửa sổ",
  "{0} capture this day": "{0} bản ghi ngày này",
  "{0} capture today": "{0} bản ghi hôm nay",
- "{0} captures (the first 5,000 of the day)": "{0} bản ghi (5.000 mục đầu trong ngày)",
+ "{0} captures (the newest 50,000 of the day)": "{0} bản ghi (50.000 mục mới nhất trong ngày)",
  "{0} captures ({1} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.": "{0} bản ghi ({1} ảnh) sẽ được ghi vào tệp zip không mã hóa. Ai mở được thư mục đó đều xem được. Hãy xóa bản sao sau khi dùng xong.",
  "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.": "{0} bản ghi từ {1} sẽ bị xóa khỏi kho lưu trữ và tìm kiếm. Không thể hoàn tác.",
  "{0} captures this day": "{0} bản ghi ngày này",

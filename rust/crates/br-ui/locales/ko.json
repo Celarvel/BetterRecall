@@ -1467,7 +1467,7 @@
  "{0} apps, {1} window titles": "앱 {0}개, 창 제목 {1}개",
  "{0} capture this day": "이날: 캡처 {0}개",
  "{0} capture today": "오늘: 캡처 {0}개",
- "{0} captures (the first 5,000 of the day)": "캡처 {0}개 (하루 최대 5,000개)",
+ "{0} captures (the newest 50,000 of the day)": "캡처 {0}개 (하루 중 최신 50,000개)",
  "{0} captures ({1} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.": "캡처 {0}개(이미지 {1}장)가 암호화되지 않은 zip 파일로 저장됩니다. 폴더를 열 수 있는 누구나 볼 수 있으므로 사용 후 사본을 삭제하세요.",
  "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.": "{1}의 캡처 {0}개가 저장소와 검색에서 삭제됩니다. 되돌릴 수 없습니다.",
  "{0} captures this day": "이날: 캡처 {0}개",

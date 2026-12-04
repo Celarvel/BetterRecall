@@ -1467,7 +1467,7 @@
  "{0} apps, {1} window titles": "{0} приложений, {1} заголовков окон",
  "{0} capture this day": "{0} снимок в этот день",
  "{0} capture today": "{0} снимок сегодня",
- "{0} captures (the first 5,000 of the day)": "{0} снимков (первые 5 000 за день)",
+ "{0} captures (the newest 50,000 of the day)": "{0} снимков (последние 50 000 за день)",
  "{0} captures ({1} images) will be written to a zip file that is not encrypted. Anyone who can open that folder can see them. Delete the copy when you are done.": "{0} снимков ({1} изображений) будут записаны в незашифрованный zip-файл. Любой с доступом к папке сможет их увидеть. Удалите копию после работы.",
  "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.": "{0} снимков из {1} будут удалены из хранилища и поиска. Отменить это нельзя.",
  "{0} captures this day": "{0} снимков в этот день",

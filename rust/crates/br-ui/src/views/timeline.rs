@@ -46,18 +46,25 @@ use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, re
 use crate::views::templates::{
     CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, capture_png_bytes,
     decode_wire_image, flush_retired_images_later, render_capture_tile, spawn_live_image_fetch,
-    visible_tile_range, wire_image_to_png,
+    wire_image_to_png,
 };
+use crate::views::tile_window::{ScrollVelocity, TileWindows, row_items, scroll_to_row, tile_windows};
 
 pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 
-const MAX_TIMELINE_ITEMS: usize = 5000;
+/// Captures fetched per request (the agent's cap).
+const PAGE_ITEMS: usize = 5000;
+/// 0.4.5 part 2: a day loads page after page, newest first, up to this many captures (it was
+/// one page: on a busy day the morning was missing from the grid and the hour bars).
+const MAX_DAY_ITEMS: usize = 50_000;
+/// Thumbnail fetches in flight at once; the tiles nearest the viewport go first.
+const MAX_THUMB_FETCHES: usize = 12;
+/// `CaptureTileTemplate` height.
+const TILE_H: f32 = 180.0;
 const DETAIL_WIDE_BREAKPOINT: f32 = 900.0;
 const DETAIL_OVERLAY_BREAKPOINT: f32 = 720.0;
 /// `CaptureTileTemplate` height (180) plus the grid gap (4).
 const TILE_ROW_H: f32 = 184.0;
-/// Rows above and below the viewport whose thumbnails are fetched ahead of scrolling (A2).
-const TILE_MARGIN_ROWS: usize = 2;
 
 #[derive(Debug, Clone)]
 struct CardMenuState {
@@ -95,6 +102,33 @@ pub(crate) fn compute_hour_counts(items: &[CaptureItem]) -> [usize; 24] {
         }
     }
     counts
+}
+
+/// Pure: how many of `items` fall in `selected_hour` (local), or all of them.
+pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u32>) -> usize {
+    match selected_hour {
+        None => items.len(),
+        Some(h) => items
+            .iter()
+            .filter(|i| i.ts.with_timezone(&Local).hour() == h)
+            .count(),
+    }
+}
+
+/// Pure: appends a page of `incoming` (newest first, older than everything in `items` except
+/// captures at `items`' oldest time, which a page boundary can return again) to `items`.
+pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
+    let Some(oldest) = items.last().map(|i| i.ts) else {
+        items.extend(incoming);
+        return;
+    };
+    let seen: std::collections::HashSet<String> = items
+        .iter()
+        .rev()
+        .take_while(|i| i.ts <= oldest)
+        .map(|i| i.id.clone())
+        .collect();
+    items.extend(incoming.into_iter().filter(|i| !(i.ts >= oldest && seen.contains(&i.id))));
 }
 
 pub(crate) fn filter_items_by_hour(
@@ -182,7 +216,25 @@ pub struct TimelineView {
     filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
     /// Language the filter placeholder was set in; it is set again when it changes.
     last_lang: &'static str,
+    /// 0.4.5 part 2: scroll speed for the thumbnail look-ahead.
+    scroll_velocity: ScrollVelocity,
+    /// Grid columns in the last frame (windowing and arrow keys).
+    grid_cols: usize,
+    /// Bumped whenever `all_items` changes; keys `facet_cache`.
+    items_rev: u64,
+    /// Older pages of the day are still loading.
+    loading_more: bool,
+    /// Captures of the period (hour or day) before the filters, for "x of y".
+    period_total: usize,
+    /// App and website ComboBox choices: counting every capture each frame made scrolling a
+    /// big day stutter.
+    facet_cache: std::cell::RefCell<std::collections::HashMap<FilterBox, FacetEntry>>,
 }
+
+/// What the cached filter choices were built from.
+type FacetKey = (u64, String, String, &'static str);
+/// Cached (label, value) choices of one filter ComboBox.
+type FacetEntry = (FacetKey, Vec<(String, String)>);
 
 /// 0.4.4 item 6: the Timeline's filter ComboBoxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -226,6 +278,12 @@ impl TimelineView {
             filter_bounds: Default::default(),
             filter_input: None,
             last_lang: crate::i18n::current(),
+            scroll_velocity: ScrollVelocity::default(),
+            grid_cols: 3,
+            items_rev: 0,
+            loading_more: false,
+            period_total: 0,
+            facet_cache: Default::default(),
             truncated: false,
             card_menu: None,
             dialog: None,
@@ -273,8 +331,11 @@ impl TimelineView {
         self.day_seq = self.day_seq.wrapping_add(1);
         self.detail_seq = self.detail_seq.wrapping_add(1);
         self.busy = false;
+        self.loading_more = false;
         self.all_items = Vec::new();
+        self.items_rev = self.items_rev.wrapping_add(1);
         self.visible = Vec::new();
+        self.period_total = 0;
         self.hour_counts = [0; 24];
         self.selected_id = None;
         self.detail.clear();
@@ -316,6 +377,7 @@ impl TimelineView {
             self.detail.clear();
         }
         self.all_items.retain(|it| !matches(&it.id, it.ts));
+        self.items_rev = self.items_rev.wrapping_add(1);
         self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
         self.apply_hour_filter(cx);
         cx.notify();
@@ -356,6 +418,8 @@ impl TimelineView {
         self.selected_id = None;
         self.detail.clear();
         self.card_menu = None;
+        self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.scroll_velocity.reset();
         self.load_day(cx);
         cx.notify();
     }
@@ -380,52 +444,131 @@ impl TimelineView {
         }
         self.locked = false;
         self.busy = true;
+        self.loading_more = false;
 
+        // 0.4.5 part 2: page after page, newest first, until the day is complete (or
+        // MAX_DAY_ITEMS); each page shows as it arrives.
         let (from, to) = local_day_utc_bounds(self.day);
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    let items = agent.timeline(from, to, MAX_TIMELINE_ITEMS);
-                    let pauses = agent.pauses(from, to).unwrap_or_default();
-                    (items, pauses)
-                })
-                .await;
-            let (res, pauses) = res;
-            let _ = weak.update(cx, |this, cx| {
-                if seq != this.day_seq {
-                    return;
-                }
-                this.busy = false;
-                this.pauses = pauses;
-                match res {
-                    Ok(metas) => {
-                        let now = this.agent.now();
-                        this.truncated = metas.len() >= MAX_TIMELINE_ITEMS;
-                        this.all_items = metas
-                            .iter()
-                            .map(|m| CaptureItem::from_meta(m, now))
-                            .collect();
-                        this.hour_counts = compute_hour_counts(&this.filter.apply(&this.all_items));
-                        this.apply_hour_filter(cx);
-                    }
-                    Err(err) => {
-                        if err.kind == AgentErrorKind::Locked {
-                            this.locked = true;
+            let mut page_to = to;
+            let mut first = true;
+            loop {
+                let a = agent.clone();
+                let with_pauses = first;
+                let (res, pauses) = cx
+                    .background_spawn(async move {
+                        let items = a.timeline(from, page_to, PAGE_ITEMS);
+                        let pauses = if with_pauses {
+                            a.pauses(from, to).unwrap_or_default()
                         } else {
-                            this.error_message = Some(err.message);
+                            Vec::new()
+                        };
+                        (items, pauses)
+                    })
+                    .await;
+                let next = weak
+                    .update(cx, |this, cx| {
+                        if seq != this.day_seq {
+                            return None;
                         }
-                        this.all_items.clear();
-                        this.visible.clear();
-                        this.hour_counts = [0; 24];
-                        this.selected_id = None;
-                        this.detail.clear();
+                        let next = this.take_page(res, pauses, first, page_to, cx);
+                        cx.notify();
+                        next
+                    })
+                    .ok()
+                    .flatten();
+                match next {
+                    Some(t) => {
+                        page_to = t;
+                        first = false;
                     }
+                    None => break,
                 }
-                cx.notify();
-            });
+            }
         })
         .detach();
+    }
+
+    /// One page of the day arrived; returns where the next page ends, if one is due.
+    fn take_page(
+        &mut self,
+        res: Result<Vec<crate::mock::CaptureMeta>, crate::mock::AgentError>,
+        pauses: Vec<br_contracts::PauseSpan>,
+        first: bool,
+        page_to: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Option<DateTime<Utc>> {
+        if first {
+            self.busy = false;
+            self.pauses = pauses;
+        }
+        match res {
+            Ok(metas) => {
+                let now = self.agent.now();
+                let full = metas.len() >= PAGE_ITEMS;
+                let page: Vec<CaptureItem> =
+                    metas.iter().map(|m| CaptureItem::from_meta(m, now)).collect();
+                if first {
+                    self.all_items = page;
+                } else {
+                    append_page(&mut self.all_items, page);
+                }
+                self.items_rev = self.items_rev.wrapping_add(1);
+                // The next page ends just after the oldest capture so far (`to` is exclusive),
+                // so captures sharing that millisecond are not skipped; `append_page` drops the
+                // ones already shown.
+                let next_to = self
+                    .all_items
+                    .last()
+                    .map(|i| i.ts + chrono::Duration::milliseconds(1));
+                let more = full
+                    && self.all_items.len() < MAX_DAY_ITEMS
+                    && next_to.is_some_and(|t| t < page_to);
+                self.truncated = full && !more;
+                self.loading_more = more;
+                self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
+                if first {
+                    self.apply_hour_filter(cx);
+                } else {
+                    self.refresh_visible();
+                }
+                if more { next_to } else { None }
+            }
+            Err(err) => {
+                self.loading_more = false;
+                if !first {
+                    // Keep what arrived; the count says it is not the whole day.
+                    self.truncated = true;
+                    return None;
+                }
+                if err.kind == AgentErrorKind::Locked {
+                    self.locked = true;
+                } else {
+                    self.error_message = Some(err.message);
+                }
+                self.all_items.clear();
+                self.items_rev = self.items_rev.wrapping_add(1);
+                self.visible.clear();
+                self.period_total = 0;
+                self.hour_counts = [0; 24];
+                self.selected_id = None;
+                self.detail.clear();
+                None
+            }
+        }
+    }
+
+    /// `visible` again after more of the day arrived; the open detail stays as it is.
+    fn refresh_visible(&mut self) {
+        self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
+        self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
+        if let Some(ref sel) = self.selected_id
+            && !self.visible.iter().any(|i| &i.id == sel)
+        {
+            self.selected_id = None;
+            self.detail.clear();
+        }
     }
 
     fn pause_marker(&self) -> Option<String> {
@@ -437,6 +580,7 @@ impl TimelineView {
 
     fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
         self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
+        self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
         if let Some(ref sel_id) = self.selected_id.clone() {
             if let Some(item) = self.visible.iter().find(|i| &i.id == sel_id).cloned() {
                 self.load_detail_for(item, cx);
@@ -922,20 +1066,38 @@ impl TimelineView {
                 .iter()
                 .map(|k| (k.label().to_string(), String::new()))
                 .collect(),
-            FilterBox::App => facet_options(
-                &self.all_items,
-                |i| i.app.as_str(),
-                tr("All apps"),
-                &self.filter.app,
-                |a| app_name(a).to_string(),
-            ),
-            FilterBox::Site => facet_options(
-                &self.all_items,
-                |i| i.site.as_str(),
-                tr("All websites"),
-                &self.filter.site,
-                |s| s.to_string(),
-            ),
+            FilterBox::App | FilterBox::Site => {
+                let key: FacetKey = (
+                    self.items_rev,
+                    self.filter.app.clone(),
+                    self.filter.site.clone(),
+                    crate::i18n::current(),
+                );
+                if let Some((k, v)) = self.facet_cache.borrow().get(&which)
+                    && *k == key
+                {
+                    return v.clone();
+                }
+                let v = if which == FilterBox::App {
+                    facet_options(
+                        &self.all_items,
+                        |i| i.app.as_str(),
+                        tr("All apps"),
+                        &self.filter.app,
+                        |a| app_name(a).to_string(),
+                    )
+                } else {
+                    facet_options(
+                        &self.all_items,
+                        |i| i.site.as_str(),
+                        tr("All websites"),
+                        &self.filter.site,
+                        |s| s.to_string(),
+                    )
+                };
+                self.facet_cache.borrow_mut().insert(which, (key, v.clone()));
+                v
+            }
         }
     }
 
@@ -1127,8 +1289,7 @@ impl TimelineView {
         }
         // 0.4.4 item 6: with filters on, how many of the period's captures they keep.
         if self.filter.is_active() && !self.all_items.is_empty() {
-            let total = filter_items_by_hour(&self.all_items, self.selected_hour).len();
-            let text = filtered_count_text(self.visible.len(), total);
+            let text = filtered_count_text(self.visible.len(), self.period_total);
             return match self.selected_hour {
                 Some(h) => format!("{text} · {}", format_hour_label(h)),
                 None => text,
@@ -1146,7 +1307,7 @@ impl TimelineView {
             }
         } else if self.truncated && self.selected_hour.is_none() {
             trf(
-                "{0} captures (the first 5,000 of the day)",
+                "{0} captures (the newest 50,000 of the day)",
                 &[&format_int_commas(count as i64)],
             )
         } else if let Some(h) = self.selected_hour {
@@ -1358,24 +1519,77 @@ impl TimelineView {
         }
     }
 
-    /// Indices of `visible` laid out in the grid viewport (from the last layout), plus margin rows.
-    fn shown_tile_range(&self) -> std::ops::Range<usize> {
-        let bounds = self.grid_scroll.bounds();
-        let width = f32::from(bounds.size.width);
+    /// Grid columns from the last layout (before the first one, the estimate from the window).
+    fn measured_grid_cols(&self) -> usize {
+        let width = f32::from(self.grid_scroll.bounds().size.width);
         // Tiles are 232 wide with a 4 px gap inside 8 px right padding.
-        let cols = if width > 0.0 {
+        if width > 0.0 {
             (((width - 8.0 + 4.0) / 236.0).floor() as usize).max(1)
         } else {
             self.last_grid_cols.max(1)
-        };
-        visible_tile_range(
-            -f32::from(self.grid_scroll.offset().y),
-            f32::from(bounds.size.height),
-            cols,
-            TILE_ROW_H,
-            self.visible.len(),
-            TILE_MARGIN_ROWS,
-        )
+        }
+    }
+
+    /// Scrolls the grid so tile `idx` is fully shown (arrow keys, Home, End).
+    fn scroll_index_into_view(&mut self, idx: usize) {
+        let cols = self.grid_cols.max(1);
+        let y = -f32::from(self.grid_scroll.offset().y);
+        let h = f32::from(self.grid_scroll.bounds().size.height);
+        if let Some(ny) = scroll_to_row(idx / cols, y, h, TILE_ROW_H, TILE_H) {
+            self.grid_scroll.set_offset(point(px(0.0), px(-ny)));
+        }
+    }
+
+    /// A2 / 0.4.5 part 2: thumbnails for the fetch window are pinned and fetched, nearest the
+    /// viewport first, at most MAX_THUMB_FETCHES at once; decoded ones outside the keep window
+    /// are dropped (scrolled far away) and fetched again when they come back.
+    fn update_thumb_windows(&mut self, win: &TileWindows, cols: usize, cx: &mut Context<Self>) {
+        let len = self.visible.len();
+        let fetch = row_items(&win.fetch, cols, len);
+        let keep = row_items(&win.keep, cols, len);
+        let centre = (win.render.start + win.render.end) / 2;
+        let mut pinned = std::collections::HashSet::new();
+        let mut missing: Vec<(usize, String)> = Vec::new();
+        for idx in fetch {
+            let item = &self.visible[idx];
+            if !item.has_image() {
+                continue;
+            }
+            pinned.insert(ThumbnailCache::thumb_key(&item.id));
+            if self
+                .thumbs
+                .resolve_thumb_nonblocking(true, None, &item.id, &item.app, &item.title)
+                .is_none()
+            {
+                missing.push(((idx / cols).abs_diff(centre), item.id.clone()));
+            }
+        }
+        let mut kept: std::collections::HashSet<String> = self.visible[keep]
+            .iter()
+            .filter(|i| i.has_image())
+            .map(|i| ThumbnailCache::thumb_key(&i.id))
+            .collect();
+        if let Some(ref item) = self.detail.item
+            && item.has_image()
+        {
+            pinned.insert(ThumbnailCache::thumb_key(&item.id));
+            pinned.insert(ThumbnailCache::keyframe_key(&item.id));
+            kept.insert(ThumbnailCache::thumb_key(&item.id));
+        }
+        self.thumbs.set_pinned(pinned);
+        if self.thumbs.release_thumbs_outside(&kept) {
+            flush_retired_images_later(cx);
+        }
+        missing.sort_by_key(|(d, _)| *d);
+        let room = MAX_THUMB_FETCHES.saturating_sub(self.thumbs.pending_count());
+        for (_, id) in missing.into_iter().take(room) {
+            self.schedule_thumb_fetch(id, cx);
+        }
+        if let Some(ref item) = self.detail.item
+            && item.has_image()
+        {
+            self.schedule_keyframe_fetch(item.id.clone(), cx);
+        }
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1472,7 +1686,7 @@ impl TimelineView {
 
         if (shift && key == "f10") || key == "menu" || key == "contextmenu" {
             if let Some(idx) = self.selected_index() {
-                let cols = self.last_grid_cols.max(1);
+                let cols = self.grid_cols.max(1);
                 let col = idx % cols;
                 let row = idx / cols;
                 let anchor = point(
@@ -1489,7 +1703,7 @@ impl TimelineView {
             return;
         }
         let len = self.visible.len();
-        let cols = self.last_grid_cols.max(1);
+        let cols = self.grid_cols.max(1);
         let cur = self.selected_index();
         let next = match key {
             "right" => Some(cur.map(|i| (i + 1).min(len - 1)).unwrap_or(0)),
@@ -1502,6 +1716,7 @@ impl TimelineView {
         };
         if let Some(idx) = next {
             self.select_index(idx, cx);
+            self.scroll_index_into_view(idx);
             window.focus(&self.focus_handle, cx);
             cx.stop_propagation();
         }
@@ -1755,46 +1970,33 @@ impl Render for TimelineView {
                     })),
             );
 
-        // Row 3: Scrollable CaptureTileTemplate grid
+        // Row 3: the CaptureTileTemplate grid. 0.4.5 part 2: only the rows near the viewport
+        // are built (more ahead the faster it scrolls); the rest of the grid is two spacers,
+        // so a day of 50,000 captures lays out like one screen.
         let is_live = self.agent.is_live();
+        let cols = self.measured_grid_cols();
+        self.grid_cols = cols;
+        let total_rows = self.visible.len().div_ceil(cols);
+        let scroll_y = -f32::from(self.grid_scroll.offset().y);
+        let speed = self
+            .scroll_velocity
+            .update(scroll_y, TILE_ROW_H, std::time::Instant::now());
+        let win = tile_windows(
+            scroll_y,
+            f32::from(self.grid_scroll.bounds().size.height),
+            TILE_ROW_H,
+            total_rows,
+            speed,
+        );
         if is_live {
-            // A2: fetch only the tiles in (or near) the viewport and pin them, so the cache bound
-            // evicts off-screen tiles only and a shown tile is never evicted and fetched again.
-            let range = self.shown_tile_range();
-            let mut pinned = std::collections::HashSet::new();
-            let mut missing = Vec::new();
-            for item in &self.visible[range] {
-                if !item.has_image() {
-                    continue;
-                }
-                pinned.insert(ThumbnailCache::thumb_key(&item.id));
-                if self
-                    .thumbs
-                    .resolve_thumb_nonblocking(true, None, &item.id, &item.app, &item.title)
-                    .is_none()
-                {
-                    missing.push(item.id.clone());
-                }
-            }
-            if let Some(ref item) = self.detail.item
-                && item.has_image()
-            {
-                pinned.insert(ThumbnailCache::thumb_key(&item.id));
-                pinned.insert(ThumbnailCache::keyframe_key(&item.id));
-            }
-            self.thumbs.set_pinned(pinned);
-            for id in missing {
-                self.schedule_thumb_fetch(id, cx);
-            }
-            if let Some(ref item) = self.detail.item
-                && item.has_image()
-            {
-                self.schedule_keyframe_fetch(item.id.clone(), cx);
-            }
+            self.update_thumb_windows(&win, cols, cx);
         }
         let selected_id = self.selected_id.clone();
-        let mut tiles: Vec<AnyElement> = Vec::with_capacity(self.visible.len());
-        for (idx, item) in self.visible.iter().enumerate() {
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(win.render.len());
+        for row in win.render.clone() {
+          let mut tiles: Vec<AnyElement> = Vec::with_capacity(cols);
+          for idx in row_items(&(row..row + 1), cols, self.visible.len()) {
+            let item = &self.visible[idx];
             let thumb = if item.has_image() {
                 self.thumbs.resolve_thumb_nonblocking(
                     is_live,
@@ -1822,7 +2024,19 @@ impl Render for TimelineView {
                 }),
             );
             tiles.push(tile);
+          }
+          rows.push(
+              div()
+                  .flex()
+                  .flex_none()
+                  .gap(px(4.0))
+                  .h(px(TILE_ROW_H))
+                  .children(tiles)
+                  .into_any_element(),
+          );
         }
+        let top_h = win.render.start as f32 * TILE_ROW_H;
+        let bottom_h = total_rows.saturating_sub(win.render.end) as f32 * TILE_ROW_H;
 
         let grid_scroll = div()
             .id("timeline-grid-scroll")
@@ -1837,9 +2051,10 @@ impl Render for TimelineView {
                     .pr(px(8.0))
                     .pb(px(24.0))
                     .flex()
-                    .flex_wrap()
-                    .gap(px(4.0))
-                    .children(tiles),
+                    .flex_col()
+                    .child(div().flex_none().h(px(top_h)))
+                    .children(rows)
+                    .child(div().flex_none().h(px(bottom_h))),
             );
 
         let left_column = v_flex()
@@ -2171,6 +2386,30 @@ mod tests {
     use crate::mock::{MockAgent, MockOptions};
 
     #[test]
+    fn append_page_drops_captures_repeated_at_the_page_boundary() {
+        let agent = MockAgent::new(MockOptions::default());
+        let today = agent.now().with_timezone(&Local).date_naive();
+        let (from, to) = local_day_utc_bounds(today);
+        let meta = agent.timeline(from, to, 1).unwrap().remove(0);
+        let now = agent.now();
+        let mk = |id: &str, secs: i64| {
+            let mut it = CaptureItem::from_meta(&meta, now);
+            it.id = id.to_string();
+            it.ts = now - chrono::Duration::seconds(secs);
+            it
+        };
+        // Page 1 ends with two captures at the same time; page 2 repeats one of them.
+        let mut items = vec![mk("a", 1), mk("b", 5), mk("c", 5)];
+        append_page(&mut items, vec![mk("c", 5), mk("d", 5), mk("e", 9)]);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d", "e"]);
+        let mut empty = Vec::new();
+        append_page(&mut empty, vec![mk("x", 1)]);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(count_items_in_hour(&items, None), 5);
+    }
+
+    #[test]
     fn day_count_says_it_counts_one_day() {
         assert_eq!("113 captures today", day_count_text(113, true));
         assert_eq!("1 capture this day", day_count_text(1, false));
@@ -2181,7 +2420,7 @@ mod tests {
         let agent = MockAgent::new(MockOptions::default());
         let today = agent.now().with_timezone(&Local).date_naive();
         let (from, to) = local_day_utc_bounds(today);
-        let metas = agent.timeline(from, to, MAX_TIMELINE_ITEMS).unwrap();
+        let metas = agent.timeline(from, to, PAGE_ITEMS).unwrap();
         let now = agent.now();
         let items: Vec<CaptureItem> = metas
             .iter()
