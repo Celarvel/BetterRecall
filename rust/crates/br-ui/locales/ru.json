@@ -438,7 +438,7 @@
  "Failed to start decode thread: {0}": "Не удалось запустить поток декодирования: {0}",
  "Fake inference (developers)": "Фиктивный инференс (разраб.)",
  "Faster. A little less accurate on unusual fonts and on photos of text.": "Быстрее. Чуть ниже точность на необычных шрифтах и фото текста.",
- "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only.": "Быстрее всего на процессоре, самая маленькая загрузка. Точность ниже примерно на 0,5–1,5 пункта для текста на экране и до 2,6 для фотографий. Только процессор.",
+ "Fastest on the processor, smallest download. About 0.5 to 1.7 points less accurate on screen text, up to 4.9 on photos. Processor only.": "Быстрее всего на процессоре, самая маленькая загрузка. Точность ниже примерно на 0,5–1,7 пункта для текста на экране и до 4,9 для фотографий. Только процессор.",
  "Features": "Функции",
  "Files are checked against pinned SHA-256 hashes before use.": "Файлы проверяются по фиксированным хэшам SHA-256 перед использованием.",
  "Filter by title, app or text": "Фильтр: заголовок, ПО, текст",

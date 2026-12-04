@@ -438,7 +438,7 @@
  "Failed to start decode thread: {0}": "Échec du thread de décodage : {0}",
  "Fake inference (developers)": "Inférence factice (dev)",
  "Faster. A little less accurate on unusual fonts and on photos of text.": "Plus rapide. Un peu moins précis sur les polices inhabituelles et les photos de texte.",
- "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only.": "Le plus rapide sur le processeur, téléchargement le plus léger. Environ 0,5 à 1,5 point moins précis sur le texte à l'écran, jusqu'à 2,6 sur les photos. Processeur uniquement.",
+ "Fastest on the processor, smallest download. About 0.5 to 1.7 points less accurate on screen text, up to 4.9 on photos. Processor only.": "Le plus rapide sur le processeur, téléchargement le plus léger. Environ 0,5 à 1,7 point moins précis sur le texte à l'écran, jusqu'à 4,9 sur les photos. Processeur uniquement.",
  "Features": "Fonctionnalités",
  "Files are checked against pinned SHA-256 hashes before use.": "Les fichiers sont vérifiés par empreinte SHA-256 fixe avant utilisation.",
  "Filter by title, app or text": "Filtrer : titre, app, texte",

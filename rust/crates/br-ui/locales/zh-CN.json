@@ -438,7 +438,7 @@
  "Failed to start decode thread: {0}": "启动解码线程失败：{0}",
  "Fake inference (developers)": "模拟推理 (开发者)",
  "Faster. A little less accurate on unusual fonts and on photos of text.": "速度更快。在少见字体和文字照片上准确度略低。",
- "Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only.": "在处理器上最快，下载最小。屏幕文字的准确率约低 0.5 到 1.5 个百分点，照片最多低 2.6 个百分点。仅限处理器。",
+ "Fastest on the processor, smallest download. About 0.5 to 1.7 points less accurate on screen text, up to 4.9 on photos. Processor only.": "在处理器上最快，下载最小。屏幕文字的准确率约低 0.5 到 1.7 个百分点，照片最多低 4.9 个百分点。仅限处理器。",
  "Features": "功能",
  "Files are checked against pinned SHA-256 hashes before use.": "使用前会对照固定的 SHA-256 哈希校验文件。",
  "Filter by title, app or text": "按标题、应用或文本筛选",
