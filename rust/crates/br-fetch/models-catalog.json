@@ -1,7 +1,7 @@
 {
   "repo": "Celarvel/BetterRecall-models",
-  "revision": "0e2e9be2944323e0bd73ee9a0d6942e5c195fdda",
-  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/0e2e9be2944323e0bd73ee9a0d6942e5c195fdda/",
+  "revision": "132090e33f8f89798a472ef7a737802017ba1211",
+  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/132090e33f8f89798a472ef7a737802017ba1211/",
   "components": [
     {
       "id": "embeddinggemma-2",
@@ -155,7 +155,7 @@
         "minimal",
         "lite"
       ],
-      "bytes": 100059153,
+      "bytes": 273184741,
       "files": [
         {
           "path": "LICENSE",
@@ -213,14 +213,49 @@
           "sha256": "e0f32101004cc828ed4505bba80126be06e282700c4c79175ed2b21a4d454dfa"
         },
         {
+          "path": "dict-vi.txt",
+          "size": 75299,
+          "sha256": "3f90319ec2b643de5122efe7f4c263ba77141d8d637297098a6939eb5dd9e653"
+        },
+        {
           "path": "manifest.json",
-          "size": 8955,
-          "sha256": "7dbe62ecf0d778db8f95be635ac532940e3eeba43810ca631bd30dc656128762"
+          "size": 10996,
+          "sha256": "f177b55d1a1c2482e16067daea4e535d2a199f02b1d2d24a293dd7cc092abecf"
         },
         {
           "path": "rec-arabic.onnx",
           "size": 7998947,
           "sha256": "799113ebf267fbe742deb99eb36e8d42c9ddc5291ceacf92add41b4d52a59110"
+        },
+        {
+          "path": "rec-br-lite.fp16.onnx",
+          "size": 10685095,
+          "sha256": "12adaa55a69cf0612c82d1c98cedaee7c2f4fe1dad459edd1fe035994d116670"
+        },
+        {
+          "path": "rec-br-lite.int8.onnx",
+          "size": 6289371,
+          "sha256": "900fd7c9390a40b5e61678f8c78945057e277d723e64b0fb406233fca30985b4"
+        },
+        {
+          "path": "rec-br-lite.onnx",
+          "size": 21241441,
+          "sha256": "1d9a3eb1afa03cb0e9da4909b9b3866dda7213c26424fd841f62fb2f2d6ff0ba"
+        },
+        {
+          "path": "rec-br.fp16.onnx",
+          "size": 38400933,
+          "sha256": "4234f8e6cda938bff7702a0c29682e396ad1ad8d736fc6d034fa5ec1f8e33c98"
+        },
+        {
+          "path": "rec-br.int8.onnx",
+          "size": 19766315,
+          "sha256": "5de2537a9c8a953b7885a9c7f12111392b95058f63890eac6f8e293c1ece64df"
+        },
+        {
+          "path": "rec-br.onnx",
+          "size": 76665093,
+          "sha256": "537555d600b98ad8bd1a89f1a8f4a761ea98d9db6ce71066fae4a2a7cdf10da4"
         },
         {
           "path": "rec-cyrillic.onnx",

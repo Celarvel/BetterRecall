@@ -925,11 +925,11 @@ mod tests {
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), None),
-            "Full (about 6.6 GB)"
+            "Full (about 6.7 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat), None),
-            "Minimal (about 3.5 GB)"
+            "Minimal (about 3.6 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Later, Some(&cat), None),
@@ -943,6 +943,13 @@ mod tests {
         };
         let mut planned = br_fetch::Selection::default();
         crate::install::apply_hardware_selection(&mut planned, &intel, false, false);
+        // 0.4.5-beta.part2: no settings yet, full edition, CPU only: BetterRecall OCR int8, and the
+        // original until it is on disk; the other recogniser files are not downloaded.
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        crate::install::apply_ocr_selection(&mut planned, none, none, &intel, false);
+        let ocr_out = planned.exclude_files.get("ocr").cloned().unwrap_or_default();
+        assert!(ocr_out.contains("rec-br.onnx") && ocr_out.contains("rec-br-lite.int8.onnx"));
+        assert!(!ocr_out.contains("rec-br.int8.onnx") && !ocr_out.contains("rec-main.onnx"));
         let full = crate::install::set_download_bytes(&cat, br_fetch::ModelSet::Full, Some(&planned));
         assert!(
             (2_500_000_000..3_600_000_000).contains(&full),
