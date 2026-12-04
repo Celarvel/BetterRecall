@@ -1,6 +1,6 @@
 # BetterRecall 0.4.5-beta.part2: changelog
 
-Covers `v045` after 0.4.5-beta.part1 (`ee1f9f2`). Part 2 also brings the fine-tuned BetterRecall OCR (Vietnamese) and BetterRecall Embedding models.
+Covers `v045` after 0.4.5-beta.part1 (`ee1f9f2`). The fine-tuned BetterRecall OCR and BetterRecall Embedding models, and more models, move to part 3 (user decision 2026-12-04).
 
 Status is "fixed" unless an entry says otherwise.
 
