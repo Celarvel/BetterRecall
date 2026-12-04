@@ -11,3 +11,7 @@ Status is "fixed" unless an entry says otherwise.
   - While screens and replay were both paused the checks were skipped and no browser window was masked; a grab right after the pause ended (or after a restart) could use that snapshot, up to 2 s old. Every browser window now counts as not checked (masked) while the checks are paused.
   - Also: a Brave window whose toolbar is built but whose profile button is not yet (a new window) counts as not checked (hidden) and is checked again after 1 s, instead of "not private" for up to 10 s. A Brave web-app window (no profile button) keeps counting as not private.
 - Checked: unit tests for the rules, and a live run of the agent's detector against the reporter's open Brave Nightly windows: the private window reads Private, three normal windows and a web-app window read not private.
+
+## Update
+
+- **"An update download is already running" after the download finished (user report 2026-12-04)**. Symptom: Download and install fetched 0.4.5-beta.part1, then showed that error instead of installing; pressing the button again installed it. Cause: the agent sent the final "done" progress line while the download still counted as running (the flag cleared only when the download call returned), and the app sends `update apply` the moment it reads "done", so apply refused. Fix: the download counts as finished before "done" goes out. Checked: the update test now applies at "done" time.

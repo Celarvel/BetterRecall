@@ -642,9 +642,9 @@ impl UpdateManager {
                 CommandProcessor::ERR_UPDATE_BUSY.to_string(),
             ));
         }
-        let _flag_guard = FlagGuard {
+        let mut flag_guard = Some(FlagGuard {
             flag: &self.update_downloading,
-        };
+        });
         // Sweep 12 Cc5: never overwrite `applying` (apply refuses while this flag is set).
         if self.is_applying() {
             return Err(AgentError::InvalidOperation(
@@ -887,6 +887,11 @@ impl UpdateManager {
                     let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
                 }
                 AgentLog::info(&format!("update download done: version={ver_str}"));
+                // 0.4.5 part 2: the download is over before "done" goes out. The app sends
+                // `update apply` the moment it reads "done"; with the flag still set, apply
+                // refused with "An update download is already running" and the button had to
+                // be pressed again.
+                drop(flag_guard.take());
                 sink.emit_now(UpdateProgress {
                     phase: "done".to_string(),
                     done_bytes: rel.manifest.size,

@@ -2715,6 +2715,12 @@ impl AgentHost {
             .unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
+    /// Tests: whether an update download still counts as running.
+    #[doc(hidden)]
+    pub fn update_downloading_for_test(&self) -> bool {
+        self.update_downloading.load(Ordering::Acquire)
+    }
+
     pub fn set_update_test_config(&self, cfg: Option<UpdateTestConfig>) {
         self.updater.set_test_config(cfg);
     }
