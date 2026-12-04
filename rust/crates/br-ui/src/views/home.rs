@@ -168,7 +168,7 @@ pub fn render_home_page(
     let is_locked = st.locked;
 
     // Stats (6 when unlocked, 2 when locked — matching HomePage.xaml.cs lines 220-228)
-    let mut stats: Vec<(&'static str, String)> = Vec::with_capacity(6);
+    let mut stats: Vec<(&'static str, String)> = Vec::with_capacity(7);
     if !st.locked {
         stats.push(("Captures", format_int_commas(st.store.rows)));
         stats.push(("Storage", format_bytes(st.store.bytes)));
@@ -182,6 +182,10 @@ pub fn render_home_page(
         stats.push(("Waiting to index", format_int_commas(i64::from(st.queue.pending))));
     }
     stats.push(("Search runs on", device_display_text(&st.device).to_string()));
+    // 0.4.5 `governance.gpuYield`: another program has the GPU.
+    if let Some(g) = st.gpu_yield.as_ref() {
+        stats.push(("GPU", gpu_yield_text(g)));
+    }
     stats.push((
         "Kept for",
         trn(i64::from(st.retention_days), "1 day", "{0} days"),
@@ -704,6 +708,16 @@ pub fn home_banners(
 
 /// Width of one Home status stat.
 const STAT_W: f32 = 150.0;
+
+/// The Home "GPU" stat while BetterRecall gives the GPU away: the first program, and how many
+/// more.
+fn gpu_yield_text(g: &br_contracts::GpuYieldStatus) -> String {
+    match g.programs.split_first() {
+        None => tr("Left to another program").to_string(),
+        Some((first, [])) => trf("Left to {0}", &[&first.name]),
+        Some((first, rest)) => trf("Left to {0} and {1} more", &[&first.name, &rest.len()]),
+    }
+}
 
 /// Room for the stats inside the status card: page padding (2 x 24), card padding (2 x 20) and
 /// its border.

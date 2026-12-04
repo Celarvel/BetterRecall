@@ -47,6 +47,9 @@ pub trait AgentControl: Send + Sync {
     fn get_status(&self) -> AgentStatus;
     fn pause(&self, duration: Option<Duration>, reason: &str);
     fn resume(&self, reason: &str);
+    /// 0.4.5 `gpu yield` / `gpu release`: `Some(seconds)` asks BetterRecall to give the GPU to
+    /// the caller `by`; `None` ends that request.
+    fn gpu_request(&self, _seconds: Option<u64>, _by: &str) {}
     /// The UI side of the read gate (0.4.3: follows the foreground/background relock timers).
     fn is_unlocked(&self) -> bool;
     /// MCP and CLI pipes: open for `security.unlockTimeoutMin` after an unlock (0.4.3).

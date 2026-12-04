@@ -595,6 +595,9 @@ pub struct GovernanceSettings {
     pub defer_cpu_percent: i32,
     pub defer_gpu_percent: i32,
     pub pause_on_battery: bool,
+    /// 0.4.5: what BetterRecall does while another program runs AI work on the GPU (one of
+    /// `GPU_YIELD_MODES`): `cpu` moves its models to the NPU or CPU, `pause` also holds indexing.
+    pub gpu_yield: String,
 }
 
 impl Default for GovernanceSettings {
@@ -604,6 +607,7 @@ impl Default for GovernanceSettings {
             defer_cpu_percent: 70,
             defer_gpu_percent: 60,
             pause_on_battery: true,
+            gpu_yield: "cpu".to_string(),
         }
     }
 }
@@ -1025,7 +1029,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 84] = [
+    let rules: [(&'static str, bool); 85] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1123,6 +1127,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
+        (
+            "governance.gpuYield",
+            crate::gpu_yield::GPU_YIELD_MODES.contains(&s.governance.gpu_yield.as_str()),
+        ),
         ("security.unlockTimeoutMin", range_i32(s.security.unlock_timeout_min, 1, 1440)),
         (
             "security.foregroundRelockMin",

@@ -414,6 +414,57 @@ fn pause_resume_need_allow_control_and_s10_public_resume_is_ipc() {
 }
 
 #[test]
+fn addon_verbs_045_gpu_lock_replay_pauses_on_public_pipe() {
+    let f = CmdFixture::new();
+    let mut pub_s = CmdFixture::pub_sess();
+    // gpu status needs no switch; asking for the GPU needs ipc.allowControl.
+    let (ok, d, _) = f.call(&mut pub_s, "gpu");
+    assert!(ok);
+    let d = d.unwrap();
+    assert_eq!(false, d["yielding"]);
+    assert_eq!("cpu", d["mode"]);
+    let off = Some(CommandProcessor::ERR_CONTROL_OFF.to_string());
+    assert_eq!(off, f.err(&mut pub_s, "gpu yield 600 ComfyUI"));
+    assert_eq!(off, f.err(&mut pub_s, "gpu release"));
+    assert_eq!(off, f.err(&mut pub_s, "replay save"));
+
+    f.set(json!({"ipc": {"allowControl": true}}));
+    assert!(f.call(&mut pub_s, "gpu yield 600 ComfyUI").0);
+    assert!(f.call(&mut pub_s, "gpu yield 30").0);
+    assert!(f.call(&mut pub_s, "gpu release").0);
+    let calls = f.agent.calls.lock().unwrap().clone();
+    assert!(calls.contains(&"gpu 600 ComfyUI".to_string()), "{calls:?}");
+    assert!(calls.contains(&"gpu 30 IPC client".to_string()), "{calls:?}");
+    assert!(calls.contains(&"gpu release ".to_string()), "{calls:?}");
+    for bad in ["gpu yield", "gpu yield 0", "gpu yield 86401", "gpu yield -5", "gpu nap"] {
+        assert!(!f.call(&mut pub_s, bad).0, "{bad}");
+    }
+
+    // lock is open to add-ons; replay export/delete stay with the app.
+    assert!(f.call(&mut pub_s, "lock").0);
+    assert_eq!(
+        Some(CommandProcessor::USAGE_REPLAY_PUBLIC.to_string()),
+        f.err(&mut pub_s, "replay delete r_1")
+    );
+    assert_eq!(
+        Some(CommandProcessor::USAGE_REPLAY_PUBLIC.to_string()),
+        f.err(&mut pub_s, "replay export r_1 C:/x.mp4")
+    );
+    // pauses answers on the public pipe (usage, not "Unknown command").
+    assert_eq!(Some("Usage: pauses <from> <to>".to_string()), f.err(&mut pub_s, "pauses"));
+
+    let verbs: Vec<String> = f.call(&mut pub_s, "help").1.unwrap()["verbs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    for v in ["gpu", "lock", "replay", "pauses"] {
+        assert!(verbs.contains(&v.to_string()), "{v} in {verbs:?}");
+    }
+}
+
+#[test]
 fn purge_two_step_tokens_and_purge_all_recent_unlock() {
     let f = CmdFixture::new();
     let mut pub_s = CmdFixture::pub_sess();

@@ -379,6 +379,12 @@ const CHOICES_INF_DEV: &[SettingChoice] = &[
     SettingChoice { value: "gpu", label: "GPU" },
     SettingChoice { value: "cpu", label: "CPU" },
 ];
+/// 0.4.5 `governance.gpuYield` (`br_contracts::GPU_YIELD_MODES`).
+const CHOICES_GPU_YIELD: &[SettingChoice] = &[
+    SettingChoice { value: "cpu", label: "Move to NPU or CPU" },
+    SettingChoice { value: "pause", label: "Move to NPU or CPU, pause indexing" },
+    SettingChoice { value: "off", label: "Keep using the GPU" },
+];
 /// 0.4.4 `inference.laptopMode` (`br_contracts::LAPTOP_MODES`).
 const CHOICES_LAPTOP_MODE: &[SettingChoice] = &[
     SettingChoice { value: "npuElseCpu", label: "NPU, else CPU" },
@@ -1016,6 +1022,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: "governance.gpuYield", group: "governance", kind: SettingKind::Choice,
+        label: "When another program runs AI on the GPU",
+        description: Some("Programs that load CUDA, DirectML, OpenVINO or similar and use the graphics card (ComfyUI, Stable Diffusion, local LLMs) get it first: BetterRecall's models move off the GPU and come back a few minutes after the program stops."),
+        min: None, max: None, choices: CHOICES_GPU_YIELD, warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "governance.pauseOnBattery", group: "governance", kind: SettingKind::Bool,
         label: "Pause indexing on battery",
         description: None,
@@ -1547,6 +1559,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "inference.modelDir" => s.inference.model_dir.clone(),
         "inference.edition" => s.inference.edition.clone(),
         "inference.laptopMode" => s.inference.laptop_mode.clone(),
+        "governance.gpuYield" => s.governance.gpu_yield.clone(),
         "security.keyProtection" => s.security.key_protection.clone(),
         "security.unlockMethod" => s.security.unlock_method.clone(),
         "ipc.pipeName" => s.ipc.pipe_name.clone(),
@@ -1581,6 +1594,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.modelDir" => s.inference.model_dir = v,
         "inference.edition" => s.inference.edition = v,
         "inference.laptopMode" => s.inference.laptop_mode = v,
+        "governance.gpuYield" => s.governance.gpu_yield = v,
         "security.keyProtection" => s.security.key_protection = v,
         "security.unlockMethod" => s.security.unlock_method = v,
         "ipc.pipeName" => s.ipc.pipe_name = v,

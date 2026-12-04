@@ -26,3 +26,22 @@ Status is "fixed" unless an entry says otherwise.
   - Arrow keys, Home and End scroll the selected tile into view; changing the day goes back to the top.
 - **Busy days were cut at 5,000 captures**. The Timeline asked for the newest 5,000 captures of a day, so on a busy day the morning was missing from the grid and from the hour bars ("the first 5,000 of the day"). The day now loads page by page, newest first, each page shown as it arrives, up to 50,000 captures ("the newest 50,000 of the day" beyond that).
 - Checked: unit tests for the windows (still, slow, fast up and down, caps, ends of the grid), the speed estimate, scroll-into-view, page joining at a shared timestamp, thumbnail release; br-ui 178 tests and clippy clean. Not checked yet: a real scroll test in the app (sandbox).
+
+## GPU sharing (new)
+
+- **Other programs' AI work comes first on the graphics card (report 2026-12-04: ComfyUI crashed while loading models with BetterRecall running, fine with it closed)**. New setting `governance.gpuYield` (Settings, Power and load, "When another program runs AI on the GPU"):
+  - `cpu` (default): while another program runs AI work on a GPU, BetterRecall restarts its worker with every model on the NPU, or the CPU without one, which frees the video memory its models held. Capture, OCR and indexing go on.
+  - `pause`: the same, and indexing waits until the program is gone.
+  - `off`: keep using the GPU.
+- How a program is found, every 5 s: Windows' per-process GPU counters (video memory held, compute engine use), then the program's loaded modules. It counts with an AI runtime (CUDA, DirectML, OpenVINO, TensorRT, ROCm or a llama.cpp GPU back end) and at least 512 MB of video memory or 10% compute. BetterRecall's own processes never count. A scan takes under 10 ms.
+- No restart loop: the yield starts at once but ends only after a minute with no such program and after a cooldown since it started (2 minutes, doubled each time a new yield starts within 10 minutes of the last one, up to 30 minutes; reset after 10 quiet minutes). The worker restarts only when the change moves a model (a model set to CPU stays put).
+- Home shows "GPU: Left to python.exe" while yielding; `status.gpuYield` carries the programs for the app and IPC clients.
+- Checked: unit tests for the rules (runtime modules, thresholds, PDH instance names, device rewrite, hold and cooldown, a flapping program ends at the 30-minute cap); a live probe on the build PC found a Python process holding 768 MB through CUDA and nothing when it was gone. Not checked yet: the full agent with ComfyUI on the reporter's PC.
+
+## IPC and add-ons
+
+- New public pipe verbs for add-ons, each under the existing switches:
+  - `gpu` (status), `gpu yield <seconds> [name]` and `gpu release` (`ipc.allowControl`): an add-on asks for the GPU before it loads models; the request goes through the same hold and cooldown, so a client that asks and releases in a loop cannot restart the worker in a loop.
+  - `lock`, `replay save` (`ipc.allowControl`) and `replay list`, `pauses <from> <to>` (read gate, audited), which were app-only. Replay export and delete stay in the app.
+- `docs/addons.md`: how an add-on connects (pipe name, trust checks, Python example), the GPU example and the limits. `docs/research.md` 7.6 lists the new verbs.
+- Checked: command processor tests for the new verbs and their switches; br-core, br-contracts and br-ui tests and clippy clean.

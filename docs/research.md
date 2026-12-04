@@ -780,6 +780,10 @@ Read-only verbs (always available when the pipe exists):
 | `get` | `get <id>` | One `<result>` with `"text"` (full stored text, cut to fit `ipc.maxResponseBytes`) in place of `"snippet"` |
 | `thumb` | `thumb <id>` | `{"id":"...","mime":"image/webp","width":1280,"height":720,"base64":"..."}`. Needs `ipc.allowThumbnails` |
 | `subscribe` | `subscribe` or `subscribe captures` | Ack, then a stream (7.7) |
+| `gpu` | `gpu` | `{"yielding":false,"mode":"cpu","programs":[]}`: whether BetterRecall's models are off the GPU because another program runs AI on it (0.4.5 `governance.gpuYield`), and which programs (`{"pid","name","vramMb","runtime"}`) |
+| `lock` | `lock` | `null`. Closes the read window and locks the app (0.4.5) |
+| `replay list` | `replay list` | `{"items":[<clip>]}`. Read gate, audited (0.4.5) |
+| `pauses` | `pauses <from> <to>` | Pause spans in the range (`[{"from","to","by"}]`). Read gate, audited (0.4.5) |
 
 UI pipe only: `status` also carries `unlockNeeds` (`none`, `hello`, `password`, `passphrase`: what the unlock screen asks for), and `settings reset` writes the defaults in use while `settings.json` is unreadable (the file as it was is kept as `settings.json.bad`; refused with `Store is locked.` while locked unless the file is unreadable; audited).
 
@@ -818,8 +822,11 @@ State-changing verbs (need `ipc.allowControl`):
 | `resume` | `resume` | `null` | Clears the IPC pause only. A pause the user set (tray, hotkey, UI) stays until the user resumes; the answer is `null` either way, so check `status`. Does not override a guardrail pause (lock, deny list) |
 | `purge` | `purge last <seconds>`, `purge range <from> <to>`, `purge app <name>` | `{"confirm":"<token>","rows":1234}` | Step 1 of 2. Also needs `ipc.allowPurge` |
 | `purge confirm` | `purge confirm <token>` | `{"purged":1234}` | Token is single use, bound to the connection, valid 30 s |
+| `gpu yield` | `gpu yield <seconds> [name]` | as `gpu` | 0.4.5: asks BetterRecall to give the GPU away (an add-on about to load models). Seconds 1 to 86400; `name` (up to 64 characters) shows in the app. Ends through the same hold and cooldown as a detected program: at least a minute after the request ends, and longer if the yield keeps starting and stopping |
+| `gpu release` | `gpu release` | as `gpu` | Ends the request; see `gpu yield` for when the GPU comes back |
+| `replay save` | `replay save` | `<clip>` | 0.4.5: saves the instant replay buffer, like the hotkey. Export and delete stay in the app |
 
-There is no `purge all` over IPC, no verb to change settings, no verb to unlock the store and no verb to change deny lists. Those stay in the UI behind Windows Hello.
+Add-ons build on these verbs; `docs/addons.md` is the guide. There is no `purge all` over IPC, no verb to change settings, no verb to unlock the store and no verb to change deny lists. Those stay in the UI behind Windows Hello.
 
 Error strings:
 

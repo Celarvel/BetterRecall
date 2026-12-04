@@ -984,6 +984,7 @@ impl AgentApi for MockAgent {
             wrong_account: st.pause_reason.as_deref() == Some("keylost")
                 && st.key_state.as_deref() == Some("wrong-account"),
             reindex,
+            gpu_yield: None,
         }
     }
 

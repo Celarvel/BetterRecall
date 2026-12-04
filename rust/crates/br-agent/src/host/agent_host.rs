@@ -233,6 +233,8 @@ pub struct AgentHost {
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
     /// 0.4.4 `inference.laptopMode`: power-limited laptop and the last AC/battery state.
     laptop_power: crate::host::laptop_power::LaptopPower,
+    /// 0.4.5 `governance.gpuYield`: other programs running AI work on the GPU.
+    gpu_yield: Arc<crate::host::gpu_yield::GpuYield>,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
     reindex: Mutex<Option<Arc<ReindexRunner>>>,
@@ -288,11 +290,13 @@ impl AgentHost {
         let settings_store = core.settings().clone();
         let settings_for_eco = settings_store.clone();
         let settings_for_json = settings_store.clone();
+        let gpu_yield = Arc::new(crate::host::gpu_yield::GpuYield::new(&opt.install_dir));
+        let gpu_yield_for_json = gpu_yield.clone();
         let launcher = Arc::new(ProcessWorkerLauncher::new(
             worker_exe,
             move || settings_for_eco.current().governance.eco_qos,
             Some(Arc::new(move || {
-                WorkerSettingsDiff::json(&settings_for_json.effective())
+                Self::worker_json(&settings_for_json.effective(), gpu_yield_for_json.active())
             })),
         ));
         let settings_for_idle = settings_store.clone();
@@ -373,6 +377,7 @@ impl AgentHost {
             hello_owner: Mutex::new(None),
             resource_monitor: Mutex::new(Default::default()),
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
+            gpu_yield,
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
@@ -692,6 +697,7 @@ impl AgentHost {
         let core_for_sched = self.core.clone();
         let me_for_sched_s = Arc::downgrade(self);
         let pause_for_sched = self.pause.clone();
+        let gpu_yield_for_sched = self.gpu_yield.clone();
         let me_for_dim = Arc::downgrade(self);
         let probe_for_sched = probe.clone();
         let scheduler = EmbeddingScheduler::with_decoder(
@@ -718,7 +724,8 @@ impl AgentHost {
                 }
             }),
             Arc::new(move || {
-                pause_for_sched.has("consent")
+                gpu_yield_for_sched.pausing()
+                    || pause_for_sched.has("consent")
                     || pause_for_sched.has("keylocked")
                     || pause_for_sched.has("keylost")
                     || pause_for_sched.has("storeerror")
@@ -737,6 +744,7 @@ impl AgentHost {
         let me_for_rx_s = Arc::downgrade(self);
         let probe_for_rx = probe.clone();
         let pause_for_rx = self.pause.clone();
+        let gpu_yield_for_rx = self.gpu_yield.clone();
         let sched_for_rx = Arc::downgrade(&scheduler);
         let me_for_rx_prog = Arc::downgrade(self);
         let reindex = ReindexRunner::new(
@@ -764,7 +772,8 @@ impl AgentHost {
                 }
             }),
             Arc::new(move || {
-                pause_for_rx.has("user")
+                gpu_yield_for_rx.pausing()
+                    || pause_for_rx.has("user")
                     || pause_for_rx.has("ipc")
                     || pause_for_rx.has("mcp")
                     || pause_for_rx.has("consent")
@@ -1049,6 +1058,13 @@ impl AgentHost {
             Duration::from_secs(1),
             Duration::from_secs(1),
             |h| h.status_tick(),
+        ));
+        // 0.4.5 GPU yield: 5 s (PDH scan of other programs' GPU use)
+        list.push(self.spawn_timer(
+            "BetterRecall.GpuYieldTimer",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            |h| h.gpu_yield_tick(),
         ));
         // Maintenance: 1 h
         list.push(self.spawn_timer(
@@ -2161,6 +2177,49 @@ impl AgentHost {
         }
     }
 
+    /// The worker's `--settings-stdin` JSON; while yielding the GPU its model devices are
+    /// NPU-else-CPU (0.4.5 `governance.gpuYield`).
+    fn worker_json(s: &Settings, yielding: bool) -> String {
+        if yielding {
+            let mut y = s.clone();
+            br_contracts::gpu_yield::worker_settings_while_yielding(&mut y);
+            WorkerSettingsDiff::json(&y)
+        } else {
+            WorkerSettingsDiff::json(s)
+        }
+    }
+
+    /// 0.4.5 `governance.gpuYield`, every 5 s: a yield that starts or ends restarts the worker
+    /// when that moves a model (some device could use a GPU), and indexing picks up again.
+    fn gpu_yield_tick(&self) {
+        let s = self.settings();
+        let Some(c) = self.gpu_yield.tick(&s, Utc::now()) else {
+            return;
+        };
+        AgentLog::info(&self.gpu_yield.describe(c, &s));
+        if Self::worker_json(&s, true) != Self::worker_json(&s, false) {
+            self.supervisor.request_restart("gpu-yield");
+        }
+        if !c.active
+            && let Some(sc) = self.scheduler()
+        {
+            sc.signal();
+        }
+        self.raise_status(false);
+    }
+
+    /// 0.4.5 `gpu yield <seconds> [name]` / `gpu release` (IPC): an add-on asks for the GPU.
+    pub fn request_gpu(&self, seconds: Option<u64>, by: &str) {
+        match seconds {
+            Some(sec) => self.gpu_yield.request(
+                Utc::now() + ChronoDuration::seconds(sec.min(crate::host::gpu_yield::GpuYield::MAX_REQUEST_S) as i64),
+                by,
+            ),
+            None => self.gpu_yield.release(),
+        }
+        self.gpu_yield_tick();
+    }
+
     /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
     /// interval doubles, and in `igpuOnAcOnly` an AC/battery change restarts the worker.
     fn laptop_power_tick(&self, s: &Settings) {
@@ -2357,8 +2416,16 @@ impl AgentHost {
                 }
             }
         };
+        let gpu_key = st
+            .gpu_yield
+            .as_ref()
+            .map(|g| {
+                let names: Vec<&str> = g.programs.iter().map(|p| p.name.as_str()).collect();
+                format!("{}:{}", g.mode, names.join(","))
+            })
+            .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -3222,7 +3289,12 @@ impl AgentControl for AgentHost {
             },
             wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
             reindex: self.reindex().and_then(|r| r.status()),
+            gpu_yield: self.gpu_yield.status(&s),
         }
+    }
+
+    fn gpu_request(&self, seconds: Option<u64>, by: &str) {
+        self.request_gpu(seconds, by);
     }
 
     fn pause(&self, duration: Option<Duration>, reason: &str) {

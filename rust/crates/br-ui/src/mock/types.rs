@@ -559,6 +559,8 @@ pub struct AgentStatus {
     pub wrong_account: bool,
     /// 0.4.5: background re-OCR and re-embedding offer / progress.
     pub reindex: Option<ReindexStatus>,
+    /// 0.4.5: BetterRecall gives the GPU to these programs (`governance.gpuYield`).
+    pub gpu_yield: Option<br_contracts::GpuYieldStatus>,
 }
 
 /// Recovery code state (`recovery` verb).
@@ -1157,6 +1159,8 @@ pub struct GovernanceSettings {
     pub defer_cpu_percent: i32,
     pub defer_gpu_percent: i32,
     pub pause_on_battery: bool,
+    /// 0.4.5 (`br_contracts::GPU_YIELD_MODES`).
+    pub gpu_yield: String,
 }
 
 impl Default for GovernanceSettings {
@@ -1166,6 +1170,7 @@ impl Default for GovernanceSettings {
             defer_cpu_percent: 70,
             defer_gpu_percent: 60,
             pause_on_battery: true,
+            gpu_yield: "cpu".to_string(),
         }
     }
 }

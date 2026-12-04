@@ -373,6 +373,7 @@ impl FakeAgent {
                 pause_detail: None,
                 wrong_account: false,
                 reindex: None,
+                gpu_yield: None,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),
@@ -450,6 +451,11 @@ impl AgentControl for FakeAgent {
 
     fn resume(&self, reason: &str) {
         self.calls.lock().unwrap().push(format!("resume {reason}"));
+    }
+
+    fn gpu_request(&self, seconds: Option<u64>, by: &str) {
+        let s = seconds.map(|s| s.to_string()).unwrap_or_else(|| "release".to_string());
+        self.calls.lock().unwrap().push(format!("gpu {s} {by}"));
     }
 
     fn is_unlocked(&self) -> bool {
