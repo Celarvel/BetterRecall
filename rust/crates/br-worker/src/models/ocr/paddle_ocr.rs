@@ -320,12 +320,17 @@ impl PaddleOcr {
                 .sum::<usize>()
     }
 
-    /// Dictionary file: one entry per line, UTF-8 (strips UTF-8 BOM and accepts CRLF).
+    /// Dictionary file: one entry per line, UTF-8 (strips UTF-8 BOM, accepts CRLF, and drops
+    /// trailing empty lines because shipped dictionaries may end with a newline).
     pub fn load_dict(path: &Path) -> std::io::Result<Vec<String>> {
         let raw = fs::read_to_string(path)?;
         let no_bom = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
         let norm = no_bom.replace("\r\n", "\n");
-        Ok(norm.split('\n').map(ToString::to_string).collect())
+        let mut entries: Vec<String> = norm.split('\n').map(ToString::to_string).collect();
+        while entries.last().is_some_and(String::is_empty) {
+            entries.pop();
+        }
+        Ok(entries)
     }
 
     /// One read of a small synthetic frame (dark bars on white).

@@ -2497,3 +2497,193 @@ fn ocr_model_and_precision_pick_the_recogniser_file_045_part2() {
     assert_eq!(vec!["rec.onnx".to_string()], got);
     assert!(need.is_empty(), "{need:?}");
 }
+
+#[test]
+fn load_dict_drops_trailing_empty_lines_and_keeps_inner_and_space() {
+    let dir = ScopedDir::new("load-dict-trailing");
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("trailing_lf.txt", "a\nb\n", &["a", "b"]),
+        ("inner_empty.txt", "a\n\nb", &["a", "", "b"]),
+        ("two_trailing_lf.txt", "a\nb\n\n", &["a", "b"]),
+        ("bom_crlf.txt", "\u{FEFF}a\r\nb\r\n", &["a", "b"]),
+        ("space_middle.txt", "a\n \nb\n", &["a", " ", "b"]),
+        ("space_last.txt", "a\n \n", &["a", " "]),
+        ("only_newlines.txt", "\n\n", &[]),
+    ];
+    for (file, content, expected) in cases {
+        let p = dir.path().join(file);
+        fs::write(&p, content.as_bytes()).unwrap();
+        let got = PaddleOcr::load_dict(&p).unwrap();
+        let exp: Vec<String> = expected.iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(exp, got, "case {file}");
+    }
+}
+
+#[test]
+fn dict_with_trailing_newline_matches_manifest_classes() {
+    let dir = ScopedDir::new("dict-trailing-classes");
+    let models = dir.path().join("models");
+    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    let dict_body = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA\n";
+    let files = vec![
+        write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
+        write_stub_file(&ocr_dir, "rec.onnx", b"stub-rec"),
+        write_stub_file(&ocr_dir, "dict-vi.txt", dict_body.as_bytes()),
+    ];
+    let dict = PaddleOcr::load_dict(&ocr_dir.join("dict-vi.txt")).unwrap();
+    assert_eq!(24, dict.len());
+    let table = OcrMath::table(&dict);
+    assert_eq!(26, table.len());
+
+    let rec = OcrRecSpec {
+        name: "br".to_string(),
+        file: "rec.onnx".to_string(),
+        dict: "dict-vi.txt".to_string(),
+        input: "x".to_string(),
+        height: 48,
+        languages: vec!["en".to_string()],
+        classes: 26,
+        replaces_main: true,
+        model: "medium".to_string(),
+    };
+    let manifest = ModelManifest {
+        name: ModelCatalog::OCR.to_string(),
+        id: "synthetic/ocr".to_string(),
+        revision: "syn-nl".to_string(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".to_string(),
+                input: "x".to_string(),
+                thresh: 0.2,
+                box_thresh: 0.45,
+                unclip: 1.0,
+                mean: vec![0.5, 0.5, 0.5],
+                std: vec![0.5, 0.5, 0.5],
+                max_side: 320,
+            },
+            rec: vec![rec.clone()],
+        }),
+        files,
+        dir: ocr_dir,
+        ..ModelManifest::default()
+    };
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let backend = recording_backend(loaded);
+    let ocr = PaddleOcr::new(backend, dev_cpu(), &manifest, &[rec], None, Some(false));
+    assert!(ocr.is_ok(), "trailing newline dict must match classes = entries + 2");
+}
+
+#[test]
+fn replaces_main_class_mismatch_falls_back_to_main() {
+    let setup = |name: &str, include_main: bool| {
+        let dir = ScopedDir::new(name);
+        let models = dir.path().join("models");
+        let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+        let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
+        let rec_main_mf = write_stub_file(&ocr_dir, "rec.onnx", b"stub-rec");
+        if !include_main {
+            fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
+        }
+        let files = vec![
+            write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
+            rec_main_mf,
+            write_stub_file(&ocr_dir, "dict-main.txt", dict.as_bytes()),
+            write_stub_file(&ocr_dir, "rec-br.onnx", b"stub-br-fp32"),
+            write_stub_file(&ocr_dir, "rec-br.int8.onnx", b"stub-br-int8"),
+            write_stub_file(&ocr_dir, "dict-vi.txt", dict.as_bytes()),
+        ];
+        let m = ModelManifest {
+            name: ModelCatalog::OCR.to_string(),
+            id: "synthetic/ocr".to_string(),
+            revision: "syn-br-bad".to_string(),
+            ocr: Some(OcrSpec {
+                det: OcrDetSpec {
+                    file: "det.onnx".to_string(),
+                    input: "x".to_string(),
+                    thresh: 0.2,
+                    box_thresh: 0.45,
+                    unclip: 1.0,
+                    mean: vec![0.5, 0.5, 0.5],
+                    std: vec![0.5, 0.5, 0.5],
+                    max_side: 320,
+                },
+                rec: vec![
+                    OcrRecSpec {
+                        name: "main".to_string(),
+                        file: "rec.onnx".to_string(),
+                        dict: "dict-main.txt".to_string(),
+                        input: "x".to_string(),
+                        height: 48,
+                        languages: vec!["en".to_string()],
+                        classes: 26,
+                        replaces_main: false,
+                        model: String::new(),
+                    },
+                    OcrRecSpec {
+                        name: "br".to_string(),
+                        file: "rec-br.onnx".to_string(),
+                        dict: "dict-vi.txt".to_string(),
+                        input: "x".to_string(),
+                        height: 48,
+                        languages: vec!["en".to_string()],
+                        classes: 999,
+                        replaces_main: true,
+                        model: "medium".to_string(),
+                    },
+                ],
+            }),
+            files,
+            ..ModelManifest::default()
+        };
+        write_manifest(&ocr_dir, &m);
+        let s = test_settings(dir.path(), |x| {
+            x.inference.device = "cpu".into();
+            x.ocr.enabled = true;
+            x.ocr.engine = "onnx".into();
+            x.ocr.languages = "en-US".into();
+            x.ocr.model = "auto".into();
+            x.ocr.precision = "auto".into();
+            x.privacy.nsfw_filter = false;
+        });
+        (dir, s)
+    };
+
+    // With `main` present, `br` class mismatch falls back to `main` and stays cached.
+    let (dir, s) = setup("ocr-br-bad-fallback", true);
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b = recording_backend(Arc::clone(&loaded));
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+
+    let resp1 = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp1.ok, "expected fallback to main: {:?}", resp1.error);
+    assert_eq!(vec!["rec.onnx".to_string()], *loaded.lock().unwrap());
+
+    let resp2 = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp2.ok, "second frame should reuse cached main: {:?}", resp2.error);
+    assert_eq!(vec!["rec.onnx".to_string()], *loaded.lock().unwrap());
+
+    let hello = engine.hello(768).unwrap();
+    assert!(
+        hello
+            .ocr_model
+            .as_deref()
+            .is_some_and(|id| id.starts_with("rec.onnx@")),
+        "hello should report main after fallback, got {:?}",
+        hello.ocr_model
+    );
+
+    // Without `main` on disk, no usable recogniser is left and the error stays as today.
+    let (dir_no_main, s_no_main) = setup("ocr-br-bad-no-main", false);
+    let loaded2 = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b2 = recording_backend(Arc::clone(&loaded2));
+    let engine2 = RealEngine::with_backends(
+        s_no_main.clone(),
+        dir_no_main.path().to_path_buf(),
+        Arc::clone(&b2),
+        b2,
+    );
+    let h2 = RequestHandler::new(&engine2, || s_no_main.clone());
+    let resp_err = send_req(&h2, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(!resp_err.ok, "expected error when neither replacesMain nor main is usable");
+}

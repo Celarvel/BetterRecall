@@ -152,6 +152,12 @@ impl ModelManifest {
     /// not offer to read older captures again but a model change does.
     /// Returns `None` when the detector or primary recogniser files are missing.
     pub fn ocr_model_id(&self, model: &str) -> Option<String> {
+        self.ocr_model_id_with(model, true)
+    }
+
+    /// [`Self::ocr_model_id`], skipping `replaces_main` entries when `allow_replaces_main` is
+    /// false (after a `replaces_main` recogniser failed to load and the worker fell back to `main`).
+    pub fn ocr_model_id_with(&self, model: &str, allow_replaces_main: bool) -> Option<String> {
         let spec = self.ocr.as_ref()?;
         if spec.det.file.is_empty() || self.is_absent(&spec.det.file) {
             return None;
@@ -165,12 +171,15 @@ impl ModelManifest {
                 && !self.is_absent(&r.file)
                 && !self.is_absent(&r.dict)
         };
-        let primary = spec
-            .rec
-            .iter()
-            .filter(|r| r.model.is_empty() || r.model == model)
-            .find(|r| r.replaces_main && present(r))
-            .or_else(|| spec.rec.first().filter(|r| present(r)))?;
+        let primary = if allow_replaces_main {
+            spec.rec
+                .iter()
+                .filter(|r| r.model.is_empty() || r.model == model)
+                .find(|r| r.replaces_main && present(r))
+                .or_else(|| spec.rec.first().filter(|r| present(r)))?
+        } else {
+            spec.rec.first().filter(|r| present(r))?
+        };
         let sha = self
             .files
             .iter()

@@ -28,7 +28,7 @@ use crate::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
 use crate::models::catalog::ModelCatalog;
 use crate::models::embedder::Embedder;
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
-use crate::models::manifest::{ModelManifest, OcrRecSpec};
+use crate::models::manifest::{ModelManifest, OcrRecSpec, OcrSpec};
 use crate::models::ner::{NerGate, PiiNer};
 use crate::models::nsfw_gate::{NsfwCandidate, NsfwGate};
 use crate::models::ocr::windows_ocr::user_profile_languages;
@@ -168,6 +168,43 @@ struct RealState {
     paddle_deferred: bool,
     /// PaddleOCR failed to load on the NPU: `npuElseWindowsOcr` then reads with Windows OCR.
     paddle_npu_failed: bool,
+    /// `replacesMain` recognisers that failed to load for a manifest hash: `(manifest_hash, name)`.
+    /// Skipped until the manifest changes or the worker restarts; warning logged once on insert.
+    failed_replaces_main: HashSet<(String, String)>,
+}
+
+/// Picks OCR recognisers in reading order; when `allow_replaces_main` is false, `replacesMain`
+/// entries are excluded so `main` (`rec[0]`) is selected as fallback.
+fn pick_ocr_recs(
+    spec: &OcrSpec,
+    present: &[OcrRecSpec],
+    codes: &[String],
+    allow_replaces_main: bool,
+) -> Vec<OcrRecSpec> {
+    let mut all: Vec<OcrRecSpec> = present
+        .iter()
+        .filter(|r| allow_replaces_main || !r.replaces_main)
+        .cloned()
+        .collect();
+    let main_present = spec
+        .rec
+        .first()
+        .is_some_and(|r| all.iter().any(|p| p.name == r.name));
+    if !main_present && !all.iter().any(|r| r.replaces_main) {
+        return Vec::new();
+    }
+    // Keep main first so pick_recognisers drops it (not a script) for `replacesMain`;
+    // with main's files absent its entry still stands there to be dropped.
+    if let Some(main) = spec.rec.first() {
+        match all.iter().position(|r| r.name == main.name) {
+            Some(i) => {
+                let m0 = all.remove(i);
+                all.insert(0, m0);
+            }
+            None => all.insert(0, main.clone()),
+        }
+    }
+    OcrMath::pick_recognisers(&all, codes)
 }
 
 /// 0.4.5-beta.part2: the OCR precision class of a device (the CPU, OpenVINO's NPU or iGPU, or a
@@ -456,6 +493,7 @@ impl RealState {
             power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
             paddle_deferred: false,
             paddle_npu_failed: false,
+            failed_replaces_main: HashSet::new(),
         }
     }
 
@@ -475,6 +513,7 @@ impl RealState {
         s.gpus = self.gpus.clone();
         s.failed_devices = self.failed_devices.clone();
         s.replan_model = self.replan_model.clone();
+        s.failed_replaces_main = self.failed_replaces_main.clone();
         s.power = Arc::clone(&self.power);
         s
     }
@@ -520,6 +559,8 @@ impl RealState {
             self.whisper_device = o.whisper_device.take();
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
+        self.failed_replaces_main
+            .extend(o.failed_replaces_main.drain());
     }
 
     /// What hello leaves loading, in order: PaddleOCR (what keyframes wait for), the embedder,
@@ -1762,6 +1803,13 @@ impl RealState {
         let present: Vec<OcrRecSpec> = rec_all
             .iter()
             .filter(|r| {
+                if r.replaces_main
+                    && self
+                        .failed_replaces_main
+                        .contains(&(m.hash.clone(), r.name.clone()))
+                {
+                    return false;
+                }
                 if !r.model.is_empty() {
                     return !br_absent && !m.is_absent(&r.dict);
                 }
@@ -1769,24 +1817,7 @@ impl RealState {
             })
             .cloned()
             .collect();
-        let main_present = spec.rec.first().is_some_and(|r| present.iter().any(|p| p.name == r.name));
-        let recs = if main_present || present.iter().any(|r| r.replaces_main) {
-            let mut all = present.clone();
-            // Keep main first so pick_recognisers drops it (not a script) for `replacesMain`;
-            // with main's files absent its entry still stands there to be dropped.
-            if let Some(main) = spec.rec.first() {
-                match all.iter().position(|r| r.name == main.name) {
-                    Some(i) => {
-                        let m0 = all.remove(i);
-                        all.insert(0, m0);
-                    }
-                    None => all.insert(0, main.clone()),
-                }
-            }
-            OcrMath::pick_recognisers(&all, &codes)
-        } else {
-            Vec::new()
-        };
+        let recs = pick_ocr_recs(spec, &present, &codes, true);
         if recs.is_empty() || m.is_absent(&spec.det.file) {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::OCR.to_string(),
@@ -1808,6 +1839,58 @@ impl RealState {
             let p = OcrPrecision::resolve(&self.s.ocr_precision, ocr_device_class(&c.device), lite);
             crate::models::needs::need(&m, &[chosen.file(p)]);
         }
+        match self.try_build_ocr(&m, spec, &recs, &cands) {
+            Ok((o, npu_failed)) => {
+                self.paddle_npu_failed |= npu_failed;
+                self.ocr = Some(o);
+                Ok(())
+            }
+            Err((err, npu_failed)) => {
+                // If the `replacesMain` recogniser failed to load and `main` is present on disk,
+                // fall back to `main` for this manifest hash instead of failing every read.
+                if recs.first().is_some_and(|r| r.replaces_main) {
+                    let fallback = pick_ocr_recs(spec, &present, &codes, false);
+                    if !fallback.is_empty() {
+                        let failed_name = recs[0].name.clone();
+                        let fallback_name = fallback[0].name.clone();
+                        if let Ok((o, fb_npu_failed)) =
+                            self.try_build_ocr(&m, spec, &fallback, &cands)
+                        {
+                            if self
+                                .failed_replaces_main
+                                .insert((m.hash.clone(), failed_name.clone()))
+                            {
+                                let detail = match &err {
+                                    WorkerError::Internal(d) | WorkerError::DeviceFailed(d) => {
+                                        WorkerErrors::clean(d)
+                                    }
+                                    other => other.wire_message(),
+                                };
+                                Log::warn(&format!(
+                                    "ocr: {failed_name} recogniser failed to load, falling back to {fallback_name}: {detail}"
+                                ));
+                            }
+                            self.paddle_npu_failed |= fb_npu_failed;
+                            self.ocr = Some(o);
+                            return Ok(());
+                        }
+                    }
+                }
+                self.paddle_npu_failed |= npu_failed;
+                Err(err)
+            }
+        }
+    }
+
+    fn try_build_ocr(
+        &self,
+        m: &ModelManifest,
+        spec: &OcrSpec,
+        recs: &[OcrRecSpec],
+        cands: &[BackendCandidate],
+    ) -> Result<(PaddleOcr, bool), (WorkerError, bool)> {
+        let lite = self.s.lite_edition;
+        let chosen = OcrModel::resolve(&self.s.ocr_model, lite);
         // 0.4.5: script recognisers run on the CPU when main gets an NPU or GPU (no per-shape
         // compiles for recognisers that read a few lines a day).
         let cpu = cands
@@ -1815,13 +1898,14 @@ impl RealState {
             .find(|c| c.device.kind == DeviceKind::Cpu)
             .map(|c| (Arc::clone(&c.backend), c.device.clone(), c.cache_dir.clone()));
         let mut last: Option<String> = None;
+        let mut npu_failed = false;
         for c in cands {
             let started = Instant::now();
             let script_cpu = if c.device.kind == DeviceKind::Cpu { None } else { cpu.clone() };
             // 0.4.5-beta.part2: the BetterRecall recogniser in this device's precision, or the
             // closest one on disk (int8 never leaves the CPU); the wanted file is offered for
             // download when another one stands in.
-            let mut recs_c = recs.clone();
+            let mut recs_c = recs.to_vec();
             if let Some(i) = recs_c.iter().position(|r| !r.model.is_empty()) {
                 let class = ocr_device_class(&c.device);
                 let want = OcrPrecision::resolve(&self.s.ocr_precision, class, lite);
@@ -1832,7 +1916,7 @@ impl RealState {
                     .find(|f| m.has_file(f));
                 let wanted_ok = class == OcrDeviceClass::Cpu || !want.cpu_only();
                 if pick != Some(chosen.file(want)) && wanted_ok {
-                    crate::models::needs::need(&m, &[chosen.file(want)]);
+                    crate::models::needs::need(m, &[chosen.file(want)]);
                 }
                 match pick {
                     Some(f) => recs_c[i].file = f.to_string(),
@@ -1853,7 +1937,7 @@ impl RealState {
             match PaddleOcr::new(
                 Arc::clone(&c.backend),
                 c.device.clone(),
-                &m,
+                m,
                 &recs_c,
                 c.cache_dir.as_deref(),
                 None,
@@ -1877,9 +1961,8 @@ impl RealState {
                         started.elapsed().as_millis()
                     ));
                     let used: Vec<&str> = used.iter().map(String::as_str).collect();
-                    crate::models::needs::used(&m, &used);
-                    self.ocr = Some(o);
-                    return Ok(());
+                    crate::models::needs::used(m, &used);
+                    return Ok((o, npu_failed));
                 }
                 Err(WorkerError::DeviceFailed(detail)) => {
                     let msg = WorkerErrors::clean(&detail);
@@ -1890,20 +1973,23 @@ impl RealState {
                         c.device.id
                     ));
                     if c.device.kind == DeviceKind::Npu {
-                        self.paddle_npu_failed = true;
+                        npu_failed = true;
                     }
                     last = Some(msg);
                 }
                 Err(e) => {
                     // C14: non-device/config failures abort immediately so hello stays isolated.
-                    return Err(e);
+                    return Err((e, npu_failed));
                 }
             }
         }
-        Err(WorkerError::DeviceFailed(match last {
-            None => "ocr has no device".to_string(),
-            Some(l) => format!("ocr failed on every device ({l})"),
-        }))
+        Err((
+            WorkerError::DeviceFailed(match last {
+                None => "ocr has no device".to_string(),
+                Some(l) => format!("ocr failed on every device ({l})"),
+            }),
+            npu_failed,
+        ))
     }
 
     fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
@@ -2217,8 +2303,13 @@ impl IWorkerEngine for RealEngine {
             None
         } else {
             ModelCatalog::load(&st.s.model_dir, ModelCatalog::OCR).and_then(|m| {
-                m.ocr_model_id(
+                let allow_replaces_main = !st
+                    .failed_replaces_main
+                    .iter()
+                    .any(|(hash, _)| hash == &m.hash);
+                m.ocr_model_id_with(
                     OcrModel::resolve(&st.s.ocr_model, st.s.lite_edition).manifest_model(),
+                    allow_replaces_main,
                 )
             })
         };
