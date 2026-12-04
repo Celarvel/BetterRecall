@@ -1772,17 +1772,76 @@ fn manifest_ocr_model_id_prefers_replaces_main_and_handles_missing() {
     // Both present -> replaces_main wins.
     assert_eq!(
         Some("rec_vi.onnx@bbbbbbbbbbbb".to_string()),
-        m.ocr_model_id()
+        m.ocr_model_id("")
     );
 
     // replaces_main absent -> falls back to main.
     m.absent = vec!["rec_vi.onnx".into()];
     assert_eq!(
         Some("rec_main.onnx@aaaaaaaaaaaa".to_string()),
-        m.ocr_model_id()
+        m.ocr_model_id("")
     );
 
     // det absent -> None.
     m.absent = vec!["det.onnx".into()];
-    assert_eq!(None, m.ocr_model_id());
+    assert_eq!(None, m.ocr_model_id(""));
+}
+
+#[test]
+fn manifest_ocr_model_id_follows_the_chosen_betterrecall_model_045_part2() {
+    use br_worker::models::manifest::{ManifestFile, ModelManifest, OcrDetSpec, OcrRecSpec, OcrSpec};
+
+    let file = |f: &str, sha: &str| ManifestFile {
+        file: f.into(),
+        size: 10,
+        sha256: sha.into(),
+        source: None,
+    };
+    let br = |name: &str, model: &str, f: &str| OcrRecSpec {
+        name: name.into(),
+        file: f.into(),
+        dict: "dict-vi.txt".into(),
+        replaces_main: true,
+        model: model.into(),
+        ..OcrRecSpec::default()
+    };
+    let mut m = ModelManifest {
+        hash: "fedcba9876543210".into(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".into(),
+                ..OcrDetSpec::default()
+            },
+            rec: vec![
+                OcrRecSpec {
+                    name: "main".into(),
+                    file: "rec-main.onnx".into(),
+                    dict: "dict-main.txt".into(),
+                    ..OcrRecSpec::default()
+                },
+                br("br", "medium", "rec-br.onnx"),
+                br("br-lite", "lite", "rec-br-lite.onnx"),
+            ],
+        }),
+        files: vec![
+            file("det.onnx", "d0"),
+            file("rec-main.onnx", "aaaaaaaaaaaa11"),
+            file("dict-main.txt", "d1"),
+            file("dict-vi.txt", "d2"),
+            file("rec-br.onnx", "bbbbbbbbbbbb22"),
+            file("rec-br.int8.onnx", "cccccccccccc33"),
+            file("rec-br-lite.onnx", "eeeeeeeeeeee44"),
+            file("rec-br-lite.int8.onnx", "ffffffffffff55"),
+        ],
+        ..ModelManifest::default()
+    };
+    assert_eq!(Some("rec-br.onnx@bbbbbbbbbbbb".to_string()), m.ocr_model_id("medium"));
+    assert_eq!(Some("rec-br-lite.onnx@eeeeeeeeeeee".to_string()), m.ocr_model_id("lite"));
+    assert_eq!(Some("rec-main.onnx@aaaaaaaaaaaa".to_string()), m.ocr_model_id(""));
+    // Only Medium's int8 on disk: still Medium's identity (the precision does not count).
+    m.absent = vec!["rec-br.onnx".into()];
+    assert_eq!(Some("rec-br.onnx@bbbbbbbbbbbb".to_string()), m.ocr_model_id("medium"));
+    // No Medium file at all: the original reads.
+    m.absent = vec!["rec-br.onnx".into(), "rec-br.int8.onnx".into()];
+    assert_eq!(Some("rec-main.onnx@aaaaaaaaaaaa".to_string()), m.ocr_model_id("medium"));
 }

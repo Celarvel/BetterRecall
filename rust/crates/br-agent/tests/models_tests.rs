@@ -862,7 +862,13 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     }
     let sel = br_fetch::Selection::load(&models);
     assert!(!sel.wants_component("siglip2-base"));
-    assert!(!sel.exclude_files.contains_key("ocr"));
+    // 0.4.5-beta.part2: only OCR recognisers the settings do not choose are left out; the
+    // original stays while the chosen BetterRecall recogniser is not on disk.
+    let choices = br_contracts::ocr_models::choice_files();
+    let ocr_out = sel.exclude_files.get("ocr").cloned().unwrap_or_default();
+    assert!(ocr_out.iter().all(|f| choices.contains(&f.as_str())), "{ocr_out:?}");
+    assert!(!ocr_out.contains("rec-main.onnx"), "{ocr_out:?}");
+    assert!(!ocr_out.contains("dict-main.txt"), "{ocr_out:?}");
     host.shutdown();
 }
 

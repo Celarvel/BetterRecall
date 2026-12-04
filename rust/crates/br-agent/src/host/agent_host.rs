@@ -233,6 +233,8 @@ pub struct AgentHost {
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
     /// 0.4.4 `inference.laptopMode`: power-limited laptop and the last AC/battery state.
     laptop_power: crate::host::laptop_power::LaptopPower,
+    /// 0.4.5 `governance.gpuYield`: other programs running AI work on the GPU.
+    gpu_yield: Arc<crate::host::gpu_yield::GpuYield>,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
     reindex: Mutex<Option<Arc<ReindexRunner>>>,
@@ -288,11 +290,13 @@ impl AgentHost {
         let settings_store = core.settings().clone();
         let settings_for_eco = settings_store.clone();
         let settings_for_json = settings_store.clone();
+        let gpu_yield = Arc::new(crate::host::gpu_yield::GpuYield::new(&opt.install_dir));
+        let gpu_yield_for_json = gpu_yield.clone();
         let launcher = Arc::new(ProcessWorkerLauncher::new(
             worker_exe,
             move || settings_for_eco.current().governance.eco_qos,
             Some(Arc::new(move || {
-                WorkerSettingsDiff::json(&settings_for_json.effective())
+                Self::worker_json(&settings_for_json.effective(), gpu_yield_for_json.active())
             })),
         ));
         let settings_for_idle = settings_store.clone();
@@ -373,6 +377,7 @@ impl AgentHost {
             hello_owner: Mutex::new(None),
             resource_monitor: Mutex::new(Default::default()),
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
+            gpu_yield,
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
@@ -692,6 +697,7 @@ impl AgentHost {
         let core_for_sched = self.core.clone();
         let me_for_sched_s = Arc::downgrade(self);
         let pause_for_sched = self.pause.clone();
+        let gpu_yield_for_sched = self.gpu_yield.clone();
         let me_for_dim = Arc::downgrade(self);
         let probe_for_sched = probe.clone();
         let scheduler = EmbeddingScheduler::with_decoder(
@@ -718,7 +724,8 @@ impl AgentHost {
                 }
             }),
             Arc::new(move || {
-                pause_for_sched.has("consent")
+                gpu_yield_for_sched.pausing()
+                    || pause_for_sched.has("consent")
                     || pause_for_sched.has("keylocked")
                     || pause_for_sched.has("keylost")
                     || pause_for_sched.has("storeerror")
@@ -737,6 +744,7 @@ impl AgentHost {
         let me_for_rx_s = Arc::downgrade(self);
         let probe_for_rx = probe.clone();
         let pause_for_rx = self.pause.clone();
+        let gpu_yield_for_rx = self.gpu_yield.clone();
         let sched_for_rx = Arc::downgrade(&scheduler);
         let me_for_rx_prog = Arc::downgrade(self);
         let reindex = ReindexRunner::new(
@@ -764,7 +772,8 @@ impl AgentHost {
                 }
             }),
             Arc::new(move || {
-                pause_for_rx.has("user")
+                gpu_yield_for_rx.pausing()
+                    || pause_for_rx.has("user")
                     || pause_for_rx.has("ipc")
                     || pause_for_rx.has("mcp")
                     || pause_for_rx.has("consent")
@@ -1049,6 +1058,13 @@ impl AgentHost {
             Duration::from_secs(1),
             Duration::from_secs(1),
             |h| h.status_tick(),
+        ));
+        // 0.4.5 GPU yield: 5 s (PDH scan of other programs' GPU use)
+        list.push(self.spawn_timer(
+            "BetterRecall.GpuYieldTimer",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            |h| h.gpu_yield_tick(),
         ));
         // Maintenance: 1 h
         list.push(self.spawn_timer(
@@ -1764,6 +1780,18 @@ impl AgentHost {
         if let Some(key) = WorkerSettingsDiff::changed(&old, &s) {
             self.supervisor.request_restart(key);
         }
+        // 0.4.5-beta.part2: another OCR recogniser or precision: keep its files (the Models page
+        // downloads them) and remove the ones no longer chosen.
+        if old.ocr.model != s.ocr.model
+            || old.ocr.precision != s.ocr.precision
+            || old.ocr.device != s.ocr.device
+            || old.inference.edition != s.inference.edition
+        {
+            let me = self.clone();
+            let _ = thread::Builder::new()
+                .name("BetterRecall.OcrChoice".to_string())
+                .spawn(move || me.apply_ocr_choice());
+        }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
         }
@@ -2161,6 +2189,49 @@ impl AgentHost {
         }
     }
 
+    /// The worker's `--settings-stdin` JSON; while yielding the GPU its model devices are
+    /// NPU-else-CPU (0.4.5 `governance.gpuYield`).
+    fn worker_json(s: &Settings, yielding: bool) -> String {
+        if yielding {
+            let mut y = s.clone();
+            br_contracts::gpu_yield::worker_settings_while_yielding(&mut y);
+            WorkerSettingsDiff::json(&y)
+        } else {
+            WorkerSettingsDiff::json(s)
+        }
+    }
+
+    /// 0.4.5 `governance.gpuYield`, every 5 s: a yield that starts or ends restarts the worker
+    /// when that moves a model (some device could use a GPU), and indexing picks up again.
+    fn gpu_yield_tick(&self) {
+        let s = self.settings();
+        let Some(c) = self.gpu_yield.tick(&s, Utc::now()) else {
+            return;
+        };
+        AgentLog::info(&self.gpu_yield.describe(c, &s));
+        if Self::worker_json(&s, true) != Self::worker_json(&s, false) {
+            self.supervisor.request_restart("gpu-yield");
+        }
+        if !c.active
+            && let Some(sc) = self.scheduler()
+        {
+            sc.signal();
+        }
+        self.raise_status(false);
+    }
+
+    /// 0.4.5 `gpu yield <seconds> [name]` / `gpu release` (IPC): an add-on asks for the GPU.
+    pub fn request_gpu(&self, seconds: Option<u64>, by: &str) {
+        match seconds {
+            Some(sec) => self.gpu_yield.request(
+                Utc::now() + ChronoDuration::seconds(sec.min(crate::host::gpu_yield::GpuYield::MAX_REQUEST_S) as i64),
+                by,
+            ),
+            None => self.gpu_yield.release(),
+        }
+        self.gpu_yield_tick();
+    }
+
     /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
     /// interval doubles, and in `igpuOnAcOnly` an AC/battery change restarts the worker.
     fn laptop_power_tick(&self, s: &Settings) {
@@ -2357,8 +2428,16 @@ impl AgentHost {
                 }
             }
         };
+        let gpu_key = st
+            .gpu_yield
+            .as_ref()
+            .map(|g| {
+                let names: Vec<&str> = g.programs.iter().map(|p| p.name.as_str()).collect();
+                format!("{}:{}", g.mode, names.join(","))
+            })
+            .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -2715,6 +2794,12 @@ impl AgentHost {
             .unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
+    /// Tests: whether an update download still counts as running.
+    #[doc(hidden)]
+    pub fn update_downloading_for_test(&self) -> bool {
+        self.update_downloading.load(Ordering::Acquire)
+    }
+
     pub fn set_update_test_config(&self, cfg: Option<UpdateTestConfig>) {
         self.updater.set_test_config(cfg);
     }
@@ -2965,6 +3050,47 @@ impl AgentHost {
         }
     }
 
+    /// 0.4.5-beta.part2: which of the OCR choice files this PC keeps for the settings `s`.
+    fn ocr_keep(models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
+        static HW: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+        let &(intel_npu, intel_gpu) = HW.get_or_init(|| {
+            let gpu = crate::host::hardware_probe::HardwareProbe::probe_gpus()
+                .iter()
+                .any(|g| g.vendor.eq_ignore_ascii_case("intel"));
+            (crate::host::hardware_probe::HardwareProbe::probe_npu().is_some(), gpu)
+        });
+        let lite = s.inference.edition.trim() == "lite";
+        let wanted = br_contracts::ocr_models::wanted_files(
+            &s.ocr.model,
+            &s.ocr.precision,
+            &s.ocr.device,
+            lite,
+            intel_npu,
+            intel_gpu,
+        );
+        let dir = models_dir.join("ocr");
+        br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| dir.join(f).is_file())
+    }
+
+    /// 0.4.5-beta.part2: after an OCR setting change, writes the OCR choice into
+    /// `selection.json` and removes recogniser files no longer chosen.
+    fn apply_ocr_choice(&self) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let s = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &s);
+        let keep = Self::ocr_keep(&models_dir, &s);
+        if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+            sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+        }) {
+            AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+            return;
+        }
+        AgentLog::info(&format!("ocr choice: keeps {}", keep.join(", ")));
+        self.tidy_models(&models_dir, &catalog);
+    }
+
     fn prune_after_bench(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
         if self.models_downloading.load(Ordering::Acquire) {
             return;
@@ -2988,8 +3114,15 @@ impl AgentHost {
         };
         let chosen = chosen.filter(|_| bench_saw_siglip);
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
+        let ocr_keep = Self::ocr_keep(models_dir, &self.core.settings().current());
         // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
         let res = br_fetch::Selection::update(models_dir, |sel| {
+            // 0.4.5-beta.part2: only the OCR recogniser `ocr.model`/`ocr.precision` choose.
+            sel.keep_only_in(
+                "ocr",
+                &br_contracts::ocr_models::choice_files(),
+                &ocr_keep,
+            );
             if let Some(model) = chosen
                 && !model.is_empty()
                 && model != br_fetch::selection::SIGLIP
@@ -3216,7 +3349,12 @@ impl AgentControl for AgentHost {
             },
             wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
             reindex: self.reindex().and_then(|r| r.status()),
+            gpu_yield: self.gpu_yield.status(&s),
         }
+    }
+
+    fn gpu_request(&self, seconds: Option<u64>, by: &str) {
+        self.request_gpu(seconds, by);
     }
 
     fn pause(&self, duration: Option<Duration>, reason: &str) {
@@ -3821,6 +3959,15 @@ impl AgentControl for AgentHost {
                 }
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
+            }
+            // 0.4.5-beta.part2: a whole-component or set download brings only the OCR recogniser
+            // the settings choose (a "needed" download brings the precision the worker asked for).
+            if !target.eq_ignore_ascii_case("needed") {
+                sel.keep_only_in(
+                    "ocr",
+                    &br_contracts::ocr_models::choice_files(),
+                    &Self::ocr_keep(&models_dir, &live_settings),
+                );
             }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;

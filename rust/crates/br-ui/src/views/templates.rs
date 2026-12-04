@@ -228,6 +228,34 @@ impl ThumbnailCache {
             .and_then(|(img, _)| img.as_ref().map(|i| CaptureImageSource::Fallback(i.clone())))
     }
 
+    /// Fetches still in flight.
+    pub fn pending_count(&self) -> usize {
+        self.live_pending.len()
+    }
+
+    /// 0.4.5 part 2: drops decoded thumbnails (`t:` keys) that are neither in `keep` nor pinned,
+    /// so tiles scrolled far away leave memory (and the GPU atlas once retired images are
+    /// flushed). Returns whether anything was dropped.
+    pub fn release_thumbs_outside(&mut self, keep: &HashSet<String>) -> bool {
+        let drop: Vec<String> = self
+            .live_entries
+            .keys()
+            .filter(|k| k.starts_with("t:") && !keep.contains(*k) && !self.pinned.contains(*k))
+            .cloned()
+            .collect();
+        if drop.is_empty() {
+            return false;
+        }
+        for k in &drop {
+            if let Some((_, cost)) = self.live_entries.remove(k) {
+                self.live_bytes = self.live_bytes.saturating_sub(cost);
+            }
+        }
+        let entries = &self.live_entries;
+        self.live_order.retain(|k| entries.contains_key(k));
+        true
+    }
+
     pub fn claim_thumb_fetch(&mut self, id: &str) -> bool {
         self.claim_key(format!("t:{id}"))
     }
@@ -314,28 +342,6 @@ pub fn decode_wire_image(bytes: &[u8]) -> Option<(SharedImage, usize)> {
 /// First index range of a wrapping tile grid shown in a scroll viewport, plus `margin_rows` rows
 /// above and below (A2: only these tiles fetch thumbnails). `scroll_y` is the scrolled distance
 /// (positive, px); `viewport_h` 0 (not laid out yet) counts as one 1200 px screen.
-pub fn visible_tile_range(
-    scroll_y: f32,
-    viewport_h: f32,
-    cols: usize,
-    row_h: f32,
-    len: usize,
-    margin_rows: usize,
-) -> std::ops::Range<usize> {
-    let cols = cols.max(1);
-    let row_h = row_h.max(1.0);
-    let viewport_h = if viewport_h > 0.0 { viewport_h } else { 1200.0 };
-    let first_row = (scroll_y.max(0.0) / row_h).floor() as usize;
-    let last_row = ((scroll_y.max(0.0) + viewport_h) / row_h).ceil() as usize;
-    let start = first_row.saturating_sub(margin_rows).saturating_mul(cols).min(len);
-    let end = last_row
-        .saturating_add(margin_rows)
-        .saturating_add(1)
-        .saturating_mul(cols)
-        .min(len);
-    start..end.max(start)
-}
-
 /// Re-encode wire image bytes (WebP / PNG / JPEG) as uncompressed PNG bytes for clipboard/Save As.
 pub fn wire_image_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
@@ -965,15 +971,28 @@ mod tests {
     }
 
     #[test]
-    fn visible_tile_range_covers_viewport_and_margin() {
-        // 3 columns, 184 px rows, 400 px viewport at the top, 1 margin row.
-        assert_eq!(visible_tile_range(0.0, 400.0, 3, 184.0, 1000, 1), 0..15);
-        // Scrolled 10 rows down: rows 9..=13 (+1 trailing) -> tiles 27..45.
-        assert_eq!(visible_tile_range(1840.0, 400.0, 3, 184.0, 1000, 1), 27..45);
-        // Clamped at the end of the list.
-        assert_eq!(visible_tile_range(1840.0, 400.0, 3, 184.0, 30, 1), 27..30);
-        assert_eq!(visible_tile_range(99999.0, 400.0, 3, 184.0, 30, 1), 30..30);
-        // Not laid out yet: one 1200 px screen.
-        assert_eq!(visible_tile_range(0.0, 0.0, 2, 200.0, 1000, 0), 0..14);
+    fn release_thumbs_outside_keeps_kept_and_pinned_tiles() {
+        let mut cache = ThumbnailCache::default();
+        for id in ["a", "b", "c"] {
+            fetch(&mut cache, id, 100, 1 << 30);
+        }
+        let generation = cache.live_generation();
+        assert!(cache.claim_keyframe_fetch("a"));
+        cache.finish_live_fetch_bounded(
+            ThumbnailCache::keyframe_key("a"),
+            generation,
+            Some((tiny_image(), 100)),
+            1 << 30,
+        );
+        cache.set_pinned(HashSet::from([ThumbnailCache::thumb_key("b")]));
+        let keep = HashSet::from([ThumbnailCache::thumb_key("a")]);
+        assert!(cache.release_thumbs_outside(&keep));
+        assert!(cache.has_live("t:a"));
+        assert!(cache.has_live("t:b"));
+        assert!(!cache.has_live("t:c"));
+        // Keyframes are left to the byte bound.
+        assert!(cache.has_live("k:a"));
+        assert_eq!(cache.live_bytes(), 300);
+        assert!(!cache.release_thumbs_outside(&keep));
     }
 }

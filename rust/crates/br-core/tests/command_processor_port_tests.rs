@@ -57,15 +57,14 @@ fn ping_version_trim_semver_and_unknown_verbs_per_pipe() {
     assert!(!ok);
     assert!(err.as_deref().unwrap().contains("Unknown command"));
 
-    // Public pipe does not expose UI-only verbs.
+    // Public pipe does not expose UI-only verbs (0.4.5: lock, replay save/list and pauses
+    // moved to the public pipe for add-ons).
     for v in [
         "unlock",
-        "lock",
         "consent",
         "settings get",
         "timeline",
         "keyframe x",
-        "replay list",
         "panic",
         "audit",
         "bench",

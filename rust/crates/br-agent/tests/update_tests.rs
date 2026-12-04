@@ -185,8 +185,20 @@ fn newer_signed_release_check_download_and_apply() {
     assert_eq!(st.state, "idle");
 
     let mut events: Vec<UpdateProgress> = Vec::new();
-    host.update_download(&mut |p| events.push(p), &CancelToken::none())
-        .expect("download ok");
+    // 0.4.5 part 2: the app sends `update apply` as soon as it reads "done"; the download must
+    // already count as finished then (it used to answer "An update download is already running").
+    let mut busy_at_done = None;
+    host.update_download(
+        &mut |p| {
+            if p.phase == "done" {
+                busy_at_done = Some(host.update_downloading_for_test());
+            }
+            events.push(p)
+        },
+        &CancelToken::none(),
+    )
+    .expect("download ok");
+    assert_eq!(busy_at_done, Some(false));
     assert_eq!(events.first().map(|e| e.phase.as_str()), Some("checking"));
     assert!(events.iter().any(|e| e.phase == "downloading"));
     assert!(events.iter().any(|e| e.phase == "verifying"));

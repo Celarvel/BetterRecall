@@ -10,11 +10,12 @@ use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
+use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
 use windows::Win32::UI::Accessibility::{
     AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
     IUIAutomationCondition, IUIAutomationElement, TreeScope_Children, TreeScope_Descendants,
     TreeScope_Element, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_NamePropertyId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_NamePropertyId, UIA_TabItemControlTypeId,
     UIA_ToolBarControlTypeId, UIA_ValueValuePropertyId,
 };
 
@@ -38,6 +39,8 @@ pub struct BrowserBadgeDetector {
     sites: HashMap<isize, (String, i64)>,
     last_check_ms: f64,
     short_cache: bool,
+    /// 0.4.5 part 2: the last probe saw a Brave window without its profile button yet.
+    recheck_soon: bool,
 }
 
 impl BrowserBadgeDetector {
@@ -120,6 +123,15 @@ impl BrowserBadgeDetector {
             cache_request
                 .SetTreeScope(TreeScope_Element)
                 .map_err(|e| format!("SetTreeScope: {e}"))?;
+            // 0.4.5 part 2: walk the raw view. The control view (the default) leaves out parts
+            // of Brave's toolbar, the profile button among them, so the walk found a private
+            // window's "You're Private" button only in some layouts.
+            let raw = uia
+                .RawViewCondition()
+                .map_err(|e| format!("RawViewCondition: {e}"))?;
+            cache_request
+                .SetTreeFilter(&raw)
+                .map_err(|e| format!("SetTreeFilter: {e}"))?;
             cache_request
                 .SetAutomationElementMode(AutomationElementMode_Full)
                 .map_err(|e| format!("SetAutomationElementMode: {e}"))?;
@@ -135,6 +147,7 @@ impl BrowserBadgeDetector {
             sites: HashMap::new(),
             last_check_ms: 0.0,
             short_cache: false,
+            recheck_soon: false,
         })
     }
 
@@ -143,6 +156,19 @@ impl BrowserBadgeDetector {
     }
 
     pub fn check(&mut self, hwnd: isize) -> BadgeResult {
+        // 0.4.5 part 2: a browser pop-up (Translate, permission, download bubbles) is its own
+        // top-level window with no profile button; it takes its owner window's answer when
+        // that one is private (a bubble can reach past the private window's mask).
+        let owner = unsafe { GetWindow(HWND(hwnd as *mut c_void), GW_OWNER) }
+            .map(|h| h.0 as isize)
+            .unwrap_or(0);
+        if owner != 0 && owner != hwnd && self.check_one(owner) == BadgeResult::Private {
+            return BadgeResult::Private;
+        }
+        self.check_one(hwnd)
+    }
+
+    fn check_one(&mut self, hwnd: isize) -> BadgeResult {
         let now = tick_count64();
         let title = Self::title_hash(&get_window_text(hwnd));
         if let Some(&(res, at, seen)) = self.cache.get(&hwnd) {
@@ -169,6 +195,7 @@ impl BrowserBadgeDetector {
         self.title_seen.remove(&hwnd);
         let t0 = Instant::now();
         self.short_cache = false;
+        self.recheck_soon = false;
         let r = self.probe(hwnd);
         self.last_check_ms = t0.elapsed().as_secs_f64() * 1000.0;
         if self.cache.len() > 256 {
@@ -178,6 +205,9 @@ impl BrowserBadgeDetector {
         }
         let stamp = if self.short_cache && r == BadgeResult::NoBadge {
             now - (Self::NO_BADGE_TTL_MS - 5_000)
+        } else if self.recheck_soon {
+            // A failed check is kept 5 s; this one is checked again after 1 s.
+            now - 4_000
         } else {
             now
         };
@@ -200,10 +230,21 @@ impl BrowserBadgeDetector {
         res == BadgeResult::NoBadge && ms_since_title_change < Self::TITLE_SETTLE_MS
     }
 
+    /// 0.4.5 part 2: Brave builds a new window's toolbar before its profile button, the only
+    /// thing that tells a private window apart; a walk in between found no marker. A Brave
+    /// window (any `Brave*` class seen) with neither the button nor a web-app frame counts as
+    /// not checked yet.
+    pub fn brave_avatar_missing(saw_brave: bool, saw_avatar: bool, saw_web_app: bool) -> bool {
+        saw_brave && !saw_avatar && !saw_web_app
+    }
+
     /// 0.4.5: whether a walked element's children are skipped: web page content (a Document)
-    /// and the window that hosts it. Searching them made the browser build its whole page tree.
+    /// and the window that hosts it, and (part 2) each tab's insides, so many tabs do not use
+    /// up [`Self::MAX_WALK_ELEMENTS`] before the profile button. Searching them made the browser build its whole page tree.
     pub fn prune_subtree(control_type: i32, class: &str) -> bool {
-        control_type == UIA_DocumentControlTypeId.0 || class == "Chrome_RenderWidgetHostHWND"
+        control_type == UIA_DocumentControlTypeId.0
+            || control_type == UIA_TabItemControlTypeId.0
+            || class == "Chrome_RenderWidgetHostHWND"
     }
 
     /// 0.4.5: whether a walked element outside web content marks a private window.
@@ -248,6 +289,7 @@ impl BrowserBadgeDetector {
         let mut stack: Vec<IUIAutomationElement> = vec![root.clone()];
         let mut seen = 0usize;
         let mut toolbar: Option<IUIAutomationElement> = None;
+        let (mut saw_brave, mut saw_avatar, mut saw_web_app) = (false, false, false);
         while let Some(node) = stack.pop() {
             let kids = match unsafe {
                 node.FindAllBuildCache(TreeScope_Children, &self.true_condition, &self.cache_request)
@@ -275,6 +317,9 @@ impl BrowserBadgeDetector {
                 if Self::element_marks_private(&class, &name) {
                     return Ok((true, true));
                 }
+                saw_brave |= class.starts_with("Brave");
+                saw_avatar |= Self::AVATAR_CLASSES.contains(&class.as_str());
+                saw_web_app |= class.starts_with("WebApp");
                 if control == UIA_ToolBarControlTypeId.0 && toolbar.is_none() {
                     toolbar = Some(el.clone());
                 }
@@ -288,6 +333,7 @@ impl BrowserBadgeDetector {
             // Depth first in document order, like the FindFirst it replaces.
             stack.extend(next.into_iter().rev());
         }
+        self.recheck_soon = Self::brave_avatar_missing(saw_brave, saw_avatar, saw_web_app);
         let has_toolbar = toolbar.is_some();
         match toolbar {
             Some(t) => {
@@ -322,6 +368,7 @@ impl BrowserBadgeDetector {
                 self.short_cache = true;
                 Self::no_toolbar_result(Some(&root_name))
             }
+            Ok((true, false)) if self.recheck_soon => BadgeResult::CheckFailed,
             Ok((true, false)) => BadgeResult::NoBadge,
         }
     }

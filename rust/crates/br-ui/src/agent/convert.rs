@@ -284,6 +284,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         pause_detail: s.pause_detail,
         wrong_account: s.wrong_account,
         reindex: s.reindex,
+        gpu_yield: s.gpu_yield,
     }
 }
 

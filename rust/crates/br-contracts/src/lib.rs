@@ -7,6 +7,7 @@
 pub mod cpu_threads;
 pub mod edition;
 pub mod framing;
+pub mod gpu_yield;
 pub mod json;
 pub mod laptop_power;
 pub mod layout;
@@ -14,6 +15,7 @@ pub mod logfiles;
 pub mod mcp_tools;
 pub mod model_files;
 pub mod models;
+pub mod ocr_models;
 pub mod settings;
 pub mod text;
 pub mod whisper_languages;
@@ -23,6 +25,9 @@ pub use edition::{Availability, Edition, Feature, InstallChoice};
 pub use framing::{
     BinaryFrame, Envelope, ErrorReply, Frame, FrameError, LineError, LineProtocol, LineReader,
     LineTooLongError, PipeEnvelope,
+};
+pub use gpu_yield::{
+    GPU_YIELD_MODES, GpuProgram, GpuReply, GpuYieldMode, GpuYieldStatus, YieldHold,
 };
 pub use json::{
     DotNetFormatter, DotNetPrettyFormatter, dotnet_base64, dotnet_float, merge_section,

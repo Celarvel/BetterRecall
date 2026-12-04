@@ -2,10 +2,12 @@
 // Copyright (c) BetterRecall contributors
 
 pub mod embedding_scheduler;
+pub mod gpu_apps;
 pub mod governance;
 pub mod reindex;
 
 pub use embedding_scheduler::{EmbeddingScheduler, EmbeddingStore};
+pub use gpu_apps::GpuApps;
 pub use governance::{
     Governance, GovernanceDecision, GovernanceInputs, SystemProbe, UserNotificationState,
 };

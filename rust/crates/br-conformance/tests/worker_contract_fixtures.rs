@@ -291,6 +291,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 pause_detail: None,
                 wrong_account: false,
                 reindex: None,
+                gpu_yield: None,
             }),
         ),
         (

@@ -5,19 +5,22 @@
 //! Minimal/Full download actions, progress bar, per-component cards, models folder card,
 //! and download confirmation `ContentDialog` with disk-space check.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::AppContext as _;
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, anchored, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentInfoBar, FluentProgressBar, FluentProgressRing, InfoBarSeverity,
-    fluent_card, render_content_dialog,
+    FluentButton, FluentDropdownButton, FluentInfoBar, FluentProgressBar, FluentProgressRing,
+    InfoBarSeverity, fluent_card, render_content_dialog, render_dropdown_popup,
 };
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
@@ -29,6 +32,57 @@ use crate::views::settings_schema::{
 };
 use crate::views::templates::TransferRate;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
+use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
+
+const COMBO_POPUP_GAP: f32 = 4.0;
+
+fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
+    match value {
+        "auto" => Some((
+            tr("Automatic"),
+            tr("BetterRecall OCR on the full edition, BetterRecall OCR Lite on Lite."),
+        )),
+        "medium" => Some((
+            tr("BetterRecall OCR"),
+            tr("Larger and slower than Lite. Slightly better on unusual fonts and on photos of text."),
+        )),
+        "lite" => Some((
+            tr("BetterRecall OCR Lite"),
+            tr("Faster. A little less accurate on unusual fonts and on photos of text."),
+        )),
+        "original" => Some((
+            tr("PP-OCRv6 small (original)"),
+            tr("Does not read Vietnamese accents. Better on photos of Chinese and Japanese text."),
+        )),
+        _ => None,
+    }
+}
+
+fn ocr_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
+    match value {
+        "auto" => Some((
+            tr("Automatic"),
+            tr("int8 on the processor, Full on Intel NPU and graphics, Half on other graphics cards."),
+        )),
+        "fp32" => Some((
+            tr("Full (fp32)"),
+            tr("Most accurate. Largest download."),
+        )),
+        "fp16" => Some((
+            tr("Half (fp16)"),
+            tr("Half the download, almost the same accuracy. The processor uses Full instead."),
+        )),
+        "int8" => Some((
+            tr("int8"),
+            tr("Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only."),
+        )),
+        _ => None,
+    }
+}
+
+fn ocr_precision_enabled(model: &str) -> bool {
+    model != "original"
+}
 
 /// 0.4.3: the Uninstall confirmation (component id, title, size, what it does).
 #[derive(Debug, Clone)]
@@ -64,6 +118,10 @@ pub struct ModelsView {
     edition_error: Option<String>,
     /// Sweep 11: the edition error came from a locked store; it goes once the store unlocks.
     edition_error_locked: bool,
+    ocr_error: Option<String>,
+    ocr_error_locked: bool,
+    open_dropdown: Option<&'static str>,
+    combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     focus_handle: FocusHandle,
 }
 
@@ -118,6 +176,10 @@ impl ModelsView {
             edition_dialog: None,
             edition_error: None,
             edition_error_locked: false,
+            ocr_error: None,
+            ocr_error_locked: false,
+            open_dropdown: None,
+            combo_bounds: Rc::new(RefCell::new(HashMap::new())),
             focus_handle: cx.focus_handle().tab_stop(true),
         }
     }
@@ -202,12 +264,295 @@ impl ModelsView {
                                 Edition::Full => tr("Switch to Full"),
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_dropdown = None;
                                 this.edition_dialog = Some(to);
                                 cx.notify();
                             })),
                     ),
             )
             .into_any_element()
+    }
+
+    fn select_ocr_setting(&mut self, key: &'static str, value: &'static str, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
+        let ocr = self.agent.settings().ocr;
+        let current = match key {
+            "ocr.model" => ocr.model.as_str(),
+            "ocr.precision" => ocr.precision.as_str(),
+            _ => "",
+        };
+        if current == value {
+            cx.notify();
+            return;
+        }
+        self.ocr_error = None;
+        self.ocr_error_locked = false;
+        let agent = self.agent.clone();
+        let val = value.to_string();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.set_string_setting(key, val) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(_) => this.execute_download("ocr", cx),
+                    Err(e) => {
+                        this.ocr_error = Some(e.message);
+                        this.ocr_error_locked = this.agent.status().locked;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn combo_bounds_probe(&self, key: &'static str) -> impl IntoElement {
+        let map = self.combo_bounds.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                map.borrow_mut().insert(key, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn render_ocr_card(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let ocr = self.agent.settings().ocr;
+        let model_val = ocr.model.as_str();
+        let precision_val = ocr.precision.as_str();
+        let (model_label, model_caption) =
+            ocr_model_choice(model_val).unwrap_or_else(|| ocr_model_choice("auto").unwrap());
+        let precision_allowed = ocr_precision_enabled(model_val);
+        let (precision_label, precision_caption) = if precision_allowed {
+            ocr_precision_choice(precision_val)
+                .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
+        } else {
+            (
+                tr("Full (fp32)"),
+                tr("The original model comes in Full only."),
+            )
+        };
+        let model_disabled = is_busy || !ocr.enabled;
+        let precision_disabled = model_disabled || !precision_allowed;
+
+        let model_choices: Vec<SharedString> = OCR_MODELS
+            .iter()
+            .filter_map(|v| ocr_model_choice(v).map(|(l, _)| SharedString::new_static(l)))
+            .collect();
+        let precision_choices: Vec<SharedString> = OCR_PRECISIONS
+            .iter()
+            .filter_map(|v| ocr_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
+            .collect();
+
+        fluent_card(t)
+            .py(px(12.0))
+            .px(px(16.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(2.0))
+                            .child(
+                                body_strong(tr("Text recognition (OCR)"))
+                                    .text_color(t.text_primary),
+                            )
+                            .child(
+                                caption(tr(
+                                    "Smaller and int8 models read faster but make a few more mistakes.",
+                                ))
+                                .text_color(t.text_secondary),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(4.0))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(12.0))
+                                    .items_center()
+                                    .child(
+                                        body(tr("Model"))
+                                            .text_color(t.text_primary)
+                                            .flex_1()
+                                            .min_w_0(),
+                                    )
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .child(
+                                                FluentDropdownButton::new(
+                                                    "models-ocr-model",
+                                                    model_label,
+                                                )
+                                                .min_w(px(160.0))
+                                                .fit_choices(model_choices)
+                                                .disabled(model_disabled)
+                                                .open(self.open_dropdown == Some("ocr.model"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_dropdown =
+                                                        if this.open_dropdown == Some("ocr.model") {
+                                                            None
+                                                        } else {
+                                                            Some("ocr.model")
+                                                        };
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(self.combo_bounds_probe("ocr.model")),
+                                    ),
+                            )
+                            .child(caption(model_caption).text_color(t.text_secondary)),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(4.0))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(12.0))
+                                    .items_center()
+                                    .child(
+                                        body(tr("Quantization"))
+                                            .text_color(t.text_primary)
+                                            .flex_1()
+                                            .min_w_0(),
+                                    )
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .child(
+                                                FluentDropdownButton::new(
+                                                    "models-ocr-precision",
+                                                    precision_label,
+                                                )
+                                                .min_w(px(160.0))
+                                                .fit_choices(precision_choices)
+                                                .disabled(precision_disabled)
+                                                .open(self.open_dropdown == Some("ocr.precision"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_dropdown = if this.open_dropdown
+                                                        == Some("ocr.precision")
+                                                    {
+                                                        None
+                                                    } else {
+                                                        Some("ocr.precision")
+                                                    };
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(self.combo_bounds_probe("ocr.precision")),
+                                    ),
+                            )
+                            .child(caption(precision_caption).text_color(t.text_secondary)),
+                    )
+                    .when_some(self.ocr_error.clone(), |d, e| {
+                        d.child(caption(e).text_color(t.system_critical))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_ocr_dropdown_overlay(
+        &self,
+        t: &FluentTheme,
+        is_busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = self.open_dropdown?;
+        let ocr = self.agent.settings().ocr;
+        if is_busy || !ocr.enabled {
+            return None;
+        }
+        if key == "ocr.precision" && !ocr_precision_enabled(&ocr.model) {
+            return None;
+        }
+        let (values, items, selected_idx): (&'static [&'static str], Vec<SharedString>, usize) =
+            match key {
+                "ocr.model" => {
+                    let items = OCR_MODELS
+                        .iter()
+                        .filter_map(|v| {
+                            ocr_model_choice(v).map(|(l, _)| SharedString::new_static(l))
+                        })
+                        .collect();
+                    let idx = OCR_MODELS
+                        .iter()
+                        .position(|v| *v == ocr.model.as_str())
+                        .unwrap_or(0);
+                    (&OCR_MODELS, items, idx)
+                }
+                "ocr.precision" => {
+                    let items = OCR_PRECISIONS
+                        .iter()
+                        .filter_map(|v| {
+                            ocr_precision_choice(v).map(|(l, _)| SharedString::new_static(l))
+                        })
+                        .collect();
+                    let idx = OCR_PRECISIONS
+                        .iter()
+                        .position(|v| *v == ocr.precision.as_str())
+                        .unwrap_or(0);
+                    (&OCR_PRECISIONS, items, idx)
+                }
+                _ => return None,
+            };
+
+        let anchor = self.combo_bounds.borrow().get(key).copied();
+        let min_w = anchor.map_or(180.0f32, |b| 180.0f32.max(f32::from(b.size.width)));
+        let weak = cx.entity().downgrade();
+        let popup = render_dropdown_popup(
+            "models-ocr-combo-popup",
+            &items,
+            selected_idx,
+            None,
+            min_w,
+            t,
+            move |idx, _window, cx| {
+                if let Some(&val) = values.get(idx) {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.select_ocr_setting(key, val, cx);
+                    });
+                }
+            },
+        );
+
+        let backdrop = div()
+            .id("models-ocr-combo-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.open_dropdown = None;
+                    cx.notify();
+                }),
+            );
+        Some(match anchor {
+            Some(b) => backdrop
+                .child(
+                    anchored()
+                        .position(point(b.left(), b.bottom()))
+                        .offset(point(px(0.0), px(COMBO_POPUP_GAP)))
+                        .child(popup),
+                )
+                .into_any_element(),
+            None => backdrop
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(popup)
+                .into_any_element(),
+        })
     }
 
     fn render_edition_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -288,6 +633,7 @@ impl ModelsView {
     }
 
     fn request_download(&mut self, target: String, target_label: String, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
         self.confirm_dialog = Some(DownloadConfirm {
             target,
             target_label,
@@ -490,6 +836,10 @@ impl Render for ModelsView {
             self.edition_error = None;
             self.edition_error_locked = false;
         }
+        if self.ocr_error_locked && !self.agent.status().locked {
+            self.ocr_error = None;
+            self.ocr_error_locked = false;
+        }
         let is_busy = self.busy || self.downloading || self.list.downloading || self.load_failed;
         // WinUI `RenderList`: a set with nothing left to download stays disabled (S8-12).
         let can_minimal = !is_busy && self.list.minimal_bytes > 0;
@@ -498,6 +848,7 @@ impl Render for ModelsView {
         let can_lite = !is_busy && self.list.lite_bytes > 0;
         let progress = self.progress_text();
         let edition_card = self.render_edition_card(&t, is_busy, cx);
+        let ocr_card = self.render_ocr_card(&t, is_busy, cx);
 
         let actions_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
             v_flex()
@@ -703,6 +1054,7 @@ impl Render for ModelsView {
                                         .label(tr("Uninstall"))
                                         .disabled(is_busy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_dropdown = None;
                                             this.remove_dialog = Some(remove.clone());
                                             cx.notify();
                                         })),
@@ -766,6 +1118,7 @@ impl Render for ModelsView {
                 ),
         );
 
+        let dropdown_overlay = self.render_ocr_dropdown_overlay(&t, is_busy, cx);
         let dialog_overlay = self
             .render_confirm_dialog(&t, cx)
             .or_else(|| self.render_remove_dialog(&t, cx))
@@ -777,16 +1130,21 @@ impl Render for ModelsView {
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key.as_str() == "escape"
-                    && (this.confirm_dialog.is_some()
+                if ev.keystroke.key.as_str() == "escape" {
+                    if this.confirm_dialog.is_some()
                         || this.remove_dialog.is_some()
-                        || this.edition_dialog.is_some())
-                {
-                    this.confirm_dialog = None;
-                    this.remove_dialog = None;
-                    this.edition_dialog = None;
-                    cx.notify();
-                    cx.stop_propagation();
+                        || this.edition_dialog.is_some()
+                    {
+                        this.confirm_dialog = None;
+                        this.remove_dialog = None;
+                        this.edition_dialog = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if this.open_dropdown.is_some() {
+                        this.open_dropdown = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .child(
@@ -845,11 +1203,13 @@ impl Render for ModelsView {
                                 )
                             })
                             .child(edition_card)
+                            .child(ocr_card)
                             .child(actions_card)
                             .child(v_flex().w_full().gap(px(8.0)).children(component_cards))
                             .child(folder_card),
                     ),
             )
+            .when_some(dropdown_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
     }
 }
@@ -1006,5 +1366,59 @@ mod edition_tests {
         assert!(lite.last().unwrap().contains("history, keys and settings stay"));
         let full = switch_lines(Edition::Full, 26100);
         assert!(full[0].starts_with("Turns on: Instant replay"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ocr_model_choice, ocr_precision_choice, ocr_precision_enabled};
+    use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
+
+    #[test]
+    fn every_ocr_model_and_precision_has_label_and_caption() {
+        for v in OCR_MODELS {
+            let (label, caption) = ocr_model_choice(v)
+                .unwrap_or_else(|| panic!("missing ocr model choice for {v}"));
+            assert!(!label.is_empty(), "empty label for model {v}");
+            assert!(!caption.is_empty(), "empty caption for model {v}");
+        }
+        for v in OCR_PRECISIONS {
+            let (label, caption) = ocr_precision_choice(v)
+                .unwrap_or_else(|| panic!("missing ocr precision choice for {v}"));
+            assert!(!label.is_empty(), "empty label for precision {v}");
+            assert!(!caption.is_empty(), "empty caption for precision {v}");
+        }
+    }
+
+    #[test]
+    fn ocr_captions_avoid_misleading_lossless_claims() {
+        let captions = OCR_MODELS
+            .iter()
+            .filter_map(|v| ocr_model_choice(v).map(|(_, c)| c))
+            .chain(
+                OCR_PRECISIONS
+                    .iter()
+                    .filter_map(|v| ocr_precision_choice(v).map(|(_, c)| c)),
+            );
+        for cap in captions {
+            let lower = cap.to_ascii_lowercase();
+            assert!(
+                !lower.contains("same quality") && !lower.contains("no loss"),
+                "caption makes misleading quality claim: {cap}"
+            );
+        }
+    }
+
+    #[test]
+    fn quantization_disabled_only_for_original_model() {
+        assert!(!ocr_precision_enabled("original"));
+        for v in OCR_MODELS {
+            if v != "original" {
+                assert!(
+                    ocr_precision_enabled(v),
+                    "precision should be enabled for model {v}"
+                );
+            }
+        }
     }
 }

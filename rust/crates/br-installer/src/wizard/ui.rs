@@ -213,6 +213,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         crate::install::planned_selection(
             &crate::install::resolve_models_dir(&ctx.home),
             &hwcheck::hardware_profile(hw, hwcheck::intel_cpu()),
+            &ctx.home,
+            crate::edition::installed_edition(&ctx) == br_contracts::Edition::Lite,
         )
     });
 

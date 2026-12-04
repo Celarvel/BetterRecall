@@ -72,6 +72,9 @@ fn worker_settings_keys_are_pinned() {
             "ocr.engine",
             "ocr.languages",
             "ocr.device",
+            "ocr.model",
+            "ocr.precision",
+            "inference.edition",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );

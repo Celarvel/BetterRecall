@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use br_contracts::{
     AgentStatus, AiDefaults, AiStatus, AuditEntry, BenchReport, CaptureDetail, CaptureKind,
     CaptureMeta, ChatDetail, ChatEvent as WireChatEvent, ChatSummary, DataPaths, DescribePreview,
-    Envelope, ExportRequest, FacetsReply, HistoryEntry, ItemsReply, LineError, LineProtocol,
+    Envelope, ExportRequest, FacetsReply, GpuReply, HistoryEntry, ItemsReply, LineError, LineProtocol,
     ModelsProgress, PurgeConfirmReply, PurgeNotice, PurgeResult, PurgeScope, QueueState,
     RecoveryCodeReply, RecoveryStatus, RemovedEvent, ReplayClip, SearchBench, SearchMode,
     SearchRequest, SearchResponse, Settings, StoreStats, UnlockReply, UpdateProgress, VersionReply,
@@ -436,6 +436,8 @@ impl CommandProcessor {
     pub const USAGE_SEARCH: &'static str = "Usage: search <text> | search <json>";
     pub const USAGE_GET: &'static str = "Usage: get <id>";
     pub const USAGE_PAUSE: &'static str = "Usage: pause [seconds]";
+    pub const USAGE_GPU: &'static str = "Usage: gpu | gpu yield <seconds> [name] | gpu release";
+    pub const USAGE_REPLAY_PUBLIC: &'static str = "Usage: replay save | replay list";
     pub const USAGE_PURGE: &'static str = "Usage: purge last <seconds> | purge range <from> <to> | purge app <name> | purge site <host> | purge id <id> | purge confirm <token>";
     pub const USAGE_PURGE_UI: &'static str = "Usage: purge last <seconds> | purge range <from> <to> | purge app <name> | purge site <host> | purge id <id> | purge all | purge confirm <token>";
     pub const USAGE_FACETS: &'static str = "Usage: facets [<from> <to>]";
@@ -539,7 +541,7 @@ impl CommandProcessor {
         "A purge ran during the replay save; the clip was discarded.",
     ];
 
-    const PUBLIC_VERBS: [&'static str; 11] = [
+    const PUBLIC_VERBS: [&'static str; 15] = [
         "ping",
         "version",
         "help",
@@ -551,23 +553,26 @@ impl CommandProcessor {
         "pause",
         "resume",
         "purge",
+        // 0.4.5: for add-ons (docs/addons.md).
+        "gpu",
+        "lock",
+        "replay",
+        "pauses",
     ];
     const MCP_VERBS: [&'static str; 8] = [
         "ping", "version", "status", "search", "get", "tools", "client", "tool",
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 30] = [
+    const UI_ONLY_VERBS: [&'static str; 27] = [
         "unlock",
         "hello-owner",
         "logs-export",
         "presence",
-        "lock",
         "consent",
         "settings",
         "timeline",
         "keyframe",
-        "replay",
         "panic",
         "audit",
         "bench",
@@ -587,7 +592,6 @@ impl CommandProcessor {
         "update",
         "os-integrity",
         "mcp-approvals",
-        "pauses",
     ];
     const GUARDED_SETTING_GROUPS: [&'static str; 12] = [
         "security",
@@ -1434,6 +1438,7 @@ impl CommandProcessor {
             "thumb" => self.thumb(s, &args, ct),
             "subscribe" => self.subscribe(s, &args),
             "pause" => self.pause(s, &args),
+            "gpu" => self.gpu_verb(s, &args),
             "resume" => {
                 if s.kind == PipeKind::Public && !self.settings().ipc.allow_control {
                     return Reply::err(Self::ERR_CONTROL_OFF);
@@ -1491,7 +1496,7 @@ impl CommandProcessor {
             "bench" => self.bench(s, &args, ct),
             "settings" => self.settings_verb(s, rest),
             "timeline" => self.timeline(s, &args),
-            "pauses" => self.pauses(&args),
+            "pauses" => self.pauses(s, &args),
             "keyframe" => self.keyframe(s, &args),
             "replay" => self.replay(s, rest, ct),
             "audit" => self.audit_verb(s, &args),
@@ -1536,6 +1541,10 @@ impl CommandProcessor {
         }
         if ui || (ipc.allow_control && ipc.allow_purge) {
             list.push("purge".to_string());
+        }
+        // 0.4.5 add-on verbs (actions inside them need ipc.allowControl).
+        for v in ["gpu", "lock", "replay", "pauses"] {
+            list.push(v.to_string());
         }
         if ui {
             for v in Self::UI_ONLY_VERBS {
@@ -2248,7 +2257,7 @@ impl CommandProcessor {
     }
 
     /// `pauses <from> <to>`: MCP capture pauses overlapping the window, for the timeline gap marker.
-    fn pauses(&self, args: &[&str]) -> Reply {
+    fn pauses(&self, s: &ClientSession, args: &[&str]) -> Reply {
         const USAGE: &str = "Usage: pauses <from> <to>";
         let [a, b] = args else {
             return Reply::err(USAGE);
@@ -2259,14 +2268,19 @@ impl CommandProcessor {
         if from >= to {
             return Reply::err("Invalid from.");
         }
-        if let Some(locked) = self.lock_error(PipeKind::Ui) {
+        if let Some(locked) = self.lock_error(s.kind) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
             return Reply::err(self.not_open_error());
         };
         match store.pause_spans(from, to) {
-            Ok(spans) => Reply::ok(CoreJson::to_string(&spans).unwrap()),
+            Ok(spans) => {
+                if s.kind != PipeKind::Ui {
+                    self.audit(s, "pauses", spans.len() as i32, "");
+                }
+                Reply::ok(CoreJson::to_string(&spans).unwrap())
+            }
             Err(_) => Reply::err(Self::ERR_INTERNAL),
         }
     }
@@ -2426,6 +2440,57 @@ impl CommandProcessor {
             },
         );
         Reply::ok("null".to_string())
+    }
+
+    // ---- gpu (0.4.5) ----
+
+    /// `gpu`: whether BetterRecall gives the GPU away now and to whom. `gpu yield <seconds>
+    /// [name]` asks it to (an add-on about to load models), `gpu release` ends that request;
+    /// both need `ipc.allowControl` on the public pipe.
+    fn gpu_verb(&self, s: &ClientSession, args: &[&str]) -> Reply {
+        let control_off = s.kind == PipeKind::Public && !self.settings().ipc.allow_control;
+        match args {
+            [] => {}
+            [y, sec, name @ ..] if y.eq_ignore_ascii_case("yield") => {
+                if control_off {
+                    return Reply::err(Self::ERR_CONTROL_OFF);
+                }
+                let secs = if sec.bytes().all(|b| b.is_ascii_digit()) {
+                    sec.parse::<u64>().ok().filter(|v| (1..=86_400).contains(v))
+                } else {
+                    None
+                };
+                let Some(secs) = secs else {
+                    return Reply::err("Invalid seconds.");
+                };
+                let name = name.join(" ");
+                if name.chars().count() > 64 || name.chars().any(char::is_control) {
+                    return Reply::err(Self::USAGE_GPU);
+                }
+                let by = if name.is_empty() {
+                    "IPC client".to_string()
+                } else {
+                    name
+                };
+                self.d.agent.gpu_request(Some(secs), &by);
+                self.audit(s, "gpu yield", 0, "");
+            }
+            [r] if r.eq_ignore_ascii_case("release") => {
+                if control_off {
+                    return Reply::err(Self::ERR_CONTROL_OFF);
+                }
+                self.d.agent.gpu_request(None, "");
+            }
+            _ => return Reply::err(Self::USAGE_GPU),
+        }
+        let st = self.d.agent.get_status().gpu_yield;
+        let reply = GpuReply {
+            yielding: st.is_some(),
+            mode: self.settings().governance.gpu_yield,
+            programs: st.as_ref().map(|g| g.programs.clone()).unwrap_or_default(),
+            requested_until: st.and_then(|g| g.requested_until),
+        };
+        Reply::ok(CoreJson::to_string(&reply).unwrap())
     }
 
     // ---- purge ----
@@ -3861,6 +3926,16 @@ impl CommandProcessor {
         let args: Vec<&str> = tail.split_whitespace().collect();
         let purge_epoch = self.purge_all_epoch.load(Ordering::Acquire);
         let sub_lower = sub.to_ascii_lowercase();
+        // 0.4.5: the public pipe may save (with ipc.allowControl) and list; export and delete
+        // stay with the app.
+        if s.kind == PipeKind::Public {
+            if !args.is_empty() || !matches!(sub_lower.as_str(), "save" | "list") {
+                return Reply::err(Self::USAGE_REPLAY_PUBLIC);
+            }
+            if sub_lower == "save" && !self.settings().ipc.allow_control {
+                return Reply::err(Self::ERR_CONTROL_OFF);
+            }
+        }
 
         let res: Result<Reply, AgentError> = match sub_lower.as_str() {
             "save" if args.is_empty() => {

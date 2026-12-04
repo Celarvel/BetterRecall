@@ -397,6 +397,7 @@ impl Default for CachedState {
                 pause_detail: None,
                 wrong_account: false,
                 reindex: None,
+                gpu_yield: None,
             },
             has_status: false,
             settings: ui::Settings::default(),

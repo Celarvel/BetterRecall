@@ -8,6 +8,7 @@ pub mod capture_app;
 pub mod dev_self_test;
 pub mod diag_log;
 pub mod diagnostics;
+pub mod gpu_yield;
 pub mod hardware_probe;
 pub mod hotkey_parser;
 pub mod keyframe_budget_run;

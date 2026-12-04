@@ -578,6 +578,8 @@ fn badge_walk_skips_web_content() {
     assert!(BrowserBadgeDetector::prune_subtree(document, ""));
     assert!(BrowserBadgeDetector::prune_subtree(pane, "Chrome_RenderWidgetHostHWND"));
     assert!(!BrowserBadgeDetector::prune_subtree(pane, "BrowserView"));
+    // 0.4.5 part 2: a tab's insides are skipped (TabItem = 50019).
+    assert!(BrowserBadgeDetector::prune_subtree(50019, "BraveTab"));
 }
 
 #[test]
@@ -612,4 +614,24 @@ fn password_search_due_rules() {
     assert!(!PasswordFieldProbe::due(true, false, 10_000, 500));
     assert!(PasswordFieldProbe::due(true, false, 10_000, 1_000));
     assert!(!PasswordFieldProbe::due(true, false, 200, 1_000));
+}
+
+/// 0.4.5 part 2: a Brave window whose profile button is not built yet is not "not private".
+#[test]
+fn brave_window_without_profile_button_counts_as_unchecked() {
+    assert!(BrowserBadgeDetector::brave_avatar_missing(true, false, false));
+    assert!(!BrowserBadgeDetector::brave_avatar_missing(true, true, false));
+    // A Brave web-app window has no profile button.
+    assert!(!BrowserBadgeDetector::brave_avatar_missing(true, false, true));
+    // Other Chromium browsers keep the old rule.
+    assert!(!BrowserBadgeDetector::brave_avatar_missing(false, false, false));
+}
+
+/// 0.4.5 part 2: while the checks are paused, every browser window is masked (not checked).
+#[test]
+fn paused_checks_mask_every_browser_window() {
+    let brave = browser_win("brave.exe", "Some page - Brave");
+    assert!(GuardrailPolicy::hides_browser_window(&brave, Some(|_| BadgeResult::NotChecked)));
+    let notepad = win("notepad.exe", "notes.txt - Notepad");
+    assert!(!GuardrailPolicy::hides_browser_window(&notepad, Some(|_| BadgeResult::NotChecked)));
 }

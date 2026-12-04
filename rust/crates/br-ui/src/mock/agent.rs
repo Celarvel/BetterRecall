@@ -984,6 +984,7 @@ impl AgentApi for MockAgent {
             wrong_account: st.pause_reason.as_deref() == Some("keylost")
                 && st.key_state.as_deref() == Some("wrong-account"),
             reindex,
+            gpu_yield: None,
         }
     }
 
@@ -1125,6 +1126,14 @@ impl AgentApi for MockAgent {
             "ui.settingsCollapsed" => s.ui.settings_collapsed = value,
             "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
                 s.inference.edition = value
+            }
+            "ocr.model" if br_contracts::ocr_models::OCR_MODELS.contains(&value.as_str()) => {
+                s.ocr.model = value
+            }
+            "ocr.precision"
+                if br_contracts::ocr_models::OCR_PRECISIONS.contains(&value.as_str()) =>
+            {
+                s.ocr.precision = value
             }
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
