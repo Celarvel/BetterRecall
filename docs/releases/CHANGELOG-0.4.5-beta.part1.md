@@ -1,6 +1,8 @@
-# BetterRecall 0.4.5-beta: changelog
+# BetterRecall 0.4.5-beta.part1: changelog
 
 Covers `v045` on top of 0.4.4-beta.hotfix3 (`35b92d8`).
+
+0.4.5-beta ships in two parts (user decision 2026-12-04): part 1 carries every fix and change below; the fine-tuned BetterRecall OCR (Vietnamese recogniser) and BetterRecall Embedding models follow in 0.4.5-beta.part2. Part 1 uses the same model files as 0.4.4.
 
 Status is "fixed" unless an entry says otherwise. Plan: [v0.4.5-plan.md](../v0.4.5-plan.md); OCR details: [v0.4.5-vi-ocr-plan.md](../v0.4.5-vi-ocr-plan.md).
 
