@@ -10,6 +10,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
+use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
 use windows::Win32::UI::Accessibility::{
     AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
     IUIAutomationCondition, IUIAutomationElement, TreeScope_Children, TreeScope_Descendants,
@@ -155,6 +156,19 @@ impl BrowserBadgeDetector {
     }
 
     pub fn check(&mut self, hwnd: isize) -> BadgeResult {
+        // 0.4.5 part 2: a browser pop-up (Translate, permission, download bubbles) is its own
+        // top-level window with no profile button; it takes its owner window's answer when
+        // that one is private (a bubble can reach past the private window's mask).
+        let owner = unsafe { GetWindow(HWND(hwnd as *mut c_void), GW_OWNER) }
+            .map(|h| h.0 as isize)
+            .unwrap_or(0);
+        if owner != 0 && owner != hwnd && self.check_one(owner) == BadgeResult::Private {
+            return BadgeResult::Private;
+        }
+        self.check_one(hwnd)
+    }
+
+    fn check_one(&mut self, hwnd: isize) -> BadgeResult {
         let now = tick_count64();
         let title = Self::title_hash(&get_window_text(hwnd));
         if let Some(&(res, at, seen)) = self.cache.get(&hwnd) {
