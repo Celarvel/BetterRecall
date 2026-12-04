@@ -38,6 +38,12 @@ pub struct WorkerSettings {
     pub laptop_mode: String,
     /// `inference.cpuThreads` (0.4.5): 0 (Auto) or 1..=`CPU_THREADS_MAX`; out of range is Auto.
     pub cpu_threads: i32,
+    /// 0.4.5-beta.part2 `ocr.model` (a `br_contracts::ocr_models::OCR_MODELS` value).
+    pub ocr_model: String,
+    /// 0.4.5-beta.part2 `ocr.precision` (a `br_contracts::ocr_models::OCR_PRECISIONS` value).
+    pub ocr_precision: String,
+    /// `inference.edition` is `lite` (`ocr.model` `auto` then means BetterRecall OCR Lite).
+    pub lite_edition: bool,
 }
 
 impl WorkerSettings {
@@ -242,6 +248,19 @@ impl WorkerSettings {
             ocr_engine,
             ocr_languages,
             ocr_device,
+            ocr_model: if br_contracts::ocr_models::OCR_MODELS.contains(&ocr.model.trim()) {
+                ocr.model.trim().to_string()
+            } else {
+                "auto".to_string()
+            },
+            ocr_precision: if br_contracts::ocr_models::OCR_PRECISIONS
+                .contains(&ocr.precision.trim())
+            {
+                ocr.precision.trim().to_string()
+            } else {
+                "auto".to_string()
+            },
+            lite_edition: inf.edition.trim() == "lite",
             laptop_mode,
             cpu_threads,
         }

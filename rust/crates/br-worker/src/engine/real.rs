@@ -10,6 +10,7 @@ use br_contracts::{
     BenchDevice, BenchResult, CpuThreadsBench, DataPaths, LaptopMode, OcrEntity, OcrLine, OcrResult, PowerState,
     TokenBench, TranscribeResult, WorkerHello,
 };
+use br_contracts::ocr_models::{OcrDeviceClass, OcrModel, OcrPrecision};
 use chrono::{SecondsFormat, Utc};
 
 use crate::audio::{SileroVad, WhisperGenAi};
@@ -167,6 +168,16 @@ struct RealState {
     paddle_deferred: bool,
     /// PaddleOCR failed to load on the NPU: `npuElseWindowsOcr` then reads with Windows OCR.
     paddle_npu_failed: bool,
+}
+
+/// 0.4.5-beta.part2: the OCR precision class of a device (the CPU, OpenVINO's NPU or iGPU, or a
+/// graphics card through DirectML).
+fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
+    match d.kind {
+        DeviceKind::Cpu => OcrDeviceClass::Cpu,
+        _ if d.ep == "DirectML" => OcrDeviceClass::DirectMl,
+        _ => OcrDeviceClass::OpenVino,
+    }
 }
 
 /// Real models. Hello answers at once and leaves PaddleOCR, then the embedder, then the NSFW gate
@@ -1714,22 +1725,48 @@ impl RealState {
             .as_ref()
             .ok_or_else(|| WorkerError::Internal("ocr manifest lacks ocr".into()))?;
         let codes = self.ocr_language_codes();
+        // 0.4.5-beta.part2: `ocr.model` picks the main recogniser: one BetterRecall model (its
+        // precision is chosen per device below) or the original. The other model never reads.
+        let lite = self.s.lite_edition;
+        let chosen = OcrModel::resolve(&self.s.ocr_model, lite);
+        let keep = chosen.manifest_model();
+        let mut rec_all: Vec<OcrRecSpec> = spec
+            .rec
+            .iter()
+            .filter(|r| r.model.is_empty() || r.model == keep)
+            .cloned()
+            .collect();
+        // Point the chosen BetterRecall entry at a precision on disk, so presence and routing
+        // see it; each device below loads the precision it wants when that is on disk.
+        let br_wanted = rec_all.iter().any(|r| !r.model.is_empty());
+        let mut br_absent = false;
+        if let Some(r) = rec_all.iter_mut().find(|r| !r.model.is_empty()) {
+            match chosen.precisions().iter().map(|&p| chosen.file(p)).find(|f| m.has_file(f)) {
+                Some(f) => r.file = f.to_string(),
+                None => br_absent = true,
+            }
+        }
         // 0.4.3: files missing on this PC are skipped and offered for download; the rest read.
         // 0.4.5: every recogniser present takes part (the others load on first use), so text in
         // a script outside the profile languages is still read.
-        let absent: Vec<&str> = spec
-            .rec
+        let absent: Vec<&str> = rec_all
             .iter()
+            .filter(|r| r.model.is_empty())
             .flat_map(|r| [r.file.as_str(), r.dict.as_str()])
+            .chain(rec_all.iter().filter(|r| !r.model.is_empty()).map(|r| r.dict.as_str()))
             .filter(|f| m.is_absent(f))
             .collect();
         if !absent.is_empty() {
             crate::models::needs::need(&m, &absent);
         }
-        let present: Vec<OcrRecSpec> = spec
-            .rec
+        let present: Vec<OcrRecSpec> = rec_all
             .iter()
-            .filter(|r| !m.is_absent(&r.file) && !m.is_absent(&r.dict))
+            .filter(|r| {
+                if !r.model.is_empty() {
+                    return !br_absent && !m.is_absent(&r.dict);
+                }
+                !m.is_absent(&r.file) && !m.is_absent(&r.dict)
+            })
             .cloned()
             .collect();
         let main_present = spec.rec.first().is_some_and(|r| present.iter().any(|p| p.name == r.name));
@@ -1755,9 +1792,6 @@ impl RealState {
                 ModelCatalog::OCR.to_string(),
             ));
         }
-        let used: Vec<String> = std::iter::once(spec.det.file.clone())
-            .chain(recs.iter().flat_map(|r| [r.file.clone(), r.dict.clone()]))
-            .collect();
         let rec_names: Vec<&str> = recs.iter().map(|r| r.name.as_str()).collect();
         Log::info(&format!(
             "ocr languages [{}] -> recognisers [{}]",
@@ -1766,6 +1800,14 @@ impl RealState {
         ));
         let setting = self.s.ocr_device.clone();
         let cands = self.candidates(&setting, "auto", "ocr", &m.hash, true, false)?;
+        // The BetterRecall model's file is still missing: the original reads meanwhile, and the
+        // file the first device wants is offered for download.
+        if br_wanted && br_absent
+            && let Some(c) = cands.first()
+        {
+            let p = OcrPrecision::resolve(&self.s.ocr_precision, ocr_device_class(&c.device), lite);
+            crate::models::needs::need(&m, &[chosen.file(p)]);
+        }
         // 0.4.5: script recognisers run on the CPU when main gets an NPU or GPU (no per-shape
         // compiles for recognisers that read a few lines a day).
         let cpu = cands
@@ -1776,11 +1818,43 @@ impl RealState {
         for c in cands {
             let started = Instant::now();
             let script_cpu = if c.device.kind == DeviceKind::Cpu { None } else { cpu.clone() };
+            // 0.4.5-beta.part2: the BetterRecall recogniser in this device's precision, or the
+            // closest one on disk (int8 never leaves the CPU); the wanted file is offered for
+            // download when another one stands in.
+            let mut recs_c = recs.clone();
+            if let Some(i) = recs_c.iter().position(|r| !r.model.is_empty()) {
+                let class = ocr_device_class(&c.device);
+                let want = OcrPrecision::resolve(&self.s.ocr_precision, class, lite);
+                let pick = std::iter::once(want)
+                    .chain(want.fallbacks())
+                    .filter(|p| class == OcrDeviceClass::Cpu || !p.cpu_only())
+                    .map(|p| chosen.file(p))
+                    .find(|f| m.has_file(f));
+                let wanted_ok = class == OcrDeviceClass::Cpu || !want.cpu_only();
+                if pick != Some(chosen.file(want)) && wanted_ok {
+                    crate::models::needs::need(&m, &[chosen.file(want)]);
+                }
+                match pick {
+                    Some(f) => recs_c[i].file = f.to_string(),
+                    None => {
+                        Log::info(&format!(
+                            "ocr: {} {} has no file for {}; next device",
+                            chosen.as_str(),
+                            want.as_str(),
+                            NsfwDevicePlan::label(&c.device)
+                        ));
+                        continue;
+                    }
+                }
+            }
+            let used: Vec<String> = std::iter::once(spec.det.file.clone())
+                .chain(recs_c.iter().flat_map(|r| [r.file.clone(), r.dict.clone()]))
+                .collect();
             match PaddleOcr::new(
                 Arc::clone(&c.backend),
                 c.device.clone(),
                 &m,
-                &recs,
+                &recs_c,
                 c.cache_dir.as_deref(),
                 None,
             )
@@ -1794,8 +1868,9 @@ impl RealState {
                 Ok(o) => {
                     let label = NsfwDevicePlan::label(&c.device);
                     let loaded_recs = o.loaded_recognisers().join(", ");
+                    let main_file = recs_c.first().map(|r| r.file.as_str()).unwrap_or("");
                     Log::info(&format!(
-                        "ocr on {label} ({} {}): [{loaded_recs}], script recognisers on {}, load {} ms",
+                        "ocr on {label} ({} {}): [{loaded_recs}] main {main_file}, script recognisers on {}, load {} ms",
                         c.device.ep,
                         c.device.id,
                         NsfwDevicePlan::label(o.script_device()),
@@ -2141,7 +2216,11 @@ impl IWorkerEngine for RealEngine {
         {
             None
         } else {
-            ModelCatalog::load(&st.s.model_dir, ModelCatalog::OCR).and_then(|m| m.ocr_model_id())
+            ModelCatalog::load(&st.s.model_dir, ModelCatalog::OCR).and_then(|m| {
+                m.ocr_model_id(
+                    OcrModel::resolve(&st.s.ocr_model, st.s.lite_edition).manifest_model(),
+                )
+            })
         };
         Ok(WorkerHello {
             protocol: 1,

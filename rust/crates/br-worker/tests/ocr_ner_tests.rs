@@ -73,6 +73,7 @@ fn install_mock_ocr(model_dir: &Path, mean: Vec<f32>, std: Vec<f32>) {
                 languages: vec!["en".to_string()],
                 classes: 26,
                 replaces_main: false,
+                model: String::new(),
             }],
         }),
         files,
@@ -2101,6 +2102,7 @@ fn install_two_rec_ocr(model_dir: &Path) {
         languages: vec![lang.to_string()],
         classes: 26,
         replaces_main: false,
+        model: String::new(),
     };
     let m = ModelManifest {
         name: ModelCatalog::OCR.to_string(),
@@ -2333,4 +2335,165 @@ fn failing_script_recogniser_is_skipped_and_main_lines_stay() {
         assert!(resp.ok, "{:?}", resp.error);
         assert_eq!("a", resp.ocr.unwrap().lines[0].text);
     }
+}
+
+/// 0.4.5-beta.part2: `main` (rec.onnx) plus BetterRecall OCR Medium (`model: medium`) with only
+/// the files in `br_files` on disk, all with the same 24-entry dictionary.
+fn install_br_ocr(model_dir: &Path, br_files: &[&str]) {
+    let dir = ModelCatalog::dir(model_dir, ModelCatalog::OCR);
+    let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
+    let mut files = vec![
+        write_stub_file(&dir, "det.onnx", b"stub-det"),
+        write_stub_file(&dir, "rec.onnx", b"stub-rec"),
+        write_stub_file(&dir, "dict-main.txt", dict.as_bytes()),
+        write_stub_file(&dir, "dict-vi.txt", dict.as_bytes()),
+    ];
+    for f in ["rec-br.onnx", "rec-br.fp16.onnx", "rec-br.int8.onnx"] {
+        let mf = write_stub_file(&dir, f, f.as_bytes());
+        if !br_files.contains(&f) {
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
+        files.push(mf);
+    }
+    let rec = |name: &str, file: &str, dict: &str, model: &str| OcrRecSpec {
+        name: name.to_string(),
+        file: file.to_string(),
+        dict: dict.to_string(),
+        input: "x".to_string(),
+        height: 48,
+        languages: vec!["en".to_string()],
+        classes: 26,
+        replaces_main: !model.is_empty(),
+        model: model.to_string(),
+    };
+    let m = ModelManifest {
+        name: ModelCatalog::OCR.to_string(),
+        id: "synthetic/ocr".to_string(),
+        revision: "syn-br".to_string(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".to_string(),
+                input: "x".to_string(),
+                thresh: 0.2,
+                box_thresh: 0.45,
+                unclip: 1.0,
+                mean: vec![0.5, 0.5, 0.5],
+                std: vec![0.5, 0.5, 0.5],
+                max_side: 320,
+            },
+            rec: vec![
+                rec("main", "rec.onnx", "dict-main.txt", ""),
+                rec("br", "rec-br.onnx", "dict-vi.txt", "medium"),
+            ],
+        }),
+        files,
+        ..ModelManifest::default()
+    };
+    write_manifest(&dir, &m);
+}
+
+/// Mock CPU backend that records which recogniser files load and reads "a" from each.
+fn recording_backend(loaded: Arc<std::sync::Mutex<Vec<String>>>) -> Arc<dyn IInferenceBackend> {
+    let cpu = dev_cpu();
+    Arc::new(MockBackend {
+        name: "Mock",
+        is_ov: false,
+        devices: vec![cpu],
+        loader: Box::new(move |model_path, device, _| {
+            let file = model_path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let d = device.clone();
+            if file == "det.onnx" {
+                return Ok(Box::new(FnSession {
+                    device: d,
+                    inputs: vec![spec("x", TensorType::Float32, &[1, 3, -1, -1])],
+                    outputs: vec![spec("out", TensorType::Float32, &[1, 1, -1, -1])],
+                    handler: Box::new(move |inputs| {
+                        let h = inputs[0].shape[2] as i32;
+                        let w = inputs[0].shape[3] as i32;
+                        let mut prob = vec![0.0f32; (w * h) as usize];
+                        paint_box(&mut prob, w, 4, 4, (w - 4).max(8), (h - 4).max(8), 0.9);
+                        let mut map = HashMap::new();
+                        map.insert("out".into(), HostTensor::f("out", prob, &[1, 1, h as i64, w as i64]));
+                        Ok(map)
+                    }),
+                }));
+            }
+            loaded.lock().unwrap().push(file);
+            Ok(Box::new(FnSession {
+                device: d,
+                inputs: vec![spec("x", TensorType::Float32, &[-1, 3, 48, -1])],
+                outputs: vec![spec("out", TensorType::Float32, &[-1, 10, 26])],
+                handler: Box::new(move |inputs| {
+                    let n = inputs[0].shape[0] as usize;
+                    let seq = rec_logits_for_indices(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0], 26);
+                    let mut all = Vec::with_capacity(n * seq.len());
+                    for _ in 0..n {
+                        all.extend_from_slice(&seq);
+                    }
+                    let mut map = HashMap::new();
+                    map.insert("out".into(), HostTensor::f("out", all, &[n as i64, 10, 26]));
+                    Ok(map)
+                }),
+            }))
+        }),
+    })
+}
+
+/// Reads once with `ocr.model`/`ocr.precision`; returns the recogniser files loaded and the OCR
+/// files the worker asked to download.
+fn br_ocr_case(name: &str, on_disk: &[&str], model: &str, precision: &str) -> (Vec<String>, Vec<String>) {
+    let dir = ScopedDir::new(name);
+    let models = dir.path().join("models");
+    install_br_ocr(&models, on_disk);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.ocr.model = model.into();
+        x.ocr.precision = precision.into();
+        x.privacy.nsfw_filter = false;
+    });
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b = recording_backend(Arc::clone(&loaded));
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp.ok, "{name}: {:?}", resp.error);
+    let needed = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir.path()));
+    let mut need: Vec<String> = needed
+        .components
+        .get(ModelCatalog::OCR)
+        .map(|s| s.iter().cloned().collect())
+        .unwrap_or_default();
+    need.sort();
+    let got = loaded.lock().unwrap().clone();
+    (got, need)
+}
+
+#[test]
+fn ocr_model_and_precision_pick_the_recogniser_file_045_part2() {
+    let all = ["rec-br.onnx", "rec-br.fp16.onnx", "rec-br.int8.onnx"];
+    // Auto on the CPU: Medium int8; the original does not load.
+    let (got, need) = br_ocr_case("ocr-br-auto", &all, "auto", "auto");
+    assert_eq!(vec!["rec-br.int8.onnx".to_string()], got);
+    assert!(need.is_empty(), "{need:?}");
+    // fp32 chosen.
+    let (got, _) = br_ocr_case("ocr-br-fp32", &all, "medium", "fp32");
+    assert_eq!(vec!["rec-br.onnx".to_string()], got);
+    // fp16 on the CPU reads the fp32 file.
+    let (got, _) = br_ocr_case("ocr-br-fp16cpu", &all, "medium", "fp16");
+    assert_eq!(vec!["rec-br.onnx".to_string()], got);
+    // fp32 wanted, only int8 on disk: int8 stands in and fp32 is offered for download.
+    let (got, need) = br_ocr_case("ocr-br-fallback", &["rec-br.int8.onnx"], "medium", "fp32");
+    assert_eq!(vec!["rec-br.int8.onnx".to_string()], got);
+    assert_eq!(vec!["rec-br.onnx".to_string()], need);
+    // No Medium file yet: the original reads and Medium int8 (auto on the CPU) is offered.
+    let (got, need) = br_ocr_case("ocr-br-none", &[], "auto", "auto");
+    assert_eq!(vec!["rec.onnx".to_string()], got);
+    assert_eq!(vec!["rec-br.int8.onnx".to_string()], need);
+    // The original by choice: BetterRecall files are not loaded or asked for.
+    let (got, need) = br_ocr_case("ocr-br-original", &all, "original", "auto");
+    assert_eq!(vec!["rec.onnx".to_string()], got);
+    assert!(need.is_empty(), "{need:?}");
 }

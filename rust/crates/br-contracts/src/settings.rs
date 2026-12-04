@@ -84,6 +84,13 @@ pub struct OcrSettings {
     pub languages: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub device: String,
+    /// 0.4.5-beta.part2: the recogniser (`crate::ocr_models::OCR_MODELS`): `auto` is BetterRecall
+    /// OCR on the full edition and BetterRecall OCR Lite on BetterRecall Lite.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub model: String,
+    /// 0.4.5-beta.part2: the recogniser's precision (`crate::ocr_models::OCR_PRECISIONS`).
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub precision: String,
 }
 
 impl Default for OcrSettings {
@@ -93,6 +100,8 @@ impl Default for OcrSettings {
             engine: "onnx".to_string(),
             languages: "auto".to_string(),
             device: "auto".to_string(),
+            model: "auto".to_string(),
+            precision: "auto".to_string(),
         }
     }
 }
@@ -1029,7 +1038,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 85] = [
+    let rules: [(&'static str, bool); 87] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1187,6 +1196,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),
+        ("ocr.model", crate::ocr_models::OCR_MODELS.contains(&s.ocr.model.as_str())),
+        (
+            "ocr.precision",
+            crate::ocr_models::OCR_PRECISIONS.contains(&s.ocr.precision.as_str()),
+        ),
         (
             "ocr.device",
             ["auto", "npu", "igpu", "gpu", "cpu"].contains(&s.ocr.device.as_str()),

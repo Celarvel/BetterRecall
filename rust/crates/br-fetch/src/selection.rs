@@ -202,6 +202,23 @@ impl Selection {
         }
     }
 
+    /// 0.4.5-beta.part2: of `choices` (files of `comp_id` that settings choose between, such as
+    /// the OCR recogniser variants), only `keep` belongs on this PC: the rest are left out and
+    /// `keep` is taken back in. Other files of the component are not touched.
+    pub fn keep_only_in(&mut self, comp_id: &str, choices: &[&str], keep: &[&str]) {
+        let set = self.exclude_files.entry(comp_id.to_string()).or_default();
+        for f in choices {
+            if keep.contains(f) {
+                set.remove(*f);
+            } else {
+                set.insert((*f).to_string());
+            }
+        }
+        if set.is_empty() {
+            self.exclude_files.remove(comp_id);
+        }
+    }
+
     /// Takes `files` of `comp_id` back in. `None`: the whole component, with the graphs of
     /// this PC's `backends` only (sweep 13 N3: it took every backend's graphs, up to 1.5 GB a PC
     /// never loads). Named files come even when they belong to another backend (a failover).

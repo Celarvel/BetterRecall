@@ -1780,6 +1780,18 @@ impl AgentHost {
         if let Some(key) = WorkerSettingsDiff::changed(&old, &s) {
             self.supervisor.request_restart(key);
         }
+        // 0.4.5-beta.part2: another OCR recogniser or precision: keep its files (the Models page
+        // downloads them) and remove the ones no longer chosen.
+        if old.ocr.model != s.ocr.model
+            || old.ocr.precision != s.ocr.precision
+            || old.ocr.device != s.ocr.device
+            || old.inference.edition != s.inference.edition
+        {
+            let me = self.clone();
+            let _ = thread::Builder::new()
+                .name("BetterRecall.OcrChoice".to_string())
+                .spawn(move || me.apply_ocr_choice());
+        }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
         }
@@ -3038,6 +3050,47 @@ impl AgentHost {
         }
     }
 
+    /// 0.4.5-beta.part2: which of the OCR choice files this PC keeps for the settings `s`.
+    fn ocr_keep(models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
+        static HW: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+        let &(intel_npu, intel_gpu) = HW.get_or_init(|| {
+            let gpu = crate::host::hardware_probe::HardwareProbe::probe_gpus()
+                .iter()
+                .any(|g| g.vendor.eq_ignore_ascii_case("intel"));
+            (crate::host::hardware_probe::HardwareProbe::probe_npu().is_some(), gpu)
+        });
+        let lite = s.inference.edition.trim() == "lite";
+        let wanted = br_contracts::ocr_models::wanted_files(
+            &s.ocr.model,
+            &s.ocr.precision,
+            &s.ocr.device,
+            lite,
+            intel_npu,
+            intel_gpu,
+        );
+        let dir = models_dir.join("ocr");
+        br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| dir.join(f).is_file())
+    }
+
+    /// 0.4.5-beta.part2: after an OCR setting change, writes the OCR choice into
+    /// `selection.json` and removes recogniser files no longer chosen.
+    fn apply_ocr_choice(&self) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let s = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &s);
+        let keep = Self::ocr_keep(&models_dir, &s);
+        if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+            sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+        }) {
+            AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+            return;
+        }
+        AgentLog::info(&format!("ocr choice: keeps {}", keep.join(", ")));
+        self.tidy_models(&models_dir, &catalog);
+    }
+
     fn prune_after_bench(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
         if self.models_downloading.load(Ordering::Acquire) {
             return;
@@ -3061,8 +3114,15 @@ impl AgentHost {
         };
         let chosen = chosen.filter(|_| bench_saw_siglip);
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
+        let ocr_keep = Self::ocr_keep(models_dir, &self.core.settings().current());
         // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
         let res = br_fetch::Selection::update(models_dir, |sel| {
+            // 0.4.5-beta.part2: only the OCR recogniser `ocr.model`/`ocr.precision` choose.
+            sel.keep_only_in(
+                "ocr",
+                &br_contracts::ocr_models::choice_files(),
+                &ocr_keep,
+            );
             if let Some(model) = chosen
                 && !model.is_empty()
                 && model != br_fetch::selection::SIGLIP
@@ -3899,6 +3959,15 @@ impl AgentControl for AgentHost {
                 }
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
+            }
+            // 0.4.5-beta.part2: a whole-component or set download brings only the OCR recogniser
+            // the settings choose (a "needed" download brings the precision the worker asked for).
+            if !target.eq_ignore_ascii_case("needed") {
+                sel.keep_only_in(
+                    "ocr",
+                    &br_contracts::ocr_models::choice_files(),
+                    &Self::ocr_keep(&models_dir, &live_settings),
+                );
             }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;

@@ -547,7 +547,12 @@ where
     };
     let models_dir = resolve_models_dir(&ctx.home);
     let extra_model_bytes = model_plan.as_ref().map_or(0, |(cat, set)| {
-        let planned = planned_selection(&models_dir, &probe_hardware_profile());
+        let planned = planned_selection(
+            &models_dir,
+            &probe_hardware_profile(),
+            &ctx.home,
+            edition == Edition::Lite,
+        );
         remaining_model_bytes(&models_dir, cat, *set, &planned)
     });
 
@@ -673,7 +678,7 @@ where
     };
 
     // 0.4.3: which model files belong on this PC, for this download and every later one.
-    write_model_selection(&ctx.home);
+    write_model_selection(&ctx.home, edition == Edition::Lite);
 
     // C1: model download runs after the new agent was started, with SETUP_MUTEX released.
     let models = if let Some((ref cat, set)) = model_plan {
@@ -1648,7 +1653,7 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
 /// the worker can pick here, and SigLIP 2 left out unless an Intel NPU may need it. Exclusions
 /// the agent made after a benchmark stay. On an NPU PC an installed SigLIP 2 stays too (the
 /// agent removes it after a benchmark that does not choose it); a fresh one waits for stage 2.
-fn write_model_selection(home: &Path) {
+fn write_model_selection(home: &Path, lite: bool) {
     let models_dir = resolve_models_dir(home);
     let profile = probe_hardware_profile();
     let had_file = br_fetch::Selection::path(&models_dir).is_file();
@@ -1657,6 +1662,7 @@ fn write_model_selection(home: &Path) {
     // Sweep 13 N12: under the selection lock (the agent Setup just started may write it too).
     match br_fetch::Selection::update(&models_dir, |sel| {
         apply_hardware_selection(sel, &profile, had_file, siglip_present);
+        apply_ocr_selection(sel, &models_dir, home, &profile, lite);
     }) {
         Ok(sel) => log_line(
             home,
@@ -1701,11 +1707,46 @@ pub(crate) fn apply_hardware_selection(
     sel.exclude_components.remove("ocr");
 }
 
+/// 0.4.5-beta.part2: of the OCR recognisers, only the one `ocr.model`/`ocr.precision` (from a
+/// kept `settings.json`, else the defaults) choose for this PC and edition is downloaded.
+pub(crate) fn apply_ocr_selection(
+    sel: &mut br_fetch::Selection,
+    models_dir: &Path,
+    home: &Path,
+    profile: &br_fetch::HardwareProfile,
+    lite: bool,
+) {
+    let value: Option<serde_json::Value> = std::fs::read_to_string(DataPaths::settings_file(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&br_contracts::strip_jsonc(&raw)).ok());
+    let get = |key: &str| -> String {
+        value
+            .as_ref()
+            .and_then(|v| v.get("ocr")?.get(key)?.as_str().map(str::to_string))
+            .unwrap_or_else(|| "auto".to_string())
+    };
+    let (model, precision, device) = (get("model"), get("precision"), get("device"));
+    let wanted = br_contracts::ocr_models::wanted_files(
+        &model,
+        &precision,
+        &device,
+        lite,
+        profile.intel_npu,
+        profile.intel_gpu,
+    );
+    let dir = models_dir.join("ocr");
+    let keep =
+        br_contracts::ocr_models::keep_files(&model, lite, &wanted, |f| dir.join(f).is_file());
+    sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+}
+
 /// Sweep 13 N11: the selection [`write_model_selection`] will write, without writing it, so
 /// size labels and the free-space check count what this PC really downloads.
 pub(crate) fn planned_selection(
     models_dir: &Path,
     profile: &br_fetch::HardwareProfile,
+    home: &Path,
+    lite: bool,
 ) -> br_fetch::Selection {
     let had_file = br_fetch::Selection::path(models_dir).is_file();
     let siglip_present = models_dir
@@ -1714,6 +1755,7 @@ pub(crate) fn planned_selection(
         .is_file();
     let mut sel = br_fetch::Selection::load(models_dir);
     apply_hardware_selection(&mut sel, profile, had_file, siglip_present);
+    apply_ocr_selection(&mut sel, models_dir, home, profile, lite);
     sel
 }
 

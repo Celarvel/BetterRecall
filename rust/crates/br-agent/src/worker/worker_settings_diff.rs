@@ -32,6 +32,10 @@ impl WorkerSettingsDiff {
         "ocr.engine",
         "ocr.languages",
         "ocr.device",
+        "ocr.model",
+        "ocr.precision",
+        // 0.4.5-beta.part2: `ocr.model` `auto` follows the edition.
+        "inference.edition",
     ];
 
     /// The first worker-side key that differs, or `None` when the running worker is still current.
@@ -84,6 +88,9 @@ fn get_key(s: &Settings, key: &str) -> String {
         "ocr.engine" => s.ocr.engine.clone(),
         "ocr.languages" => s.ocr.languages.clone(),
         "ocr.device" => s.ocr.device.clone(),
+        "ocr.model" => s.ocr.model.clone(),
+        "ocr.precision" => s.ocr.precision.clone(),
+        "inference.edition" => s.inference.edition.clone(),
         _ => String::new(),
     }
 }

@@ -128,15 +128,38 @@ impl ModelManifest {
         self.absent.iter().any(|f| f == file)
     }
 
+    /// True when `file` is listed and on disk.
+    pub fn has_file(&self, file: &str) -> bool {
+        self.files.iter().any(|f| f.file == file) && !self.is_absent(file)
+    }
+
+    /// 0.4.5-beta.part2: a BetterRecall recogniser entry has some precision of its graph on disk.
+    pub fn rec_variant_present(&self, r: &OcrRecSpec) -> bool {
+        match br_contracts::ocr_models::OcrModel::from_manifest(&r.model) {
+            Some(m) => {
+                m.precisions().iter().any(|&p| self.has_file(m.file(p)))
+                    && !r.dict.is_empty()
+                    && !self.is_absent(&r.dict)
+            }
+            None => false,
+        }
+    }
+
     /// 0.4.5: stable identity of the primary OCR recogniser (`"<rec file>@<first 12 hex sha256>"`).
     /// Uses a present `replaces_main` recogniser when one is active, else `main` (`rec[0]`).
+    /// 0.4.5-beta.part2: only the BetterRecall recogniser `model` (`ocr.model` resolved; empty for
+    /// the original) counts, by its fp32 file whatever precision loads, so a precision change does
+    /// not offer to read older captures again but a model change does.
     /// Returns `None` when the detector or primary recogniser files are missing.
-    pub fn ocr_model_id(&self) -> Option<String> {
+    pub fn ocr_model_id(&self, model: &str) -> Option<String> {
         let spec = self.ocr.as_ref()?;
         if spec.det.file.is_empty() || self.is_absent(&spec.det.file) {
             return None;
         }
         let present = |r: &&OcrRecSpec| {
+            if !r.model.is_empty() {
+                return self.rec_variant_present(r);
+            }
             !r.file.is_empty()
                 && !r.dict.is_empty()
                 && !self.is_absent(&r.file)
@@ -145,6 +168,7 @@ impl ModelManifest {
         let primary = spec
             .rec
             .iter()
+            .filter(|r| r.model.is_empty() || r.model == model)
             .find(|r| r.replaces_main && present(r))
             .or_else(|| spec.rec.first().filter(|r| present(r)))?;
         let sha = self
@@ -494,6 +518,10 @@ pub struct OcrRecSpec {
     /// 0.4.5: this recogniser's dictionary holds every character of `main` and more (the
     /// Vietnamese one), so when its files are present it reads first and `main` is not loaded.
     pub replaces_main: bool,
+    /// 0.4.5-beta.part2: the BetterRecall recogniser this entry is (`medium`, `lite`; empty for
+    /// `main` and the script recognisers). `file` is its fp32 graph; the other precisions are
+    /// named by `br_contracts::ocr_models::OcrModel::file`. Only the one `ocr.model` picks reads.
+    pub model: String,
 }
 
 impl Default for OcrRecSpec {
@@ -507,6 +535,7 @@ impl Default for OcrRecSpec {
             languages: Vec::new(),
             classes: 0,
             replaces_main: false,
+            model: String::new(),
         }
     }
 }
