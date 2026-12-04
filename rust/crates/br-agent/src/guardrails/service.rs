@@ -388,6 +388,20 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                     GuardrailPolicy::hides_browser_window(w, probe)
                 }),
             )
+        } else if s.privacy.browser_badge_detection {
+            // 0.4.5 part 2: while the checks are paused no browser window is checked, so every
+            // one counts as not checked and is masked. Part 1 masked none here, and a grab right
+            // after a pause or a restart could use this snapshot (up to 2 s old) and record a
+            // private window that was not in front.
+            WindowInspector::scan(
+                &s.privacy,
+                &inner.install_dir,
+                inner.own_pid,
+                &monitors,
+                Some(|w: &WindowInfo| {
+                    GuardrailPolicy::hides_browser_window(w, Some(|_| BadgeResult::NotChecked))
+                }),
+            )
         } else {
             WindowInspector::scan::<fn(&WindowInfo) -> bool>(
                 &s.privacy,
