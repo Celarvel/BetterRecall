@@ -142,6 +142,7 @@ impl WorkerSettings {
                 "security" => merge_section("security", sec_map, &mut out.security, warn),
                 "log" => merge_section("log", sec_map, &mut out.log, warn),
                 "ocr" => merge_section("ocr", sec_map, &mut out.ocr, warn),
+                "developer" => merge_section("developer", sec_map, &mut out.developer, warn),
                 _ => {}
             }
         }
@@ -231,8 +232,14 @@ impl WorkerSettings {
             0
         };
 
+        let release_build = br_integrity::is_release_build();
+        if br_contracts::developer::ignored_stored_fake(s, release_build) {
+            Log::warn("settings: inference.fake=true ignored in release build (use Developer Mode)");
+        }
+        let fake = br_contracts::developer::effective_fake_inference(s, release_build);
+
         Self {
-            fake: inf.fake,
+            fake,
             device,
             model_dir,
             image_tokens,

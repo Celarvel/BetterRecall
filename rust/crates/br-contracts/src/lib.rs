@@ -5,6 +5,7 @@
 //! install/data layout, and Whisper language table shared across BetterRecall crates.
 
 pub mod cpu_threads;
+pub mod developer;
 pub mod edition;
 pub mod framing;
 pub mod gpu_yield;
@@ -57,7 +58,8 @@ pub use models::{
     WorkerRequest, WorkerResponse,
 };
 pub use settings::{
-    AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, GovernanceSettings,
+    AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, DeveloperSettings,
+    GovernanceSettings,
     HotkeySettings, IMAGE_TOKEN_BUDGETS, IMAGE_TOKEN_FALLBACK, IndexSettings, InferenceSettings,
     IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PrivacySettings,
     ReplaySettings, RetentionSettings, SecuritySettings, Settings, StorageSettings, UiSettings,

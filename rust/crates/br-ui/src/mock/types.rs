@@ -557,6 +557,8 @@ pub struct AgentStatus {
     pub pause_detail: Option<String>,
     /// The data belongs to another Windows account: no wipe action is offered.
     pub wrong_account: bool,
+    /// True while `<home>\developer-mode-used` exists (Developer Mode was used on this PC).
+    pub developer_mode_used: bool,
     /// 0.4.5: background re-OCR and re-embedding offer / progress.
     pub reindex: Option<ReindexStatus>,
     /// 0.4.5: BetterRecall gives the GPU to these programs (`governance.gpuYield`).
@@ -1511,6 +1513,12 @@ pub struct UpdateSettings {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct DeveloperSettings {
+    pub mode: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub capture: CaptureSettings,
     pub keyframes: KeyframeSettings,
@@ -1531,6 +1539,7 @@ pub struct Settings {
     pub ocr: OcrSettings,
     pub ai: AiSettings,
     pub update: UpdateSettings,
+    pub developer: DeveloperSettings,
 }
 
 impl Settings {
@@ -1566,6 +1575,7 @@ impl Settings {
             "privacy.redactNames" => self.privacy.redact_names,
             "privacy.redactAddresses" => self.privacy.redact_addresses,
             "inference.fake" => self.inference.fake,
+            "developer.mode" => self.developer.mode,
             "governance.ecoQos" => self.governance.eco_qos,
             "governance.pauseOnBattery" => self.governance.pause_on_battery,
             "security.excludeOwnWindows" => self.security.exclude_own_windows,

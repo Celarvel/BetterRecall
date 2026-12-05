@@ -65,6 +65,8 @@ pub struct Settings {
     pub ai: AiSettings,
     #[serde(deserialize_with = "deser_or_default")]
     pub update: UpdateSettings,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub developer: DeveloperSettings,
 }
 
 /// Auto-update from GitHub Releases (R8). Off by default.
@@ -72,6 +74,16 @@ pub struct Settings {
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdateSettings {
     pub auto: bool,
+}
+
+/// Developer Mode: relaxes unlock, presence, settings guard, and install integrity enforcement
+/// and uses test vectors instead of AI models. Off by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeveloperSettings {
+    /// When true, security, privacy and integrity checks are relaxed for testing and fake
+    /// inference is enabled. Turning it on writes `<home>\developer-mode-used`.
+    pub mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -68,6 +68,23 @@ The CLI lives at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd` and is n
 
 Settings > Update checks GitHub Releases and installs a signed update when you click Install. Uninstall from Windows Settings > Apps > BetterRecall; the uninstaller asks whether to keep your history.
 
+## Developer Mode
+
+Developer Mode (Settings > About > Developer Mode) is for testing BetterRecall without downloading models or clicking through security prompts. Turning it on shows a confirmation dialog with a 10-second countdown; turning it off takes effect at once.
+
+What Developer Mode relaxes while it is on:
+- **Unlock:** the unlock password and Windows Hello are not required (your stored `security.requireUnlock` setting is kept).
+- **Privacy prompts and guard:** confirmation prompts for privacy changes are skipped, and the settings guard does not restore privacy settings changed outside the app.
+- **Install integrity:** damaged or changed program files are logged to `integrity.log` (`dev mode: not enforced`) and raise a red banner instead of stopping startup or refusing connections. A revoked release signing key is never relaxed and still stops.
+- **Fake inference:** AI models are replaced with deterministic test vectors, so search results are meaningless.
+
+Banners and taint:
+- **Red banner (every page):** shown while Developer Mode is on ("Developer Mode is on. Security, privacy and integrity are not guaranteed."). If a program file fails its integrity check while Developer Mode is on, a second red banner reports "Program files are damaged or changed (Developer Mode: not enforced)".
+- **Yellow banner (every page):** turning Developer Mode on writes `<home>\developer-mode-used`. Even after you turn Developer Mode off, every page shows a yellow banner ("Developer Mode was used on this PC. Security, privacy and integrity are not guaranteed until you delete all data and reinstall.").
+
+Returning to a guaranteed state:
+Delete all BetterRecall data (Settings > Danger zone, or uninstall with data removal) and reinstall BetterRecall from an official signed release.
+
 ## Problems
 
 Report bugs on [GitHub Issues](https://github.com/Celarvel/BetterRecall/issues). Security problems go to [private security advisories](https://github.com/Celarvel/BetterRecall/security/advisories/new).

@@ -385,6 +385,11 @@ impl DataPaths {
         home.join("agent.pid")
     }
 
+    /// Taint marker created when Developer Mode is turned on; removed only when all data is deleted.
+    pub fn developer_mode_used_file(home: &Path) -> PathBuf {
+        home.join("developer-mode-used")
+    }
+
     pub fn mcp_relay(home: &Path) -> PathBuf {
         home.join("app").join("bin").join(InstallLayout::MCP_EXE)
     }

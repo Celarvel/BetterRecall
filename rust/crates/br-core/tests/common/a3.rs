@@ -372,6 +372,7 @@ impl FakeAgent {
                 unlock_needs: None,
                 pause_detail: None,
                 wrong_account: false,
+                developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
             }),

@@ -996,12 +996,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: None,
         min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
     },
-    SettingDescriptor {
-        key: "inference.fake", group: "inference", kind: SettingKind::Bool,
-        label: "Fake inference (developers)",
-        description: Some("Test vectors instead of models. Search results are meaningless."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
-    },
 
     // ---- governance ----
     SettingDescriptor {
@@ -2459,5 +2453,15 @@ mod tests {
                 assert!(!c.label.contains("PaddleOCR"), "{} choice {}", d.key, c.value);
             }
         }
+    }
+
+    #[test]
+    fn settings_schema_has_no_fake_inference_row() {
+        assert!(find_descriptor("inference.fake").is_none());
+        assert!(
+            ALL_SETTINGS
+                .iter()
+                .all(|d| d.key != "inference.fake" && !d.label.contains("Fake inference"))
+        );
     }
 }

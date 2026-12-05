@@ -345,7 +345,8 @@ impl MainShell {
             cx.new(|cx| McpView::new(mcp_agent, mcp_home.as_deref(), show_tips, window, cx));
         let no_shell = args.mock_no_shell;
         let about_agent = agent.clone();
-        let about_view = cx.new(|_| AboutView::new(no_shell, about_agent));
+        let about_on_settings = on_settings_changed_shell.clone();
+        let about_view = cx.new(|cx| AboutView::new(no_shell, about_agent, about_on_settings, cx));
         let diagnostics_view =
             cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
         let help_view = cx.new(|_| HelpView::new(no_shell));
@@ -1737,11 +1738,39 @@ impl Render for MainShell {
             && !show_unlock
             && !self.recovery_open
             && !self.reset_confirm_open;
+        let dev_banner = dev_mode_banner_state(
+            self.agent.settings().developer.mode,
+            st.developer_mode_used,
+        );
         let content_host = v_flex()
             .id("content-host")
             .size_full()
             .min_w_0()
             .min_h_0()
+            .when(dev_banner != DevModeBanner::None, |d| {
+                let bar = match dev_banner {
+                    DevModeBanner::Active => FluentInfoBar::new(
+                        "main-dev-mode-bar",
+                        InfoBarSeverity::Error,
+                        "",
+                        tr("Developer Mode is on. Security, privacy and integrity are not guaranteed."),
+                    ),
+                    DevModeBanner::Tainted => FluentInfoBar::new(
+                        "main-dev-mode-used-bar",
+                        InfoBarSeverity::Warning,
+                        "",
+                        tr("Developer Mode was used on this PC. Security, privacy and integrity are not guaranteed until you delete all data and reinstall."),
+                    ),
+                    DevModeBanner::None => unreachable!(),
+                };
+                d.child(
+                    div()
+                        .pt(px(9.0))
+                        .px(px(24.0))
+                        .flex_shrink_0()
+                        .child(bar.closable(false).available_width(bar_avail_w)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -2095,6 +2124,25 @@ fn update_closed_warnings(
     closed.retain(|(_, seen)| now.saturating_duration_since(*seen) < CLOSED_WARNING_GRACE);
 }
 
+/// Top InfoBar state for Developer Mode (red while on, yellow once used until all data is deleted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DevModeBanner {
+    None,
+    Active,
+    Tainted,
+}
+
+/// Pure state derivation for the Developer Mode top InfoBar.
+pub fn dev_mode_banner_state(dev_mode_on: bool, developer_mode_used: bool) -> DevModeBanner {
+    if dev_mode_on {
+        DevModeBanner::Active
+    } else if developer_mode_used {
+        DevModeBanner::Tainted
+    } else {
+        DevModeBanner::None
+    }
+}
+
 pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
@@ -2122,6 +2170,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             "files-damaged" => (
                 tr("BetterRecall's files were changed or are damaged").to_string(),
                 tr("A program file failed its integrity check, so that part of BetterRecall will not start. Reinstall BetterRecall to repair it.").to_string(),
+                true,
+                false,
+            ),
+            "files-damaged-dev-mode" => (
+                tr("Program files are damaged or changed (Developer Mode: not enforced)").to_string(),
+                tr("A program file failed its integrity check, but Developer Mode did not stop it. Reinstall BetterRecall to restore integrity.").to_string(),
                 true,
                 false,
             ),
@@ -2312,5 +2366,59 @@ mod warning_banner_tests {
         assert!(!donate_prompt_allowed(false, false, true, false, false));
         assert!(!donate_prompt_allowed(false, false, false, true, false));
         assert!(!donate_prompt_allowed(false, false, false, false, true));
+    }
+
+    #[test]
+    fn dev_mode_banners_follow_active_and_tainted_mock_state() {
+        use crate::mock::{MockAgent, MockOptions};
+
+        let agent = MockAgent::new(&MockOptions::default());
+        assert_eq!(
+            dev_mode_banner_state(
+                agent.settings().developer.mode,
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::None
+        );
+
+        agent.set_bool_setting("developer.mode", true).unwrap();
+        assert!(agent.settings().developer.mode);
+        assert!(agent.status().developer_mode_used);
+        assert_eq!(
+            dev_mode_banner_state(
+                agent.settings().developer.mode,
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::Active
+        );
+
+        agent.set_bool_setting("developer.mode", false).unwrap();
+        assert!(!agent.settings().developer.mode);
+        assert!(agent.status().developer_mode_used);
+        assert_eq!(
+            dev_mode_banner_state(
+                agent.settings().developer.mode,
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::Tainted
+        );
+
+        agent.purge_all(None, true).unwrap();
+        assert!(!agent.status().developer_mode_used);
+        assert_eq!(
+            dev_mode_banner_state(
+                agent.settings().developer.mode,
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::None
+        );
+
+        let b = warning_banners(&["files-damaged-dev-mode".to_string()]);
+        assert_eq!(b.len(), 1);
+        assert!(b[0].error);
+        assert_eq!(
+            b[0].title,
+            "Program files are damaged or changed (Developer Mode: not enforced)"
+        );
     }
 }

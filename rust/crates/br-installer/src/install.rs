@@ -1555,6 +1555,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         // Sweep 12 Ec2: stored MCP "Always" approvals must not outlive "Delete my data".
         home.join("mcp-approvals.json"),
         home.join("mcp-approvals.json.tmp"),
+        DataPaths::developer_mode_used_file(home),
     ];
     for file in files {
         remove_file_if_exists(&file)?;

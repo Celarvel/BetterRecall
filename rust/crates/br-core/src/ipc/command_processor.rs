@@ -1611,7 +1611,7 @@ impl CommandProcessor {
     }
 
     fn no_unlock_path(&self) -> bool {
-        self.settings().security.require_unlock
+        br_contracts::developer::effective_require_unlock(&self.settings())
             && self.hello_missing()
             && (!self.uses_password() || !self.d.password.as_ref().is_some_and(|p| p.is_set()))
     }
@@ -2916,7 +2916,7 @@ impl CommandProcessor {
             if hello_res.is_unavailable() {
                 keys.set_hello_unavailable();
             }
-            if (self.settings().security.require_unlock
+            if (br_contracts::developer::effective_require_unlock(&self.settings())
                 || key_needs
                 || (rest.is_empty() && !keys.key_loaded()))
                 && (self.hello_missing() || hello_res.is_unavailable())
@@ -3087,7 +3087,7 @@ impl CommandProcessor {
                     }
                 } else if clear {
                     return Reply::err(Self::ERR_NO_PASSWORD);
-                } else if self.settings().security.require_unlock
+                } else if br_contracts::developer::effective_require_unlock(&self.settings())
                     && !self.d.agent.is_unlocked()
                     && (self.d.keys.hello_available() || !self.d.keys.hello_checked())
                 {
@@ -3886,8 +3886,10 @@ impl CommandProcessor {
                     return Reply::err(key_err);
                 }
                 // 0.4.2 item 7.2: turning Bypass Permissions on needs an unlock in the last 60 s.
+                // DEVMODE-WIRE: require fresh_presence() (ERR_PRESENCE_REQUIRED) when br_contracts::privacy_guard::weakened_keys(&old, &next) is non-empty (includes developer.mode false->true); fresh_presence() is always true while developer.mode is on.
+                let old_dev_mode = br_contracts::developer::mode_on(&self.settings());
                 let bypass_on = self.bypass_turned_on(&root);
-                if !bypass_on.is_empty() {
+                if !bypass_on.is_empty() && !old_dev_mode {
                     let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
                     if self.now().signed_duration_since(last_u) > ChronoDuration::seconds(60) {
                         return Reply::err(Self::ERR_UNLOCK_REQUIRED);
@@ -3900,6 +3902,20 @@ impl CommandProcessor {
                     self.audit(session, &format!("{which} bypassPermissions on"), 1, "");
                 }
                 let s = self.settings();
+                let new_dev_mode = br_contracts::developer::mode_on(&s);
+                if new_dev_mode != old_dev_mode {
+                    self.audit(
+                        session,
+                        if new_dev_mode {
+                            "developer mode on"
+                        } else {
+                            "developer mode off"
+                        },
+                        1,
+                        "",
+                    );
+                    // DEVMODE-WIRE: append "developer mode on" / "developer mode off" to logs\privacy.log
+                }
                 if !s.privacy.search_history
                     && let Some(st) = (self.d.store)()
                     && let Err(e) = st.delete_history(None)
@@ -4597,7 +4613,7 @@ fn unlock_needs_parts(
     if uses_pw {
         return if pw_set { "password" } else { "hello" };
     }
-    if s.security.require_unlock
+    if br_contracts::developer::effective_require_unlock(s)
         && hello_missing
         && pw_set
         && keys.protection() != KeyVault::MODE_PASSPHRASE
@@ -4620,7 +4636,7 @@ fn unlock_needs_parts(
             return "newpassphrase";
         }
     }
-    if s.security.require_unlock && hello_missing && pw_set {
+    if br_contracts::developer::effective_require_unlock(s) && hello_missing && pw_set {
         return "password";
     }
     "hello"
