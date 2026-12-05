@@ -1782,11 +1782,12 @@ impl AgentHost {
         if let Some(key) = WorkerSettingsDiff::changed(&old, &s) {
             self.supervisor.request_restart(key);
         }
-        // 0.4.5-beta.part2: another OCR recogniser or precision: keep its files (the Models page
-        // downloads them) and remove the ones no longer chosen.
+        // 0.4.5-beta.part2: another OCR recogniser, precision, or NER device: keep the chosen
+        // files (the Models page downloads them) and remove the ones no longer chosen.
         if old.ocr.model != s.ocr.model
             || old.ocr.precision != s.ocr.precision
             || old.ocr.device != s.ocr.device
+            || old.inference.device != s.inference.device
             || old.inference.edition != s.inference.edition
         {
             let me = self.clone();
@@ -3096,10 +3097,34 @@ impl AgentHost {
         br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| dir.join(f).is_file())
     }
 
-    /// 0.4.5-beta.part2: after an OCR setting change, writes the OCR choice into
-    /// `selection.json` and removes recogniser files no longer chosen. Serialized with
+    /// Which of the NER model variant files this PC keeps for the settings `s`. A file counts as
+    /// on disk only when its size matches the catalog entry for `ner/<file>` (so an older stock
+    /// `model.onnx` on an upgrade does not cause a CPU PC to keep and re-download the new one).
+    fn ner_keep(
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+        s: &Settings,
+    ) -> Vec<&'static str> {
+        let on_cpu = br_contracts::ner_models::runs_on_cpu(&s.ocr.device, &s.inference.device);
+        let dir = models_dir.join("ner");
+        let comp = catalog.component("ner");
+        br_contracts::ner_models::keep_files(on_cpu, |f| {
+            let Some(expected) = comp
+                .and_then(|c| c.files.iter().find(|cf| cf.path == f))
+                .map(|cf| cf.size)
+            else {
+                return false;
+            };
+            std::fs::metadata(dir.join(f))
+                .map(|m| m.is_file() && m.len() == expected)
+                .unwrap_or(false)
+        })
+    }
+
+    /// 0.4.5-beta.part2: after an OCR or NER device setting change, writes the OCR and NER
+    /// choices into `selection.json` and removes variant files no longer chosen. Serialized with
     /// `models_download` via `ocr_choice_gate` so a settings change right before or during
-    /// `models download ocr` never races `ModelsDirLock` or leaves the old recogniser behind.
+    /// `models download ocr`/`ner` never races `ModelsDirLock` or leaves the old variant behind.
     pub fn apply_ocr_choice(&self) {
         let _gate = self
             .ocr_choice_gate
@@ -3111,13 +3136,19 @@ impl AgentHost {
         let s = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &s);
         let keep = Self::ocr_keep(&models_dir, &s);
+        let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
             sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+            sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
         }) {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
             return;
         }
-        AgentLog::info(&format!("ocr choice: keeps {}", keep.join(", ")));
+        AgentLog::info(&format!(
+            "model choice: ocr keeps {}, ner keeps {}",
+            keep.join(", "),
+            ner_keep.join(", ")
+        ));
         self.tidy_models(&models_dir, &catalog);
     }
 
@@ -3144,14 +3175,22 @@ impl AgentHost {
         };
         let chosen = chosen.filter(|_| bench_saw_siglip);
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
-        let ocr_keep = Self::ocr_keep(models_dir, &self.core.settings().current());
+        let cur = self.core.settings().current();
+        let ocr_keep = Self::ocr_keep(models_dir, &cur);
+        let ner_keep = Self::ner_keep(models_dir, catalog, &cur);
         // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
         let res = br_fetch::Selection::update(models_dir, |sel| {
-            // 0.4.5-beta.part2: only the OCR recogniser `ocr.model`/`ocr.precision` choose.
+            // 0.4.5-beta.part2: only the OCR recogniser `ocr.model`/`ocr.precision` choose, and
+            // only the NER variant for the NER device setting.
             sel.keep_only_in(
                 "ocr",
                 &br_contracts::ocr_models::choice_files(),
                 &ocr_keep,
+            );
+            sel.keep_only_in(
+                "ner",
+                &br_contracts::ner_models::choice_files(),
+                &ner_keep,
             );
             if let Some(model) = chosen
                 && !model.is_empty()
@@ -4009,12 +4048,17 @@ impl AgentControl for AgentHost {
                 sel.include(&catalog, target, None);
             }
             // 0.4.5-beta.part2: a whole-component or set download brings only the OCR recogniser
-            // the settings choose (a "needed" download brings the precision the worker asked for).
+            // and NER variant the settings choose (a "needed" download brings what the worker asked for).
             if !target.eq_ignore_ascii_case("needed") {
                 sel.keep_only_in(
                     "ocr",
                     &br_contracts::ocr_models::choice_files(),
                     &Self::ocr_keep(&models_dir, &live_settings),
+                );
+                sel.keep_only_in(
+                    "ner",
+                    &br_contracts::ner_models::choice_files(),
+                    &Self::ner_keep(&models_dir, &catalog, &live_settings),
                 );
             }
         })
@@ -4085,6 +4129,17 @@ impl AgentControl for AgentHost {
                 let keep = Self::ocr_keep(&models_dir, &cur);
                 if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
                     sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+                }) {
+                    AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+                }
+                self.tidy_models(&models_dir, &catalog);
+            } else if target.eq_ignore_ascii_case("ner") {
+                // Refresh selection.json now that the chosen NER variant is on disk, then prune
+                // the previous variant before reporting "done".
+                let cur = self.core.settings().current();
+                let keep = Self::ner_keep(&models_dir, &catalog, &cur);
+                if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+                    sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
                 }) {
                     AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
                 }

@@ -553,6 +553,8 @@ impl Default for OcrRecSpec {
 #[serde(rename_all = "camelCase", default)]
 pub struct NerSpec {
     pub file: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cpu_file: String,
     pub tokenizer: String,
     pub input_ids: String,
     pub attention_mask: String,
@@ -566,6 +568,7 @@ impl Default for NerSpec {
     fn default() -> Self {
         Self {
             file: "model.onnx".to_string(),
+            cpu_file: String::new(),
             tokenizer: "tokenizer.json".to_string(),
             input_ids: "input_ids".to_string(),
             attention_mask: "attention_mask".to_string(),

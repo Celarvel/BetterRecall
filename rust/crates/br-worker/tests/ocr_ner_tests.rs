@@ -157,6 +157,7 @@ fn install_mock_ner(model_dir: &Path, tokenizer_json: Option<&str>) {
         revision: "syn1".to_string(),
         ner: Some(NerSpec {
             file: "model.onnx".to_string(),
+            cpu_file: String::new(),
             tokenizer: "tokenizer.json".to_string(),
             input_ids: "input_ids".to_string(),
             attention_mask: "attention_mask".to_string(),
@@ -2860,4 +2861,217 @@ fn ner_stays_on_cpu_by_default_and_during_gpu_yield() {
         assert!(!res.lines.is_empty());
         assert_eq!(vec!["CPU".to_string()], *ner_devices.lock().unwrap(), "{label}");
     }
+}
+
+fn install_mock_ner_variants(
+    model_dir: &Path,
+    cpu_file: &str,
+    keep_full: bool,
+    keep_cpu: bool,
+) {
+    let dir = ModelCatalog::dir(model_dir, ModelCatalog::NER);
+    let tok_text = sample_bpe_tokenizer_json();
+    let mut files = vec![
+        write_stub_file(&dir, "model.onnx", b"stub-ner-full"),
+        write_stub_file(&dir, "tokenizer.json", tok_text.as_bytes()),
+    ];
+    if !cpu_file.is_empty() {
+        files.push(write_stub_file(&dir, cpu_file, b"stub-ner-int8"));
+    }
+    if !keep_full {
+        let _ = fs::remove_file(dir.join("model.onnx"));
+    }
+    if !cpu_file.is_empty() && !keep_cpu {
+        let _ = fs::remove_file(dir.join(cpu_file));
+    }
+    let mut entities = HashMap::new();
+    entities.insert("GIVEN_NAME".to_string(), "person".to_string());
+    entities.insert("SURNAME".to_string(), "person".to_string());
+    entities.insert("STREET_ADDRESS".to_string(), "address".to_string());
+    let m = ModelManifest {
+        name: ModelCatalog::NER.to_string(),
+        id: "synthetic/ner".to_string(),
+        revision: "syn1".to_string(),
+        ner: Some(NerSpec {
+            file: "model.onnx".to_string(),
+            cpu_file: cpu_file.to_string(),
+            tokenizer: "tokenizer.json".to_string(),
+            input_ids: "input_ids".to_string(),
+            attention_mask: "attention_mask".to_string(),
+            output: "logits".to_string(),
+            max_tokens: 64,
+            labels: vec![
+                "O".to_string(),
+                "B-GIVEN_NAME".to_string(),
+                "I-GIVEN_NAME".to_string(),
+                "B-SURNAME".to_string(),
+                "B-STREET_ADDRESS".to_string(),
+            ],
+            entities,
+        }),
+        files,
+        ..ModelManifest::default()
+    };
+    write_manifest(&dir, &m);
+}
+
+#[test]
+fn ner_cpu_file_selection_fallback_and_missing() {
+    struct RecordingNerLoad {
+        inner: Arc<dyn IInferenceBackend>,
+        devices: Vec<DeviceInfo>,
+        is_ov: bool,
+        loads: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+    impl IInferenceBackend for RecordingNerLoad {
+        fn name(&self) -> &str {
+            if self.is_ov { "OpenVINO" } else { "CPU" }
+        }
+        fn version(&self) -> &str {
+            "1"
+        }
+        fn npu_driver_version(&self) -> &str {
+            "1"
+        }
+        fn devices(&self) -> &[DeviceInfo] {
+            &self.devices
+        }
+        fn is_openvino_backend(&self) -> bool {
+            self.is_ov
+        }
+        fn load(
+            &self,
+            model_path: &Path,
+            device: &DeviceInfo,
+            cache_dir: Option<&Path>,
+            static_shapes: Option<&HashMap<String, Vec<i64>>>,
+        ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+            let folder = model_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if folder == "ner" {
+                let name = model_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                self.loads
+                    .lock()
+                    .unwrap()
+                    .push((device.id.clone(), name));
+            }
+            self.inner.load(model_path, device, cache_dir, static_shapes)
+        }
+    }
+
+    let run = |tag: &str, ocr_dev: &str, cpu_file: &str, keep_full: bool, keep_cpu: bool| {
+        let dir = ScopedDir::new(&format!("ner-variant-{tag}"));
+        let models = dir.path().join("models");
+        install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+        install_mock_ner_variants(&models, cpu_file, keep_full, keep_cpu);
+        let s = test_settings(dir.path(), |x| {
+            x.inference.device = "auto".into();
+            x.ocr.enabled = true;
+            x.ocr.engine = "onnx".into();
+            x.ocr.device = ocr_dev.into();
+            x.privacy.nsfw_filter = false;
+        });
+        let loads = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let inner = ocr_ner_mock_backend(
+            true,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        let main: Arc<dyn IInferenceBackend> = Arc::new(RecordingNerLoad {
+            inner: Arc::clone(&inner),
+            devices: vec![common::dev_igpu(), common::dev_cpu()],
+            is_ov: true,
+            loads: Arc::clone(&loads),
+        });
+        let cpu: Arc<dyn IInferenceBackend> = Arc::new(RecordingNerLoad {
+            inner,
+            devices: vec![common::dev_cpu()],
+            is_ov: false,
+            loads: Arc::clone(&loads),
+        });
+        let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, cpu);
+        let bytes = bgra_pixel_bytes(64, 64);
+        let res = engine.ocr(&ocr_input(&bytes, 64, 64), true).unwrap();
+        let needed = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(
+            dir.path(),
+        ));
+        let used = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_used(
+            dir.path(),
+        ));
+        let loaded = loads.lock().unwrap().clone();
+        (res, loaded, needed, used)
+    };
+
+    // 1. CPU loads cpuFile when present, records it as used, needs nothing.
+    let (res, loaded, needed, used) = run("cpu-int8", "auto", "model.int8.onnx", true, true);
+    assert!(!res.entities_missing);
+    assert_eq!(vec![("CPU".to_string(), "model.int8.onnx".to_string())], loaded);
+    assert!(!needed.components.contains_key("ner"));
+    assert!(
+        used.components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.int8.onnx"))
+    );
+
+    // 2. CPU falls back to file when cpuFile is absent, and reports cpuFile as needed.
+    let (res, loaded, needed, used) = run("cpu-fallback", "auto", "model.int8.onnx", true, false);
+    assert!(!res.entities_missing);
+    assert_eq!(vec![("CPU".to_string(), "model.onnx".to_string())], loaded);
+    assert!(
+        needed
+            .components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.int8.onnx"))
+    );
+    assert!(
+        used.components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.onnx"))
+    );
+
+    // 3. iGPU skips when model.onnx is absent (reports it needed), falls back to CPU cpuFile.
+    let (res, loaded, needed, used) = run("igpu-skip", "igpu", "model.int8.onnx", false, true);
+    assert!(!res.entities_missing);
+    assert_eq!(vec![("CPU".to_string(), "model.int8.onnx".to_string())], loaded);
+    assert!(
+        needed
+            .components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.onnx"))
+    );
+    assert!(
+        used.components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.int8.onnx"))
+    );
+
+    // 4. Manifest without cpuFile behaves as a single-file model.
+    let (res, loaded, needed, used) = run("single-file", "auto", "", true, false);
+    assert!(!res.entities_missing);
+    assert_eq!(vec![("CPU".to_string(), "model.onnx".to_string())], loaded);
+    assert!(!needed.components.contains_key("ner"));
+    assert!(
+        used.components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.onnx"))
+    );
+
+    // 5. Neither file on disk: no candidate loads and NER reports entities_missing.
+    let (res, loaded, needed, _used) = run("none-on-disk", "auto", "model.int8.onnx", false, false);
+    assert!(res.entities_missing);
+    assert!(loaded.is_empty());
+    assert!(
+        needed
+            .components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.int8.onnx"))
+    );
 }

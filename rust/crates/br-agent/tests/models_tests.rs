@@ -1171,3 +1171,95 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
     assert!(!models.join("ocr").join("dict-main.txt").exists());
     host.shutdown();
 }
+
+#[test]
+fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
+    let dir = TempDir::new("ner-choice");
+    let home = dir.path().join("home");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions {
+            home: home.clone(),
+            install_dir: install.clone(),
+        },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        Arc::clone(&core),
+        br_agent::host::AgentOptions {
+            install_dir: install,
+            home: home.clone(),
+            autostart: false,
+        },
+    );
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"ner"}"#.to_vec();
+    let full = b"ner-full-onnx".to_vec();
+    let int8 = b"ner-int8-onnx".to_vec();
+    let tok = b"tokenizer-json".to_vec();
+    let mut files = HashMap::new();
+    files.insert("/ner/manifest.json".to_string(), manifest.clone());
+    files.insert("/ner/model.onnx".to_string(), full.clone());
+    files.insert("/ner/model.int8.onnx".to_string(), int8.clone());
+    files.insert("/ner/tokenizer.json".to_string(), tok.clone());
+    let server = LocalHttpServer::start(files);
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "ner".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("model.onnx", &full),
+                catalog_file("model.int8.onnx", &int8),
+                catalog_file("tokenizer.json", &tok),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    // Seed an old-size stock model.onnx (different byte length from catalog's model.onnx):
+    // on CPU this must NOT cause model.onnx to be kept or re-downloaded.
+    fs::create_dir_all(models.join("ner")).unwrap();
+    fs::write(models.join("ner").join("model.onnx"), b"old-stock-model-different-size").unwrap();
+    host.apply_ocr_choice();
+    let sel_upgrade = br_fetch::Selection::load(&models);
+    let ner_ex = sel_upgrade.exclude_files.get("ner").cloned().unwrap_or_default();
+    assert!(ner_ex.contains("model.onnx"), "old-size model.onnx must not be kept: {ner_ex:?}");
+    assert!(!ner_ex.contains("model.int8.onnx"));
+
+    // Default settings -> CPU -> download fetches only model.int8.onnx (not model.onnx).
+    host.models_download("ner", &mut |_| {}, &CancelToken::none())
+        .expect("fresh ner download");
+    assert!(models.join("ner").join("model.int8.onnx").is_file());
+    assert!(!models.join("ner").join("model.onnx").exists());
+
+    // Switch to iGPU -> apply_ocr_choice keeps model.int8.onnx until model.onnx is downloaded.
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "ocr": { "device": "igpu" } }))
+            .is_none()
+    );
+    host.apply_ocr_choice();
+    assert!(models.join("ner").join("model.int8.onnx").is_file());
+
+    // Download ner -> fetches model.onnx and prunes model.int8.onnx before "done".
+    let mut done_saw_pruned = false;
+    host.models_download(
+        "ner",
+        &mut |p| {
+            if p.phase == "done" {
+                done_saw_pruned = !models.join("ner").join("model.int8.onnx").exists();
+            }
+        },
+        &CancelToken::none(),
+    )
+    .expect("igpu ner download");
+    assert!(models.join("ner").join("model.onnx").is_file());
+    assert!(!models.join("ner").join("model.int8.onnx").exists());
+    assert!(done_saw_pruned, "old NER variant must be pruned before 'done'");
+    host.shutdown();
+}

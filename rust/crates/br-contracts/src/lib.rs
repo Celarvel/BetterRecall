@@ -15,6 +15,7 @@ pub mod logfiles;
 pub mod mcp_tools;
 pub mod model_files;
 pub mod models;
+pub mod ner_models;
 pub mod ocr_models;
 pub mod settings;
 pub mod text;

@@ -552,6 +552,7 @@ where
             &probe_hardware_profile(),
             &ctx.home,
             edition == Edition::Lite,
+            Some(cat),
         );
         remaining_model_bytes(&models_dir, cat, *set, &planned)
     });
@@ -678,7 +679,11 @@ where
     };
 
     // 0.4.3: which model files belong on this PC, for this download and every later one.
-    write_model_selection(&ctx.home, edition == Edition::Lite);
+    let sel_cat = model_plan
+        .as_ref()
+        .map(|(cat, _)| cat)
+        .or(opts.catalog.as_ref());
+    write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
 
     // C1: model download runs after the new agent was started, with SETUP_MUTEX released.
     let models = if let Some((ref cat, set)) = model_plan {
@@ -1653,16 +1658,25 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
 /// the worker can pick here, and SigLIP 2 left out unless an Intel NPU may need it. Exclusions
 /// the agent made after a benchmark stay. On an NPU PC an installed SigLIP 2 stays too (the
 /// agent removes it after a benchmark that does not choose it); a fresh one waits for stage 2.
-fn write_model_selection(home: &Path, lite: bool) {
+fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
     let models_dir = resolve_models_dir(home);
     let profile = probe_hardware_profile();
     let had_file = br_fetch::Selection::path(&models_dir).is_file();
     let siglip = br_fetch::selection::SIGLIP;
     let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
+    let owned_cat;
+    let cat = match catalog {
+        Some(c) => Some(c),
+        None => {
+            owned_cat = Catalog::embedded().ok();
+            owned_cat.as_ref()
+        }
+    };
     // Sweep 13 N12: under the selection lock (the agent Setup just started may write it too).
     match br_fetch::Selection::update(&models_dir, |sel| {
         apply_hardware_selection(sel, &profile, had_file, siglip_present);
         apply_ocr_selection(sel, &models_dir, home, &profile, lite);
+        apply_ner_selection(sel, &models_dir, home, cat);
     }) {
         Ok(sel) => log_line(
             home,
@@ -1740,6 +1754,43 @@ pub(crate) fn apply_ocr_selection(
     sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
 }
 
+/// Of the NER model variants, only the one for this PC's NER device setting (from a kept
+/// `settings.json`, else the defaults -> CPU `model.int8.onnx`) is downloaded. A file counts as
+/// on disk only when its size matches the catalog entry for `ner/<file>` (so an older stock
+/// `model.onnx` on an upgrade does not cause a CPU PC to keep and re-download the new one).
+pub(crate) fn apply_ner_selection(
+    sel: &mut br_fetch::Selection,
+    models_dir: &Path,
+    home: &Path,
+    catalog: Option<&Catalog>,
+) {
+    let value: Option<serde_json::Value> = std::fs::read_to_string(DataPaths::settings_file(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&br_contracts::strip_jsonc(&raw)).ok());
+    let get = |section: &str, key: &str| -> String {
+        value
+            .as_ref()
+            .and_then(|v| v.get(section)?.get(key)?.as_str().map(str::to_string))
+            .unwrap_or_else(|| "auto".to_string())
+    };
+    let on_cpu =
+        br_contracts::ner_models::runs_on_cpu(&get("ocr", "device"), &get("inference", "device"));
+    let dir = models_dir.join("ner");
+    let comp = catalog.and_then(|c| c.component("ner"));
+    let keep = br_contracts::ner_models::keep_files(on_cpu, |f| {
+        let Some(expected) = comp
+            .and_then(|c| c.files.iter().find(|cf| cf.path == f))
+            .map(|cf| cf.size)
+        else {
+            return false;
+        };
+        std::fs::metadata(dir.join(f))
+            .map(|m| m.is_file() && m.len() == expected)
+            .unwrap_or(false)
+    });
+    sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
+}
+
 /// Sweep 13 N11: the selection [`write_model_selection`] will write, without writing it, so
 /// size labels and the free-space check count what this PC really downloads.
 pub(crate) fn planned_selection(
@@ -1747,6 +1798,7 @@ pub(crate) fn planned_selection(
     profile: &br_fetch::HardwareProfile,
     home: &Path,
     lite: bool,
+    catalog: Option<&Catalog>,
 ) -> br_fetch::Selection {
     let had_file = br_fetch::Selection::path(models_dir).is_file();
     let siglip_present = models_dir
@@ -1756,6 +1808,7 @@ pub(crate) fn planned_selection(
     let mut sel = br_fetch::Selection::load(models_dir);
     apply_hardware_selection(&mut sel, profile, had_file, siglip_present);
     apply_ocr_selection(&mut sel, models_dir, home, profile, lite);
+    apply_ner_selection(&mut sel, models_dir, home, catalog);
     sel
 }
 

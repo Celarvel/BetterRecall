@@ -1162,4 +1162,87 @@ mod tests {
             strings::finish_installed_as(Edition::Lite.product_name(), "0.4.2")
         );
     }
+
+    #[test]
+    fn ner_selection_follows_device_setting() {
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        let cat = br_fetch::Catalog {
+            repo: "Celarvel/BetterRecall-models".to_string(),
+            revision: "0".repeat(40),
+            base_url: "https://huggingface.co/Celarvel/BetterRecall-models/resolve/test".to_string(),
+            components: vec![br_fetch::Component {
+                id: "ner".to_string(),
+                sets: vec!["full".to_string(), "minimal".to_string()],
+                bytes: 20,
+                files: vec![
+                    br_fetch::CatalogFile {
+                        path: "model.onnx".to_string(),
+                        size: 12,
+                        sha256: "a".repeat(64),
+                        backend: None,
+                    },
+                    br_fetch::CatalogFile {
+                        path: "model.int8.onnx".to_string(),
+                        size: 8,
+                        sha256: "b".repeat(64),
+                        backend: None,
+                    },
+                ],
+            }],
+        };
+
+        // Fresh install without settings: CPU -> keeps model.int8.onnx, excludes model.onnx.
+        let mut sel = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel, none, none, Some(&cat));
+        let ner_out = sel.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(ner_out.contains("model.onnx"));
+        assert!(!ner_out.contains("model.int8.onnx"));
+
+        // With kept settings selecting iGPU: keeps model.onnx, excludes model.int8.onnx.
+        let tmp = std::env::temp_dir().join(format!("br-inst-ner-sel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            br_contracts::DataPaths::settings_file(&tmp),
+            r#"{"ocr":{"device":"igpu"},"inference":{"device":"auto"}}"#,
+        )
+        .unwrap();
+        let mut sel_gpu = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel_gpu, none, &tmp, Some(&cat));
+        let gpu_out = sel_gpu.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(gpu_out.contains("model.int8.onnx"));
+        assert!(!gpu_out.contains("model.onnx"));
+
+        // If inference.device pins CPU, NER stays on CPU even with ocr.device = igpu.
+        std::fs::write(
+            br_contracts::DataPaths::settings_file(&tmp),
+            r#"{"ocr":{"device":"igpu"},"inference":{"device":"cpu"}}"#,
+        )
+        .unwrap();
+        let mut sel_cpu = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel_cpu, none, &tmp, Some(&cat));
+        let cpu_out = sel_cpu.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(cpu_out.contains("model.onnx"));
+        assert!(!cpu_out.contains("model.int8.onnx"));
+
+        // Upgrade with old-size stock model.onnx on disk + CPU: keep ONLY model.int8.onnx.
+        let models = tmp.join("models");
+        std::fs::create_dir_all(models.join("ner")).unwrap();
+        std::fs::write(models.join("ner").join("model.onnx"), b"old-stock-wrong-size").unwrap();
+        let mut sel_old = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel_old, &models, &tmp, Some(&cat));
+        let old_out = sel_old.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(old_out.contains("model.onnx"));
+        assert!(!old_out.contains("model.int8.onnx"));
+
+        // Current catalog-size model.onnx on disk + CPU (wanted int8 missing): keep both.
+        std::fs::write(models.join("ner").join("model.onnx"), b"exact12bytes").unwrap();
+        let mut sel_cur = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel_cur, &models, &tmp, Some(&cat));
+        let cur_out = sel_cur.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(!cur_out.contains("model.onnx"));
+        assert!(!cur_out.contains("model.int8.onnx"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

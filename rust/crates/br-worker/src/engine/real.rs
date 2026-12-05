@@ -357,14 +357,7 @@ impl RealEngine {
     /// category is on, and must stay off the Intel iGPU during GPU yield), or an explicit
     /// `igpu`/`gpu` choice on `ocr.device` when `inference.device` is not pinning models off GPU.
     pub fn ner_device_setting(ocr_device: &str, inference_device: &str) -> &'static str {
-        if matches!(inference_device, "cpu" | "npu") {
-            return "cpu";
-        }
-        match ocr_device {
-            "igpu" => "igpu",
-            "gpu" => "gpu",
-            _ => "cpu",
-        }
+        br_contracts::ner_models::device_setting(ocr_device, inference_device)
     }
 
     /// Snapshot of accelerators marked failed in this process (for tests).
@@ -2050,21 +2043,66 @@ impl RealState {
         }
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()))?;
+        let spec = m
+            .ner
+            .as_ref()
+            .ok_or_else(|| WorkerError::Internal("ner manifest lacks ner".into()))?;
+        if !spec.tokenizer.is_empty() && m.is_absent(&spec.tokenizer) {
+            crate::models::needs::need(&m, &[spec.tokenizer.as_str()]);
+            return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
+        }
         let setting = RealEngine::ner_device_setting(&self.s.ocr_device, &self.s.device);
         let gpu_adapter = self.s.gpu_adapter.clone();
         let cands = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false)?;
+        let had_cands = !cands.is_empty();
+        let mut any_file = false;
         let mut last: Option<String> = None;
         for c in cands {
+            let on_cpu = c.device.kind == DeviceKind::Cpu;
+            let want = if on_cpu && !spec.cpu_file.is_empty() {
+                spec.cpu_file.as_str()
+            } else {
+                spec.file.as_str()
+            };
+            let pick = if on_cpu && !spec.cpu_file.is_empty() && m.has_file(&spec.cpu_file) {
+                Some(spec.cpu_file.as_str())
+            } else if m.has_file(&spec.file) {
+                Some(spec.file.as_str())
+            } else {
+                None
+            };
+            if pick != Some(want) && !want.is_empty() {
+                crate::models::needs::need(&m, &[want]);
+            }
+            let Some(file) = pick else {
+                Log::info(&format!(
+                    "ner: {want} not on disk for {}; next device",
+                    NsfwDevicePlan::label(&c.device)
+                ));
+                continue;
+            };
+            any_file = true;
             let started = Instant::now();
-            match PiiNer::new(c.backend.as_ref(), &c.device, &m, c.cache_dir.as_deref()) {
+            match PiiNer::new_with_file(
+                c.backend.as_ref(),
+                &c.device,
+                &m,
+                file,
+                c.cache_dir.as_deref(),
+            ) {
                 Ok(n) => {
                     let label = NsfwDevicePlan::label(&c.device);
                     Log::info(&format!(
-                        "ner on {label} ({} {}), load {} ms",
+                        "ner on {label} ({} {}): {file}, load {} ms",
                         c.device.ep,
                         c.device.id,
                         started.elapsed().as_millis()
                     ));
+                    if spec.tokenizer.is_empty() {
+                        crate::models::needs::used(&m, &[file]);
+                    } else {
+                        crate::models::needs::used(&m, &[file, spec.tokenizer.as_str()]);
+                    }
                     self.ner = Some(n);
                     return Ok(());
                 }
@@ -2082,6 +2120,9 @@ impl RealState {
                     last = Some(msg);
                 }
             }
+        }
+        if !any_file && had_cands {
+            return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
         }
         Err(WorkerError::DeviceFailed(match last {
             None => "ner has no device".to_string(),

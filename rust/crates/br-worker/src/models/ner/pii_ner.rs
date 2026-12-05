@@ -39,6 +39,20 @@ impl PiiNer {
     ) -> Result<Self, WorkerError> {
         let spec = manifest
             .ner
+            .as_ref()
+            .ok_or_else(|| WorkerError::Internal("ner manifest lacks ner".into()))?;
+        Self::new_with_file(backend, device, manifest, &spec.file, cache_dir)
+    }
+
+    pub fn new_with_file(
+        backend: &dyn IInferenceBackend,
+        device: &DeviceInfo,
+        manifest: &ModelManifest,
+        file: &str,
+        cache_dir: Option<&Path>,
+    ) -> Result<Self, WorkerError> {
+        let spec = manifest
+            .ner
             .clone()
             .ok_or_else(|| WorkerError::Internal("ner manifest lacks ner".into()))?;
         if spec.labels.is_empty() {
@@ -46,7 +60,7 @@ impl PiiNer {
         }
         let tags = Self::tags(&spec);
         let tok = BpeTokenizer::load(&manifest.path_of(&spec.tokenizer))?;
-        let session = backend.load(&manifest.path_of(&spec.file), device, cache_dir, None)?;
+        let session = backend.load(&manifest.path_of(file), device, cache_dir, None)?;
         Ok(Self {
             spec,
             session,
