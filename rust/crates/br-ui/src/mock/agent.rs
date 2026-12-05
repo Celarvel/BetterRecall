@@ -200,6 +200,7 @@ struct MockState {
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
+    developer_mode_used: bool,
 }
 
 pub struct MockAgent {
@@ -755,6 +756,7 @@ impl MockAgent {
                 }),
                 reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
                 reindex_started_at: None,
+                developer_mode_used: false,
                 mcp_approvals: vec![McpStandingApproval {
                     client: "signer:Anthropic, PBC|claude.exe".to_string(),
                     display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
@@ -991,6 +993,7 @@ impl AgentApi for MockAgent {
             },
             wrong_account: st.pause_reason.as_deref() == Some("keylost")
                 && st.key_state.as_deref() == Some("wrong-account"),
+            developer_mode_used: st.developer_mode_used,
             reindex,
             gpu_yield: None,
         }
@@ -1048,6 +1051,10 @@ impl AgentApi for MockAgent {
         if !next.privacy.search_history {
             st.history.clear();
         }
+        if next.developer.mode {
+            st.developer_mode_used = true;
+            st.locked = false;
+        }
         st.settings = next.clone();
         Ok(next)
     }
@@ -1076,6 +1083,31 @@ impl AgentApi for MockAgent {
                 }
             }
             st.settings = candidate;
+            return Ok(st.settings.clone());
+        }
+        if key == "developer.mode" {
+            let changed = st.settings.developer.mode != value;
+            st.settings.developer.mode = value;
+            if value {
+                st.developer_mode_used = true;
+                st.locked = false;
+            }
+            if changed {
+                let ts = st.now();
+                st.audit.push(AuditEntry {
+                    ts,
+                    pipe: "ui".to_string(),
+                    client_pid: 1000,
+                    client_image: "BetterRecall.UI.exe".to_string(),
+                    verb: if value {
+                        "developer mode on".to_string()
+                    } else {
+                        "developer mode off".to_string()
+                    },
+                    result_count: 1,
+                    query_sha256: String::new(),
+                });
+            }
             return Ok(st.settings.clone());
         }
         let s = &mut candidate;
@@ -1751,6 +1783,7 @@ impl AgentApi for MockAgent {
         st.replays.clear();
         st.chats.clear();
         st.history.clear();
+        st.developer_mode_used = false;
         st.locked = false;
         st.unlocked_until = Some(now + Duration::minutes(i64::from(st.settings.security.unlock_timeout_min.max(1))));
         Ok(PurgeAllResult {

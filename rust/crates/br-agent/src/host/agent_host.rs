@@ -342,7 +342,8 @@ impl AgentHost {
         // 0.4.3: the UI pipe checks its own relock state before it gets here; MCP tools use the
         // pipe window. Replays are locked when both are closed.
         replays.set_locked(Some(Arc::new(move || {
-            let require = settings_for_locked.current().security.require_unlock;
+            let require =
+                br_contracts::developer::effective_require_unlock(&settings_for_locked.current());
             !gate_for_replays.is_open(require) && !gate_for_replays.is_ui_open(require)
         })));
 
@@ -578,6 +579,25 @@ impl AgentHost {
     pub fn run(self: &Arc<Self>) -> Result<(), String> {
         let s = self.settings();
         AgentLog::set_level(&s.log.level);
+        if br_contracts::developer::mode_on(&s) {
+            AgentLog::warn(
+                "developer mode is on: security, privacy and integrity are not guaranteed",
+            );
+            if !br_contracts::developer::taint_file_exists(&self.opt.home)
+                && let Err(e) = br_contracts::developer::record_taint(
+                    &self.opt.home,
+                    &Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                )
+            {
+                AgentLog::warn_err("developer-mode-used write failed", &e.to_string());
+            }
+            // DEVMODE-WIRE: settings guard logs "dev mode: guard not enforced" once per start and does not restore values while developer.mode is on
+        }
+        if br_contracts::developer::ignored_stored_fake(&s, br_integrity::is_release_build()) {
+            AgentLog::warn(
+                "inference.fake=true ignored in release build (turn on Developer Mode to use fake inference)",
+            );
+        }
         // Setup's edition choice becomes `inference.edition` (Setup never edits settings.json).
         if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
             && let Some(edition) = StartupRegistration::read_setup_edition()
@@ -1775,6 +1795,37 @@ impl AgentHost {
             });
         }
 
+        let dev_before = br_contracts::developer::mode_on(&old);
+        let dev_after = br_contracts::developer::mode_on(&s);
+        if dev_after != dev_before {
+            if dev_after {
+                if let Err(e) = br_contracts::developer::record_taint(
+                    &self.opt.home,
+                    &Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                ) {
+                    AgentLog::warn_err("developer-mode-used write failed", &e.to_string());
+                }
+            }
+            // DEVMODE-WIRE: settings guard skips/resumes enforcement when developer.mode toggles
+            if let Some(win) = self
+                .window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                let toast = if dev_after {
+                    "Developer Mode is on. Security, privacy and integrity are not guaranteed."
+                } else {
+                    "Developer Mode is off."
+                };
+                let win2 = win.clone();
+                win.invoke(move || {
+                    win2.notify("BetterRecall", toast);
+                });
+            }
+            self.raise_status(true);
+        }
+
         if s.security.os_integrity != old.security.os_integrity {
             if s.security.os_integrity {
                 let me = self.clone();
@@ -2188,8 +2239,8 @@ impl AgentHost {
             self.replays().on_purge_all();
             if self.settings().security.key_protection == KeyVault::MODE_PASSPHRASE {
                 self.pause.set("keylocked", None);
-                self.raise_status(true);
             }
+            self.raise_status(true);
         } else if let Some(sc) = self.scheduler() {
             let ids: HashSet<String> = n.ids.iter().cloned().collect();
             let _ = sc.remove(&ids);
@@ -2793,6 +2844,9 @@ impl AgentHost {
         // Sweep 9 F2: a worker refused to start on its install integrity check (exit 86).
         if self.supervisor.integrity_failed() {
             list.push("files-damaged".to_string());
+        }
+        if br_core::install_integrity::dev_mode_bypassed() {
+            list.push("files-damaged-dev-mode".to_string());
         }
         if self.release_key_revoked() {
             list.push("release-key-revoked".to_string());
@@ -3774,6 +3828,7 @@ impl AgentControl for AgentHost {
                 None
             },
             wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
+            developer_mode_used: br_contracts::developer::taint_file_exists(&self.opt.home),
             reindex: self.reindex().and_then(|r| r.status()),
             gpu_yield: self.gpu_yield.status(&s),
         }
@@ -3837,11 +3892,13 @@ impl AgentControl for AgentHost {
     }
 
     fn is_unlocked(&self) -> bool {
-        self.gate.is_ui_open(self.settings().security.require_unlock)
+        self.gate
+            .is_ui_open(br_contracts::developer::effective_require_unlock(&self.settings()))
     }
 
     fn is_unlocked_for_pipes(&self) -> bool {
-        self.gate.is_open(self.settings().security.require_unlock)
+        self.gate
+            .is_open(br_contracts::developer::effective_require_unlock(&self.settings()))
     }
 
     fn ui_presence(&self, presence: &str) {
@@ -3892,7 +3949,8 @@ impl AgentControl for AgentHost {
 
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
-        if !s.security.require_unlock {
+        // DEVMODE-WIRE: fresh_presence() is always true while br_contracts::developer::mode_on(&s) is true
+        if !br_contracts::developer::effective_require_unlock(&s) {
             self.gate.release_user_lock();
             // Sweep 12 Cc3: with no unlock required, the Unlock after a panic is what resumes.
             if !self.core.keys().needs_passphrase() {

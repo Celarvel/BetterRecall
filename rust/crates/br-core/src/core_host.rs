@@ -512,6 +512,14 @@ impl CoreHost {
         self.on_store_purged(&notice);
 
         EncryptedStore::delete_files(&self.options.home);
+        // Developer Mode taint marker is cleared only on full data deletion (Danger zone delete-all
+        // or uninstall with data removal).
+        let taint = DataPaths::developer_mode_used_file(&self.options.home);
+        if taint.exists()
+            && let Err(e) = fs::remove_file(&taint)
+        {
+            Log::error_err("developer-mode-used delete failed", &e.to_string());
+        }
         // S4-3: destroy_key always drops the key from RAM and the TPM; a file it could not
         // shred is logged there and refused on every later load until it is gone.
         let _ = self.vault.destroy_key();

@@ -1620,7 +1620,7 @@ impl CommandProcessor {
     }
 
     fn no_unlock_path(&self) -> bool {
-        self.settings().security.require_unlock
+        br_contracts::developer::effective_require_unlock(&self.settings())
             && self.hello_missing()
             && (!self.uses_password() || !self.d.password.as_ref().is_some_and(|p| p.is_set()))
     }
@@ -2925,7 +2925,7 @@ impl CommandProcessor {
             if hello_res.is_unavailable() {
                 keys.set_hello_unavailable();
             }
-            if (self.settings().security.require_unlock
+            if (br_contracts::developer::effective_require_unlock(&self.settings())
                 || key_needs
                 || (rest.is_empty() && !keys.key_loaded()))
                 && (self.hello_missing() || hello_res.is_unavailable())
@@ -3096,7 +3096,7 @@ impl CommandProcessor {
                     }
                 } else if clear {
                     return Reply::err(Self::ERR_NO_PASSWORD);
-                } else if self.settings().security.require_unlock
+                } else if br_contracts::developer::effective_require_unlock(&self.settings())
                     && !self.d.agent.is_unlocked()
                     && (self.d.keys.hello_available() || !self.d.keys.hello_checked())
                 {
@@ -3981,6 +3981,7 @@ impl CommandProcessor {
                 if !weakened.is_empty() && !self.fresh_presence() {
                     return Reply::err(&Self::err_presence_required(&weakened));
                 }
+                let old_dev_mode = br_contracts::developer::mode_on(&current);
                 if let Some(err) = self.d.settings.try_update(&root) {
                     return Reply::err(&err);
                 }
@@ -4030,6 +4031,20 @@ impl CommandProcessor {
                         db.as_deref(),
                         &s,
                     );
+                }
+                let new_dev_mode = br_contracts::developer::mode_on(&s);
+                if new_dev_mode != old_dev_mode {
+                    self.audit(
+                        session,
+                        if new_dev_mode {
+                            "developer mode on"
+                        } else {
+                            "developer mode off"
+                        },
+                        1,
+                        "",
+                    );
+                    // DEVMODE-WIRE: append "developer mode on" / "developer mode off" to logs\privacy.log
                 }
                 if !s.privacy.search_history
                     && let Some(st) = (self.d.store)()
@@ -4728,7 +4743,7 @@ fn unlock_needs_parts(
     if uses_pw {
         return if pw_set { "password" } else { "hello" };
     }
-    if s.security.require_unlock
+    if br_contracts::developer::effective_require_unlock(s)
         && hello_missing
         && pw_set
         && keys.protection() != KeyVault::MODE_PASSPHRASE
@@ -4751,7 +4766,7 @@ fn unlock_needs_parts(
             return "newpassphrase";
         }
     }
-    if s.security.require_unlock && hello_missing && pw_set {
+    if br_contracts::developer::effective_require_unlock(s) && hello_missing && pw_set {
         return "password";
     }
     "hello"

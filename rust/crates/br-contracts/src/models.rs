@@ -395,6 +395,9 @@ pub struct AgentStatus {
     pub pause_detail: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub wrong_account: bool,
+    /// True while `<home>\developer-mode-used` exists (Developer Mode was used on this PC).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub developer_mode_used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reindex: Option<ReindexStatus>,
     /// 0.4.5: BetterRecall is giving the GPU to these programs (`governance.gpuYield`).

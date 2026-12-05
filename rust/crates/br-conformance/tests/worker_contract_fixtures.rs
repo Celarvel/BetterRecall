@@ -290,6 +290,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 unlock_needs: Some("none".into()),
                 pause_detail: None,
                 wrong_account: false,
+                developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
             }),

@@ -396,6 +396,7 @@ impl Default for CachedState {
                 unlock_needs: "none".to_string(),
                 pause_detail: None,
                 wrong_account: false,
+                developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
             },

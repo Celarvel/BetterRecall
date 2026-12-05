@@ -57,6 +57,7 @@ fn worker_settings_keys_are_pinned() {
             "inference.imageTokens",
             "inference.idleExitS",
             "inference.fake",
+            "developer.mode",
             "inference.laptopMode",
             "inference.cpuThreads",
             "index.dim",
@@ -149,4 +150,33 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         Some("inference.device"),
         WorkerSettingsDiff::changed_with_bench(&s, &cpu, Some(&fast))
     );
+}
+
+#[test]
+fn developer_mode_restarts_worker_and_relaxes_unlock_until_turned_off() {
+    use br_agent::host::ReadGate;
+
+    let mut s = Settings::default();
+    assert!(s.security.require_unlock);
+    let gate = ReadGate::new();
+
+    // Off: unlock required.
+    assert!(!gate.is_ui_open(br_contracts::developer::effective_require_unlock(&s)));
+    assert!(!gate.is_open(br_contracts::developer::effective_require_unlock(&s)));
+
+    // Turning Developer Mode on: restarts worker, unlocks without mutating security.requireUnlock.
+    let mut on = s.clone();
+    on.developer.mode = true;
+    assert_eq!(Some("developer.mode"), WorkerSettingsDiff::changed(&s, &on));
+    let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&on)).unwrap();
+    assert_eq!(Some(true), root["developer"]["mode"].as_bool());
+    assert!(gate.is_ui_open(br_contracts::developer::effective_require_unlock(&on)));
+    assert!(gate.is_open(br_contracts::developer::effective_require_unlock(&on)));
+    assert!(on.security.require_unlock);
+
+    // Turning Developer Mode off: restarts worker again and restores unlock requirement.
+    s.developer.mode = false;
+    assert_eq!(Some("developer.mode"), WorkerSettingsDiff::changed(&on, &s));
+    assert!(!gate.is_ui_open(br_contracts::developer::effective_require_unlock(&s)));
+    assert!(!gate.is_open(br_contracts::developer::effective_require_unlock(&s)));
 }
