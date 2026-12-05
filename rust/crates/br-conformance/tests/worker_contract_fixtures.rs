@@ -184,6 +184,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 ocr_device: Some("onnx iGPU".into()),
                 image_embedding: None,
                 ocr_model: None,
+                text_revision: None,
             }),
         ),
         ("TranscriptSegment", ser(&segment())),

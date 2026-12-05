@@ -21,6 +21,8 @@ To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Y
 
 Text recognition (OCR) has its own card in Settings > Models. Model: BetterRecall OCR (default on the full edition), BetterRecall OCR Lite (faster, a little less accurate; default on Lite), or the original PP-OCRv6 small (no Vietnamese accents, better on photos of Chinese and Japanese text). Quantization: Automatic, Full (fp32), Half (fp16) or int8. Smaller and int8 models read faster but make a few more mistakes. Only the chosen file is downloaded; the one it replaces is removed once it is in.
 
+Search uses BetterRecall Embedding 1.0 (BetterRecall Embedding 1.0 Lite on Lite). Its card in Settings > Models lets you pick the precision: Automatic (default), FP16 or INT8. Both builds pass the same accuracy tests; Automatic picks whichever runs fastest on your hardware (INT8 is usually faster on NPUs and processors, FP16 on graphics cards). Switching precision downloads the chosen build and removes the other once it is in, without re-embedding your history.
+
 On a PC without a TPM both editions run, but BetterRecall says there is no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. Set a passphrase in Settings > Security to close that gap.
 
 ## Everyday use

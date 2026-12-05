@@ -32,6 +32,7 @@ use crate::views::settings_schema::{
 };
 use crate::views::templates::TransferRate;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
+use br_contracts::embedding_models::{COMPONENT_FULL, COMPONENT_LITE, EMBEDDING_PRECISIONS};
 use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS, OcrModel};
 
 const COMBO_POPUP_GAP: f32 = 4.0;
@@ -95,6 +96,26 @@ fn ocr_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
 
 fn ocr_precision_enabled(model: &str) -> bool {
     model != "original"
+}
+
+fn embedding_precision_choice(value: &str) -> Option<&'static str> {
+    match value {
+        "auto" => Some(tr("Automatic")),
+        "fp16" => Some(tr("FP16")),
+        "int8" => Some(tr("INT8")),
+        _ => None,
+    }
+}
+
+pub(crate) fn embedding_precision_banner() -> (&'static str, &'static str) {
+    (
+        tr("INT8 or FP16?"),
+        tr("These are two builds of the same model. Both pass the same accuracy tests, so neither one is \"better quality\". BetterRecall picks the one that runs fastest on your hardware: INT8 is usually faster on NPUs and processors, FP16 on graphics cards."),
+    )
+}
+
+fn embedding_download_target(lite: bool) -> &'static str {
+    if lite { COMPONENT_LITE } else { COMPONENT_FULL }
 }
 
 /// 0.4.3: the Uninstall confirmation (component id, title, size, what it does).
@@ -336,10 +357,11 @@ impl ModelsView {
             cx.notify();
             return;
         }
-        let ocr = self.agent.settings().ocr;
+        let s = self.agent.settings();
         let current = match key {
-            "ocr.model" => ocr.model.as_str(),
-            "ocr.precision" => ocr.precision.as_str(),
+            "ocr.model" => s.ocr.model.as_str(),
+            "ocr.precision" => s.ocr.precision.as_str(),
+            "inference.embeddingPrecision" => s.inference.embedding_precision.as_str(),
             _ => "",
         };
         if current == value && !self.ocr_picks.is_saving() {
@@ -367,7 +389,12 @@ impl ModelsView {
                         if let Some((next_k, next_v)) = this.ocr_picks.finish_one(true) {
                             this.save_ocr_pick(next_k, next_v, cx);
                         } else {
-                            this.execute_download("ocr", cx);
+                            let target = if key == "inference.embeddingPrecision" {
+                                embedding_download_target(this.edition() == Edition::Lite)
+                            } else {
+                                "ocr"
+                            };
+                            this.execute_download(target, cx);
                         }
                     }
                     Err(e) => {
@@ -392,6 +419,96 @@ impl ModelsView {
         )
         .absolute()
         .inset_0()
+    }
+
+    fn render_embedding_card(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.agent.settings();
+        let lite = self.edition() == Edition::Lite;
+        let prec_val = s.inference.embedding_precision.as_str();
+        let prec_label = embedding_precision_choice(prec_val).unwrap_or_else(|| tr("Automatic"));
+        let prec_choices: Vec<SharedString> = EMBEDDING_PRECISIONS
+            .iter()
+            .filter_map(|v| embedding_precision_choice(v).map(SharedString::new_static))
+            .collect();
+        let comp_id = embedding_download_target(lite);
+        let model_title = self
+            .list
+            .components
+            .iter()
+            .find(|c| c.id == comp_id)
+            .map(|c| c.title.clone())
+            .unwrap_or_else(|| {
+                if lite {
+                    tr("BetterRecall Embedding 1.0 Lite").to_string()
+                } else {
+                    tr("BetterRecall Embedding 1.0").to_string()
+                }
+            });
+        let (banner_title, banner_body) = embedding_precision_banner();
+
+        fluent_card(t)
+            .py(px(12.0))
+            .px(px(16.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(12.0))
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(body_strong(model_title).text_color(t.text_primary))
+                                    .child(
+                                        caption(tr("Embedding precision"))
+                                            .text_color(t.text_secondary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        FluentDropdownButton::new(
+                                            "models-embedding-precision",
+                                            prec_label,
+                                        )
+                                        .min_w(px(160.0))
+                                        .fit_choices(prec_choices)
+                                        .disabled(is_busy)
+                                        .open(
+                                            self.open_dropdown
+                                                == Some("inference.embeddingPrecision"),
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_dropdown = if this.open_dropdown
+                                                == Some("inference.embeddingPrecision")
+                                            {
+                                                None
+                                            } else {
+                                                Some("inference.embeddingPrecision")
+                                            };
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(self.combo_bounds_probe("inference.embeddingPrecision")),
+                            ),
+                    )
+                    .child(
+                        FluentInfoBar::new(
+                            "models-embedding-precision-info",
+                            InfoBarSeverity::Informational,
+                            banner_title,
+                            banner_body,
+                        )
+                        .closable(false),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_ocr_card(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -543,8 +660,12 @@ impl ModelsView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let key = self.open_dropdown?;
-        let ocr = self.agent.settings().ocr;
-        if is_busy || !ocr.enabled {
+        if is_busy {
+            return None;
+        }
+        let s = self.agent.settings();
+        let ocr = &s.ocr;
+        if (key == "ocr.model" || key == "ocr.precision") && !ocr.enabled {
             return None;
         }
         if key == "ocr.precision" && !ocr_precision_enabled(&ocr.model) {
@@ -577,6 +698,19 @@ impl ModelsView {
                         .position(|v| *v == ocr.precision.as_str())
                         .unwrap_or(0);
                     (&OCR_PRECISIONS, items, idx)
+                }
+                "inference.embeddingPrecision" => {
+                    let items = EMBEDDING_PRECISIONS
+                        .iter()
+                        .filter_map(|v| {
+                            embedding_precision_choice(v).map(SharedString::new_static)
+                        })
+                        .collect();
+                    let idx = EMBEDDING_PRECISIONS
+                        .iter()
+                        .position(|v| *v == s.inference.embedding_precision.as_str())
+                        .unwrap_or(0);
+                    (&EMBEDDING_PRECISIONS, items, idx)
                 }
                 _ => return None,
             };
@@ -926,6 +1060,7 @@ impl Render for ModelsView {
         let can_lite = !is_busy && self.list.lite_bytes > 0;
         let progress = self.progress_text();
         let edition_card = self.render_edition_card(&t, is_busy, cx);
+        let embedding_card = self.render_embedding_card(&t, is_busy, cx);
         let ocr_card = self.render_ocr_card(&t, is_busy, cx);
 
         let actions_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
@@ -1281,6 +1416,7 @@ impl Render for ModelsView {
                                 )
                             })
                             .child(edition_card)
+                            .child(embedding_card)
                             .child(ocr_card)
                             .child(actions_card)
                             .child(v_flex().w_full().gap(px(8.0)).children(component_cards))
@@ -1526,5 +1662,67 @@ mod tests {
         assert_eq!(q.enqueue("ocr.precision", "int8"), None);
         assert_eq!(q.finish_one(false), None);
         assert!(!q.is_saving());
+    }
+
+    #[test]
+    fn embedding_precision_picker_maps_to_setting_and_banner_is_shown() {
+        use super::{embedding_precision_banner, embedding_precision_choice};
+        use crate::mock::{AgentApi, MockAgent};
+        use br_contracts::embedding_models::EMBEDDING_PRECISIONS;
+
+        for v in EMBEDDING_PRECISIONS {
+            let label = embedding_precision_choice(v)
+                .unwrap_or_else(|| panic!("missing embedding precision choice for {v}"));
+            assert!(!label.is_empty());
+        }
+        assert_eq!(Some("Automatic"), embedding_precision_choice("auto"));
+        assert_eq!(Some("FP16"), embedding_precision_choice("fp16"));
+        assert_eq!(Some("INT8"), embedding_precision_choice("int8"));
+
+        let agent = MockAgent::new(crate::mock::MockOptions::default());
+        assert_eq!("auto", agent.settings().inference.embedding_precision);
+        agent
+            .set_string_setting("inference.embeddingPrecision", "int8".to_string())
+            .expect("save int8");
+        assert_eq!("int8", agent.settings().inference.embedding_precision);
+        agent
+            .set_string_setting("inference.embeddingPrecision", "fp16".to_string())
+            .expect("save fp16");
+        assert_eq!("fp16", agent.settings().inference.embedding_precision);
+
+        let (title, body) = embedding_precision_banner();
+        assert_eq!("INT8 or FP16?", title);
+        assert!(body.contains("same accuracy tests"));
+        assert!(body.contains("INT8 is usually faster on NPUs and processors"));
+    }
+
+    #[test]
+    fn embedding_display_names_use_betterrecall_1_0_and_keep_gemma_only_for_old_id() {
+        use crate::mock::{AgentApi, MockAgent};
+        use br_contracts::embedding_models::{
+            MODEL_ID_BETTERRECALL_1_0, MODEL_ID_STOCK_GEMMA2, display_name,
+        };
+
+        assert_eq!(
+            "BetterRecall Embedding 1.0",
+            display_name(MODEL_ID_BETTERRECALL_1_0, false)
+        );
+        assert_eq!(
+            "BetterRecall Embedding 1.0 Lite",
+            display_name(MODEL_ID_BETTERRECALL_1_0, true)
+        );
+        assert_eq!("EmbeddingGemma 2", display_name(MODEL_ID_STOCK_GEMMA2, false));
+        assert_eq!(
+            "EmbeddingGemma 2 Lite",
+            display_name(MODEL_ID_STOCK_GEMMA2, true)
+        );
+
+        let agent = MockAgent::new(crate::mock::MockOptions::default());
+        let list = agent.models_list();
+        assert!(
+            list.components
+                .iter()
+                .any(|c| c.title == "BetterRecall Embedding 1.0")
+        );
     }
 }

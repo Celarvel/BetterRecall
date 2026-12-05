@@ -376,6 +376,22 @@ impl OpenVinoBackend {
         set
     }
 
+    /// Sidecar `.bin` weights path for an OpenVINO IR `.xml` graph when present; `None` for
+    /// `.onnx` graphs (which OpenVINO reads directly through `ov_core_read_model_unicode` with a
+    /// null weights pointer). Pure apart from checking whether the `.bin` exists.
+    pub fn weights_path_for(model_path: &Path) -> Option<std::path::PathBuf> {
+        if model_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+        {
+            let b = model_path.with_extension("bin");
+            if b.exists() { Some(b) } else { None }
+        } else {
+            None
+        }
+    }
+
     /// Background-friendly compile properties per device (research.md 2.3), for this PC's CPU.
     pub fn properties_for(kind: DeviceKind, cache_dir: Option<&Path>) -> Vec<(&'static str, String)> {
         Self::properties_for_cpu(kind, cache_dir, CpuTopology::current())
@@ -455,16 +471,7 @@ impl IInferenceBackend for OpenVinoBackend {
     ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
         let api = &self.core.api;
         let model_w = wide_null(model_path);
-        let bin_path = if model_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
-        {
-            let b = model_path.with_extension("bin");
-            if b.exists() { Some(b) } else { None }
-        } else {
-            None
-        };
+        let bin_path = Self::weights_path_for(model_path);
         let bin_w = bin_path.as_deref().map(wide_null);
 
         let mut model_ptr: *mut c_void = std::ptr::null_mut();

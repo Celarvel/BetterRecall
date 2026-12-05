@@ -22,8 +22,12 @@ use crate::util::AgentLog;
 
 /// Display titles and one-line descriptions for every model component in the pinned catalog.
 const COMPONENT_META: [(&str, &str, &str); 9] = [
-    ("embeddinggemma-2", "EmbeddingGemma 2", "Search"),
-    ("embeddinggemma-2-lite", "EmbeddingGemma 2 Lite", "Text search (BetterRecall Lite)"),
+    ("embeddinggemma-2", "BetterRecall Embedding 1.0", "Search"),
+    (
+        "embeddinggemma-2-lite",
+        "BetterRecall Embedding 1.0 Lite",
+        "Text search (BetterRecall Lite)",
+    ),
     ("nsfw-classifier", "NSFW classifier", "Privacy filter"),
     ("nsfw-detector", "NSFW detector", "Privacy filter"),
     ("ocr", "OCR", "On-screen text"),
@@ -43,6 +47,28 @@ pub fn component_meta(id: &str) -> (&str, &str) {
         }
     }
     (id, "")
+}
+
+/// Returns `(title, description)` for `id`, keeping `"EmbeddingGemma 2"` / `"EmbeddingGemma 2 Lite"`
+/// when an older install's `manifest.json` on disk has id `"google/embeddinggemma-2"`.
+pub fn component_meta_in<'a>(models_dir: &Path, id: &'a str) -> (&'a str, &'a str) {
+    let (title, desc) = component_meta(id);
+    if id == br_contracts::embedding_models::COMPONENT_FULL
+        || id == br_contracts::embedding_models::COMPONENT_LITE
+    {
+        let manifest_path = models_dir.join(id).join("manifest.json");
+        if let Ok(raw) = std::fs::read_to_string(&manifest_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(model_id) = val.get("id").and_then(|v| v.as_str())
+        {
+            let lite = id == br_contracts::embedding_models::COMPONENT_LITE;
+            return (
+                br_contracts::embedding_models::display_name(model_id, lite),
+                desc,
+            );
+        }
+    }
+    (title, desc)
 }
 
 fn state_str(state: ComponentState) -> &'static str {
@@ -85,7 +111,7 @@ pub fn list_models(
         .components
         .iter()
         .map(|c| {
-            let (title, desc) = component_meta(&c.id);
+            let (title, desc) = component_meta_in(models_dir, &c.id);
             let state = states
                 .get(&c.id)
                 .copied()
@@ -205,7 +231,7 @@ pub fn needed_models(
             if missing.is_empty() {
                 return None;
             }
-            let (title, _) = component_meta(id);
+            let (title, _) = component_meta_in(models_dir, id);
             Some(NeededModel {
                 id: id.clone(),
                 title: title.to_string(),

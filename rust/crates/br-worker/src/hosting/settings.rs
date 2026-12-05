@@ -46,6 +46,8 @@ pub struct WorkerSettings {
     pub ocr_precision: String,
     /// `inference.edition` is `lite` (`ocr.model` `auto` then means BetterRecall OCR Lite).
     pub lite_edition: bool,
+    /// `inference.embeddingPrecision` (`auto` | `fp16` | `int8`).
+    pub embedding_precision: String,
 }
 
 impl WorkerSettings {
@@ -272,6 +274,13 @@ impl WorkerSettings {
                 "auto".to_string()
             },
             lite_edition: inf.edition.trim() == "lite",
+            embedding_precision: if br_contracts::embedding_models::EMBEDDING_PRECISIONS
+                .contains(&inf.embedding_precision.trim())
+            {
+                inf.embedding_precision.trim().to_string()
+            } else {
+                "auto".to_string()
+            },
             laptop_mode,
             cpu_threads,
         }

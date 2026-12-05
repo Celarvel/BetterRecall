@@ -1341,6 +1341,7 @@ fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
         ep: "OpenVINO".to_string(),
         model: ModelCatalog::EMBEDDING_GEMMA.to_string(),
         text_device_id: None,
+        precision: None,
     });
     DeviceCache::write(&cache_path, &stale).unwrap();
 
@@ -1718,6 +1719,7 @@ fn hello_json_says_image_embedding_only_when_off() {
         ocr_device: None,
         image_embedding: None,
         ocr_model: None,
+        text_revision: None,
     };
     assert!(!serde_json::to_string(&h).unwrap().contains("imageEmbedding"));
     h.image_embedding = Some(false);

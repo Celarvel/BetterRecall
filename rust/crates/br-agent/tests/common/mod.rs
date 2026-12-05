@@ -472,6 +472,7 @@ pub fn default_hello(rev: &str, dim: i32, device: &str) -> WorkerHello {
         ocr_device: None,
         image_embedding: None,
         ocr_model: None,
+        text_revision: None,
     }
 }
 

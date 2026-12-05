@@ -592,6 +592,10 @@ pub struct InferenceSettings {
     /// 0.4.5: threads for background AI work on the CPU; 0 is Auto (efficiency cores on a hybrid
     /// CPU, else the benchmark's pick or a quarter of the logical processors).
     pub cpu_threads: i32,
+    /// Embedding model precision (`crate::embedding_models::EMBEDDING_PRECISIONS`): `auto`
+    /// (fastest passing precision on this device), `fp16`, or `int8`.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub embedding_precision: String,
 }
 
 impl Default for InferenceSettings {
@@ -606,6 +610,7 @@ impl Default for InferenceSettings {
             edition: "full".to_string(),
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
+            embedding_precision: "auto".to_string(),
         }
     }
 }
@@ -1066,7 +1071,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 87] = [
+    let rules: [(&'static str, bool); 88] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1161,6 +1166,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         (
             "inference.cpuThreads",
             range_i32(s.inference.cpu_threads, 0, crate::cpu_threads::CPU_THREADS_MAX),
+        ),
+        (
+            "inference.embeddingPrecision",
+            crate::embedding_models::EMBEDDING_PRECISIONS
+                .contains(&s.inference.embedding_precision.as_str()),
         ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
@@ -1306,5 +1316,25 @@ mod tests {
         assert_eq!(format_image_tokens(0, 140), "Automatic (140)");
         assert_eq!(format_image_tokens(0, 280), "Automatic (280)");
         assert_eq!(format_image_tokens(140, 140), "140");
+    }
+
+    #[test]
+    fn embedding_precision_defaults_to_auto_and_validates() {
+        let mut s = Settings::default();
+        assert_eq!(s.inference.embedding_precision, "auto");
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in ["auto", "fp16", "int8"] {
+            s.inference.embedding_precision = valid.to_string();
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        for invalid in ["", "fp32", "bf16"] {
+            s.inference.embedding_precision = invalid.to_string();
+            assert_eq!(
+                validate_settings(&s),
+                Some("inference.embeddingPrecision"),
+                "invalid={invalid}"
+            );
+        }
     }
 }

@@ -1228,6 +1228,12 @@ impl AgentApi for MockAgent {
             {
                 s.ocr.precision = value
             }
+            "inference.embeddingPrecision"
+                if br_contracts::embedding_models::EMBEDDING_PRECISIONS
+                    .contains(&value.as_str()) =>
+            {
+                s.inference.embedding_precision = value
+            }
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
             "hotkeys.replay" => s.hotkeys.replay = value,
@@ -2496,7 +2502,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
         components: vec![
             ModelComponent {
                 id: "embedder".to_string(),
-                title: "Visual & text search (EmbeddingGemma)".to_string(),
+                title: "BetterRecall Embedding 1.0".to_string(),
                 description: "Multimodal embeddings for hybrid screen and text search.".to_string(),
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 420_000_000,

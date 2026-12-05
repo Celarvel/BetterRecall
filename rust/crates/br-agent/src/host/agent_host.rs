@@ -1842,6 +1842,7 @@ impl AgentHost {
             || old.ocr.device != s.ocr.device
             || old.inference.device != s.inference.device
             || old.inference.edition != s.inference.edition
+            || old.inference.embedding_precision != s.inference.embedding_precision
         {
             let me = self.clone();
             let _ = thread::Builder::new()
@@ -3604,10 +3605,47 @@ impl AgentHost {
         })
     }
 
-    /// 0.4.5-beta.part2: after an OCR or NER device setting change, writes the OCR and NER
+    fn embedding_keep(
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+        s: &Settings,
+        lite: bool,
+        chosen_after_bench: Option<br_contracts::embedding_models::EmbeddingPrecision>,
+    ) -> Option<(&'static str, Vec<&'static str>)> {
+        let comp_id = if lite {
+            br_contracts::embedding_models::COMPONENT_LITE
+        } else {
+            br_contracts::embedding_models::COMPONENT_FULL
+        };
+        let comp = catalog.component(comp_id)?;
+        // Only apply precision selection when the catalog ships the multi-precision ONNX files.
+        let has_precisions = comp.files.iter().any(|f| f.path == "text.fp16.onnx");
+        if !has_precisions {
+            return None;
+        }
+        let dir = models_dir.join(comp_id);
+        let keep = br_contracts::embedding_models::keep_files(
+            &s.inference.embedding_precision,
+            lite,
+            chosen_after_bench,
+            |f| {
+                comp.files
+                    .iter()
+                    .find(|cf| cf.path == f)
+                    .is_some_and(|cf| {
+                        std::fs::metadata(dir.join(f))
+                            .map(|m| m.is_file() && m.len() == cf.size)
+                            .unwrap_or(false)
+                    })
+            },
+        );
+        Some((comp_id, keep))
+    }
+
+    /// 0.4.5-beta.part2: after an OCR, NER, or embedding precision setting change, writes the
     /// choices into `selection.json` and removes variant files no longer chosen. Serialized with
     /// `models_download` via `ocr_choice_gate` so a settings change right before or during
-    /// `models download ocr`/`ner` never races `ModelsDirLock` or leaves the old variant behind.
+    /// `models download` never races `ModelsDirLock` or leaves the old variant behind.
     pub fn apply_ocr_choice(&self) {
         let _gate = self
             .ocr_choice_gate
@@ -3620,9 +3658,18 @@ impl AgentHost {
         let models_dir = DataPaths::models_dir(&self.opt.home, &s);
         let keep = Self::ocr_keep(&models_dir, &s);
         let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
+        let lite = s.inference.edition.trim() == "lite";
+        let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None);
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
             sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
             sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
+            if let Some((cid, ref files)) = emb_keep {
+                sel.keep_only_in(
+                    cid,
+                    &br_contracts::embedding_models::choice_files(lite),
+                    files,
+                );
+            }
         }) {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
             return;
@@ -3641,10 +3688,16 @@ impl AgentHost {
         }
         let home = &self.opt.home;
         let device_cache = DataPaths::device_cache(home);
-        let chosen = std::fs::read_to_string(&device_cache)
+        let device_cache_json = std::fs::read_to_string(&device_cache)
             .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let chosen = device_cache_json
+            .as_ref()
             .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
+        let chosen_precision = device_cache_json
+            .as_ref()
+            .and_then(|v| v["chosen"]["precision"].as_str())
+            .and_then(br_contracts::embedding_models::EmbeddingPrecision::parse);
         // Sweep 13 N1: a benchmark older than the SigLIP 2 install never had SigLIP 2 to choose
         // (Setup's stage 2 writes device.json, then downloads SigLIP 2 on an NPU failure; a user
         // download comes later too), so it says nothing against keeping it.
@@ -3661,6 +3714,8 @@ impl AgentHost {
         let cur = self.core.settings().current();
         let ocr_keep = Self::ocr_keep(models_dir, &cur);
         let ner_keep = Self::ner_keep(models_dir, catalog, &cur);
+        let lite = cur.inference.edition.trim() == "lite";
+        let emb_keep = Self::embedding_keep(models_dir, catalog, &cur, lite, chosen_precision);
         // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
         let res = br_fetch::Selection::update(models_dir, |sel| {
             // 0.4.5-beta.part2: only the OCR recogniser `ocr.model`/`ocr.precision` choose, and
@@ -3675,6 +3730,13 @@ impl AgentHost {
                 &br_contracts::ner_models::choice_files(),
                 &ner_keep,
             );
+            if let Some((cid, ref files)) = emb_keep {
+                sel.keep_only_in(
+                    cid,
+                    &br_contracts::embedding_models::choice_files(lite),
+                    files,
+                );
+            }
             if let Some(model) = chosen
                 && !model.is_empty()
                 && model != br_fetch::selection::SIGLIP
@@ -4587,6 +4649,16 @@ impl AgentControl for AgentHost {
                     &br_contracts::ner_models::choice_files(),
                     &Self::ner_keep(&models_dir, &catalog, &live_settings),
                 );
+                let lite = live_settings.inference.edition.trim() == "lite";
+                if let Some((cid, ref files)) =
+                    Self::embedding_keep(&models_dir, &catalog, &live_settings, lite, None)
+                {
+                    sel.keep_only_in(
+                        cid,
+                        &br_contracts::embedding_models::choice_files(lite),
+                        files,
+                    );
+                }
             }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
@@ -4671,6 +4743,25 @@ impl AgentControl for AgentHost {
                     AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
                 }
                 self.tidy_models(&models_dir, &catalog);
+            } else if target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_FULL)
+                || target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE)
+            {
+                let cur = self.core.settings().current();
+                let lite = target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE);
+                if let Some((cid, ref keep)) =
+                    Self::embedding_keep(&models_dir, &catalog, &cur, lite, None)
+                {
+                    if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+                        sel.keep_only_in(
+                            cid,
+                            &br_contracts::embedding_models::choice_files(lite),
+                            keep,
+                        );
+                    }) {
+                        AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+                    }
+                    self.tidy_models(&models_dir, &catalog);
+                }
             }
             if target.eq_ignore_ascii_case("full") {
                 self.queue_vectorless_screens_in_full();

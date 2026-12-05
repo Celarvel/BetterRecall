@@ -38,6 +38,7 @@ impl WorkerSettingsDiff {
         "ocr.precision",
         // 0.4.5-beta.part2: `ocr.model` `auto` follows the edition.
         "inference.edition",
+        "inference.embeddingPrecision",
     ];
 
     /// Returns a copy of `s` with Automatic (`0`) `inference.imageTokens` resolved to a concrete
@@ -123,6 +124,7 @@ fn get_key(s: &Settings, key: &str) -> String {
         "ocr.model" => s.ocr.model.clone(),
         "ocr.precision" => s.ocr.precision.clone(),
         "inference.edition" => s.inference.edition.clone(),
+        "inference.embeddingPrecision" => s.inference.embedding_precision.clone(),
         _ => String::new(),
     }
 }

@@ -3031,6 +3031,8 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
         model_id: "fake".to_string(),
         revision: "r1".to_string(),
         dim: 4,
+        text_revision: None,
+        text_only: false,
     };
     store.set_embedding(&id_a, &[1.0, 0.0, 0.0, 0.0], &emb).unwrap();
     store.set_embedding(&id_b, &[1.0, 0.0, 0.0, 0.0], &emb).unwrap();

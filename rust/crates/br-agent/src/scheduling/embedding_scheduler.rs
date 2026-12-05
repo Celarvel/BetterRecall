@@ -419,11 +419,20 @@ impl EmbeddingScheduler {
             }
         }
         {
+            let s = (self.inner.settings)();
+            let text_only = !images
+                || !br_contracts::edition::is_on(
+                    br_contracts::Feature::ImageSearch,
+                    br_contracts::Edition::parse(&s.inference.edition),
+                    0,
+                );
             let mut sp = self.inner.space.lock().unwrap_or_else(|e| e.into_inner());
             let info = EmbeddingInfo {
                 model_id: h.model.clone(),
                 revision: h.revision.clone(),
                 dim: h.dim,
+                text_revision: h.text_revision.clone(),
+                text_only,
             };
             if sp.space.as_ref() != Some(&info) {
                 sp.space = Some(info);

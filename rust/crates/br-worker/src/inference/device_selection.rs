@@ -52,6 +52,21 @@ impl DeviceCacheKey {
             format!("{device}|{}", gpu_adapter.trim())
         }
     }
+
+    /// Setting part of the key including `inference.embeddingPrecision` when non-auto.
+    pub fn setting_of_with_precision(
+        device: &str,
+        gpu_adapter: &str,
+        embedding_precision: &str,
+    ) -> String {
+        let base = Self::setting_of(device, gpu_adapter);
+        let p = embedding_precision.trim();
+        if p.is_empty() || p == "auto" {
+            base
+        } else {
+            format!("{base}|p={p}")
+        }
+    }
 }
 
 fn sha256_hex_16(s: &str) -> String {
@@ -74,6 +89,20 @@ pub struct DeviceChoice {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_device_id: Option<String>,
+    /// Chosen precision (`"fp16"` | `"int8"`) for multi-precision ONNX manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<String>,
+}
+
+/// Cached fp16 CPU reference vectors for a manifest hash, used by the embedding precision
+/// self-test (cosine >= 0.95 against fp16 CPU at 140 tokens + `BENCH_TEXT`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrecisionRef {
+    pub model_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image: Vec<f32>,
+    pub text: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +114,8 @@ pub struct DeviceCacheFile {
     pub chosen: Option<DeviceChoice>,
     #[serde(default)]
     pub bench: Option<BenchResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fp16_cpu_ref: Option<PrecisionRef>,
     #[serde(default)]
     pub written_utc: String,
 }
@@ -99,6 +130,19 @@ impl DeviceCache {
         let f_key = f.key.as_ref()?;
         f.chosen.as_ref()?;
         if f_key == key { Some(f) } else { None }
+    }
+
+    /// Reads the cached fp16 CPU reference vectors for `model_hash` even when the device or
+    /// precision setting changed since the cache was written.
+    pub fn read_fp16_ref(path: &Path, model_hash: &str) -> Option<PrecisionRef> {
+        let bytes = std::fs::read(path).ok()?;
+        let f: DeviceCacheFile = serde_json::from_slice(&bytes).ok()?;
+        let r = f.fp16_cpu_ref?;
+        if r.model_hash == model_hash && !r.text.is_empty() {
+            Some(r)
+        } else {
+            None
+        }
     }
 
     pub fn write(path: &Path, f: &DeviceCacheFile) -> std::io::Result<()> {
@@ -177,6 +221,17 @@ pub struct BenchOutcome {
     pub compile_ms: f64,
     pub text_device: Option<DeviceInfo>,
     pub compile_cached: bool,
+    pub precision: Option<String>,
+}
+
+/// Measured precision candidate on one device for [`DevicePolicy::choose_precision`].
+#[derive(Debug, Clone)]
+pub struct PrecisionCandidate {
+    pub precision: String,
+    pub ok: bool,
+    pub total_ms: f64,
+    pub cosine: f64,
+    pub error: Option<String>,
 }
 
 impl BenchOutcome {
@@ -192,6 +247,8 @@ pub struct DevicePolicy;
 
 impl DevicePolicy {
     pub const MIN_COSINE: f64 = 0.999;
+    /// Minimum cosine to the fp16 CPU reference for an embedding precision build (`fp16` / `int8`).
+    pub const PRECISION_MIN_COSINE: f64 = 0.95;
 
     /// Devices to try, CPU always last.
     pub fn allowed(
@@ -262,6 +319,36 @@ impl DevicePolicy {
 
     pub fn accept(cosine: f64, output_has_nan: bool) -> bool {
         !output_has_nan && !cosine.is_nan() && cosine >= Self::MIN_COSINE
+    }
+
+    pub fn accept_precision(cosine: f64, output_has_nan: bool) -> bool {
+        !output_has_nan && !cosine.is_nan() && cosine >= Self::PRECISION_MIN_COSINE
+    }
+
+    /// Resolves the embedding precision on a device given measured candidates and
+    /// `inference.embeddingPrecision` (`"auto"` | `"fp16"` | `"int8"`).
+    /// Returns `(chosen, fell_back)` where `fell_back` is true when a forced precision failed and
+    /// another passing precision was picked instead. Pure.
+    pub fn choose_precision<'a>(
+        setting: &str,
+        candidates: &'a [PrecisionCandidate],
+    ) -> Option<(&'a PrecisionCandidate, bool)> {
+        let s = setting.trim();
+        if s == "fp16" || s == "int8" {
+            if let Some(forced) = candidates.iter().find(|c| c.precision == s && c.ok) {
+                return Some((forced, false));
+            }
+            let fallback = candidates
+                .iter()
+                .filter(|c| c.precision != s && c.ok)
+                .min_by(|a, b| a.total_ms.total_cmp(&b.total_ms))?;
+            return Some((fallback, true));
+        }
+        let best = candidates
+            .iter()
+            .filter(|c| c.ok)
+            .min_by(|a, b| a.total_ms.total_cmp(&b.total_ms))?;
+        Some((best, false))
     }
 
     /// Picks the best passing device outcome across primary and fallback models.

@@ -84,6 +84,7 @@ impl IWorkerEngine for FakeEngine {
             ocr_device: None,
             image_embedding: None,
             ocr_model: None,
+            text_revision: None,
         })
     }
 

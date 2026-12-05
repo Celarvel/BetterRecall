@@ -76,6 +76,7 @@ fn worker_settings_keys_are_pinned() {
             "ocr.model",
             "ocr.precision",
             "inference.edition",
+            "inference.embeddingPrecision",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );

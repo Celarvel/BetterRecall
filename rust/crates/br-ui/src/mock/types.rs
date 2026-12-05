@@ -1188,6 +1188,8 @@ pub struct InferenceSettings {
     pub laptop_mode: String,
     /// 0.4.5 `inference.cpuThreads`: 0 is Auto.
     pub cpu_threads: i32,
+    /// 0.4.5 part3 `inference.embeddingPrecision`: `auto`, `fp16` or `int8`.
+    pub embedding_precision: String,
 }
 
 impl Default for InferenceSettings {
@@ -1202,6 +1204,7 @@ impl Default for InferenceSettings {
             edition: "full".to_string(),
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
+            embedding_precision: "auto".to_string(),
         }
     }
 }
