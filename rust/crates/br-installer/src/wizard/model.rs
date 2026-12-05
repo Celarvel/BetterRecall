@@ -925,11 +925,11 @@ mod tests {
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), None),
-            "Full (about 6.7 GB)"
+            "Full (about 6.8 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat), None),
-            "Minimal (about 3.6 GB)"
+            "Minimal (about 3.8 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Later, Some(&cat), None),

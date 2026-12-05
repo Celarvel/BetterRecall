@@ -1,7 +1,7 @@
 {
   "repo": "Celarvel/BetterRecall-models",
-  "revision": "132090e33f8f89798a472ef7a737802017ba1211",
-  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/132090e33f8f89798a472ef7a737802017ba1211/",
+  "revision": "c5268cec5fff3a68e8540fe343adaa3b13c21866",
+  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/c5268cec5fff3a68e8540fe343adaa3b13c21866/",
   "components": [
     {
       "id": "embeddinggemma-2",
@@ -305,7 +305,7 @@
         "full",
         "minimal"
       ],
-      "bytes": 151131117,
+      "bytes": 266570555,
       "files": [
         {
           "path": "LICENSE",
@@ -319,13 +319,18 @@
         },
         {
           "path": "manifest.json",
-          "size": 3412,
-          "sha256": "d33f1171efde76aa6443d67db1d8f679d050f491dd2f803b00fdf64d4e5f407e"
+          "size": 4076,
+          "sha256": "57f5b87cce3c81f368885fea1607e3e11091fae84ecc155602b9781bb5400349"
+        },
+        {
+          "path": "model.int8.onnx",
+          "size": 115438844,
+          "sha256": "a56c606cc5be3f53a1198662719b3293dfa09023edd59e68e0258f10dfde3932"
         },
         {
           "path": "model.onnx",
-          "size": 138730982,
-          "sha256": "139006aea2cbd8e709d322f056232570de54661f624143be4893aaa387190286"
+          "size": 138730912,
+          "sha256": "9a29e1211217c49ad32519e1fc043813d4d273211de0b56c0d796877d467c8c3"
         },
         {
           "path": "tokenizer.json",
