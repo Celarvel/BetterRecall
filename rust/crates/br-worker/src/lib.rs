@@ -25,6 +25,23 @@ use crate::engine::EngineFactory;
 use crate::hosting::{Log, ProcessHardening, WorkerSettings};
 use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 
+/// Executes `init_mta` strictly before `first_model_step`.
+pub fn run_with_mta_init<T>(
+    init_mta: impl FnOnce(),
+    first_model_step: impl FnOnce() -> T,
+) -> T {
+    init_mta();
+    first_model_step()
+}
+
+/// Initialises the process-wide WinRT MTA and profile-language cache, then runs `build_engine`.
+pub fn start_engine_with_mta<T>(build_engine: impl FnOnce() -> T) -> T {
+    run_with_mta_init(
+        crate::models::ocr::windows_ocr::init_winrt_for_worker,
+        build_engine,
+    )
+}
+
 /// Entry point for `BetterRecall.Worker.exe`.
 ///
 /// Exit codes:
@@ -118,7 +135,7 @@ pub fn run() -> i32 {
         return 4;
     }
 
-    let engine = EngineFactory::create(&settings, &home);
+    let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
     let settings_ref = settings.clone();
     let handler = RequestHandler::new(engine.as_ref(), move || settings_ref.clone());
     let exit = WorkerLoop::run(
@@ -180,7 +197,7 @@ fn bench_once(args: &[String]) -> i32 {
         settings.device,
     ));
     crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
-    let engine = EngineFactory::create(&settings, &home);
+    let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
     let result = match engine.bench() {
         Ok(r) => r,
         Err(e) => {
