@@ -405,6 +405,7 @@ const CHOICES_BG_RELOCK: &[SettingChoice] = &[
     SettingChoice { value: "60", label: "1 hour" },
 ];
 const CHOICES_INF_TOKENS: &[SettingChoice] = &[
+    SettingChoice { value: "0", label: "Automatic" },
     SettingChoice { value: "70", label: "70 (fastest)" },
     SettingChoice { value: "140", label: "140" },
     SettingChoice { value: "280", label: "280 (most detail)" },
@@ -980,7 +981,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "inference.imageTokens", group: "inference", kind: SettingKind::IntChoice,
         label: "Image detail",
-        description: Some("Tokens per image. Fewer is faster."),
+        description: Some("Tokens per image. Fewer is faster. Automatic uses the benchmark's pick for this PC."),
         min: None, max: None, choices: CHOICES_INF_TOKENS, warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -2303,6 +2304,25 @@ mod tests {
         set_string(&mut s, "inference.laptopMode", "igpuOnAcOnly".to_string());
         assert_eq!("igpuOnAcOnly", s.inference.laptop_mode);
         assert!(validate_descriptor(d, &s, None).is_none());
+    }
+
+    #[test]
+    fn image_tokens_choices_include_automatic_first() {
+        let d = find_descriptor("inference.imageTokens").unwrap();
+        assert_eq!("inference", d.group);
+        assert_eq!(SettingKind::IntChoice, d.kind);
+        assert_eq!(("0", "Automatic"), (d.choices[0].value, d.choices[0].label));
+        let values: Vec<&str> = d.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vec!["0", "70", "140", "280"], values);
+        let mut s = Settings::default();
+        assert_eq!(0, get_int(&s, "inference.imageTokens"));
+        assert!(validate_descriptor(d, &s, None).is_none());
+        for valid in [70, 140, 280, 0] {
+            set_int(&mut s, "inference.imageTokens", valid);
+            assert!(validate_descriptor(d, &s, None).is_none(), "valid={valid}");
+        }
+        set_int(&mut s, "inference.imageTokens", 35);
+        assert!(validate_descriptor(d, &s, None).is_some());
     }
 
     #[test]

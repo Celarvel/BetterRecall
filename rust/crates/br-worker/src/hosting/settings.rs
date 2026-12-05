@@ -19,6 +19,8 @@ pub struct WorkerSettings {
     pub device: String,
     pub model_dir: PathBuf,
     pub image_tokens: i32,
+    /// True when the input had `inference.imageTokens == 0` (Automatic) before fallback to 140.
+    pub image_tokens_auto: bool,
     pub idle_exit_s: i32,
     pub dim: i32,
     pub audio_language: String,
@@ -155,10 +157,11 @@ impl WorkerSettings {
         } else {
             "auto".to_string()
         };
+        let image_tokens_auto = inf.image_tokens == 0;
         let image_tokens = if Self::TOKEN_BUDGETS.contains(&inf.image_tokens) {
             inf.image_tokens
         } else {
-            140
+            br_contracts::IMAGE_TOKEN_FALLBACK
         };
         let dim = if Self::DIMS.contains(&s.index.dim) {
             s.index.dim
@@ -233,6 +236,7 @@ impl WorkerSettings {
             device,
             model_dir,
             image_tokens,
+            image_tokens_auto,
             idle_exit_s,
             dim,
             audio_language,

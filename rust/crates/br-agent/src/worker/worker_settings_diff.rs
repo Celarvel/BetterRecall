@@ -3,7 +3,8 @@
 
 //! Worker-side settings diff and partial JSON extraction (`WorkerSettingsDiff.cs`).
 
-use br_contracts::Settings;
+use br_contracts::{BenchReport, Settings};
+use br_core::Recommender;
 use serde_json::{Map, Value};
 
 pub struct WorkerSettingsDiff;
@@ -38,14 +39,43 @@ impl WorkerSettingsDiff {
         "inference.edition",
     ];
 
+    /// Returns a copy of `s` with Automatic (`0`) `inference.imageTokens` resolved to a concrete
+    /// budget (`70`, `140` or `280`) from `bench`.
+    pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
+        let mut out = s.clone();
+        out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench);
+        out
+    }
+
     /// The first worker-side key that differs, or `None` when the running worker is still current.
     pub fn changed(a: &Settings, b: &Settings) -> Option<&'static str> {
-        Self::KEY_NAMES.iter().find(|&&key| get_key(a, key) != get_key(b, key)).copied().map(|v| v as _)
+        Self::changed_with_bench(a, b, None)
+    }
+
+    /// Like [`Self::changed`], resolving Automatic (`0`) `inference.imageTokens` against `bench`.
+    pub fn changed_with_bench(
+        a: &Settings,
+        b: &Settings,
+        bench: Option<&BenchReport>,
+    ) -> Option<&'static str> {
+        let ra = Self::resolved(a, bench);
+        let rb = Self::resolved(b, bench);
+        Self::KEY_NAMES
+            .iter()
+            .find(|&&key| get_key(&ra, key) != get_key(&rb, key))
+            .copied()
+            .map(|v| v as _)
     }
 
     /// The worker keys of `s` as a partial `settings.json` object for `--settings-stdin`.
     pub fn json(s: &Settings) -> String {
-        let full = serde_json::to_value(s).unwrap_or(Value::Object(Map::new()));
+        Self::json_with_bench(s, None)
+    }
+
+    /// Like [`Self::json`], resolving Automatic (`0`) `inference.imageTokens` against `bench`.
+    pub fn json_with_bench(s: &Settings, bench: Option<&BenchReport>) -> String {
+        let resolved = Self::resolved(s, bench);
+        let full = serde_json::to_value(&resolved).unwrap_or(Value::Object(Map::new()));
         let mut out = Map::new();
         for &key in Self::KEY_NAMES {
             let Some((section, name)) = key.split_once('.') else {

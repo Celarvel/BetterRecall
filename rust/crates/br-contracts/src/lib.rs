@@ -58,10 +58,11 @@ pub use models::{
 };
 pub use settings::{
     AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, GovernanceSettings,
-    HotkeySettings, IndexSettings, InferenceSettings, IpcSettings, KeyframeSettings, LogSettings,
-    McpSettings, OcrSettings, PrivacySettings, ReplaySettings, RetentionSettings, SecuritySettings,
-    Settings, StorageSettings, UiSettings, UpdateSettings, all_hotkeys, hotkey_ok, is_abs_path,
-    valid_ai_endpoint, valid_hotkey, valid_ocr_languages, validate_settings,
+    HotkeySettings, IMAGE_TOKEN_BUDGETS, IMAGE_TOKEN_FALLBACK, IndexSettings, InferenceSettings,
+    IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PrivacySettings,
+    ReplaySettings, RetentionSettings, SecuritySettings, Settings, StorageSettings, UiSettings,
+    UpdateSettings, all_hotkeys, format_image_tokens, hotkey_ok, is_abs_path, valid_ai_endpoint,
+    valid_hotkey, valid_ocr_languages, validate_settings,
 };
 pub use text::strip_suffix_ci;
 pub use whisper_languages::WhisperLanguages;

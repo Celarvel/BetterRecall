@@ -565,6 +565,7 @@ pub struct InferenceSettings {
     pub gpu_adapter: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub model_dir: String,
+    /// 0 is Automatic (picks from the last benchmark); explicit budgets are 70, 140 or 280.
     pub image_tokens: i32,
     pub idle_exit_s: i32,
     pub fake: bool,
@@ -587,7 +588,7 @@ impl Default for InferenceSettings {
             device: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
-            image_tokens: 140,
+            image_tokens: 0,
             idle_exit_s: 120,
             fake: false,
             edition: "full".to_string(),
@@ -1020,6 +1021,20 @@ fn non_empty_trimmed_len_128(s: &str) -> bool {
     (1..=128).contains(&n) && !s.trim().is_empty()
 }
 
+/// Concrete image token budgets supported by the vision embedder.
+pub const IMAGE_TOKEN_BUDGETS: [i32; 3] = [70, 140, 280];
+/// Fallback image token budget when `inference.imageTokens` is Automatic (0) and no benchmark applies.
+pub const IMAGE_TOKEN_FALLBACK: i32 = 140;
+
+/// Formats `inference.imageTokens` for status/diagnostics: `"Automatic (140)"` for 0, else `"140"`.
+pub fn format_image_tokens(setting: i32, resolved: i32) -> String {
+    if setting == 0 {
+        format!("Automatic ({resolved})")
+    } else {
+        resolved.to_string()
+    }
+}
+
 /// Allowed `security.foregroundRelockMin` values (0.4.3).
 pub const FOREGROUND_RELOCK_MIN: [i32; 3] = [15, 30, 60];
 /// Allowed `security.backgroundRelockMin` values; 0 relocks at once (0.4.3).
@@ -1121,7 +1136,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ),
         ("inference.gpuAdapter", non_empty_trimmed_len_128(&s.inference.gpu_adapter)),
         ("inference.modelDir", abs_or_empty(&s.inference.model_dir)),
-        ("inference.imageTokens", matches!(s.inference.image_tokens, 70 | 140 | 280)),
+        ("inference.imageTokens", matches!(s.inference.image_tokens, 0 | 70 | 140 | 280)),
         ("inference.idleExitS", range_i32(s.inference.idle_exit_s, 10, 3600)),
         (
             "inference.edition",
@@ -1257,5 +1272,27 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"governance":{"gpuYield":null}}"#).unwrap();
         assert_eq!(s.governance.gpu_yield, "");
         assert_eq!(validate_settings(&s), Some("governance.gpuYield"));
+    }
+
+    #[test]
+    fn image_tokens_defaults_to_auto_validates_and_keeps_stored_140() {
+        let mut s = Settings::default();
+        assert_eq!(s.inference.image_tokens, 0);
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in [0, 70, 140, 280] {
+            s.inference.image_tokens = valid;
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        s.inference.image_tokens = 35;
+        assert_eq!(validate_settings(&s), Some("inference.imageTokens"));
+
+        let stored: Settings = serde_json::from_str(r#"{"inference":{"imageTokens":140}}"#).unwrap();
+        assert_eq!(stored.inference.image_tokens, 140);
+        assert_eq!(validate_settings(&stored), None);
+
+        assert_eq!(format_image_tokens(0, 140), "Automatic (140)");
+        assert_eq!(format_image_tokens(0, 280), "Automatic (280)");
+        assert_eq!(format_image_tokens(140, 140), "140");
     }
 }

@@ -221,6 +221,7 @@ pub struct AgentHost {
     audio_sync: Mutex<()>,
     save_lock: Mutex<()>,
     bench_lock: Mutex<()>,
+    last_bench: Arc<Mutex<Option<BenchReport>>>,
     cts: CancelSource,
     window: Mutex<Option<Arc<MessageWindow>>>,
     /// 0.4.4: br-ui's window in front and the UI's process id (`hello-owner`).
@@ -293,11 +294,19 @@ impl AgentHost {
         let settings_for_json = settings_store.clone();
         let gpu_yield = Arc::new(crate::host::gpu_yield::GpuYield::new(&opt.install_dir));
         let gpu_yield_for_json = gpu_yield.clone();
+        let last_bench = Arc::new(Mutex::new(core.load_bench_report()));
+        let last_bench_for_json = last_bench.clone();
+        let core_for_json = core.clone();
         let launcher = Arc::new(ProcessWorkerLauncher::new(
             worker_exe,
             move || settings_for_eco.current().governance.eco_qos,
             Some(Arc::new(move || {
-                Self::worker_json(&settings_for_json.effective(), gpu_yield_for_json.active())
+                let bench = Self::cached_bench(&last_bench_for_json, &core_for_json);
+                Self::worker_json(
+                    &settings_for_json.effective(),
+                    bench.as_ref(),
+                    gpu_yield_for_json.active(),
+                )
             })),
         ));
         let settings_for_idle = settings_store.clone();
@@ -373,6 +382,7 @@ impl AgentHost {
             audio_sync: Mutex::new(()),
             save_lock: Mutex::new(()),
             bench_lock: Mutex::new(()),
+            last_bench,
             cts: CancelSource::new(),
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
@@ -1779,7 +1789,8 @@ impl AgentHost {
                 c.retry_all();
             }
         }
-        if let Some(key) = WorkerSettingsDiff::changed(&old, &s) {
+        let bench = self.current_bench();
+        if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
             self.supervisor.request_restart(key);
         }
         // 0.4.5-beta.part2: another OCR recogniser, precision, or NER device: keep the chosen
@@ -2192,15 +2203,53 @@ impl AgentHost {
         }
     }
 
+    fn cached_bench(cache: &Mutex<Option<BenchReport>>, core: &CoreHost) -> Option<BenchReport> {
+        if let Some(rep) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Some(rep);
+        }
+        let loaded = core.load_bench_report()?;
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(loaded.clone());
+        Some(loaded)
+    }
+
+    fn current_bench(&self) -> Option<BenchReport> {
+        Self::cached_bench(&self.last_bench, &self.core)
+    }
+
+    /// Raw `inference.imageTokens` setting and its resolved concrete budget (`70`/`140`/`280`).
+    pub fn resolved_image_tokens(&self) -> (i32, i32) {
+        let s = self.settings();
+        let bench = self.current_bench();
+        (
+            s.inference.image_tokens,
+            br_core::Recommender::resolve_image_tokens(&s, bench.as_ref()),
+        )
+    }
+
+    fn apply_bench_report(&self, report: BenchReport) {
+        let s = self.settings();
+        let prev = self.current_bench();
+        let old_tokens = br_core::Recommender::resolve_image_tokens(&s, prev.as_ref());
+        let new_tokens = br_core::Recommender::resolve_image_tokens(&s, Some(&report));
+        *self.last_bench.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+        if old_tokens != new_tokens {
+            AgentLog::info(&format!(
+                "inference.imageTokens: {}",
+                br_contracts::format_image_tokens(s.inference.image_tokens, new_tokens)
+            ));
+            self.supervisor.request_restart("inference.imageTokens");
+        }
+    }
+
     /// The worker's `--settings-stdin` JSON; while yielding the GPU its model devices are
-    /// NPU-else-CPU (0.4.5 `governance.gpuYield`).
-    fn worker_json(s: &Settings, yielding: bool) -> String {
+    /// NPU-else-CPU (0.4.5 `governance.gpuYield`). Automatic (`0`) image tokens are resolved here.
+    fn worker_json(s: &Settings, bench: Option<&BenchReport>, yielding: bool) -> String {
         if yielding {
             let mut y = s.clone();
             br_contracts::gpu_yield::worker_settings_while_yielding(&mut y);
-            WorkerSettingsDiff::json(&y)
+            WorkerSettingsDiff::json_with_bench(&y, bench)
         } else {
-            WorkerSettingsDiff::json(s)
+            WorkerSettingsDiff::json_with_bench(s, bench)
         }
     }
 
@@ -2216,7 +2265,10 @@ impl AgentHost {
             return;
         };
         AgentLog::info(&self.gpu_yield.describe(c, &s));
-        if Self::worker_json(&s, true) != Self::worker_json(&s, false) {
+        let bench = self.current_bench();
+        if Self::worker_json(&s, bench.as_ref(), true)
+            != Self::worker_json(&s, bench.as_ref(), false)
+        {
             if c.active {
                 if sync_stop {
                     self.supervisor.restart_now("gpu-yield");
@@ -2249,7 +2301,9 @@ impl AgentHost {
         self.gpu_yield_tick_inner(seconds.is_some());
         if seconds.is_some() && self.gpu_yield.active() {
             let s = self.settings();
-            if Self::worker_json(&s, true) != Self::worker_json(&s, false)
+            let bench = self.current_bench();
+            if Self::worker_json(&s, bench.as_ref(), true)
+                != Self::worker_json(&s, bench.as_ref(), false)
                 && (self.supervisor.restart_pending() || !self.supervisor.is_running())
             {
                 self.supervisor.restart_now("gpu-yield");
@@ -3880,6 +3934,19 @@ impl AgentControl for AgentHost {
         })?;
         // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
         self.prune_stale_models();
+        let mut updated = self.current_bench().unwrap_or_else(|| BenchReport {
+            ts: Utc::now(),
+            took_ms: 0,
+            hardware: br_contracts::HardwareInfo::default(),
+            inference: None,
+            encoders: Vec::new(),
+            capture: None,
+            search: None,
+            recommendations: Vec::new(),
+            cpu_threads: None,
+        });
+        updated.inference = Some(res.clone());
+        self.apply_bench_report(updated);
         Ok(res)
     }
 
@@ -3931,6 +3998,7 @@ impl AgentControl for AgentHost {
         ));
         // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
         self.prune_stale_models();
+        self.apply_bench_report(report.clone());
         Ok(report)
     }
 

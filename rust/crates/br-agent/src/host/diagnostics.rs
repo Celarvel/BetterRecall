@@ -91,9 +91,11 @@ impl Diagnostics {
             .hello()
             .and_then(|h| h.nsfw_device)
             .unwrap_or_else(|| "not loaded".to_string());
+        let (raw_tokens, resolved_tokens) = host.resolved_image_tokens();
+        let tokens_text = br_contracts::format_image_tokens(raw_tokens, resolved_tokens);
         let _ = writeln!(
             sb,
-            "worker running {}, failures {}, nsfw device {nsfw_dev}",
+            "worker running {}, failures {}, nsfw device {nsfw_dev}, image tokens {tokens_text}",
             sup.is_running(),
             sup.failures()
         );

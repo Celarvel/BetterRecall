@@ -101,3 +101,52 @@ fn cpu_threads_goes_to_the_worker_and_restarts_it() {
     let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&a)).unwrap();
     assert_eq!(0, root["inference"]["cpuThreads"].as_i64().unwrap());
 }
+
+#[test]
+fn automatic_image_tokens_sends_concrete_budget_to_worker() {
+    use br_contracts::{BenchReport, BenchResult, HardwareInfo, TokenBench};
+    use chrono::Utc;
+
+    let s = Settings::default();
+    assert_eq!(0, s.inference.image_tokens);
+
+    // Without a benchmark, Automatic resolves to 140 in worker JSON.
+    let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&s)).unwrap();
+    assert_eq!(140, root["inference"]["imageTokens"].as_i64().unwrap());
+
+    // With a fast benchmark, Automatic resolves to 280.
+    let fast = BenchReport {
+        ts: Utc::now(),
+        took_ms: 100,
+        hardware: HardwareInfo::default(),
+        inference: Some(BenchResult {
+            chosen: "GPU".to_string(),
+            devices: Vec::new(),
+            tokens: Some(vec![
+                TokenBench { device: "GPU".to_string(), image_tokens: 70, image_ms: 40.0 },
+                TokenBench { device: "GPU".to_string(), image_tokens: 140, image_ms: 80.0 },
+                TokenBench { device: "GPU".to_string(), image_tokens: 280, image_ms: 160.0 },
+            ]),
+            chosen_adapter: None,
+        }),
+        encoders: Vec::new(),
+        capture: None,
+        search: None,
+        recommendations: Vec::new(),
+        cpu_threads: None,
+    };
+    let root_fast: serde_json::Value =
+        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&fast))).unwrap();
+    assert_eq!(280, root_fast["inference"]["imageTokens"].as_i64().unwrap());
+
+    // Changing device when bench only has GPU rows shifts Automatic from 280 to 140 and triggers restart.
+    let mut cpu = s.clone();
+    cpu.inference.device = "cpu".to_string();
+    let root_cpu: serde_json::Value =
+        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&cpu, Some(&fast))).unwrap();
+    assert_eq!(140, root_cpu["inference"]["imageTokens"].as_i64().unwrap());
+    assert_eq!(
+        Some("inference.device"),
+        WorkerSettingsDiff::changed_with_bench(&s, &cpu, Some(&fast))
+    );
+}

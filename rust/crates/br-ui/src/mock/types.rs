@@ -1119,6 +1119,58 @@ impl Default for PrivacySettings {
     }
 }
 
+/// Resolves UI `inference.imageTokens` (0 = Automatic) using `br_core::Recommender::pick_image_tokens`.
+pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {
+    if matches!(settings.inference.image_tokens, 70 | 140 | 280) {
+        return settings.inference.image_tokens;
+    }
+    let Some(rep) = report else {
+        return br_contracts::IMAGE_TOKEN_FALLBACK;
+    };
+    let Some(ref inf) = rep.inference else {
+        return br_contracts::IMAGE_TOKEN_FALLBACK;
+    };
+    let dev_setting = settings.inference.device.trim();
+    let device = if dev_setting.is_empty() || dev_setting.eq_ignore_ascii_case("auto") {
+        inf.chosen.as_str()
+    } else {
+        dev_setting
+    };
+    if device.trim().is_empty() || device.eq_ignore_ascii_case("none") {
+        return br_contracts::IMAGE_TOKEN_FALLBACK;
+    }
+    let all_monitors = (rep.hardware.monitors.len() as i32).max(1);
+    let monitors = if settings.capture.monitors.is_empty() {
+        all_monitors
+    } else {
+        let distinct: std::collections::HashSet<i32> =
+            settings.capture.monitors.iter().copied().collect();
+        let n = if !rep.hardware.monitors.is_empty() {
+            distinct
+                .iter()
+                .filter(|&&i| rep.hardware.monitors.iter().any(|m| m.index == i))
+                .count() as i32
+        } else {
+            distinct.len() as i32
+        };
+        n.max(1)
+    };
+    let kps = br_core::Recommender::expected_keyframes_per_second(
+        monitors,
+        settings.capture.interval_ms,
+    );
+    let rows: Vec<br_contracts::TokenBench> = inf
+        .tokens
+        .iter()
+        .map(|t| br_contracts::TokenBench {
+            device: t.device.clone(),
+            image_tokens: t.image_tokens,
+            image_ms: t.image_ms,
+        })
+        .collect();
+    br_core::Recommender::pick_image_tokens(&rows, device, kps)
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct InferenceSettings {
@@ -1142,7 +1194,7 @@ impl Default for InferenceSettings {
             device: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
-            image_tokens: 140,
+            image_tokens: 0,
             idle_exit_s: 120,
             fake: false,
             edition: "full".to_string(),

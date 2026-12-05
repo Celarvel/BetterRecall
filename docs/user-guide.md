@@ -9,7 +9,7 @@ For BetterRecall 0.4.3 on Windows 11 (BetterRecall Lite also on Windows 10 2004 
 3. Choose how to get the models: all of them now, the minimum set, or later from Settings > Models. Downloads resume where they stopped.
 4. BetterRecall starts after install and every time you sign in; turn that off in Task Manager > Startup apps. Its icon sits in the notification area.
 
-On first start BetterRecall asks for consent before it captures anything, then runs a short benchmark to pick settings for your PC.
+On first start BetterRecall asks for consent before it captures anything, then runs a short benchmark to pick settings for your PC. In Settings > Inference, Image detail defaults to Automatic so it follows the benchmark's pick for this PC (or you can choose 70, 140 or 280 tokens).
 
 ## BetterRecall Lite
 

@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use br_contracts::{CoreHostOptions, DataPaths, PurgeNotice, PurgeScope, full_path};
+use br_contracts::{BenchReport, CoreHostOptions, DataPaths, PurgeNotice, PurgeScope, full_path};
 use chrono::{DateTime, Utc};
 
 use crate::ai::{ApiKeyStore, CloudDescriber, DescribeRedactor, PassThroughRedactor};
@@ -148,6 +148,21 @@ impl CoreHost {
 
     pub fn blobs(&self) -> &Arc<BlobCipher> {
         &self.blobs
+    }
+
+    /// Reads the last saved encrypted benchmark report (`cache\bench.json`) when the key is loaded.
+    pub fn load_bench_report(&self) -> Option<BenchReport> {
+        if !self.vault.key_loaded() {
+            return None;
+        }
+        let path = DataPaths::bench_report(&self.options.home);
+        if !path.exists() {
+            return None;
+        }
+        let mut r = self.blobs.open_read(&path).ok()?;
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut r, &mut buf).ok()?;
+        serde_json::from_slice(&buf).ok()
     }
 
     pub fn store(&self) -> Option<Arc<EncryptedStore>> {

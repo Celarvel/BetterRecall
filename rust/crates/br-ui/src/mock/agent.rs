@@ -761,6 +761,12 @@ impl MockAgent {
             }),
         }
     }
+    /// Effective concrete image token budget (`70`/`140`/`280`), resolving `0` (Automatic) against the mock bench.
+    #[allow(dead_code)]
+    pub fn resolved_image_tokens(&self) -> i32 {
+        let st = self.state.lock().unwrap();
+        resolve_ui_image_tokens(&st.settings, st.last_bench.as_ref())
+    }
 }
 
 fn expire_unlock(st: &mut MockState, now: DateTime<Utc>) {
@@ -999,6 +1005,9 @@ impl AgentApi for MockAgent {
             return Err(AgentError::server(
                 "No unlock password is set. Set one in Settings > Security first.",
             ));
+        }
+        if !matches!(next.inference.image_tokens, 0 | 70 | 140 | 280) {
+            return Err(AgentError::server("Invalid inference.imageTokens."));
         }
         if !br_contracts::settings::UI_THEMES.contains(&next.ui.theme.as_str()) {
             return Err(AgentError::server("Invalid ui.theme."));
@@ -2694,33 +2703,35 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
         .find(|e| e.adapter == ARC && e.codec == "av1" && e.layout == "composited" && e.width == 6400 && e.fps == 60)
         .unwrap();
 
-    // Matches MockBench.cs Build(): 5 recommendations
+    // Matches MockBench.cs Build(): omit inference.imageTokens when Automatic (0)
     let interval = f64::from(settings.capture.interval_ms.max(200));
     let kps = 3.0 * 0.3 / (interval / 1000.0);
-    for tok in [280i32, 140, 70] {
-        if let Some(tb) = inference
-            .tokens
-            .iter()
-            .find(|x| x.device == "NPU" && x.image_tokens == tok)
-            && (tb.image_ms / 1000.0) * kps <= 0.5
-        {
-            if settings.inference.image_tokens != tok {
-                let kps_r = (kps * 1000.0).round() / 1000.0;
-                let load_r = ((tb.image_ms / 1000.0) * kps * 100.0 * 10.0).round() / 10.0;
-                recs.push(Recommendation {
-                    key: "inference.imageTokens".to_string(),
-                    value: tok.to_string(),
-                    current: settings.inference.image_tokens.to_string(),
-                    reason: "R_tokens_budget".to_string(),
-                    args: vec![
-                        tok.to_string(),
-                        format_one_decimal(tb.image_ms),
-                        format_one_decimal(kps_r),
-                        format_one_decimal(load_r),
-                    ],
-                });
+    if settings.inference.image_tokens != 0 {
+        for tok in [280i32, 140, 70] {
+            if let Some(tb) = inference
+                .tokens
+                .iter()
+                .find(|x| x.device == "NPU" && x.image_tokens == tok)
+                && (tb.image_ms / 1000.0) * kps <= 0.5
+            {
+                if settings.inference.image_tokens != tok {
+                    let kps_r = (kps * 1000.0).round() / 1000.0;
+                    let load_r = ((tb.image_ms / 1000.0) * kps * 100.0 * 10.0).round() / 10.0;
+                    recs.push(Recommendation {
+                        key: "inference.imageTokens".to_string(),
+                        value: tok.to_string(),
+                        current: settings.inference.image_tokens.to_string(),
+                        reason: "R_tokens_budget".to_string(),
+                        args: vec![
+                            tok.to_string(),
+                            format_one_decimal(tb.image_ms),
+                            format_one_decimal(kps_r),
+                            format_one_decimal(load_r),
+                        ],
+                    });
+                }
+                break;
             }
-            break;
         }
     }
 
@@ -3312,6 +3323,30 @@ mod tests {
         assert_eq!(format_bytes(replays[0].bytes), "76.7 MB");
         assert_eq!(format_bytes(replays[1].bytes), "75.3 MB");
         assert_eq!(format_bytes(replays[2].bytes), "64.5 MB");
+    }
+
+    #[test]
+    fn mock_accepts_automatic_image_tokens_and_resolves_from_bench() {
+        let agent = MockAgent::new(MockOptions::default());
+        assert_eq!(agent.settings().inference.image_tokens, 0);
+        // Default mock bench has NPU 280 tokens at 771.9 ms -> duty 34.7% <= 50% -> 280.
+        assert_eq!(agent.resolved_image_tokens(), 280);
+        // Automatic emits no inference.imageTokens recommendation.
+        let bench = agent.bench_last().unwrap().unwrap();
+        assert!(!bench.recommendations.iter().any(|r| r.key == "inference.imageTokens"));
+
+        // Switching device to CPU resolves Automatic against CPU rows (only 70 fits under 50%).
+        let mut s = agent.settings();
+        s.inference.device = "cpu".to_string();
+        s.inference.image_tokens = 0;
+        let saved = agent.apply_settings(s).unwrap();
+        assert_eq!(saved.inference.image_tokens, 0);
+        assert_eq!(agent.resolved_image_tokens(), 70);
+
+        // Invalid token budget is rejected.
+        let mut bad = agent.settings();
+        bad.inference.image_tokens = 35;
+        assert!(agent.apply_settings(bad).is_err());
     }
 }
 

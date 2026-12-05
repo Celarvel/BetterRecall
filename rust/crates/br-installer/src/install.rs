@@ -1868,23 +1868,23 @@ fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Prog
     }
 }
 
-/// `inference.imageTokens` from `settings.json`, or the default.
+/// `inference.imageTokens` from `settings.json`, or the concrete fallback (`140`) for Automatic/missing.
 fn configured_image_tokens(home: &Path) -> i32 {
     fs::read_to_string(DataPaths::settings_file(home))
         .map(|raw| image_tokens_from_settings(&raw))
-        .unwrap_or_else(|_| Settings::default().inference.image_tokens)
+        .unwrap_or(br_contracts::IMAGE_TOKEN_FALLBACK)
 }
 
 /// Token budgets the worker accepts (`WorkerSettings::TOKEN_BUDGETS`).
-const IMAGE_TOKEN_BUDGETS: [i32; 3] = [70, 140, 280];
+const IMAGE_TOKEN_BUDGETS: [i32; 3] = br_contracts::IMAGE_TOKEN_BUDGETS;
 
 /// Sweep 9 C5: reads `inference.imageTokens` the way the worker's `--bench-once` does (one key
 /// of the wrong type elsewhere in the file keeps every other key), so stage 2 judges the
-/// measured run with the token budget it really used. Unknown or invalid values give 140.
+/// measured run with the token budget it really used. Automatic (0), unknown or invalid values give 140.
 pub fn image_tokens_from_settings(raw: &str) -> i32 {
-    let default = Settings::default().inference.image_tokens;
+    let fallback = br_contracts::IMAGE_TOKEN_FALLBACK;
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(raw)) else {
-        return default;
+        return fallback;
     };
     value
         .get("inference")
@@ -1892,7 +1892,7 @@ pub fn image_tokens_from_settings(raw: &str) -> i32 {
         .and_then(serde_json::Value::as_i64)
         .and_then(|t| i32::try_from(t).ok())
         .filter(|t| IMAGE_TOKEN_BUDGETS.contains(t))
-        .unwrap_or(default)
+        .unwrap_or(fallback)
 }
 
 fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
@@ -2327,6 +2327,7 @@ mod tests {
         let raw = r#"{"capture": {"intervalMs": "2000"}, "inference": {"imageTokens": 280}}"#;
         assert_eq!(image_tokens_from_settings(raw), 280);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 70}}"#), 70);
+        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 0}}"#), 140);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 99}}"#), 140);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": "x"}}"#), 140);
         assert_eq!(image_tokens_from_settings("not json"), 140);
