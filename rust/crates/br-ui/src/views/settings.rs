@@ -1051,11 +1051,12 @@ impl SettingsShellView {
                     get_string(&self.editor.working, d.key)
                 };
                 let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
+                let live_settings = self.agent.settings();
                 let cur_label = d
                     .choices
                     .iter()
                     .find(|c| c.value == cur_val)
-                    .map(|c| choice_label(d.key, c))
+                    .map(|c| choice_label(d.key, c, &live_settings))
                     .unwrap_or(cur_val.as_str())
                     .to_string();
                 let is_open = self.open_dropdown == Some(d.key);
@@ -1078,7 +1079,13 @@ impl SettingsShellView {
                                             self.pw_status.hello_available,
                                         )
                                     })
-                                    .map(|c| SharedString::new_static(choice_label(key, c)))
+                                    .map(|c| {
+                                        SharedString::new_static(choice_label(
+                                            key,
+                                            c,
+                                            &live_settings,
+                                        ))
+                                    })
                                     .collect(),
                             )
                             .disabled(!enabled)
@@ -1740,14 +1747,17 @@ impl SettingsShellView {
                 } else {
                     get_string(&self.editor.working, key)
                 };
+                let live_settings = self.agent.settings();
                 // U15: no "Windows Hello" choice on a PC without Hello (kept while it is the value).
                 let offered: Vec<_> = d
                     .choices
                     .iter()
                     .filter(|c| choice_offered(key, c.value, &cur, self.pw_status.hello_available))
                     .collect();
-                let labels: Vec<SharedString> =
-                    offered.iter().map(|c| choice_label(key, c).into()).collect();
+                let labels: Vec<SharedString> = offered
+                    .iter()
+                    .map(|c| choice_label(key, c, &live_settings).into())
+                    .collect();
                 let vals: Vec<String> = offered.iter().map(|c| c.value.to_string()).collect();
                 let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);
                 (labels, vals, idx, 180.0)
@@ -3075,9 +3085,15 @@ fn action_card_header(title_text: &'static str, description: &'static str, t: &F
 }
 
 /// A choice's label as shown. Language names stay in their own language; only "Same as
-/// Windows" is translated.
-fn choice_label(key: &str, c: &crate::views::settings_schema::SettingChoice) -> &'static str {
-    if key == "ui.language" && c.value != "auto" {
+/// Windows" is translated. `ocr.engine`'s `"onnx"` choice shows the resolved OCR model name.
+fn choice_label(
+    key: &str,
+    c: &crate::views::settings_schema::SettingChoice,
+    s: &crate::mock::Settings,
+) -> &'static str {
+    if key == "ocr.engine" && c.value == "onnx" {
+        crate::views::models_page::resolved_ocr_model_name(s)
+    } else if key == "ui.language" && c.value != "auto" {
         c.label
     } else {
         tr(c.label)
@@ -3306,5 +3322,36 @@ mod password_text_tests {
     fn no_hello_way_out_without_hello() {
         assert!(password_dialog_text(true).contains("Windows Hello"));
         assert!(!password_dialog_text(false).contains("Windows Hello"));
+    }
+
+    #[test]
+    fn ocr_engine_onnx_label_follows_model_and_edition() {
+        use super::choice_label;
+        use crate::mock::Settings;
+        use crate::views::settings_schema::find_descriptor;
+
+        let d = find_descriptor("ocr.engine").unwrap();
+        let onnx = d.choices.iter().find(|c| c.value == "onnx").unwrap();
+        let windows = d.choices.iter().find(|c| c.value == "windows").unwrap();
+
+        let mut s = Settings::default();
+        s.inference.edition = "full".to_string();
+        s.ocr.model = "auto".to_string();
+        assert_eq!(choice_label("ocr.engine", onnx, &s), "BetterRecall OCR");
+        assert_eq!(choice_label("ocr.engine", windows, &s), "Windows");
+
+        s.inference.edition = "lite".to_string();
+        assert_eq!(choice_label("ocr.engine", onnx, &s), "BetterRecall OCR Lite");
+
+        s.inference.edition = "full".to_string();
+        s.ocr.model = "lite".to_string();
+        assert_eq!(choice_label("ocr.engine", onnx, &s), "BetterRecall OCR Lite");
+
+        s.ocr.model = "medium".to_string();
+        assert_eq!(choice_label("ocr.engine", onnx, &s), "BetterRecall OCR");
+
+        s.ocr.model = "original".to_string();
+        assert_eq!(choice_label("ocr.engine", onnx, &s), "PP-OCRv6 small (original)");
+        assert_eq!(choice_label("ocr.engine", windows, &s), "Windows");
     }
 }

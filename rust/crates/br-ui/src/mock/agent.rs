@@ -2311,7 +2311,7 @@ impl AgentApi for MockAgent {
 
     fn models_list(&self) -> ModelsList {
         let st = self.state.lock().unwrap();
-        build_models_list(&st.models_downloaded)
+        build_models_list(&st)
     }
 
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError> {
@@ -2336,13 +2336,13 @@ impl AgentApi for MockAgent {
                 st.models_downloaded.insert(id.to_string());
             }
         }
-        Ok(build_models_list(&st.models_downloaded))
+        Ok(build_models_list(&st))
     }
 
     fn models_remove(&self, id: &str) -> Result<ModelsList, AgentError> {
         let mut st = self.state.lock().unwrap();
         st.models_downloaded.remove(id);
-        Ok(build_models_list(&st.models_downloaded))
+        Ok(build_models_list(&st))
     }
 
     fn update_status(&self) -> UpdateStatus {
@@ -2385,14 +2385,15 @@ fn build_ai_status(st: &MockState) -> AiStatus {
     }
 }
 
-fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
+fn build_models_list(st: &MockState) -> ModelsList {
     let state_of = |id: &str| {
-        if downloaded.contains(id) {
+        if st.models_downloaded.contains(id) {
             "complete".to_string()
         } else {
             "missing".to_string()
         }
     };
+    let ocr_name = crate::views::models_page::resolved_ocr_model_name(&st.settings);
     ModelsList {
         models_dir: r"C:\Users\you\AppData\Local\BetterRecall\models".to_string(),
         repo: "Celarvel/BetterRecall-models".to_string(),
@@ -2408,7 +2409,7 @@ fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
             },
             ModelComponent {
                 id: "ocr".to_string(),
-                title: "Text recognition (PaddleOCR)".to_string(),
+                title: format!("Text recognition ({ocr_name})"),
                 description: "On-device text reading and sensitive-field redaction.".to_string(),
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 95_000_000,

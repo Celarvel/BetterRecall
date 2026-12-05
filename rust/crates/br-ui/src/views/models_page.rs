@@ -32,9 +32,22 @@ use crate::views::settings_schema::{
 };
 use crate::views::templates::TransferRate;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
-use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
+use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS, OcrModel};
 
 const COMBO_POPUP_GAP: f32 = 4.0;
+
+pub(crate) fn ocr_model_name(model: OcrModel) -> &'static str {
+    match model {
+        OcrModel::Medium => tr("BetterRecall OCR"),
+        OcrModel::Lite => tr("BetterRecall OCR Lite"),
+        OcrModel::Original => tr("PP-OCRv6 small (original)"),
+    }
+}
+
+pub(crate) fn resolved_ocr_model_name(s: &crate::mock::Settings) -> &'static str {
+    let lite = crate::views::edition::edition(s) == Edition::Lite;
+    ocr_model_name(OcrModel::resolve(&s.ocr.model, lite))
+}
 
 fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value {
@@ -43,15 +56,15 @@ fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
             tr("BetterRecall OCR on the full edition, BetterRecall OCR Lite on Lite."),
         )),
         "medium" => Some((
-            tr("BetterRecall OCR"),
+            ocr_model_name(OcrModel::Medium),
             tr("Larger and slower than Lite. Slightly better on unusual fonts and on photos of text."),
         )),
         "lite" => Some((
-            tr("BetterRecall OCR Lite"),
+            ocr_model_name(OcrModel::Lite),
             tr("Faster. A little less accurate on unusual fonts and on photos of text."),
         )),
         "original" => Some((
-            tr("PP-OCRv6 small (original)"),
+            ocr_model_name(OcrModel::Original),
             tr("Does not read Vietnamese accents. Better on photos of Chinese and Japanese text."),
         )),
         _ => None,

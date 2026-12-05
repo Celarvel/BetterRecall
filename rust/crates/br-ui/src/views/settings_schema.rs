@@ -358,7 +358,7 @@ const CHOICES_NSFW_DEV: &[SettingChoice] = &[
     SettingChoice { value: "cpu", label: "CPU" },
 ];
 const CHOICES_OCR_ENGINE: &[SettingChoice] = &[
-    SettingChoice { value: "onnx", label: "PaddleOCR" },
+    SettingChoice { value: "onnx", label: "BetterRecall OCR" },
     SettingChoice { value: "windows", label: "Windows" },
 ];
 const CHOICES_OCR_DEV: &[SettingChoice] = &[
@@ -917,7 +917,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ocr.engine", group: "ocr", kind: SettingKind::Choice,
         label: "Engine",
-        description: Some("PaddleOCR reads many scripts and needs its model folder. Windows uses the text recognition languages installed in Windows."),
+        description: Some("The model chosen on the Models page reads many scripts. Windows uses the text recognition languages installed in Windows."),
         min: None, max: None, choices: CHOICES_OCR_ENGINE, warning: None,
         enabled_when: Some(("ocr.enabled", "true")),
     },
@@ -931,7 +931,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ocr.device", group: "ocr", kind: SettingKind::Choice,
         label: "Device",
-        description: Some("Where PaddleOCR runs. Automatic keeps it off the CPU and your graphics cards when it can. If the chosen device fails, the CPU is used."),
+        description: Some("Where the text recognition model runs. Automatic keeps it off the CPU and your graphics cards when it can. If the chosen device fails, the CPU is used."),
         min: None, max: None, choices: CHOICES_OCR_DEV, warning: None,
         enabled_when: Some(("ocr.engine", "onnx")),
     },
@@ -2425,5 +2425,21 @@ mod tests {
         assert!(!has_enough_space(100_000_000, 104_000_000));
         assert_eq!(missing_space_bytes(100_000_000, 104_000_000), 1_000_000);
         assert_eq!(short_revision("abcdef123456"), "abcdef1");
+    }
+
+    #[test]
+    fn no_setting_label_description_or_choice_mentions_paddle_ocr() {
+        for d in ALL_SETTINGS {
+            assert!(!d.label.contains("PaddleOCR"), "{} label", d.key);
+            if let Some(desc) = d.description {
+                assert!(!desc.contains("PaddleOCR"), "{} description", d.key);
+            }
+            if let Some(warn) = d.warning {
+                assert!(!warn.contains("PaddleOCR"), "{} warning", d.key);
+            }
+            for c in d.choices {
+                assert!(!c.label.contains("PaddleOCR"), "{} choice {}", d.key, c.value);
+            }
+        }
     }
 }
