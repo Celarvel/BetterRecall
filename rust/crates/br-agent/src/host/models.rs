@@ -4,7 +4,7 @@
 //! Model catalog inspection and verified Hugging Face downloads for the Models page (R7, stage I4).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -144,6 +144,34 @@ pub fn needed_for_edition(mut list: ModelFileList, catalog: &Catalog, lite: bool
         });
     }
     list
+}
+
+/// Decides whether the agent should automatically download missing `ocr` files reported in
+/// `models-needed.json`. Returns the sorted list of missing `ocr` files when allowed, or
+/// `None` for non-`ocr` components, while a download is running, while an update applies,
+/// on Lite-excluded entries, when no specific files are named, or on a second try for the
+/// same missing set.
+pub fn auto_fetch_ocr(
+    needed: &ModelFileList,
+    catalog: &Catalog,
+    lite: bool,
+    downloading: bool,
+    applying: bool,
+    already_tried: &HashSet<Vec<String>>,
+) -> Option<Vec<String>> {
+    if downloading || applying {
+        return None;
+    }
+    let filtered = needed_for_edition(needed.clone(), catalog, lite);
+    let files = filtered.components.get("ocr")?;
+    if files.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = files.iter().cloned().collect();
+    if already_tried.contains(&list) {
+        return None;
+    }
+    Some(list)
 }
 
 /// 0.4.3: the entries of `cache\models-needed.json` still missing on disk, with their size.
@@ -548,4 +576,132 @@ pub fn download_models(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_catalog(ocr_in_lite: bool) -> Catalog {
+        let mut ocr_sets = vec!["full".to_string(), "minimal".to_string()];
+        if ocr_in_lite {
+            ocr_sets.push("lite".to_string());
+        }
+        Catalog {
+            repo: "Celarvel/BetterRecall-models".to_string(),
+            revision: "0".repeat(40),
+            base_url: "https://huggingface.co/Celarvel/BetterRecall-models/resolve/test"
+                .to_string(),
+            components: vec![
+                Component {
+                    id: "ocr".to_string(),
+                    sets: ocr_sets,
+                    bytes: 20,
+                    files: vec![
+                        br_fetch::CatalogFile {
+                            path: "rec-main.onnx".to_string(),
+                            size: 12,
+                            sha256: "a".repeat(64),
+                            backend: None,
+                        },
+                        br_fetch::CatalogFile {
+                            path: "dict-main.txt".to_string(),
+                            size: 8,
+                            sha256: "b".repeat(64),
+                            backend: None,
+                        },
+                    ],
+                },
+                Component {
+                    id: "siglip2-base".to_string(),
+                    sets: vec!["full".to_string()],
+                    bytes: 40,
+                    files: vec![br_fetch::CatalogFile {
+                        path: "model.onnx".to_string(),
+                        size: 40,
+                        sha256: "c".repeat(64),
+                        backend: None,
+                    }],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn auto_fetch_ocr_decision_rules() {
+        let cat = test_catalog(true);
+        let mut tried: HashSet<Vec<String>> = HashSet::new();
+
+        // Allowed: returns sorted ocr files.
+        let mut ocr_needed = ModelFileList::default();
+        ocr_needed.add("ocr", &["rec-main.onnx", "dict-main.txt"]);
+        let want = vec!["dict-main.txt".to_string(), "rec-main.onnx".to_string()];
+        assert_eq!(
+            Some(want.clone()),
+            auto_fetch_ocr(&ocr_needed, &cat, false, false, false, &tried)
+        );
+
+        // Mixed ocr + non-ocr: returns only ocr files.
+        let mut mixed = ocr_needed.clone();
+        mixed.add("siglip2-base", &[]);
+        assert_eq!(
+            Some(want.clone()),
+            auto_fetch_ocr(&mixed, &cat, false, false, false, &tried)
+        );
+
+        // Non-ocr components only: None.
+        let mut other_only = ModelFileList::default();
+        other_only.add("siglip2-base", &[]);
+        assert_eq!(
+            None,
+            auto_fetch_ocr(&other_only, &cat, false, false, false, &tried)
+        );
+
+        // Whole-component empty ocr set: None.
+        let mut whole_ocr = ModelFileList::default();
+        whole_ocr.add("ocr", &[]);
+        assert_eq!(
+            None,
+            auto_fetch_ocr(&whole_ocr, &cat, false, false, false, &tried)
+        );
+
+        // While downloading: None.
+        assert_eq!(
+            None,
+            auto_fetch_ocr(&ocr_needed, &cat, false, true, false, &tried)
+        );
+
+        // While an update applies: None.
+        assert_eq!(
+            None,
+            auto_fetch_ocr(&ocr_needed, &cat, false, false, true, &tried)
+        );
+
+        // Lite-excluded entry: None when ocr is not in the Lite set.
+        let cat_no_lite_ocr = test_catalog(false);
+        assert_eq!(
+            None,
+            auto_fetch_ocr(&ocr_needed, &cat_no_lite_ocr, true, false, false, &tried)
+        );
+        // Lite-included ocr with Lite-excluded siglip2-base: returns only ocr files.
+        assert_eq!(
+            Some(want.clone()),
+            auto_fetch_ocr(&mixed, &cat, true, false, false, &tried)
+        );
+
+        // Second try for the same missing set: None.
+        tried.insert(want);
+        assert_eq!(
+            None,
+            auto_fetch_ocr(&ocr_needed, &cat, false, false, false, &tried)
+        );
+
+        // A different missing set is still allowed once.
+        let mut other_ocr = ModelFileList::default();
+        other_ocr.add("ocr", &["rec-th.onnx", "dict-th.txt"]);
+        assert_eq!(
+            Some(vec!["dict-th.txt".to_string(), "rec-th.onnx".to_string()]),
+            auto_fetch_ocr(&other_ocr, &cat, false, false, false, &tried)
+        );
+    }
 }

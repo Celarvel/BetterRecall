@@ -1263,3 +1263,135 @@ fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
     assert!(done_saw_pruned, "old NER variant must be pruned before 'done'");
     host.shutdown();
 }
+
+#[test]
+fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
+    let dir = TempDir::new("auto-fetch-ocr");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"ocr"}"#.to_vec();
+    let rec_br = b"rec-br-onnx".to_vec();
+    let rec_main = b"rec-main-onnx".to_vec();
+    let dict_main = b"dict-main-txt".to_vec();
+    let siglip_manifest = br#"{"id":"siglip2-base"}"#.to_vec();
+    let mut files = HashMap::new();
+    files.insert("/ocr/manifest.json".to_string(), manifest.clone());
+    files.insert("/ocr/rec-br.onnx".to_string(), rec_br.clone());
+    files.insert("/ocr/rec-main.onnx".to_string(), rec_main.clone());
+    files.insert("/ocr/dict-main.txt".to_string(), dict_main.clone());
+    files.insert(
+        "/siglip2-base/manifest.json".to_string(),
+        siglip_manifest.clone(),
+    );
+    let server = LocalHttpServer::start(files);
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![
+            Component {
+                id: "ocr".to_string(),
+                sets: vec![
+                    "full".to_string(),
+                    "minimal".to_string(),
+                    "lite".to_string(),
+                ],
+                bytes: 0,
+                files: vec![
+                    catalog_file("manifest.json", &manifest),
+                    catalog_file("rec-br.onnx", &rec_br),
+                    catalog_file("rec-main.onnx", &rec_main),
+                    catalog_file("dict-main.txt", &dict_main),
+                ],
+            },
+            Component {
+                id: "siglip2-base".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 0,
+                files: vec![catalog_file("manifest.json", &siglip_manifest)],
+            },
+        ],
+    );
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
+    fs::write(models.join("ocr").join("rec-br.onnx"), &rec_br).unwrap();
+    let mut sel = br_fetch::Selection::default();
+    sel.exclude(
+        "ocr",
+        Some(&["rec-main.onnx".to_string(), "dict-main.txt".to_string()]),
+    );
+    sel.exclude("siglip2-base", None);
+    sel.save(&models).unwrap();
+
+    // Worker reports missing fallback ocr files AND siglip2-base.
+    br_contracts::ModelFileList::record(
+        &DataPaths::models_needed(&home),
+        "ocr",
+        &["rec-main.onnx", "dict-main.txt"],
+    )
+    .unwrap();
+    br_contracts::ModelFileList::record(&DataPaths::models_needed(&home), "siglip2-base", &[])
+        .unwrap();
+    br_contracts::ModelFileList::record_set(
+        &DataPaths::models_used(&home),
+        "ocr",
+        &["rec-br.onnx"],
+    )
+    .unwrap();
+
+    let restarts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let restarts_cb = Arc::clone(&restarts);
+    host.set_on_worker_restart_for_test(Some(Arc::new(move |why| {
+        restarts_cb.lock().unwrap().push(why.to_string());
+    })));
+
+    // First, offline: fails, keeps models-needed.json offer, and does not retry a second time.
+    host.set_catalog_for_test(Some(make_test_catalog(
+        "http://127.0.0.1:1/",
+        catalog.components.clone(),
+    )));
+    assert!(host.auto_fetch_ocr_now_for_test());
+    assert!(restarts.lock().unwrap().is_empty());
+    assert!(
+        br_contracts::ModelFileList::load(&DataPaths::models_needed(&home))
+            .components
+            .contains_key("ocr")
+    );
+    assert!(
+        !host.auto_fetch_ocr_now_for_test(),
+        "same missing set must not be retried a second time in the same run"
+    );
+
+    // Fresh host with reachable server: downloads only ocr files, updates selection.json,
+    // clears models-used.json for ocr, restarts worker, and leaves siglip2-base untouched.
+    host.shutdown();
+    let host2 = make_test_host(&dir);
+    host2.set_catalog_for_test(Some(catalog));
+    let restarts2 = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let restarts2_cb = Arc::clone(&restarts2);
+    host2.set_on_worker_restart_for_test(Some(Arc::new(move |why| {
+        restarts2_cb.lock().unwrap().push(why.to_string());
+    })));
+    assert!(host2.auto_fetch_ocr_now_for_test());
+    let got: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.contains(&"/ocr/rec-main.onnx".to_string()));
+    assert!(got.contains(&"/ocr/dict-main.txt".to_string()));
+    assert!(models.join("ocr").join("rec-main.onnx").is_file());
+    assert!(models.join("ocr").join("dict-main.txt").is_file());
+    assert!(!models.join("siglip2-base").exists());
+    let remaining_needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&home));
+    assert!(!remaining_needed.components.contains_key("ocr"));
+    assert!(remaining_needed.components.contains_key("siglip2-base"));
+    assert!(
+        !br_fetch::Selection::load(&models)
+            .exclude_files
+            .contains_key("ocr")
+    );
+    assert!(
+        !br_contracts::ModelFileList::load(&DataPaths::models_used(&home))
+            .components
+            .contains_key("ocr")
+    );
+    assert_eq!(*restarts2.lock().unwrap(), vec!["models".to_string()]);
+    host2.shutdown();
+}

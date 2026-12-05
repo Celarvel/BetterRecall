@@ -271,6 +271,7 @@ pub struct AgentHost {
     end_session_writer_budget_ms_for_test: AtomicU64,
     models_downloading: Arc<AtomicBool>,
     ocr_choice_gate: Mutex<()>,
+    ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     update_downloading: Arc<AtomicBool>,
     updater: Arc<UpdateManager>,
     auto_update_thread: Mutex<Option<AutoUpdateHandle>>,
@@ -427,6 +428,7 @@ impl AgentHost {
             end_session_writer_budget_ms_for_test: AtomicU64::new(2500),
             models_downloading,
             ocr_choice_gate: Mutex::new(()),
+            ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             update_downloading,
             updater,
             auto_update_thread: Mutex::new(None),
@@ -1105,6 +1107,13 @@ impl AgentHost {
             Duration::from_secs(10),
             Duration::from_secs(60),
             |h| h.diag_tick(),
+        ));
+        // Auto-fetch wanted-but-missing OCR files reported by the worker (e.g. fallback recogniser).
+        list.push(self.spawn_timer(
+            "BetterRecall.OcrAutoFetchTimer",
+            Duration::from_secs(5),
+            Duration::from_secs(15),
+            |h| h.maybe_auto_fetch_ocr(),
         ));
     }
 
@@ -3127,6 +3136,153 @@ impl AgentHost {
             Ok(()) => AgentLog::info("models: OCR recognisers fetched"),
             Err(e) => AgentLog::warn(&format!("models: OCR recognisers not fetched: {e}")),
         }
+    }
+
+    /// Checks `models-needed.json` and, if the worker reported missing `ocr` files that are
+    /// allowed for automatic download and not yet attempted in this agent run, marks that set
+    /// as tried and returns it.
+    fn plan_auto_fetch_ocr(&self) -> Option<Vec<String>> {
+        let needed_path = DataPaths::models_needed(&self.opt.home);
+        if !needed_path.is_file() {
+            return None;
+        }
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return None;
+        };
+        let live_settings = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        if !models_dir.join("ocr").join("manifest.json").is_file() {
+            return None;
+        }
+        let raw_needed = br_contracts::ModelFileList::load(&needed_path);
+        let lite = br_contracts::Edition::parse(&live_settings.inference.edition)
+            == br_contracts::Edition::Lite;
+        let downloading = self.models_downloading.load(Ordering::Acquire)
+            || self.update_downloading.load(Ordering::Acquire)
+            || br_fetch::models_download_running(&models_dir);
+        let applying = self.updater.is_applying();
+        let mut tried = self
+            .ocr_auto_fetch_tried
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let files = crate::host::models::auto_fetch_ocr(
+            &raw_needed,
+            &catalog,
+            lite,
+            downloading,
+            applying,
+            &tried,
+        )?;
+        let mut ocr_only = br_contracts::ModelFileList::default();
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        ocr_only.add("ocr", &refs);
+        if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
+            return None;
+        }
+        tried.insert(files.clone());
+        Some(files)
+    }
+
+    /// Downloads only the reported missing `ocr` files through the same path as
+    /// `models_download("needed")`, leaving other components in `models-needed.json` untouched.
+    fn download_needed_ocr(&self, files: &[String]) {
+        if self.update_downloading.load(Ordering::Acquire) || self.updater.is_applying() {
+            return;
+        }
+        let Ok((catalog, is_test)) = self.effective_catalog() else {
+            return;
+        };
+        let live_settings = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        let needed_path = DataPaths::models_needed(&self.opt.home);
+
+        AgentLog::info(&format!(
+            "models: auto-downloading needed ocr files: {}",
+            files.join(", ")
+        ));
+
+        if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+            sel.include(&catalog, "ocr", Some(files));
+        }) {
+            AgentLog::warn(&format!(
+                "models: auto-download ocr selection.json failed: {e}"
+            ));
+            return;
+        }
+        {
+            let used_path = DataPaths::models_used(&self.opt.home);
+            let mut used = br_contracts::ModelFileList::load(&used_path);
+            if used.components.remove("ocr").is_some()
+                && let Err(e) = used.save(&used_path)
+            {
+                AgentLog::warn(&format!("models-used.json: {e}"));
+            }
+        }
+
+        let needed_ids = vec!["ocr".to_string()];
+        let ctx = crate::host::models::DownloadContext {
+            models_dir: &models_dir,
+            catalog: &catalog,
+            fast_retries: is_test,
+            downloading_flag: &self.models_downloading,
+            update_downloading_flag: Some(&self.update_downloading),
+            update_applying: Some(&|| self.updater.is_applying()),
+            needed: Some(&needed_ids),
+        };
+        let ct = self.cts.token();
+        let res = crate::host::models::download_models(&ctx, "needed", &mut |_| {}, &ct, || {
+            if let Some(ref hook) = *self
+                .on_worker_restart_for_test
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+            {
+                hook("models");
+            }
+            self.supervisor.request_restart("models");
+        });
+        if let Err(e) = res {
+            AgentLog::warn(&format!("models: auto-download ocr failed: {e}"));
+            return;
+        }
+
+        let mut ocr_only = br_contracts::ModelFileList::default();
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        ocr_only.add("ocr", &refs);
+        if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
+            let mut current = br_contracts::ModelFileList::load(&needed_path);
+            if let Some(set) = current.components.get_mut("ocr") {
+                for f in files {
+                    set.remove(f);
+                }
+                if set.is_empty() {
+                    current.components.remove("ocr");
+                }
+            }
+            if current.is_empty() {
+                let _ = std::fs::remove_file(&needed_path);
+            } else if let Err(e) = current.save(&needed_path) {
+                AgentLog::warn(&format!("models-needed.json: {e}"));
+            }
+        }
+    }
+
+    fn maybe_auto_fetch_ocr(self: &Arc<Self>) {
+        let Some(files) = self.plan_auto_fetch_ocr() else {
+            return;
+        };
+        let me = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name("BetterRecall.OcrAutoFetch".to_string())
+            .spawn(move || me.download_needed_ocr(&files));
+    }
+
+    #[doc(hidden)]
+    pub fn auto_fetch_ocr_now_for_test(&self) -> bool {
+        let Some(files) = self.plan_auto_fetch_ocr() else {
+            return false;
+        };
+        self.download_needed_ocr(&files);
+        true
     }
 
     /// 0.4.5-beta.part2: which of the OCR choice files this PC keeps for the settings `s`.

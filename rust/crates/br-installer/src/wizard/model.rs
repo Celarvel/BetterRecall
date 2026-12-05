@@ -1040,6 +1040,98 @@ mod tests {
     }
 
     #[test]
+    fn planned_ocr_selection_fresh_install_profiles_and_editions() {
+        use std::collections::BTreeSet;
+
+        let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        let set = |items: &[&str]| -> BTreeSet<String> {
+            items.iter().map(|s| (*s).to_string()).collect()
+        };
+
+        // (a) Fresh install, no settings, Intel iGPU only (like HD 630, no NPU), Full edition:
+        // keeps rec-br.onnx + dict-vi.txt, excludes all other variants and the original.
+        let igpu = br_fetch::HardwareProfile {
+            intel_cpu: true,
+            intel_gpu: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            vec!["rec-br.onnx", "dict-vi.txt"],
+            br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, true)
+        );
+        let planned_igpu = crate::install::planned_selection(none, &igpu, none, false, Some(&cat));
+        let ex_igpu = planned_igpu.exclude_files.get("ocr").cloned().unwrap_or_default();
+        assert_eq!(
+            ex_igpu,
+            set(&[
+                "rec-br.fp16.onnx",
+                "rec-br.int8.onnx",
+                "rec-br-lite.onnx",
+                "rec-br-lite.fp16.onnx",
+                "rec-br-lite.int8.onnx",
+                "rec-main.onnx",
+                "dict-main.txt",
+            ])
+        );
+        assert!(!ex_igpu.contains("rec-br.onnx") && !ex_igpu.contains("dict-vi.txt"));
+
+        // (b) Fresh install, no settings, CPU only, Full edition:
+        // keeps rec-br.int8.onnx + dict-vi.txt, excludes all other variants and the original.
+        let cpu = br_fetch::HardwareProfile::default();
+        assert_eq!(
+            vec!["rec-br.int8.onnx", "dict-vi.txt"],
+            br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, false)
+        );
+        let planned_cpu = crate::install::planned_selection(none, &cpu, none, false, Some(&cat));
+        let ex_cpu = planned_cpu.exclude_files.get("ocr").cloned().unwrap_or_default();
+        assert_eq!(
+            ex_cpu,
+            set(&[
+                "rec-br.onnx",
+                "rec-br.fp16.onnx",
+                "rec-br-lite.onnx",
+                "rec-br-lite.fp16.onnx",
+                "rec-br-lite.int8.onnx",
+                "rec-main.onnx",
+                "dict-main.txt",
+            ])
+        );
+        assert!(!ex_cpu.contains("rec-br.int8.onnx") && !ex_cpu.contains("dict-vi.txt"));
+
+        // Lite edition (both iGPU and CPU only): keeps rec-br-lite.int8.onnx + dict-vi.txt.
+        for profile in [&igpu, &cpu] {
+            assert_eq!(
+                vec!["rec-br-lite.int8.onnx", "dict-vi.txt"],
+                br_contracts::ocr_models::wanted_files(
+                    "auto",
+                    "auto",
+                    "auto",
+                    true,
+                    profile.intel_npu,
+                    profile.intel_gpu,
+                )
+            );
+            let planned_lite =
+                crate::install::planned_selection(none, profile, none, true, Some(&cat));
+            let ex_lite = planned_lite.exclude_files.get("ocr").cloned().unwrap_or_default();
+            assert_eq!(
+                ex_lite,
+                set(&[
+                    "rec-br.onnx",
+                    "rec-br.fp16.onnx",
+                    "rec-br.int8.onnx",
+                    "rec-br-lite.onnx",
+                    "rec-br-lite.fp16.onnx",
+                    "rec-main.onnx",
+                    "dict-main.txt",
+                ])
+            );
+            assert!(!ex_lite.contains("rec-br-lite.int8.onnx") && !ex_lite.contains("dict-vi.txt"));
+        }
+    }
+
+    #[test]
     fn edition_preselection_and_system_check_page() {
         use br_contracts::Edition;
         use br_contracts::edition::InstallChoice;
