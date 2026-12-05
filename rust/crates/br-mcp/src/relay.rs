@@ -265,11 +265,15 @@ pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHan
             install_dir.display()
         )));
     }
-    verify_install_outcome(install_dir, &DataPaths::home(), check_install(install_dir))?;
+    let home = DataPaths::home();
+    for path in br_integrity::remove_known_driver_dumps(install_dir) {
+        br_integrity::log_driver_dump_removed_in(&home, install_dir, &path);
+    }
+    verify_install_outcome(install_dir, &home, check_install(install_dir))?;
     let mut child = Command::new(&mcp_exe)
         .args(args)
         .env(InstallLayout::MCP_RELAY_ENV, "1")
-        .current_dir(install_dir)
+        .current_dir(DataPaths::ensure_run_dir(&home))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

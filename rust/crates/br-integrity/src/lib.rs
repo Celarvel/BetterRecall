@@ -830,6 +830,51 @@ pub fn log_failure_in(home: &Path, root: &Path, kind: ProgramKind, err: &Integri
     append_integrity_log(home, root, kind, err);
 }
 
+/// Appends one line to `home\logs\integrity.log` when a known driver dump is removed (ignoring
+/// log I/O errors).
+pub fn log_driver_dump_removed_in(home: &Path, root: &Path, path: &Path) {
+    append_driver_dump_removed_log(home, root, path);
+}
+
+/// Removes known GPU driver dump files (`kernel.errors.txt`, case-insensitive) anywhere under
+/// `root`, returning the removed file paths. Never touches any other unlisted file or follows
+/// symlinks.
+pub fn remove_known_driver_dumps(root: &Path) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    remove_known_driver_dumps_in(root, &mut removed);
+    removed
+}
+
+fn remove_known_driver_dumps_in(dir: &Path, removed: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        children.push((name, entry.path(), ft));
+    }
+    children.sort_by(|a, b| cmp_ordinal_ignore_case(&a.0, &b.0));
+
+    for (name, path, ft) in children {
+        if ft.is_dir() {
+            remove_known_driver_dumps_in(&path, removed);
+        } else if ft.is_file() && is_known_driver_dump(&name) && fs::remove_file(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+}
+
+fn is_known_driver_dump(name: &str) -> bool {
+    name.eq_ignore_ascii_case("kernel.errors.txt")
+}
+
 /// Enforces install integrity at program start.
 ///
 /// In dev/test builds (no `BR_TRUST_ROOT`), returns immediately. If signed by a revoked release
@@ -838,6 +883,13 @@ pub fn log_failure_in(home: &Path, root: &Path, kind: ProgramKind, err: &Integri
 /// errors), shows one `MessageBoxW` for [`ProgramKind::Gui`] or writes to stderr for
 /// [`ProgramKind::Headless`], and exits with code 86 (or 87 on I/O error).
 pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
+    let removed = remove_known_driver_dumps(root);
+    if !removed.is_empty() {
+        let home = DataPaths::home();
+        for path in &removed {
+            append_driver_dump_removed_log(&home, root, path);
+        }
+    }
     match check_install(root) {
         CheckOutcome::Skipped => {}
         CheckOutcome::Ok(signed_by) => {
@@ -1244,6 +1296,22 @@ fn append_trust_log(home: &Path, version: u64, reason: &str) {
             f,
             "{} [trust] ignored stored trust v{version}: {reason}",
             utc_now()
+        );
+    }
+}
+
+fn append_driver_dump_removed_log(home: &Path, root: &Path, path: &Path) {
+    let logs_dir = DataPaths::logs_dir(home);
+    let _ = fs::create_dir_all(&logs_dir);
+    let log_path = logs_dir.join("integrity.log");
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        let _ = writeln!(
+            f,
+            "{} [cleanup] root={} removed known driver dump {}",
+            utc_now(),
+            root.display(),
+            rel.display()
         );
     }
 }

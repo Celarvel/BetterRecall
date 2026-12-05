@@ -626,3 +626,54 @@ fn junk_above_a_good_stored_chain_keeps_the_verified_prefix() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].0, 9);
 }
+
+#[test]
+fn remove_known_driver_dumps_cleans_only_kernel_errors_txt() {
+    let tmp = TempDir::new("driver-dumps");
+    let key = KeyPair::generate();
+    let (_chain, trust) = single_key_trust(&key);
+    create_signed_layout(
+        &tmp.path,
+        "0.4.5",
+        &[
+            ("BetterRecall.Agent.exe", b"agent"),
+            ("worker\\BetterRecall.Worker.exe", b"worker"),
+        ],
+        &key,
+    );
+
+    let root_dump = tmp.path.join("KERNEL.ERRORS.TXT");
+    let nested_dump = tmp.path.join("worker").join("Kernel.Errors.txt");
+    let deep_dir = tmp.path.join("worker").join("sub");
+    fs::create_dir_all(&deep_dir).unwrap();
+    let deep_dump = deep_dir.join("kernel.errors.txt");
+    fs::write(&root_dump, b"intel compiler dump").unwrap();
+    fs::write(&nested_dump, b"intel compiler dump").unwrap();
+    fs::write(&deep_dump, b"intel compiler dump").unwrap();
+
+    // Before cleanup, check_dir stays strict and rejects the dump file.
+    assert!(matches!(
+        check_dir(&tmp.path, &trust, Purpose::Startup),
+        Err(IntegrityError::Unlisted(_))
+    ));
+
+    let removed = br_integrity::remove_known_driver_dumps(&tmp.path);
+    assert_eq!(removed.len(), 3);
+    assert!(!root_dump.exists());
+    assert!(!nested_dump.exists());
+    assert!(!deep_dump.exists());
+
+    // After cleanup, a tree that only had the dump files verifies clean.
+    check_dir(&tmp.path, &trust, Purpose::Startup).expect("tree verifies clean after cleanup");
+
+    // Any other unlisted file is left untouched and still fails verification.
+    let other = tmp.path.join("worker").join("other.errors.txt");
+    fs::write(&other, b"unexpected").unwrap();
+    let removed_again = br_integrity::remove_known_driver_dumps(&tmp.path);
+    assert!(removed_again.is_empty());
+    assert!(other.exists());
+    assert!(matches!(
+        check_dir(&tmp.path, &trust, Purpose::Startup),
+        Err(IntegrityError::Unlisted(ref p)) if p.eq_ignore_ascii_case("worker\\other.errors.txt")
+    ));
+}

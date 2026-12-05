@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use br_contracts::{PipeNames, WorkerHello, WorkerRequest, WorkerResponse};
+use br_contracts::{DataPaths, PipeNames, WorkerHello, WorkerRequest, WorkerResponse};
 use br_core::{CancelSource, CancelToken, PipeStream, win32 as core_win32};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -161,10 +161,9 @@ impl WorkerLauncher for ProcessWorkerLauncher {
         });
 
         let mut cmd = Command::new(&self.worker_exe);
-        cmd.args(&args).creation_flags(CREATE_NO_WINDOW.0);
-        if let Some(dir) = self.worker_exe.parent() {
-            cmd.current_dir(dir);
-        }
+        cmd.args(&args)
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .current_dir(worker_work_dir(home));
         if settings_bytes.is_some() {
             cmd.stdin(Stdio::piped());
         } else {
@@ -1403,5 +1402,51 @@ pub struct WorkerHold<'a> {
 impl Drop for WorkerHold<'_> {
     fn drop(&mut self) {
         self.inner.holds.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Writable per-user working directory for the worker process, outside the install tree so
+/// GPU compiler dump files (e.g. Intel `kernel.errors.txt`) never land in the signed folder.
+pub fn worker_work_dir(home: &Path) -> PathBuf {
+    DataPaths::ensure_run_dir(home)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_work_dir_is_outside_install_and_worker_folders() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .filter(|v| !v.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let root = base.join(format!("worker-cwd-{}", std::process::id()));
+        let install_dir = root.join("install");
+        let worker_dir = install_dir.join("worker");
+        let home = root.join("home");
+
+        let dir = worker_work_dir(&home);
+        assert!(dir.is_dir(), "work dir must be created: {}", dir.display());
+        assert!(
+            !dir.starts_with(&install_dir),
+            "work dir {} must not be inside install dir {}",
+            dir.display(),
+            install_dir.display()
+        );
+        assert!(
+            !dir.starts_with(&worker_dir),
+            "work dir {} must not be inside worker dir {}",
+            dir.display(),
+            worker_dir.display()
+        );
+        assert!(
+            dir.starts_with(&home),
+            "work dir {} should live under home {}",
+            dir.display(),
+            home.display()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

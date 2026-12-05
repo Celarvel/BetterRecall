@@ -69,9 +69,9 @@ impl AgentStart {
             return false;
         };
         let mut cmd = Command::new(&path);
-        if let Some(dir) = path.parent() {
-            cmd.current_dir(dir);
-        }
+        cmd.current_dir(br_contracts::DataPaths::ensure_run_dir(
+            &br_contracts::DataPaths::home(),
+        ));
         cmd.spawn().is_ok()
     }
 }

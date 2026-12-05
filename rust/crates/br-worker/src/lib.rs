@@ -43,6 +43,7 @@ pub fn run() -> i32 {
         return 2;
     };
     let home = parsed.home.clone();
+    let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
 
     // Logging first, so a settings.json parse warning is written; then again at the configured level.
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
@@ -161,6 +162,7 @@ fn bench_once(args: &[String]) -> i32 {
     let Some((out, home)) = parse_bench_once(args) else {
         return 2;
     };
+    let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
     let settings = WorkerSettings::load(&home);
     // Sweep 9 F3 (recheck): Setup's speed check runs this worker too; it gets the same DLL

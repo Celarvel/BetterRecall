@@ -36,6 +36,11 @@ use crate::views::shell::MainShell;
 
 fn main() {
     integrity_gate::enforce();
+    if !std::env::args().any(|a| a == "--mock") {
+        let _ = std::env::set_current_dir(br_contracts::DataPaths::ensure_run_dir(
+            &br_contracts::DataPaths::home(),
+        ));
+    }
     // Sweep 12 V27: the agent's MCP approval prompt runs on its own, before the single-instance
     // check, so it shows while the app is open too.
     if std::env::args().nth(1).as_deref() == Some(approval_prompt::FLAG) {

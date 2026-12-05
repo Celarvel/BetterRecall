@@ -738,10 +738,10 @@ fn ask_fluent(
     cmd.arg("--approval-prompt")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(dir) = exe.parent() {
-        cmd.current_dir(dir);
-    }
+        .stderr(Stdio::null())
+        .current_dir(br_contracts::DataPaths::ensure_run_dir(
+            &br_contracts::DataPaths::home(),
+        ));
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {

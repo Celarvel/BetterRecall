@@ -815,6 +815,12 @@ fn uninstall_with_progress_inner(
     }
 
     if let Some(v1) = resolve_trust_root(opts.trust_root.as_ref()) {
+        for path in br_integrity::remove_known_driver_dumps(&ctx.install_dir) {
+            log_line(
+                &ctx.home,
+                &format!("uninstall: removed known driver dump {}", path.display()),
+            );
+        }
         let check = br_integrity::load_startup_trust_with_root(
             &v1,
             &ctx.home,
@@ -1083,6 +1089,12 @@ fn modify_with_progress_inner(
 
     let mut verified_install_trust: Option<br_integrity::VerifiedTrust> = None;
     if let Some(v1) = resolve_trust_root(opts.trust_root.as_ref()) {
+        for path in br_integrity::remove_known_driver_dumps(&ctx.install_dir) {
+            log_line(
+                &ctx.home,
+                &format!("modify: removed known driver dump {}", path.display()),
+            );
+        }
         let check = br_integrity::load_startup_trust_with_root(
             &v1,
             &ctx.home,
@@ -1312,7 +1324,7 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
     // the release, where any other start exits at once.
     Command::new(&agent)
         .arg(InstallLayout::FROM_SETUP_FLAG)
-        .current_dir(&ctx.install_dir)
+        .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home))
         .spawn()
         .map_err(|e| InstallError::io(format!("starting {}", agent.display()), e))?;
     Ok(())
@@ -1326,10 +1338,8 @@ fn start_ui(ctx: &Ctx) {
         return;
     }
     let mut cmd = Command::new(&ui);
-    cmd.args(["--page", "home"]);
-    if let Some(dir) = ui.parent() {
-        cmd.current_dir(dir);
-    }
+    cmd.args(["--page", "home"])
+        .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home));
     if let Err(e) = cmd.spawn() {
         log_line(&ctx.home, &format!("reopening the UI failed: {e}"));
     }

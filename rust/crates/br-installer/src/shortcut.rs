@@ -30,7 +30,7 @@ pub fn shortcut_path(ctx: &Ctx) -> PathBuf {
 }
 
 /// Creates `<start_menu_dir>\BetterRecall.lnk` pointing at `<install_dir>\BetterRecall.Agent.exe`
-/// with working directory `<install_dir>`.
+/// with a per-user working directory outside `<install_dir>`.
 pub fn create_shortcut(ctx: &Ctx) -> Result<PathBuf, InstallError> {
     fs::create_dir_all(&ctx.start_menu_dir).map_err(|e| {
         InstallError::io(
@@ -42,7 +42,7 @@ pub fn create_shortcut(ctx: &Ctx) -> Result<PathBuf, InstallError> {
     let lnk_path = shortcut_path(ctx);
     let target = ctx.install_dir.join(InstallLayout::AGENT_EXE);
     let target_w = to_wide_nul(&target);
-    let dir_w = to_wide_nul(&ctx.install_dir);
+    let dir_w = to_wide_nul(&br_contracts::DataPaths::ensure_run_dir(&ctx.home));
     let desc_w: Vec<u16> = "BetterRecall".encode_utf16().chain(Some(0)).collect();
     let lnk_w = to_wide_nul(&lnk_path);
 

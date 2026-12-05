@@ -324,6 +324,23 @@ impl DataPaths {
         home.join("cache").join("compiled")
     }
 
+    /// Writable per-user working directory (`<home>\cache\run`) kept outside the install folder
+    /// so GPU/driver dump files never land in the signed install tree.
+    pub fn run_dir(home: &Path) -> PathBuf {
+        home.join("cache").join("run")
+    }
+
+    /// Creates [`Self::run_dir`] on demand and returns it, falling back to `std::env::temp_dir()`
+    /// if the folder cannot be created.
+    pub fn ensure_run_dir(home: &Path) -> PathBuf {
+        let dir = Self::run_dir(home);
+        if std::fs::create_dir_all(&dir).is_ok() {
+            dir
+        } else {
+            env::temp_dir()
+        }
+    }
+
     pub fn device_cache(home: &Path) -> PathBuf {
         home.join("cache").join("device.json")
     }

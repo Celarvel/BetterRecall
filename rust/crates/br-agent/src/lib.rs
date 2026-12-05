@@ -217,6 +217,10 @@ pub fn run_with_args(args: &[String]) -> i32 {
         return 3;
     }
 
+    // Move out of the install folder early (Start menu / legacy launchers may start us there)
+    // so GPU or child-process work cannot drop driver files into the signed install tree.
+    let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
+
     // Sweep 9 C2: while Setup holds its mutex for this data folder (closing the app, swapping
     // files, measuring the models with the worker), no agent runs beside it. Review 3: only
     // Setup's own start (`--from-setup`, right before it releases) waits; any other start (UI, MCP
