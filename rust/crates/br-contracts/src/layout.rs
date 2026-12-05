@@ -312,6 +312,10 @@ impl DataPaths {
         home.join("keys").join("ai-key.bin")
     }
 
+    pub fn settings_guard_file(home: &Path) -> PathBuf {
+        home.join("keys").join("settings-guard.json")
+    }
+
     pub fn models_dir(home: &Path, s: &Settings) -> PathBuf {
         if s.inference.model_dir.trim().is_empty() {
             home.join("models")
@@ -379,6 +383,10 @@ impl DataPaths {
 
     pub fn logs_dir(home: &Path) -> PathBuf {
         home.join("logs")
+    }
+
+    pub fn privacy_log_file(home: &Path) -> PathBuf {
+        Self::logs_dir(home).join("privacy.log")
     }
 
     pub fn agent_pid_file(home: &Path) -> PathBuf {

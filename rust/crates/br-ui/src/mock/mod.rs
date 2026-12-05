@@ -38,6 +38,7 @@ impl AgentErrors {
     pub const UNLOCK_CANCELLED: &'static str = "Unlock cancelled.";
     pub const WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
     pub const UNLOCK_REQUIRED: &'static str = "Unlock required.";
+    pub const PRESENCE_REQUIRED: &'static str = "Presence confirmation required.";
     pub const NOT_FOUND: &'static str = "Not found.";
     pub const INVALID_TOKEN: &'static str = "Invalid or expired token.";
     pub const INTERNAL: &'static str = "Internal error.";
@@ -66,6 +67,11 @@ impl AgentErrors {
     pub const NO_IMAGE: &'static str = "No image to describe.";
     pub const PROVIDER_UNREACHABLE: &'static str = "Provider unreachable.";
     pub const PROVIDER_TIMEOUT: &'static str = "Provider timed out.";
+
+    /// True when the agent refused an action because fresh user presence is required.
+    pub fn is_presence_required(error: &str) -> bool {
+        error.starts_with(Self::PRESENCE_REQUIRED)
+    }
 
     /// `"Invalid capture.intervalMs."` -> `Some("capture.intervalMs")`; anything else -> `None`.
     pub fn invalid_key(error: Option<&str>) -> Option<&str> {
@@ -354,6 +360,9 @@ pub trait AgentApi: Send + Sync {
     fn resume(&self) -> Result<(), AgentError>;
     fn lock(&self) -> Result<(), AgentError>;
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError>;
+    /// Confirms user presence (Windows Hello when `secret` is `None`, or unlock password)
+    /// before lowering privacy protection or consenting.
+    fn confirm_presence(&self, secret: Option<&str>) -> Result<(), AgentError>;
     /// 0.4.3: `foreground`, `background` or `activity` for the UI relock timers (blocking; call
     /// it off the UI thread).
     fn ui_presence(&self, _presence: &'static str) {}

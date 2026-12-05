@@ -37,8 +37,8 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, RecoveryStatus, format_int_commas,
-    friendly_error_text,
+    AgentApi, AgentErrors, AiStatus, BenchResult, EffectiveUnlockMode, PasswordStatus,
+    RecoveryStatus, effective_unlock_mode, format_int_commas, friendly_error_text,
     provider_display_name,
 };
 use crate::theme;
@@ -90,6 +90,8 @@ enum SettingsDialog {
     PasswordRemove { error: Option<String> },
     /// `SecretCards.PromptPassphraseAsync`: Save hit PassphraseNeeded; verify, then save again.
     PassphrasePrompt { error: Option<String> },
+    /// Save lowered privacy protection and needs the unlock password to confirm presence.
+    PresencePrompt { error: Option<String> },
     /// Hello fix 2: the TPM can no longer unwrap the key; protect the in-RAM key with a passphrase.
     PassphraseRescue { error: Option<String> },
     /// Hello fix 3: the new recovery code, shown once.
@@ -789,6 +791,15 @@ impl SettingsShellView {
     }
 
     fn save_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_changes_inner(true, window, cx);
+    }
+
+    fn save_changes_inner(
+        &mut self,
+        allow_presence_retry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.agent_busy {
             return;
         }
@@ -829,7 +840,14 @@ impl SettingsShellView {
         self.run_agent_call(
             move |agent| agent.apply_settings(working),
             move |this, res, window, cx| {
-                this.finish_save(res, theme_changed, ocr_download_needed, window, cx)
+                this.finish_save(
+                    res,
+                    theme_changed,
+                    ocr_download_needed,
+                    allow_presence_retry,
+                    window,
+                    cx,
+                )
             },
             window,
             cx,
@@ -841,6 +859,7 @@ impl SettingsShellView {
         res: Result<crate::mock::Settings, crate::mock::AgentError>,
         theme_changed: bool,
         ocr_download_needed: bool,
+        allow_presence_retry: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -862,10 +881,51 @@ impl SettingsShellView {
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, tr("Settings saved.").to_string()));
             }
+            Err(err) if allow_presence_retry && AgentErrors::is_presence_required(&err.message) => {
+                if effective_unlock_mode(self.agent.as_ref()) == EffectiveUnlockMode::Password {
+                    self.passphrase_input.update(cx, |i, cx| {
+                        i.set_value(String::new(), window, cx);
+                        i.set_placeholder(tr("Unlock password"), window, cx);
+                        i.focus(window, cx);
+                    });
+                    self.dialog = Some(SettingsDialog::PresencePrompt { error: None });
+                } else {
+                    self.run_agent_call(
+                        move |agent| agent.confirm_presence(None),
+                        |this, confirm_res, window, cx| match confirm_res {
+                            Ok(()) => this.save_changes_inner(false, window, cx),
+                            Err(e)
+                                if crate::views::bypass::error_is_one_of(
+                                    &e.message,
+                                    &[AgentErrors::HELLO_MISSING],
+                                ) && this.agent.password_status().set =>
+                            {
+                                this.passphrase_input.update(cx, |i, cx| {
+                                    i.set_value(String::new(), window, cx);
+                                    i.set_placeholder(tr("Unlock password"), window, cx);
+                                    i.focus(window, cx);
+                                });
+                                this.dialog = Some(SettingsDialog::PresencePrompt { error: None });
+                            }
+                            Err(_) => {
+                                this.save_bar = Some((
+                                    InfoBarSeverity::Warning,
+                                    tr(PRESENCE_CANCEL_TEXT).to_string(),
+                                ));
+                            }
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
             Err(err) if is_passphrase_needed(&err.message) => {
                 // SettingsSaveFlow.SaveWithPassphraseAsync: ask, verify, then the same Save again.
                 self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
-                self.passphrase_input.update(cx, |i, cx| i.focus(window, cx));
+                self.passphrase_input.update(cx, |i, cx| {
+                    i.set_placeholder(tr("Passphrase"), window, cx);
+                    i.focus(window, cx);
+                });
             }
             Err(err) => {
                 self.save_locked = is_store_locked(&err);
@@ -2114,6 +2174,78 @@ impl SettingsShellView {
                             i.set_value(String::new(), window, cx);
                         });
                         this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::PresencePrompt { error } => {
+                let body_el = v_flex()
+                    .gap(px(8.0))
+                    .min_w(px(320.0))
+                    .child(
+                        body(tr("Lowering privacy protection needs your unlock password."))
+                            .text_color(t.text_primary),
+                    )
+                    .child(render_fluent_text_box(
+                        "settings-presence-box",
+                        &self.passphrase_input,
+                        false,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    ))
+                    .when_some(error.clone(), |col, e| {
+                        col.child(caption(e).text_color(t.system_critical))
+                    })
+                    .into_any_element();
+
+                Some(render_content_dialog_async(
+                    "settings-presence-dlg",
+                    tr("Confirm it is you"),
+                    body_el,
+                    tr("Continue"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        let pass = this.passphrase_input.read(cx).value().to_string();
+                        if pass.is_empty() || this.agent_busy {
+                            return;
+                        }
+                        this.passphrase_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        this.run_agent_call(
+                            move |agent| agent.confirm_presence(Some(&pass)),
+                            |this, res, window, cx| match res {
+                                Ok(()) => {
+                                    this.dialog = None;
+                                    this.save_changes_inner(false, window, cx);
+                                }
+                                Err(err) => {
+                                    this.dialog = Some(SettingsDialog::PresencePrompt {
+                                        error: Some(friendly_error_text(
+                                            err.kind,
+                                            Some(&err.message),
+                                        )),
+                                    });
+                                }
+                            },
+                            window,
+                            cx,
+                        );
+                    }),
+                    cx.listener(|this, _, window, cx| {
+                        this.passphrase_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                        });
+                        this.dialog = None;
+                        this.save_bar = Some((
+                            InfoBarSeverity::Warning,
+                            tr(PRESENCE_CANCEL_TEXT).to_string(),
+                        ));
                         cx.notify();
                     }),
                 ))
@@ -3571,5 +3703,52 @@ mod password_text_tests {
         assert_eq!(ed.working.ocr.engine, "onnx");
         assert_eq!(ed.working.ocr.model, "medium");
         assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));
+    }
+
+    #[test]
+    fn save_retries_after_confirm_presence_and_cancel_keeps_dirty() {
+        use super::save_with_presence_retry;
+        use crate::mock::{AgentApi, AgentErrors, MockAgent, MockOptions};
+        use crate::views::settings_schema::SettingsEditor;
+        let agent = MockAgent::new(MockOptions::default());
+        let mut ed = SettingsEditor::new(agent.settings());
+        ed.working.security.exclude_own_windows = false;
+        assert!(!ed.changed_keys().is_empty());
+
+        // Cancel path: confirm fails -> returns Err(cancelled=true) and editor stays dirty.
+        let cancel_res = save_with_presence_retry(&agent, ed.working.clone(), || {
+            Err(crate::mock::AgentError::server(AgentErrors::UNLOCK_CANCELLED))
+        });
+        assert!(matches!(cancel_res, Err((_, true))));
+        assert!(!ed.changed_keys().is_empty());
+        assert!(agent.settings().security.exclude_own_windows);
+
+        // Retry path: confirm_presence succeeds -> apply_settings retried once and succeeds.
+        let saved = save_with_presence_retry(&agent, ed.working.clone(), || {
+            agent.confirm_presence(None)
+        })
+        .unwrap();
+        assert!(!saved.security.exclude_own_windows);
+        ed.load(saved);
+        assert!(ed.changed_keys().is_empty());
+    }
+}
+
+const PRESENCE_CANCEL_TEXT: &str =
+    "Not saved: lowering privacy protection needs you to confirm it is you.";
+
+#[cfg(test)]
+fn save_with_presence_retry(
+    agent: &dyn AgentApi,
+    working: crate::mock::Settings,
+    confirm: impl FnOnce() -> Result<(), crate::mock::AgentError>,
+) -> Result<crate::mock::Settings, (crate::mock::AgentError, bool)> {
+    match agent.apply_settings(working.clone()) {
+        Ok(saved) => Ok(saved),
+        Err(err) if AgentErrors::is_presence_required(&err.message) => match confirm() {
+            Ok(()) => agent.apply_settings(working).map_err(|e| (e, false)),
+            Err(e) => Err((e, true)),
+        },
+        Err(err) => Err((err, false)),
     }
 }

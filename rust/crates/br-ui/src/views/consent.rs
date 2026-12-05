@@ -9,18 +9,24 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
-use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card};
+use crate::fluent::controls::{
+    FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_content_dialog_async,
+    render_fluent_text_box,
+};
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, title};
+use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::tr;
-use crate::mock::AgentApi;
+use crate::mock::{
+    AgentApi, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text,
+};
 use crate::views::settings::SettingsNavigateCb;
 
 pub type ConsentHideCb = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -40,6 +46,8 @@ pub struct ConsentView {
     /// B5: the consent call is running off the GPUI thread.
     agree_busy: bool,
     error: Option<String>,
+    pw_dialog: Option<Option<String>>,
+    pw_input: Option<Entity<InputState>>,
     focus_handle: FocusHandle,
     agree_focus_handle: FocusHandle,
 }
@@ -60,6 +68,8 @@ impl ConsentView {
             consented_here: false,
             agree_busy: false,
             error: None,
+            pw_dialog: None,
+            pw_input: None,
             focus_handle,
             agree_focus_handle,
         }
@@ -72,7 +82,68 @@ impl ConsentView {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.consented_here = false;
         self.error = None;
+        self.pw_dialog = None;
         cx.notify();
+    }
+
+    fn ensure_pw_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(ref inp) = self.pw_input {
+            return inp.clone();
+        }
+        let inp = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr("Unlock password"))
+        });
+        self.pw_input = Some(inp.clone());
+        inp
+    }
+
+    fn run_consent_call(
+        &mut self,
+        secret: Option<String>,
+        confirm_first: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agree_busy {
+            return;
+        }
+        self.agree_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    if confirm_first {
+                        agent.confirm_presence(secret.as_deref())?;
+                    }
+                    agent.consent()
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.agree_busy = false;
+                match res {
+                    Ok(()) => {
+                        this.error = None;
+                        this.pw_dialog = None;
+                        this.consented_here = true;
+                        cx.emit(ConsentEvent::Agreed);
+                    }
+                    Err(e) => {
+                        if this.pw_dialog.is_some() {
+                            this.pw_dialog = Some(Some(friendly_error_text(
+                                e.kind,
+                                Some(&e.message),
+                            )));
+                        } else {
+                            this.error = Some(e.message);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -263,36 +334,83 @@ impl Render for ConsentView {
                                         .focus_handle(self.agree_focus_handle.clone())
                                         .label(tr("I agree, start capturing"))
                                         .disabled(self.agree_busy)
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
                                             if this.agree_busy {
                                                 return;
                                             }
-                                            this.agree_busy = true;
-                                            cx.notify();
-                                            let agent = this.agent.clone();
-                                            cx.spawn(async move |weak, cx| {
-                                                let res = cx
-                                                    .background_spawn(async move { agent.consent() })
-                                                    .await;
-                                                let _ = weak.update(cx, |this, cx| {
-                                                    this.agree_busy = false;
-                                                    match res {
-                                                        Ok(()) => {
-                                                            this.error = None;
-                                                            this.consented_here = true;
-                                                            cx.emit(ConsentEvent::Agreed);
-                                                        }
-                                                        Err(e) => {
-                                                            this.error = Some(e.message);
-                                                        }
-                                                    }
-                                                    cx.notify();
+                                            let pw = this.agent.password_status();
+                                            if !pw.hello_available && !pw.set {
+                                                this.run_consent_call(None, false, cx);
+                                            } else if effective_unlock_mode(this.agent.as_ref())
+                                                == EffectiveUnlockMode::Password
+                                            {
+                                                let inp = this.ensure_pw_input(window, cx);
+                                                inp.update(cx, |i, cx| {
+                                                    i.set_value(String::new(), window, cx);
+                                                    i.focus(window, cx);
                                                 });
-                                            })
-                                            .detach();
+                                                this.pw_dialog = Some(None);
+                                                cx.notify();
+                                            } else {
+                                                this.run_consent_call(None, true, cx);
+                                            }
                                         })),
                                 ),
                 )
+            })
+            .when_some(self.pw_dialog.clone(), |root, dlg_err| {
+                if let Some(ref inp) = self.pw_input {
+                    let body_el = v_flex()
+                        .gap(px(8.0))
+                        .min_w(px(320.0))
+                        .child(
+                            body(tr("Enter your unlock password to start capturing."))
+                                .text_color(t.text_primary),
+                        )
+                        .child(render_fluent_text_box(
+                            "consent-presence-box",
+                            inp,
+                            false,
+                            true,
+                            None,
+                            window,
+                            cx,
+                        ))
+                        .when_some(dlg_err, |col, e| {
+                            col.child(caption(e).text_color(t.system_critical))
+                        })
+                        .into_any_element();
+                    root.child(render_content_dialog_async(
+                        "consent-presence-dlg",
+                        tr("Confirm it is you"),
+                        body_el,
+                        tr("Continue"),
+                        tr("Cancel"),
+                        true,
+                        false,
+                        &t,
+                        cx.listener(|this, _, window, cx| {
+                            let Some(ref inp) = this.pw_input else {
+                                return;
+                            };
+                            let pass = inp.read(cx).value().to_string();
+                            if pass.is_empty() || this.agree_busy {
+                                return;
+                            }
+                            inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            this.run_consent_call(Some(pass), true, cx);
+                        }),
+                        cx.listener(|this, _, window, cx| {
+                            if let Some(ref inp) = this.pw_input {
+                                inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            }
+                            this.pw_dialog = None;
+                            cx.notify();
+                        }),
+                    ))
+                } else {
+                    root
+                }
             })
     }
 }

@@ -181,6 +181,7 @@ struct MockState {
     password_blocked_until: Option<DateTime<Utc>>,
     ai_key_set: bool,
     last_unlock: Option<DateTime<Utc>>,
+    last_presence: Option<DateTime<Utc>>,
     mcp_approvals: Vec<McpStandingApproval>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
     describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
@@ -723,6 +724,7 @@ impl MockAgent {
                 password_blocked_until: None,
                 ai_key_set: true,
                 last_unlock: None,
+            last_presence: None,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
                 models_downloaded: ["embedder", "ocr"]
@@ -1030,6 +1032,19 @@ impl AgentApi for MockAgent {
         }
         // Preserve read-only capture.consented
         next.capture.consented = st.settings.capture.consented;
+        if let (Some(old_c), Some(new_c)) = (
+            to_contract_settings(&st.settings),
+            to_contract_settings(&next),
+        ) {
+            let weakened = br_contracts::weakened_keys(&old_c, &new_c);
+            if !weakened.is_empty() && !has_fresh_presence(&st) {
+                return Err(AgentError::server(format!(
+                    "{} ({})",
+                    AgentErrors::PRESENCE_REQUIRED,
+                    weakened.join(", ")
+                )));
+            }
+        }
         if !next.privacy.search_history {
             st.history.clear();
         }
@@ -1039,24 +1054,31 @@ impl AgentApi for MockAgent {
 
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
+        let before = st.settings.clone();
+        let mut candidate = st.settings.clone();
         if matches!(key, "ai.bypassPermissions" | "mcp.bypassPermissions") {
-            // Same rule as the agent: turning Bypass on needs an unlock in the last 60 s.
-            let now = st.now();
-            if value
-                && st
-                    .last_unlock
-                    .is_none_or(|t| now - t > chrono::Duration::seconds(60))
-            {
-                return Err(AgentError::server(AgentErrors::UNLOCK_REQUIRED));
-            }
             if key == "ai.bypassPermissions" {
-                st.settings.ai.bypass_permissions = value;
+                candidate.ai.bypass_permissions = value;
             } else {
-                st.settings.mcp.bypass_permissions = value;
+                candidate.mcp.bypass_permissions = value;
             }
+            if let (Some(old_c), Some(new_c)) = (
+                to_contract_settings(&before),
+                to_contract_settings(&candidate),
+            ) {
+                let weakened = br_contracts::weakened_keys(&old_c, &new_c);
+                if !weakened.is_empty() && !has_fresh_presence(&st) {
+                    return Err(AgentError::server(format!(
+                        "{} ({})",
+                        AgentErrors::PRESENCE_REQUIRED,
+                        weakened.join(", ")
+                    )));
+                }
+            }
+            st.settings = candidate;
             return Ok(st.settings.clone());
         }
-        let s = &mut st.settings;
+        let s = &mut candidate;
         match key {
             "capture.enabled" => s.capture.enabled = value,
             "capture.eventTriggers" => s.capture.event_triggers = value,
@@ -1079,9 +1101,6 @@ impl AgentApi for MockAgent {
             "privacy.recordSite" => s.privacy.record_site = value,
             "privacy.searchHistory" => {
                 s.privacy.search_history = value;
-                if !value {
-                    st.history.clear();
-                }
             }
             "privacy.redactPasswords" => s.privacy.redact_passwords = value,
             "privacy.redactCards" => s.privacy.redact_cards = value,
@@ -1119,6 +1138,23 @@ impl AgentApi for MockAgent {
             "update.auto" => s.update.auto = value,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
+        if let (Some(old_c), Some(new_c)) = (
+            to_contract_settings(&before),
+            to_contract_settings(&candidate),
+        ) {
+            let weakened = br_contracts::weakened_keys(&old_c, &new_c);
+            if !weakened.is_empty() && !has_fresh_presence(&st) {
+                return Err(AgentError::server(format!(
+                    "{} ({})",
+                    AgentErrors::PRESENCE_REQUIRED,
+                    weakened.join(", ")
+                )));
+            }
+        }
+        if !candidate.privacy.search_history {
+            st.history.clear();
+        }
+        st.settings = candidate;
         Ok(st.settings.clone())
     }
 
@@ -1293,8 +1329,18 @@ impl AgentApi for MockAgent {
         Ok(until)
     }
 
+    fn confirm_presence(&self, _secret: Option<&str>) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        st.last_presence = Some(now);
+        Ok(())
+    }
+
     fn consent(&self) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
+        if !has_fresh_presence(&st) && (st.hello_available || st.password_set) {
+            return Err(AgentError::server(AgentErrors::PRESENCE_REQUIRED));
+        }
         st.settings.capture.consented = true;
         Ok(())
     }
@@ -2997,6 +3043,20 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
     out
 }
 
+fn to_contract_settings(s: &Settings) -> Option<br_contracts::Settings> {
+    let val = serde_json::to_value(s).ok()?;
+    serde_json::from_value(val).ok()
+}
+
+fn has_fresh_presence(st: &MockState) -> bool {
+    let now = st.now();
+    let latest = match (st.last_unlock, st.last_presence) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    latest.is_some_and(|t| now - t <= Duration::seconds(60))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3006,7 +3066,11 @@ mod tests {
     fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {
         let agent = MockAgent::new(MockOptions::default());
         let err = agent.set_bool_setting("mcp.bypassPermissions", true).unwrap_err();
-        assert_eq!(AgentErrors::UNLOCK_REQUIRED, err.message);
+        assert!(
+            AgentErrors::is_presence_required(&err.message),
+            "got {}",
+            err.message
+        );
         agent.unlock(None).unwrap();
         assert!(agent.set_bool_setting("mcp.bypassPermissions", true).unwrap().mcp.bypass_permissions);
         // Turning it off needs nothing.
@@ -3156,6 +3220,7 @@ mod tests {
         let agent = MockAgent::new(MockOptions::default());
         agent.set_bool_setting("capture.enabled", false).unwrap();
         assert!(!agent.status().capturing);
+        agent.confirm_presence(None).unwrap();
         agent.set_bool_setting("audio.system", true).unwrap();
         assert!(agent.status().audio.system);
         assert!(!agent.status().audio.mic);

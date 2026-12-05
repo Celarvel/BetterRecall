@@ -1069,6 +1069,18 @@ impl AgentApi for PipeAgent {
         Ok(reply.until.unwrap_or_else(Utc::now))
     }
 
+    fn confirm_presence(&self, secret: Option<&str>) -> Result<(), AgentError> {
+        let _topmost = secret
+            .is_none_or(str::is_empty)
+            .then(|| self.before_hello());
+        let mut line = String::from("confirm-presence");
+        if let Some(p) = secret.filter(|p| !p.is_empty()) {
+            line.push(' ');
+            line.push_str(p);
+        }
+        self.send_main_raw(&line).into_unit()
+    }
+
     fn ui_presence(&self, presence: &'static str) {
         self.state.write().unwrap().last_presence = Some(presence);
         if self.send_main_raw(&format!("presence {presence}")).ok && presence == "background" {

@@ -1543,6 +1543,13 @@ impl Render for MainShell {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
                                 .detach();
+                        } else if code.starts_with("privacy-restored:")
+                            || code == "privacy-tampered"
+                            || code.starts_with("privacy-tampered:")
+                        {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move { agent.notice_dismiss("privacy-restored") })
+                                .detach();
                         }
                         this.closed_warnings.push((code.clone(), std::time::Instant::now()));
                         cx.notify();
@@ -2179,6 +2186,36 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "privacy-tampered" => (
+                tr("Privacy record changed outside BetterRecall").to_string(),
+                tr("BetterRecall's privacy record was changed outside the app.").to_string(),
+                true,
+                false,
+            ),
+            other if other.starts_with("privacy-tampered:") => {
+                let keys = other.strip_prefix("privacy-tampered:").unwrap_or_default();
+                (
+                    tr("Privacy record changed outside BetterRecall").to_string(),
+                    trf(
+                        "BetterRecall's privacy record was changed outside the app. Restored: {0}",
+                        &[&keys],
+                    ),
+                    true,
+                    false,
+                )
+            }
+            other if other.starts_with("privacy-restored:") => {
+                let keys = other.strip_prefix("privacy-restored:").unwrap_or_default();
+                (
+                    tr("Privacy settings were restored").to_string(),
+                    trf(
+                        "Privacy settings were changed outside BetterRecall and were restored: {0}",
+                        &[&keys],
+                    ),
+                    true,
+                    false,
+                )
+            }
             other => (
                 tr("BetterRecall reported a problem").to_string(),
                 trf("Warning code: {0}. The log has details.", &[&other]),

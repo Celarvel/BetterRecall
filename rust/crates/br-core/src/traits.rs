@@ -85,6 +85,14 @@ pub trait AgentControl: Send + Sync {
     fn verify_user(&self, _ct: &CancelToken) -> HelloVerifyResult {
         HelloVerifyResult::DeviceNotPresent
     }
+    /// Windows Hello check with a custom prompt message (e.g. `confirm-presence`).
+    fn verify_user_message(&self, _message: &str, ct: &CancelToken) -> HelloVerifyResult {
+        self.verify_user(ct)
+    }
+    /// Raises a Windows notification toast when privacy protection is lowered or restored.
+    fn notify_privacy(&self, _title: &str, _body: &str) {}
+    /// Dismisses the privacy-restored warning banner.
+    fn dismiss_privacy_restored_notice(&self) {}
     fn lock(&self);
     fn consent(&self);
     fn save_replay(&self, ct: &CancelToken) -> Result<ReplayClip, AgentError>;

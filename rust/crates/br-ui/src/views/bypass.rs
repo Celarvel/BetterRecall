@@ -193,7 +193,14 @@ impl BypassFlow {
     pub fn failed(&mut self, e: &AgentError) {
         self.busy = false;
         // Sweep 12 Dc14: live errors carry the friendly text; match it and the wire string.
-        if error_is_one_of(&e.message, &[AgentErrors::UNLOCK_REQUIRED, AgentErrors::HELLO_MISSING]) {
+        if error_is_one_of(
+            &e.message,
+            &[
+                AgentErrors::UNLOCK_REQUIRED,
+                AgentErrors::PRESENCE_REQUIRED,
+                AgentErrors::HELLO_MISSING,
+            ],
+        ) {
             self.show_pass = true;
         }
         // Sweep 10 L7: no Hello and no password is a dead end; say how to get out of it.

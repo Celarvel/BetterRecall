@@ -248,6 +248,8 @@ pub struct AgentHost {
     retention_skip_logged: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
+    /// `(guard_tampered, restored_keys)` for the UI warning banner.
+    privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
     mcp_identity: crate::host::mcp_approval::McpIdentity,
@@ -403,6 +405,7 @@ impl AgentHost {
             retention_skip_logged: AtomicBool::new(false),
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
+            privacy_guard_notice: Mutex::new(None),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
             mcp_identity,
@@ -1239,6 +1242,7 @@ impl AgentHost {
                         .unwrap_or_else(|e| e.into_inner()) = None;
                     // Fix 2: verify the TPM can still unwrap the key at store open.
                     let _ = self.core.keys().check_tpm_health();
+                    self.reconcile_settings_guard();
                     // Sweep 10 L18: a pause does not survive a restart (it lives in memory), so
                     // neither may its timeline span: end any span still open from before.
                     if let Some(st) = self.core.store()
@@ -2648,6 +2652,136 @@ impl AgentHost {
         (running && !stalled, running && stalled)
     }
 
+    fn reconcile_settings_guard(&self) {
+        use br_core::{GuardCheckOutcome, SettingsGuard};
+        let db = self.store();
+        match SettingsGuard::check_and_reconcile(
+            &self.opt.home,
+            self.core.keys(),
+            self.core.settings(),
+            db.as_deref(),
+        ) {
+            GuardCheckOutcome::Restored {
+                keys,
+                guard_tampered,
+                ..
+            } => {
+                *self
+                    .settings_snapshot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+                let keys_str = keys.join(", ");
+                *self
+                    .privacy_guard_notice
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) =
+                    Some((guard_tampered, keys.iter().map(|k| (*k).to_string()).collect()));
+                if let Some(ref st) = db {
+                    if guard_tampered
+                        && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                            ts: Utc::now(),
+                            pipe: "agent".to_string(),
+                            client_pid: std::process::id() as i32,
+                            client_image: String::new(),
+                            verb: "settings guard tampered".to_string(),
+                            result_count: 1,
+                            query_sha256: String::new(),
+                        })
+                    {
+                        AgentLog::warn_err(
+                            "audit append for guard tamper failed",
+                            &e.to_string(),
+                        );
+                    }
+                    if let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                        ts: Utc::now(),
+                        pipe: "agent".to_string(),
+                        client_pid: std::process::id() as i32,
+                        client_image: String::new(),
+                        verb: format!("settings restored {keys_str}"),
+                        result_count: keys.len() as i32,
+                        query_sha256: String::new(),
+                    }) {
+                        AgentLog::warn_err(
+                            "audit append for settings restore failed",
+                            &e.to_string(),
+                        );
+                    }
+                }
+                if guard_tampered
+                    && let Err(e) = br_core::privacy_log::append(
+                        &self.opt.home,
+                        Utc::now(),
+                        "settings_guard_tampered",
+                        &keys,
+                    )
+                {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+                if let Err(e) = br_core::privacy_log::append(
+                    &self.opt.home,
+                    Utc::now(),
+                    "settings_restored",
+                    &keys,
+                ) {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+                let toast_body = if guard_tampered {
+                    format!(
+                        "BetterRecall's privacy record was changed outside the app. Restored: {keys_str}"
+                    )
+                } else {
+                    format!(
+                        "Privacy settings were changed outside BetterRecall and were restored: {keys_str}"
+                    )
+                };
+                self.notify_privacy("BetterRecall privacy restored", &toast_body);
+                AgentLog::warn(&format!(
+                    "settings restored from guard (tampered={guard_tampered}): {keys_str}"
+                ));
+            }
+            GuardCheckOutcome::GuardTampered | GuardCheckOutcome::BadMac => {
+                *self
+                    .privacy_guard_notice
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some((true, Vec::new()));
+                if let Some(ref st) = db
+                    && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                        ts: Utc::now(),
+                        pipe: "agent".to_string(),
+                        client_pid: std::process::id() as i32,
+                        client_image: String::new(),
+                        verb: "settings guard tampered".to_string(),
+                        result_count: 1,
+                        query_sha256: String::new(),
+                    })
+                {
+                    AgentLog::warn_err("audit append for guard tamper failed", &e.to_string());
+                }
+                if let Err(e) = br_core::privacy_log::append(
+                    &self.opt.home,
+                    Utc::now(),
+                    "settings_guard_tampered",
+                    &[],
+                ) {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+                self.notify_privacy(
+                    "BetterRecall privacy record changed",
+                    "BetterRecall's privacy record was changed outside the app.",
+                );
+                AgentLog::warn("settings guard tampered outside the app");
+            }
+            GuardCheckOutcome::FirstUseWritten => {
+                AgentLog::info("settings-guard.json created (first use)");
+            }
+            GuardCheckOutcome::UpdatedStronger => {
+                AgentLog::info("settings-guard.json updated to keep stronger privacy settings");
+            }
+            GuardCheckOutcome::Unchanged | GuardCheckOutcome::Skipped(_) => {}
+        }
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.core.settings().load_error().is_some() {
@@ -2704,6 +2838,19 @@ impl AgentHost {
         }
         if self.settings().security.os_integrity && self.os_integrity.critical_open() {
             list.push("os-integrity".to_string());
+        }
+        if let Some((tampered, ref keys)) = *self
+            .privacy_guard_notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            if tampered && keys.is_empty() {
+                list.push("privacy-tampered".to_string());
+            } else if tampered {
+                list.push(format!("privacy-tampered:{}", keys.join(", ")));
+            } else if !keys.is_empty() {
+                list.push(format!("privacy-restored:{}", keys.join(", ")));
+            }
         }
         if list.is_empty() { None } else { Some(list) }
     }
@@ -3772,15 +3919,38 @@ impl AgentControl for AgentHost {
     }
 
     fn verify_user(&self, ct: &CancelToken) -> HelloVerifyResult {
+        self.verify_user_message(
+            "Confirm it is you to set a new BetterRecall unlock password",
+            ct,
+        )
+    }
+
+    fn verify_user_message(&self, message: &str, ct: &CancelToken) -> HelloVerifyResult {
         let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
-        self.core.keys().verify_user_detailed(
-            hwnd,
-            "Confirm it is you to set a new BetterRecall unlock password",
-            Some(&cancel_flag),
-        )
+        self.core
+            .keys()
+            .verify_user_detailed(hwnd, message, Some(&cancel_flag))
+    }
+
+    fn notify_privacy(&self, title: &str, body: &str) {
+        if let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            win.notify(title, body);
+        }
+    }
+
+    fn dismiss_privacy_restored_notice(&self) {
+        *self
+            .privacy_guard_notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn on_key_recovered(&self) {
@@ -3795,6 +3965,7 @@ impl AgentControl for AgentHost {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
                 AgentLog::info("store open after recovery code");
+                self.reconcile_settings_guard();
                 self.maintenance();
                 if let Some(sc) = self.scheduler() {
                     sc.signal();

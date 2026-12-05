@@ -17,6 +17,7 @@ pub mod model_files;
 pub mod models;
 pub mod ner_models;
 pub mod ocr_models;
+pub mod privacy_guard;
 pub mod settings;
 pub mod text;
 pub mod whisper_languages;
@@ -55,6 +56,10 @@ pub use models::{
     SearchResponse, StorageUse, StoreStats, ThumbData, TokenBench, TranscribeResult,
     TranscriptSegment, UnlockReply, UpdateProgress, UpdateStatus, VersionReply, WorkerHello,
     WorkerRequest, WorkerResponse,
+};
+pub use privacy_guard::{
+    GUARDED_PRIVACY_KEYS, apply_guarded_key, extract_guarded_values, restore_weakened_keys,
+    weakened_keys,
 };
 pub use settings::{
     AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, GovernanceSettings,

@@ -197,11 +197,25 @@ impl SettingsStore {
         })
     }
 
+    /// Merges and validates `partial` against the current settings without writing to disk.
+    /// Returns `Ok((current, merged))` or `Err(error_message)` matching [`Self::try_update`].
+    pub fn preview_update(&self, partial: &Value) -> Result<(Settings, Settings), String> {
+        let current = {
+            let st = self.gate.lock().expect("settings gate");
+            if st.load_error.is_some() {
+                return Err(Self::ERR_UNREADABLE.to_string());
+            }
+            st.current.clone()
+        };
+        let merged = merge_and_validate(&current, partial)?;
+        Ok((current, merged))
+    }
+
     /// Merges a partial settings JSON value. Returns `None` on success, else `"Invalid section.key."` / error message.
     pub fn try_update(&self, partial: &Value) -> Option<String> {
-        let Value::Object(partial_obj) = partial else {
+        if !partial.is_object() {
             return Some("Invalid JSON.".to_string());
-        };
+        }
         let (next, seq) = {
             let _write_guard = self.write_gate.lock().expect("settings write gate");
             let current = {
@@ -211,63 +225,10 @@ impl SettingsStore {
                 }
                 st.current.clone()
             };
-            let Value::Object(schema) = serde_json::to_value(Settings::default()).ok()? else {
-                return Some("Invalid JSON.".to_string());
+            let parsed = match merge_and_validate(&current, partial) {
+                Ok(p) => p,
+                Err(e) => return Some(e),
             };
-            let Value::Object(mut merged) = serde_json::to_value(&current).ok()? else {
-                return Some("Invalid JSON.".to_string());
-            };
-            let mut touched = Vec::new();
-
-            for (sec_name, sec_val) in partial_obj {
-                let Some(Value::Object(schema_sec)) = schema.get(sec_name) else {
-                    return Some(format!("Invalid {sec_name}."));
-                };
-                let Value::Object(incoming_sec) = sec_val else {
-                    return Some(format!("Invalid {sec_name}."));
-                };
-                for (key_name, key_val) in incoming_sec {
-                    let Some(schema_val) = schema_sec.get(key_name) else {
-                        return Some(format!("Invalid {sec_name}.{key_name}."));
-                    };
-                    if !same_kind(schema_val, key_val) {
-                        return Some(format!("Invalid {sec_name}.{key_name}."));
-                    }
-                    let mut candidate = merged.clone();
-                    if let Some(Value::Object(cand_sec)) = candidate.get_mut(sec_name) {
-                        // Map-valued keys (`mcp.tools`) merge entry by entry: a patch that names
-                        // one tool must not reset every other tool switch.
-                        match (cand_sec.get_mut(key_name), key_val) {
-                            (Some(Value::Object(cur)), Value::Object(inc)) => {
-                                for (k, v) in inc {
-                                    cur.insert(k.clone(), v.clone());
-                                }
-                            }
-                            _ => {
-                                cand_sec.insert(key_name.clone(), key_val.clone());
-                            }
-                        }
-                    }
-                    if try_deserialize_obj(&candidate).is_none() {
-                        return Some(format!("Invalid {sec_name}.{key_name}."));
-                    }
-                    merged = candidate;
-                    touched.push(format!("{sec_name}.{key_name}"));
-                }
-            }
-
-            let Some(parsed) = try_deserialize_obj(&merged) else {
-                return Some("Invalid JSON.".to_string());
-            };
-            if let Some(mut bad) = Self::validate(&parsed) {
-                if bad == "ipc.defaultResults"
-                    && !touched.iter().any(|t| t == bad)
-                    && touched.iter().any(|t| t == "ipc.maxResults")
-                {
-                    bad = "ipc.maxResults";
-                }
-                return Some(format!("Invalid {bad}."));
-            }
 
             if let Err(e) = self.write_file(&parsed) {
                 Log::warn_err("settings.json could not be written", &format!("{:?}", e.kind()));
@@ -547,6 +508,74 @@ fn same_kind(schema_val: &Value, incoming: &Value) -> bool {
 
 fn try_deserialize_obj(map: &Map<String, Value>) -> Option<Settings> {
     serde_json::from_value::<Settings>(Value::Object(map.clone())).ok()
+}
+
+fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, String> {
+    let Value::Object(partial_obj) = partial else {
+        return Err("Invalid JSON.".to_string());
+    };
+    let Value::Object(schema) = serde_json::to_value(Settings::default())
+        .map_err(|_| "Invalid JSON.".to_string())?
+    else {
+        return Err("Invalid JSON.".to_string());
+    };
+    let Value::Object(mut merged) = serde_json::to_value(current)
+        .map_err(|_| "Invalid JSON.".to_string())?
+    else {
+        return Err("Invalid JSON.".to_string());
+    };
+    let mut touched = Vec::new();
+
+    for (sec_name, sec_val) in partial_obj {
+        let Some(Value::Object(schema_sec)) = schema.get(sec_name) else {
+            return Err(format!("Invalid {sec_name}."));
+        };
+        let Value::Object(incoming_sec) = sec_val else {
+            return Err(format!("Invalid {sec_name}."));
+        };
+        for (key_name, key_val) in incoming_sec {
+            let Some(schema_val) = schema_sec.get(key_name) else {
+                return Err(format!("Invalid {sec_name}.{key_name}."));
+            };
+            if !same_kind(schema_val, key_val) {
+                return Err(format!("Invalid {sec_name}.{key_name}."));
+            }
+            let mut candidate = merged.clone();
+            if let Some(Value::Object(cand_sec)) = candidate.get_mut(sec_name) {
+                // Map-valued keys (`mcp.tools`) merge entry by entry: a patch that names
+                // one tool must not reset every other tool switch.
+                match (cand_sec.get_mut(key_name), key_val) {
+                    (Some(Value::Object(cur)), Value::Object(inc)) => {
+                        for (k, v) in inc {
+                            cur.insert(k.clone(), v.clone());
+                        }
+                    }
+                    _ => {
+                        cand_sec.insert(key_name.clone(), key_val.clone());
+                    }
+                }
+            }
+            if try_deserialize_obj(&candidate).is_none() {
+                return Err(format!("Invalid {sec_name}.{key_name}."));
+            }
+            merged = candidate;
+            touched.push(format!("{sec_name}.{key_name}"));
+        }
+    }
+
+    let Some(parsed) = try_deserialize_obj(&merged) else {
+        return Err("Invalid JSON.".to_string());
+    };
+    if let Some(mut bad) = SettingsStore::validate(&parsed) {
+        if bad == "ipc.defaultResults"
+            && !touched.iter().any(|t| t == bad)
+            && touched.iter().any(|t| t == "ipc.maxResults")
+        {
+            bad = "ipc.maxResults";
+        }
+        return Err(format!("Invalid {bad}."));
+    }
+    Ok(parsed)
 }
 
 /// Applies each known key of `obj` over the defaults, skipping keys that do not parse or validate.
