@@ -1308,7 +1308,7 @@ fn remove_file_if_exists(path: &Path) -> Result<(), FetchError> {
     }
 }
 
-fn file_matches_catalog(
+pub(crate) fn file_matches_catalog(
     path: &Path,
     expected_size: u64,
     expected_sha256: &str,

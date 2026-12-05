@@ -114,11 +114,20 @@ impl ModelManifest {
         precision: Option<&str>,
         onnx_runtime: bool,
     ) -> String {
-        if self.has_precisions()
-            && let Some(p) = precision
-            && !p.is_empty()
-        {
-            return br_contracts::embedding_models::precision_file(file, p);
+        if self.has_precisions() {
+            // No precision given (a caller outside the bench, an old device cache): use the first
+            // build on disk, so a precision manifest never resolves to a logical name that has no file.
+            let p = match precision.filter(|p| !p.is_empty()) {
+                Some(p) => p.to_string(),
+                None => self
+                    .available_precisions()
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| self.precisions.first().cloned().unwrap_or_default()),
+            };
+            if !p.is_empty() {
+                return br_contracts::embedding_models::precision_file(file, &p);
+            }
         }
         self.file_for(file, onnx_runtime).to_string()
     }

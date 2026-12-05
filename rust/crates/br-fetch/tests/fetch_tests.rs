@@ -1485,6 +1485,8 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
     ] {
         w(p);
     }
+    // The installed manifest is the catalog's (an earlier model still in use is the next test).
+    fs::write(models.join("ocr").join("manifest.json"), b"m").unwrap();
     assert_eq!(remove_old_models(&models, &catalog, true).unwrap().len(), 5);
     assert!(models.join("clip-vit").exists(), "dry run deletes nothing");
     let mut removed = remove_old_models(&models, &catalog, false).unwrap();
@@ -1517,11 +1519,44 @@ fn remove_old_models_keeps_only_what_the_catalog_names() {
     );
 }
 
+// 0.4.5 part3: a component whose model is being replaced (its manifest.json is not the catalog's
+// yet) keeps every file, so the worker still loads the old model until the new one is complete.
+#[test]
+fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
+    let dir = TestDir::new("old-model-in-use");
+    let models = dir.path().join("models");
+    let comp = Component {
+        id: "embeddinggemma-2".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: vec![
+            catalog_file("manifest.json", b"new manifest"),
+            catalog_file("text.fp16.onnx", b"t"),
+        ],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+    let d = models.join("embeddinggemma-2");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("manifest.json"), b"old manifest").unwrap();
+    fs::write(d.join("text.xml"), b"x").unwrap();
+    fs::write(d.join("text.bin"), b"b").unwrap();
+    assert!(remove_old_models(&models, &catalog, false).unwrap().is_empty());
+    assert!(d.join("text.xml").is_file() && d.join("text.bin").is_file());
+
+    // Once the new manifest is in, the old graphs go.
+    fs::write(d.join("manifest.json"), b"new manifest").unwrap();
+    let mut removed = remove_old_models(&models, &catalog, false).unwrap();
+    removed.sort();
+    assert_eq!(removed, vec!["embeddinggemma-2/text.bin", "embeddinggemma-2/text.xml"]);
+}
+
 // 0.4.3: every graph of the two-backend models carries its backend; other models are untagged.
+// 0.4.5 part3: BetterRecall Embedding 1.0 is ONNX only and read by both backends, so its graphs are
+// untagged (tagged "onnx", an Intel PC would never download them).
 #[test]
 fn embedded_catalog_tags_both_backends_of_twin_models() {
     let cat = Catalog::embedded().unwrap();
-    for id in ["embeddinggemma-2", "siglip2-base"] {
+    for id in ["siglip2-base"] {
         let c = cat.component(id).unwrap();
         let count = |b: Backend| c.files.iter().filter(|f| f.backend == Some(b)).count();
         assert!(
@@ -1540,6 +1575,7 @@ fn embedded_catalog_tags_both_backends_of_twin_models() {
         }
     }
     for id in [
+        "embeddinggemma-2",
         "embeddinggemma-2-lite",
         "nsfw-classifier",
         "ocr",

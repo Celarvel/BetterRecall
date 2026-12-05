@@ -753,11 +753,23 @@ impl RealState {
         &mut self,
         d: &DeviceInfo,
         text_only: bool,
+        precision: Option<&str>,
     ) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
-        if text_only && d.kind == DeviceKind::Cpu {
+        // The int8 embedding graphs use ONNX Runtime's dynamic quantization (MatMulInteger):
+        // OpenVINO runs them with wrong results (text cosine 0.83 on CPU, about 0 on the NPU vs
+        // ONNX Runtime), so on the CPU they always go through ONNX Runtime.
+        if (text_only || precision == Some("int8")) && d.kind == DeviceKind::Cpu {
             return self.cpu_ort_backend();
         }
         self.backend_for(d)
+    }
+
+    /// int8 embedding graphs run on the CPU (ONNX Runtime) and on ONNX Runtime devices only,
+    /// never through OpenVINO on a GPU or NPU (see `embedder_backend`).
+    fn precision_allowed_on(&mut self, d: &DeviceInfo, precision: &str) -> bool {
+        precision != "int8"
+            || d.kind == DeviceKind::Cpu
+            || self.backend_for(d).is_ok_and(|b| b.is_onnx_backend())
     }
 
     /// Devices for the text-only (Lite) embedder, in benchmark order: a DirectML card when
@@ -994,8 +1006,14 @@ impl RealState {
             return Ok(None);
         };
         let text_only = m.is_text_only();
-        // As `embedder_backend` picks for the CPU: ONNX Runtime for a text-only graph, else main.
-        let backend = if text_only {
+        let precision = self
+            .choice
+            .as_ref()
+            .and_then(|c| c.precision.clone())
+            .or_else(|| m.available_precisions().into_iter().next());
+        // As `embedder_backend` picks for the CPU: ONNX Runtime for a text-only or int8 graph,
+        // else main.
+        let backend = if text_only || precision.as_deref() == Some("int8") {
             self.cpu_ort_backend()?
         } else {
             self.main_backend()?
@@ -1008,11 +1026,6 @@ impl RealState {
         else {
             return Ok(None);
         };
-        let precision = self
-            .choice
-            .as_ref()
-            .and_then(|c| c.precision.clone())
-            .or_else(|| m.available_precisions().into_iter().next());
         let image = RealEngine::bench_image();
         let before = cpu.session_threads();
         let mut runs: Vec<(usize, f64)> = Vec::new();
@@ -1129,7 +1142,7 @@ impl RealState {
             if let (Some(d), Some(td), Some(manifest)) = (dev, text_dev, m) {
                 let started = Instant::now();
                 let compiled = self.compiled_dir(manifest, &key);
-                let backend = self.embedder_backend(&d, text_only)?;
+                let backend = self.embedder_backend(&d, text_only, cc.precision.as_deref())?;
                 let mut e = Embedder::with_precision(
                     backend,
                     d,
@@ -1520,6 +1533,9 @@ impl RealState {
                 let should_keep = keep_ids.contains(&dev.id);
                 let mut dev_outcomes: Vec<BenchOutcome> = Vec::new();
                 for prec in &try_precisions {
+                    if !self.precision_allowed_on(&dev, prec) {
+                        continue;
+                    }
                     let o = self.bench_one_precision(
                         m,
                         &dev,
@@ -1684,7 +1700,7 @@ impl RealState {
         let is_multi_prec = precision.is_some();
         let attempt = (|| -> Result<(Embedder, BenchOutcome), WorkerError> {
             let started = Instant::now();
-            let backend = self.embedder_backend(dev, text_only)?;
+            let backend = self.embedder_backend(dev, text_only, precision)?;
             let is_ov = backend.is_openvino_backend();
             let target_tokens = if computing_fp16_ref {
                 140

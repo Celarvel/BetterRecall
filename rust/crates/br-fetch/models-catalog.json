@@ -1,7 +1,7 @@
 {
   "repo": "Celarvel/BetterRecall-models",
-  "revision": "c5268cec5fff3a68e8540fe343adaa3b13c21866",
-  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/c5268cec5fff3a68e8540fe343adaa3b13c21866/",
+  "revision": "bec48e3947b5e5d2ef043f8452239da864095315",
+  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/bec48e3947b5e5d2ef043f8452239da864095315/",
   "components": [
     {
       "id": "embeddinggemma-2",
@@ -9,7 +9,7 @@
         "full",
         "minimal"
       ],
-      "bytes": 2782236945,
+      "bytes": 1430718443,
       "files": [
         {
           "path": "LICENSE",
@@ -23,26 +23,18 @@
         },
         {
           "path": "manifest.json",
-          "size": 7438,
-          "sha256": "bf79473d95a560e155d626c219b7120b2ed6c945566934c0b68ba303a4a7143b"
+          "size": 5728,
+          "sha256": "7f8d3091f1d3b82ad125440dd249f7e3bbcdae2dbed6c71f1e2ed40dffa2197a"
         },
         {
-          "path": "text.bin",
-          "size": 273561278,
-          "sha256": "509e9cf3b4ba54590bbc350caea8419876df9f73e91264cb6833c3cabb7b834f",
-          "backend": "openvino"
+          "path": "text.fp16.onnx",
+          "size": 274941379,
+          "sha256": "8b976ce28303b3d199deda22d5b13f6aae05cb4c79b04dd0bffb20ce598bd0fd"
         },
         {
-          "path": "text.onnx",
-          "size": 548337813,
-          "sha256": "fdfca3bcace337b9ce76677dedce58d94648b82db7932f34db0efb487190cdc4",
-          "backend": "onnx"
-        },
-        {
-          "path": "text.xml",
-          "size": 2992560,
-          "sha256": "4dddd136916718c75c72f4bdfeb7c733582b858858b4f7a4277fe4cdb2603241",
-          "backend": "openvino"
+          "path": "text.int8.onnx",
+          "size": 215470382,
+          "sha256": "c83bfb9daf913bb5b7c0aae5812f1099cea860101d7f200e47a9e276dc621aca"
         },
         {
           "path": "tokenizer.model",
@@ -50,46 +42,14 @@
           "sha256": "e594c8a90eb08d8bda498ff4747977dc827ae0c3c56b5c0d41a605a22d02ef03"
         },
         {
-          "path": "vision.onnx",
-          "size": 671988705,
-          "sha256": "d5147a3bb1509f6c32e6ed63dcf2d05863f6ec4ecf3f3ec16d97b5c69b5b5e90",
-          "backend": "onnx"
+          "path": "vision.fp16.onnx",
+          "size": 336585883,
+          "sha256": "6a973784a155b260ac9d9ba215ae9afed2e9d7a9feebbccd334925215b66d7c0"
         },
         {
-          "path": "vision_140.bin",
-          "size": 335514204,
-          "sha256": "3a5dde32f064e7b8957de03a411a4763b3207cccfee6e81bac1e1f1e6f4263ae",
-          "backend": "openvino"
-        },
-        {
-          "path": "vision_140.xml",
-          "size": 1891510,
-          "sha256": "bfe660c706c916317f5e77eabdc9c7ac3d3f1a29250880c54b160ee246af4d19",
-          "backend": "openvino"
-        },
-        {
-          "path": "vision_280.bin",
-          "size": 335514204,
-          "sha256": "c06bec70501a3f040a5d9806e49ebf2f0a2a2d5e161dd18236d0a2c1fcbd9b79",
-          "backend": "openvino"
-        },
-        {
-          "path": "vision_280.xml",
-          "size": 1891510,
-          "sha256": "9d3efcf2e75ca5dee950be57908a815aa6623b2c51b837044f603b1e84463a95",
-          "backend": "openvino"
-        },
-        {
-          "path": "vision_70.bin",
-          "size": 335514204,
-          "sha256": "4db15f24a3a278005c7b4568f1c360ebf0181e9fe2a431cc78b97c883f2b8621",
-          "backend": "openvino"
-        },
-        {
-          "path": "vision_70.xml",
-          "size": 1887692,
-          "sha256": "bdd9f10769265422d807f555d23b510c0f89707c596d66e691a52bfb16d87c3f",
-          "backend": "openvino"
+          "path": "vision.int8.onnx",
+          "size": 330579244,
+          "sha256": "cfc0c04b1c44319acd1ba03f9cc295afcde8b6eeeffb6eab4c644852489ed2d0"
         }
       ]
     },
@@ -522,8 +482,13 @@
       "sets": [
         "lite"
       ],
-      "bytes": 488597190,
+      "bytes": 763550032,
       "files": [
+        {
+          "path": "LICENSE",
+          "size": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
         {
           "path": "embed_tokens.bf16",
           "size": 268435456,
@@ -531,11 +496,16 @@
         },
         {
           "path": "manifest.json",
-          "size": 2339,
-          "sha256": "d18bc1107e66d1cb67c86659d3918c7b986b37b3bda952f87d7561e422957908"
+          "size": 2444,
+          "sha256": "c2cdd8540c298defb17acd14b75dd2124b4d7ac4308cd21150443c588b9d57fd"
         },
         {
-          "path": "text.onnx",
+          "path": "text.fp16.onnx",
+          "size": 274941379,
+          "sha256": "8b976ce28303b3d199deda22d5b13f6aae05cb4c79b04dd0bffb20ce598bd0fd"
+        },
+        {
+          "path": "text.int8.onnx",
           "size": 215470382,
           "sha256": "c83bfb9daf913bb5b7c0aae5812f1099cea860101d7f200e47a9e276dc621aca"
         },
