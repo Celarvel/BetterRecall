@@ -917,7 +917,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ocr.engine", group: "ocr", kind: SettingKind::Choice,
         label: "Engine",
-        description: Some("The model chosen on the Models page reads many scripts. Windows uses the text recognition languages installed in Windows."),
+        description: Some("BetterRecall OCR and PaddleOCR read many scripts and run on this PC. Windows uses the text recognition languages installed in Windows."),
         min: None, max: None, choices: CHOICES_OCR_ENGINE, warning: None,
         enabled_when: Some(("ocr.enabled", "true")),
     },
@@ -1943,12 +1943,16 @@ impl SettingsEditor {
     /// those edits and never reverts outside changes. Returns the pending keys that were kept.
     pub fn refresh(&mut self, fresh: Settings) -> Vec<&'static str> {
         let pending = self.changed_keys();
+        let ocr_model_pending = self.original.ocr.model != self.working.ocr.model;
         let old_working = std::mem::replace(&mut self.working, fresh.clone());
         self.original = fresh;
         for key in &pending {
             if let Some(d) = find_descriptor(key) {
                 copy_setting(&old_working, &mut self.working, d);
             }
+        }
+        if ocr_model_pending {
+            self.working.ocr.model = old_working.ocr.model;
         }
         // an error for a key that is no longer pending came from the old values
         self.errors.retain(|k, _| pending.contains(k));
@@ -1980,6 +1984,14 @@ impl SettingsEditor {
             }
         }
         self.revalidate_key(key);
+    }
+
+    pub fn set_ocr_engine(&mut self, engine: &'static str, model: Option<&'static str>) {
+        set_string(&mut self.working, "ocr.engine", engine.to_string());
+        if let Some(m) = model {
+            set_string(&mut self.working, "ocr.model", m.to_string());
+        }
+        self.revalidate_key("ocr.engine");
     }
 
     pub fn set_raw_text(&mut self, key: &'static str, text: String) {
@@ -2075,6 +2087,8 @@ impl SettingsEditor {
                 | SettingKind::Path
                 | SettingKind::Adapter => {
                     get_string(&self.original, d.key) == get_string(&self.working, d.key)
+                        && (d.key != "ocr.engine"
+                            || self.original.ocr.model == self.working.ocr.model)
                 }
                 SettingKind::StringList => {
                     get_string_list(&self.original, d.key) == get_string_list(&self.working, d.key)
@@ -2428,11 +2442,15 @@ mod tests {
     }
 
     #[test]
-    fn no_setting_label_description_or_choice_mentions_paddle_ocr() {
+    fn no_setting_other_than_ocr_engine_mentions_paddle_ocr() {
         for d in ALL_SETTINGS {
             assert!(!d.label.contains("PaddleOCR"), "{} label", d.key);
             if let Some(desc) = d.description {
-                assert!(!desc.contains("PaddleOCR"), "{} description", d.key);
+                if d.key == "ocr.engine" {
+                    assert!(desc.contains("PaddleOCR"), "ocr.engine description should mention PaddleOCR");
+                } else {
+                    assert!(!desc.contains("PaddleOCR"), "{} description", d.key);
+                }
             }
             if let Some(warn) = d.warning {
                 assert!(!warn.contains("PaddleOCR"), "{} warning", d.key);

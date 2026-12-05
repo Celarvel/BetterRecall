@@ -40,7 +40,7 @@ pub(crate) fn ocr_model_name(model: OcrModel) -> &'static str {
     match model {
         OcrModel::Medium => tr("BetterRecall OCR"),
         OcrModel::Lite => tr("BetterRecall OCR Lite"),
-        OcrModel::Original => tr("PP-OCRv6 small (original)"),
+        OcrModel::Original => tr("PaddleOCR (PP-OCRv6 small, original)"),
     }
 }
 
@@ -715,7 +715,7 @@ impl ModelsView {
         cx.notify();
     }
 
-    fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
+    pub(crate) fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
         self.confirm_dialog = None;
         self.result_banner = None;
         if self.agent.is_live() {
