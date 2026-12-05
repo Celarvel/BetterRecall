@@ -154,6 +154,7 @@ pub struct MainShell {
     whats_new_checked: bool,
     /// 0.4.4: the donation prompt is open, and its "Don't show this again" box.
     donate_open: bool,
+    dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
     donate_hide: bool,
     donate_focus: DonateFocus,
     /// The prompt was checked once this session (it opens by itself at most once).
@@ -344,9 +345,24 @@ impl MainShell {
         let mcp_view =
             cx.new(|cx| McpView::new(mcp_agent, mcp_home.as_deref(), show_tips, window, cx));
         let no_shell = args.mock_no_shell;
+        let dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag> = if no_shell {
+            Arc::new(crate::platform::dev_mode::MemoryDevModeMachineFlag::new(false))
+        } else {
+            Arc::new(crate::platform::dev_mode::WindowsDevModeMachineFlag)
+        };
         let about_agent = agent.clone();
         let about_on_settings = on_settings_changed_shell.clone();
-        let about_view = cx.new(|cx| AboutView::new(no_shell, about_agent, about_on_settings, cx));
+        let about_flag = dev_machine_flag.clone();
+        let about_view = cx.new(|cx| {
+            AboutView::new(
+                no_shell,
+                about_agent,
+                about_flag,
+                about_on_settings,
+                window,
+                cx,
+            )
+        });
         let diagnostics_view =
             cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
         let help_view = cx.new(|_| HelpView::new(no_shell));
@@ -491,6 +507,7 @@ impl MainShell {
             onboarding_view,
             whats_new_checked: false,
             donate_open: false,
+            dev_machine_flag,
             donate_hide: false,
             donate_focus: DonateFocus::new(cx),
             donate_checked: false,
@@ -1746,7 +1763,10 @@ impl Render for MainShell {
             && !self.recovery_open
             && !self.reset_confirm_open;
         let dev_banner = dev_mode_banner_state(
-            self.agent.settings().developer.mode,
+            br_contracts::developer::active_with(
+                self.agent.settings().developer.mode,
+                self.dev_machine_flag.is_present(),
+            ),
             st.developer_mode_used,
         );
         let content_host = v_flex()
@@ -2409,7 +2429,7 @@ mod warning_banner_tests {
     fn dev_mode_banners_follow_active_and_tainted_mock_state() {
         use crate::mock::{MockAgent, MockOptions};
 
-        let agent = MockAgent::new(&MockOptions::default());
+        let agent = MockAgent::new(MockOptions::default());
         assert_eq!(
             dev_mode_banner_state(
                 agent.settings().developer.mode,
@@ -2418,12 +2438,24 @@ mod warning_banner_tests {
             DevModeBanner::None
         );
 
+        // Turning developer.mode on requires fresh presence.
+        assert!(agent.set_bool_setting("developer.mode", true).is_err());
+        agent.confirm_presence(None).unwrap();
         agent.set_bool_setting("developer.mode", true).unwrap();
         assert!(agent.settings().developer.mode);
         assert!(agent.status().developer_mode_used);
+        // Without the machine flag, Developer Mode is not active (red banner not shown).
         assert_eq!(
             dev_mode_banner_state(
-                agent.settings().developer.mode,
+                br_contracts::developer::active_with(agent.settings().developer.mode, false),
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::Tainted
+        );
+        // With both setting and machine flag, red banner is shown.
+        assert_eq!(
+            dev_mode_banner_state(
+                br_contracts::developer::active_with(agent.settings().developer.mode, true),
                 agent.status().developer_mode_used
             ),
             DevModeBanner::Active

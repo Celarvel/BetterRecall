@@ -63,7 +63,8 @@ pub fn verify_install_file(install_dir: &Path, rel: &str) -> bool {
         Ok(()) => true,
         Err(e) => {
             let home = br_contracts::DataPaths::home();
-            let dev_mode = br_contracts::developer::read_mode_from_home(&home);
+            let dev_mode = br_contracts::developer::read_mode_from_home(&home)
+                && br_contracts::developer::machine_flag_present();
             let bypass = allow_on_failure_in_dev_mode(&e, dev_mode);
             let line = e.to_string();
             let mut last = LAST_LOGGED.lock().unwrap_or_else(|p| p.into_inner());
@@ -421,8 +422,22 @@ mod tests {
     #[test]
     fn dev_mode_allows_changed_exe_but_not_revoked_key() {
         let changed = IntegrityError::Changed(r"ui\BetterRecall.UI.exe".to_string());
-        assert!(!allow_on_failure_in_dev_mode(&changed, false));
-        assert!(allow_on_failure_in_dev_mode(&changed, true));
+        assert!(!allow_on_failure_in_dev_mode(
+            &changed,
+            br_contracts::developer::active_with(false, false)
+        ));
+        assert!(!allow_on_failure_in_dev_mode(
+            &changed,
+            br_contracts::developer::active_with(true, false)
+        ));
+        assert!(!allow_on_failure_in_dev_mode(
+            &changed,
+            br_contracts::developer::active_with(false, true)
+        ));
+        assert!(allow_on_failure_in_dev_mode(
+            &changed,
+            br_contracts::developer::active_with(true, true)
+        ));
 
         let revoked = IntegrityError::BadSignature(br_trust::TrustError::RevokedKey.to_string());
         assert!(!allow_on_failure_in_dev_mode(&revoked, false));

@@ -71,7 +71,12 @@ Settings > Update checks GitHub Releases and installs a signed update when you c
 
 ## Developer Mode
 
-Developer Mode (Settings > About > Developer Mode) is for testing BetterRecall without downloading models or clicking through security prompts. Turning it on shows a confirmation dialog with a 10-second countdown; turning it off takes effect at once.
+Developer Mode (Settings > About > Developer Mode) is for testing BetterRecall without downloading models or clicking through security prompts. Turning it on takes three steps in order:
+1. Confirm the warning dialog after its 10-second countdown.
+2. Confirm it is you with Windows Hello or your unlock password.
+3. Approve the Windows administrator (UAC) prompt showing **Windows PowerShell** from **Microsoft Windows** (this creates a machine-level flag under `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode` so another program under your user account cannot enable Developer Mode silently).
+
+Developer Mode is active only when both the setting and the machine-level flag are present. If you decline the UAC prompt, Developer Mode stays off. Turning it off removes the machine-level flag and takes effect at once without a UAC prompt.
 
 What Developer Mode relaxes while it is on:
 - **Unlock:** the unlock password and Windows Hello are not required (your stored `security.requireUnlock` setting is kept).

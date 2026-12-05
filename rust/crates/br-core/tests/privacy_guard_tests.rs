@@ -202,3 +202,64 @@ fn mcp_change_settings_never_weakens_privacy() {
         );
     }
 }
+
+#[test]
+fn fresh_presence_bypass_and_privacy_log_require_active_developer_mode() {
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    f.agent.unlocked.store(true, Ordering::Release);
+
+    // Turning developer.mode on requires fresh presence.
+    let (ok, _, err) = f.call(&mut ui, r#"settings set {"developer":{"mode":true}}"#);
+    assert!(!ok);
+    let msg = err.unwrap();
+    assert!(msg.starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED), "{msg}");
+    assert!(msg.contains("developer.mode"), "{msg}");
+
+    // Confirm presence, save developer.mode=true while machine flag is ABSENT.
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    br_contracts::developer::with_machine_flag_override(false, || {
+        let (ok, _, err) = f.call(&mut ui, r#"settings set {"developer":{"mode":true}}"#);
+        assert!(ok, "{err:?}");
+    });
+
+    // Advance clock past the 60 s presence window.
+    *f.now.lock().unwrap() += ChronoDuration::seconds(61);
+
+    // Setting is true, but machine flag is ABSENT -> NOT active -> normal presence enforcement!
+    br_contracts::developer::with_machine_flag_override(false, || {
+        let (ok, _, err) = f.call(&mut ui, r#"settings set {"security":{"excludeOwnWindows":false}}"#);
+        assert!(!ok, "expected ERR_PRESENCE_REQUIRED when flag is absent");
+        assert!(
+            err.unwrap().starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED)
+        );
+    });
+
+    // With machine flag PRESENT -> ACTIVE -> fresh_presence() is always true (even after 61 s).
+    br_contracts::developer::with_machine_flag_override(true, || {
+        let (ok, _, err) = f.call(&mut ui, r#"settings set {"security":{"excludeOwnWindows":false}}"#);
+        assert!(ok, "expected active dev mode to bypass presence: {err:?}");
+
+        // Turning developer.mode off while flag is present appends "developer mode off" to privacy.log.
+        let (ok, _, err) = f.call(&mut ui, r#"settings set {"developer":{"mode":false}}"#);
+        assert!(ok, "{err:?}");
+
+        // Turning developer.mode back on with flag present (requires presence first since dev mode is off)
+        // appends "developer mode on" to privacy.log.
+        assert!(f.call(&mut ui, "confirm-presence").0);
+        let (ok, _, err) = f.call(&mut ui, r#"settings set {"developer":{"mode":true}}"#);
+        assert!(ok, "{err:?}");
+    });
+
+    let log_path = DataPaths::privacy_log_file(f.home.path());
+    let log_text = std::fs::read_to_string(&log_path).unwrap();
+    assert!(
+        log_text.contains("event=developer_mode_off"),
+        "expected developer_mode_off in privacy.log, got:\n{log_text}"
+    );
+    assert!(
+        log_text.contains("event=developer_mode_on"),
+        "expected developer_mode_on in privacy.log, got:\n{log_text}"
+    );
+    assert!(privacy_log::verify_file(&log_path).is_ok());
+}

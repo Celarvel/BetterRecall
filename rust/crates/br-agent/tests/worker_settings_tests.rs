@@ -164,19 +164,28 @@ fn developer_mode_restarts_worker_and_relaxes_unlock_until_turned_off() {
     assert!(!gate.is_ui_open(br_contracts::developer::effective_require_unlock(&s)));
     assert!(!gate.is_open(br_contracts::developer::effective_require_unlock(&s)));
 
-    // Turning Developer Mode on: restarts worker, unlocks without mutating security.requireUnlock.
+    // Turning Developer Mode on: restarts worker; unlocks only when machine flag is also present,
+    // without mutating security.requireUnlock.
     let mut on = s.clone();
     on.developer.mode = true;
     assert_eq!(Some("developer.mode"), WorkerSettingsDiff::changed(&s, &on));
     let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&on)).unwrap();
     assert_eq!(Some(true), root["developer"]["mode"].as_bool());
-    assert!(gate.is_ui_open(br_contracts::developer::effective_require_unlock(&on)));
-    assert!(gate.is_open(br_contracts::developer::effective_require_unlock(&on)));
+    br_contracts::developer::with_machine_flag_override(false, || {
+        assert!(!gate.is_ui_open(br_contracts::developer::effective_require_unlock(&on)));
+        assert!(!gate.is_open(br_contracts::developer::effective_require_unlock(&on)));
+    });
+    br_contracts::developer::with_machine_flag_override(true, || {
+        assert!(gate.is_ui_open(br_contracts::developer::effective_require_unlock(&on)));
+        assert!(gate.is_open(br_contracts::developer::effective_require_unlock(&on)));
+    });
     assert!(on.security.require_unlock);
 
     // Turning Developer Mode off: restarts worker again and restores unlock requirement.
     s.developer.mode = false;
     assert_eq!(Some("developer.mode"), WorkerSettingsDiff::changed(&on, &s));
-    assert!(!gate.is_ui_open(br_contracts::developer::effective_require_unlock(&s)));
-    assert!(!gate.is_open(br_contracts::developer::effective_require_unlock(&s)));
+    br_contracts::developer::with_machine_flag_override(true, || {
+        assert!(!gate.is_ui_open(br_contracts::developer::effective_require_unlock(&s)));
+        assert!(!gate.is_open(br_contracts::developer::effective_require_unlock(&s)));
+    });
 }

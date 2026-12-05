@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{h_flex, input::InputState, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity, fluent_card,
@@ -19,11 +20,82 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
 use crate::links;
+use crate::mock::{AgentApi, AgentErrors, friendly_error_text};
 use crate::platform;
+use crate::platform::dev_mode::DevModeMachineFlag;
+use crate::views::presence::{
+    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    decide_presence_start, render_presence_password_dialog,
+};
 use crate::views::update_page::SettingsChangedCallback;
 
 /// Countdown duration before "Turn on" is enabled in the Developer Mode confirmation dialog.
 pub const DEV_MODE_COUNTDOWN_SECS: u64 = 10;
+
+/// Error message shown when UAC is declined, fails, or leaves the machine flag absent.
+pub const UAC_DECLINED_TEXT: &str =
+    "Developer Mode was not turned on: administrator approval was not given.";
+
+/// Outcome of the Developer Mode enable/disable flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevModeFlowOutcome {
+    Enabled,
+    Disabled,
+    #[cfg_attr(not(test), allow(dead_code))]
+    PresenceFailed(String),
+    UacDeclined(String),
+    Error(String),
+}
+
+/// Runs the UAC step after `developer.mode=true` has been saved. If UAC is declined, fails, or
+/// the machine flag is still absent afterwards, rolls back `developer.mode=false` (no presence
+/// needed) and returns [`DevModeFlowOutcome::UacDeclined`].
+pub fn finish_enable_developer_mode_uac(
+    agent: &dyn AgentApi,
+    flag: &dyn DevModeMachineFlag,
+) -> DevModeFlowOutcome {
+    let uac_ok = flag.create_elevated().is_ok();
+    if !uac_ok || !flag.is_present() {
+        let _ = agent.set_bool_setting("developer.mode", false);
+        return DevModeFlowOutcome::UacDeclined(tr(UAC_DECLINED_TEXT).to_string());
+    }
+    // Refresh agent status so it observes ACTIVE turning on (taint marker, audit, privacy.log, toast).
+    let _ = agent.status();
+    DevModeFlowOutcome::Enabled
+}
+
+/// Pure About-page enable flow: presence -> save `developer.mode=true` -> UAC -> confirm flag
+/// (or rollback to `false` with [`UAC_DECLINED_TEXT`]).
+#[cfg(test)]
+pub fn run_enable_developer_mode(
+    agent: &dyn AgentApi,
+    flag: &dyn DevModeMachineFlag,
+    confirm_presence: impl FnOnce() -> Result<(), crate::mock::AgentError>,
+) -> DevModeFlowOutcome {
+    match crate::views::presence::run_with_presence_retry(
+        || agent.set_bool_setting("developer.mode", true),
+        confirm_presence,
+    ) {
+        Ok(_) => finish_enable_developer_mode_uac(agent, flag),
+        Err((err, true)) => DevModeFlowOutcome::PresenceFailed(err.message),
+        Err((err, false)) => DevModeFlowOutcome::Error(err.message),
+    }
+}
+
+/// Pure About-page disable flow: delete machine flag (logging and ignoring failure), then save
+/// `developer.mode=false`.
+pub fn run_disable_developer_mode(
+    agent: &dyn AgentApi,
+    flag: &dyn DevModeMachineFlag,
+) -> DevModeFlowOutcome {
+    if let Err(e) = flag.delete() {
+        br_core::Log::warn_err("developer mode machine flag delete failed", &e);
+    }
+    match agent.set_bool_setting("developer.mode", false) {
+        Ok(_) => DevModeFlowOutcome::Disabled,
+        Err(e) => DevModeFlowOutcome::Error(e.message),
+    }
+}
 
 /// Pure state machine for the "Turn on Developer Mode?" 10-second countdown button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,10 +169,13 @@ pub struct AboutView {
     no_shell: bool,
     windows_build: String,
     status_message: Option<(bool, String)>,
-    agent: std::sync::Arc<dyn crate::mock::AgentApi>,
+    agent: Arc<dyn AgentApi>,
+    machine_flag: Arc<dyn DevModeMachineFlag>,
     on_settings_changed: SettingsChangedCallback,
     focus_handle: FocusHandle,
     dialog_buttons: (FocusHandle, FocusHandle),
+    presence_input: Entity<InputState>,
+    presence_dialog: Option<Option<String>>,
     dev_dialog_opened_at: Option<Instant>,
     dev_dialog_busy: bool,
     dev_dialog_error: Option<String>,
@@ -109,8 +184,10 @@ pub struct AboutView {
 impl AboutView {
     pub fn new(
         no_shell: bool,
-        agent: std::sync::Arc<dyn crate::mock::AgentApi>,
+        agent: Arc<dyn AgentApi>,
+        machine_flag: Arc<dyn DevModeMachineFlag>,
         on_settings_changed: SettingsChangedCallback,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         #[cfg(windows)]
@@ -118,17 +195,23 @@ impl AboutView {
         #[cfg(not(windows))]
         let windows_build = "unknown".to_string();
 
+        let presence_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
+
         Self {
             no_shell,
             windows_build,
             status_message: None,
             agent,
+            machine_flag,
             on_settings_changed,
             focus_handle: cx.focus_handle(),
             dialog_buttons: (
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
             ),
+            presence_input,
+            presence_dialog: None,
             dev_dialog_opened_at: None,
             dev_dialog_busy: false,
             dev_dialog_error: None,
@@ -184,7 +267,26 @@ impl AboutView {
         .detach();
     }
 
-    fn set_developer_mode(&mut self, enable: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_presence_password_dialog(
+        &mut self,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.presence_input.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+            i.set_placeholder(tr("Unlock password"), window, cx);
+            i.focus(window, cx);
+        });
+        self.presence_dialog = Some(error);
+    }
+
+    fn enable_developer_mode(
+        &mut self,
+        allow_presence_retry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.dev_dialog_busy {
             return;
         }
@@ -193,26 +295,137 @@ impl AboutView {
         cx.notify();
 
         let agent = self.agent.clone();
-        // DEVMODE-WIRE: if settings save returns ERR_PRESENCE_REQUIRED, prompt confirm-presence (Hello/password) and retry
+        let flag = self.machine_flag.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.set_bool_setting("developer.mode", enable) })
+            let save_res = cx
+                .background_spawn({
+                    let agent = agent.clone();
+                    async move { agent.set_bool_setting("developer.mode", true) }
+                })
+                .await;
+
+            match save_res {
+                Ok(_) => {
+                    let outcome = cx
+                        .background_spawn(async move {
+                            finish_enable_developer_mode_uac(agent.as_ref(), flag.as_ref())
+                        })
+                        .await;
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        this.dev_dialog_busy = false;
+                        match outcome {
+                            DevModeFlowOutcome::Enabled => {
+                                this.dev_dialog_opened_at = None;
+                                this.dev_dialog_error = None;
+                                this.presence_dialog = None;
+                                this.status_message = None;
+                                (this.on_settings_changed)(window, cx);
+                            }
+                            DevModeFlowOutcome::UacDeclined(msg) => {
+                                this.dev_dialog_opened_at = None;
+                                this.dev_dialog_error = None;
+                                this.presence_dialog = None;
+                                this.status_message = Some((true, msg));
+                                (this.on_settings_changed)(window, cx);
+                            }
+                            DevModeFlowOutcome::Error(msg)
+                            | DevModeFlowOutcome::PresenceFailed(msg) => {
+                                this.dev_dialog_error = Some(msg);
+                            }
+                            DevModeFlowOutcome::Disabled => {}
+                        }
+                        cx.notify();
+                    });
+                }
+                Err(err)
+                    if allow_presence_retry
+                        && AgentErrors::is_presence_required(&err.message) =>
+                {
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        match decide_presence_start(this.agent.as_ref()) {
+                            PresenceStart::NeedsPassword => {
+                                this.dev_dialog_busy = false;
+                                this.open_presence_password_dialog(None, window, cx);
+                                cx.notify();
+                            }
+                            PresenceStart::RunHello => {
+                                let agent = this.agent.clone();
+                                cx.spawn_in(window, async move |weak, cx| {
+                                    let confirm_res = cx
+                                        .background_spawn(async move {
+                                            agent.confirm_presence(None)
+                                        })
+                                        .await;
+                                    let _ = weak.update_in(cx, |this, window, cx| {
+                                        this.dev_dialog_busy = false;
+                                        match classify_hello_presence(
+                                            confirm_res,
+                                            this.agent.password_status().set,
+                                        ) {
+                                            HelloPresenceOutcome::Confirmed => {
+                                                this.enable_developer_mode(false, window, cx);
+                                            }
+                                            HelloPresenceOutcome::FallbackToPassword => {
+                                                this.open_presence_password_dialog(
+                                                    None, window, cx,
+                                                );
+                                            }
+                                            HelloPresenceOutcome::Cancelled => {
+                                                this.dev_dialog_error =
+                                                    Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                                            }
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
+                        }
+                    });
+                }
+                Err(e) => {
+                    let _ = weak.update_in(cx, |this, _window, cx| {
+                        this.dev_dialog_busy = false;
+                        this.dev_dialog_error =
+                            Some(friendly_error_text(e.kind, Some(&e.message)));
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn disable_developer_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dev_dialog_busy {
+            return;
+        }
+        self.dev_dialog_busy = true;
+        self.dev_dialog_error = None;
+        cx.notify();
+
+        let agent = self.agent.clone();
+        let flag = self.machine_flag.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    run_disable_developer_mode(agent.as_ref(), flag.as_ref())
+                })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.dev_dialog_busy = false;
-                match res {
-                    Ok(_) => {
+                match outcome {
+                    DevModeFlowOutcome::Disabled => {
                         this.dev_dialog_opened_at = None;
                         this.dev_dialog_error = None;
                         (this.on_settings_changed)(window, cx);
                     }
-                    Err(e) => {
-                        if enable {
-                            this.dev_dialog_error = Some(e.message);
-                        } else {
-                            this.status_message = Some((true, e.message));
-                        }
+                    DevModeFlowOutcome::Error(msg)
+                    | DevModeFlowOutcome::UacDeclined(msg)
+                    | DevModeFlowOutcome::PresenceFailed(msg) => {
+                        this.status_message = Some((true, msg));
                     }
+                    DevModeFlowOutcome::Enabled => {}
                 }
                 cx.notify();
             });
@@ -224,7 +437,10 @@ impl AboutView {
 impl Render for AboutView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let dev_mode_on = self.agent.settings().developer.mode;
+        let dev_mode_on = br_contracts::developer::active_with(
+            self.agent.settings().developer.mode,
+            self.machine_flag.is_present(),
+        );
         let countdown = DevModeCountdown::new();
         let dialog_elapsed = self.dev_dialog_opened_at.map(|opened| opened.elapsed());
         let turn_on_disabled = dialog_elapsed
@@ -469,7 +685,7 @@ impl Render for AboutView {
                                                     if next {
                                                         this.open_dev_dialog(window, cx);
                                                     } else {
-                                                        this.set_developer_mode(false, window, cx);
+                                                        this.disable_developer_mode(window, cx);
                                                     }
                                                 });
                                             }
@@ -529,14 +745,68 @@ impl Render for AboutView {
                 turn_on_disabled,
                 &t,
                 cx.listener(|this, _, window, cx| {
-                    this.set_developer_mode(true, window, cx);
+                    this.enable_developer_mode(true, window, cx);
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.dev_dialog_opened_at = None;
                     this.dev_dialog_error = None;
+                    this.presence_dialog = None;
                     cx.notify();
                 }),
                 &self.dialog_buttons,
+            ))
+        })
+        .when_some(self.presence_dialog.clone(), |el, err| {
+            el.child(render_presence_password_dialog(
+                "about-presence-dlg",
+                "about-presence-box",
+                &self.presence_input,
+                err,
+                &t,
+                cx.listener(|this, _, window, cx| {
+                    let pass = this.presence_input.read(cx).value().to_string();
+                    if pass.is_empty() || this.dev_dialog_busy {
+                        return;
+                    }
+                    this.presence_input.update(cx, |i, cx| {
+                        i.set_value(String::new(), window, cx);
+                    });
+                    this.dev_dialog_busy = true;
+                    cx.notify();
+                    let agent = this.agent.clone();
+                    cx.spawn_in(window, async move |weak, cx| {
+                        let res = cx
+                            .background_spawn(async move { agent.confirm_presence(Some(&pass)) })
+                            .await;
+                        let _ = weak.update_in(cx, |this, window, cx| {
+                            this.dev_dialog_busy = false;
+                            match res {
+                                Ok(()) => {
+                                    this.presence_dialog = None;
+                                    this.enable_developer_mode(false, window, cx);
+                                }
+                                Err(err) => {
+                                    this.presence_dialog = Some(Some(friendly_error_text(
+                                        err.kind,
+                                        Some(&err.message),
+                                    )));
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }),
+                cx.listener(|this, _, window, cx| {
+                    this.presence_input.update(cx, |i, cx| {
+                        i.set_value(String::new(), window, cx);
+                    });
+                    this.presence_dialog = None;
+                    this.dev_dialog_error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                    cx.notify();
+                }),
+                window,
+                cx,
             ))
         })
     }
@@ -594,5 +864,81 @@ mod tests {
             dev_mode_dialog_key_action("enter", false, false),
             DevModeDialogKeyAction::Ignore
         );
+    }
+
+    #[test]
+    fn about_flow_presence_fail_saves_nothing() {
+        use crate::mock::{MockAgent, MockOptions};
+        use crate::platform::dev_mode::MemoryDevModeMachineFlag;
+
+        let agent = MockAgent::new(MockOptions::default());
+        let flag = MemoryDevModeMachineFlag::new(false);
+
+        let out = run_enable_developer_mode(&agent, &flag, || {
+            Err(crate::mock::AgentError::server(AgentErrors::UNLOCK_CANCELLED))
+        });
+        assert!(matches!(out, DevModeFlowOutcome::PresenceFailed(_)));
+        assert!(!agent.settings().developer.mode);
+        assert!(!flag.is_present());
+    }
+
+    #[test]
+    fn about_flow_uac_declined_and_missing_flag_roll_back_with_message() {
+        use crate::mock::{MockAgent, MockOptions};
+        use crate::platform::dev_mode::MemoryDevModeMachineFlag;
+
+        // Case 1: UAC declined -> saves false (no presence needed) + UAC_DECLINED_TEXT.
+        let agent = MockAgent::new(MockOptions::default());
+        let flag = MemoryDevModeMachineFlag::new(false);
+        flag.set_fail_uac(true);
+
+        let out = run_enable_developer_mode(&agent, &flag, || agent.confirm_presence(None));
+        assert_eq!(
+            out,
+            DevModeFlowOutcome::UacDeclined(UAC_DECLINED_TEXT.to_string())
+        );
+        assert!(!agent.settings().developer.mode);
+        assert!(!flag.is_present());
+
+        // Case 2: UAC exits ok but flag is still absent -> rolls back to false + message.
+        let agent2 = MockAgent::new(MockOptions::default());
+        let flag2 = MemoryDevModeMachineFlag::new(false);
+        flag2.set_leave_absent_after_uac(true);
+
+        let out2 = run_enable_developer_mode(&agent2, &flag2, || agent2.confirm_presence(None));
+        assert_eq!(
+            out2,
+            DevModeFlowOutcome::UacDeclined(UAC_DECLINED_TEXT.to_string())
+        );
+        assert!(!agent2.settings().developer.mode);
+        assert!(!flag2.is_present());
+    }
+
+    #[test]
+    fn about_flow_uac_ok_and_turn_off_deletes_key_and_saves_false() {
+        use crate::mock::{MockAgent, MockOptions};
+        use crate::platform::dev_mode::MemoryDevModeMachineFlag;
+
+        let agent = MockAgent::new(MockOptions::default());
+        let flag = MemoryDevModeMachineFlag::new(false);
+
+        let out = run_enable_developer_mode(&agent, &flag, || agent.confirm_presence(None));
+        assert_eq!(out, DevModeFlowOutcome::Enabled);
+        assert!(agent.settings().developer.mode);
+        assert!(flag.is_present());
+
+        // Turn off: deletes key and saves developer.mode=false (no presence needed).
+        let off = run_disable_developer_mode(&agent, &flag);
+        assert_eq!(off, DevModeFlowOutcome::Disabled);
+        assert!(!flag.is_present());
+        assert!(!agent.settings().developer.mode);
+
+        // Even if key delete fails, setting is still saved false so ACTIVE becomes false.
+        let out2 = run_enable_developer_mode(&agent, &flag, || agent.confirm_presence(None));
+        assert_eq!(out2, DevModeFlowOutcome::Enabled);
+        flag.set_fail_delete(true);
+        let off2 = run_disable_developer_mode(&agent, &flag);
+        assert_eq!(off2, DevModeFlowOutcome::Disabled);
+        assert!(!agent.settings().developer.mode);
     }
 }

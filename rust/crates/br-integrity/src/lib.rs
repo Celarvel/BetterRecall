@@ -941,7 +941,8 @@ pub fn enforce_outcome_in(
     kind: ProgramKind,
     outcome: CheckOutcome,
 ) -> (EnforceAction, Option<IntegrityError>) {
-    let dev_mode = br_contracts::developer::read_mode_from_home(home);
+    let dev_mode = br_contracts::developer::read_mode_from_home(home)
+        && br_contracts::developer::machine_flag_present();
     let action = enforce_decision(&outcome, dev_mode);
     match outcome {
         CheckOutcome::Skipped => (action, None),
@@ -1477,24 +1478,50 @@ mod dev_mode_tests {
         let root = home.join("install");
         fs::create_dir_all(&root).unwrap();
 
-        // Without developer.mode: exits.
+        // Without developer.mode: exits (regardless of machine flag).
         fs::write(DataPaths::settings_file(&home), r#"{"developer":{"mode":false}}"#).unwrap();
-        let (action_off, _) = enforce_outcome_in(
-            &home,
-            &root,
-            ProgramKind::Headless,
-            CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
-        );
+        let (action_off, _) = br_contracts::developer::with_machine_flag_override(false, || {
+            enforce_outcome_in(
+                &home,
+                &root,
+                ProgramKind::Headless,
+                CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
+            )
+        });
         assert_eq!(action_off, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
 
-        // With developer.mode = true: returns AllowDevModeNotEnforced and logs marker.
+        let (action_flag_only, _) = br_contracts::developer::with_machine_flag_override(true, || {
+            enforce_outcome_in(
+                &home,
+                &root,
+                ProgramKind::Headless,
+                CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
+            )
+        });
+        assert_eq!(action_flag_only, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+
+        // With developer.mode = true but machine flag absent: still exits (normal enforcement).
         fs::write(DataPaths::settings_file(&home), r#"{"developer":{"mode":true}}"#).unwrap();
-        let (action_on, _) = enforce_outcome_in(
-            &home,
-            &root,
-            ProgramKind::Headless,
-            CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
-        );
+        let (action_mode_only, _) =
+            br_contracts::developer::with_machine_flag_override(false, || {
+                enforce_outcome_in(
+                    &home,
+                    &root,
+                    ProgramKind::Headless,
+                    CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
+                )
+            });
+        assert_eq!(action_mode_only, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+
+        // With developer.mode = true AND machine flag present: returns AllowDevModeNotEnforced and logs marker.
+        let (action_on, _) = br_contracts::developer::with_machine_flag_override(true, || {
+            enforce_outcome_in(
+                &home,
+                &root,
+                ProgramKind::Headless,
+                CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
+            )
+        });
         assert_eq!(action_on, EnforceAction::AllowDevModeNotEnforced);
         let log = fs::read_to_string(DataPaths::logs_dir(&home).join("integrity.log")).unwrap();
         assert!(
@@ -1502,15 +1529,17 @@ mod dev_mode_tests {
             "expected dev mode marker in integrity.log, got: {log}"
         );
 
-        // Revoked key still exits even with developer.mode = true.
-        let (action_revoked, _) = enforce_outcome_in(
-            &home,
-            &root,
-            ProgramKind::Headless,
-            CheckOutcome::Failed(IntegrityError::BadSignature(
-                TrustError::RevokedKey.to_string(),
-            )),
-        );
+        // Revoked key still exits even when Developer Mode is active.
+        let (action_revoked, _) = br_contracts::developer::with_machine_flag_override(true, || {
+            enforce_outcome_in(
+                &home,
+                &root,
+                ProgramKind::Headless,
+                CheckOutcome::Failed(IntegrityError::BadSignature(
+                    TrustError::RevokedKey.to_string(),
+                )),
+            )
+        });
         assert_eq!(action_revoked, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
 
         let _ = fs::remove_dir_all(&home);

@@ -201,6 +201,7 @@ struct MockState {
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
     developer_mode_used: bool,
+    dev_machine_flag: bool,
 }
 
 pub struct MockAgent {
@@ -757,6 +758,7 @@ impl MockAgent {
                 reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
                 reindex_started_at: None,
                 developer_mode_used: false,
+                dev_machine_flag: false,
                 mcp_approvals: vec![McpStandingApproval {
                     client: "signer:Anthropic, PBC|claude.exe".to_string(),
                     display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
@@ -1086,6 +1088,20 @@ impl AgentApi for MockAgent {
             return Ok(st.settings.clone());
         }
         if key == "developer.mode" {
+            candidate.developer.mode = value;
+            if let (Some(old_c), Some(new_c)) = (
+                to_contract_settings(&before),
+                to_contract_settings(&candidate),
+            ) {
+                let weakened = br_contracts::weakened_keys(&old_c, &new_c);
+                if !weakened.is_empty() && !has_fresh_presence(&st) {
+                    return Err(AgentError::server(format!(
+                        "{} ({})",
+                        AgentErrors::PRESENCE_REQUIRED,
+                        weakened.join(", ")
+                    )));
+                }
+            }
             let changed = st.settings.developer.mode != value;
             st.settings.developer.mode = value;
             if value {
@@ -3082,6 +3098,9 @@ fn to_contract_settings(s: &Settings) -> Option<br_contracts::Settings> {
 }
 
 fn has_fresh_presence(st: &MockState) -> bool {
+    if br_contracts::developer::active_with(st.settings.developer.mode, st.dev_machine_flag) {
+        return true;
+    }
     let now = st.now();
     let latest = match (st.last_unlock, st.last_presence) {
         (Some(a), Some(b)) => Some(a.max(b)),

@@ -3800,8 +3800,12 @@ impl CommandProcessor {
         false
     }
 
-    /// True when either an unlock or a `confirm-presence` succeeded within the last 60 s.
+    /// True when Developer Mode is active, or when an unlock or `confirm-presence` succeeded
+    /// within the last 60 s.
     fn fresh_presence(&self) -> bool {
+        if br_contracts::developer::active(&self.settings()) {
+            return true;
+        }
         let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
         let last_p = *self.last_presence.lock().unwrap_or_else(|e| e.into_inner());
         let latest = last_u.max(last_p);
@@ -3981,7 +3985,7 @@ impl CommandProcessor {
                 if !weakened.is_empty() && !self.fresh_presence() {
                     return Reply::err(&Self::err_presence_required(&weakened));
                 }
-                let old_dev_mode = br_contracts::developer::mode_on(&current);
+                let old_dev_active = br_contracts::developer::active(&current);
                 if let Some(err) = self.d.settings.try_update(&root) {
                     return Reply::err(&err);
                 }
@@ -4032,19 +4036,19 @@ impl CommandProcessor {
                         &s,
                     );
                 }
-                let new_dev_mode = br_contracts::developer::mode_on(&s);
-                if new_dev_mode != old_dev_mode {
-                    self.audit(
-                        session,
-                        if new_dev_mode {
-                            "developer mode on"
-                        } else {
-                            "developer mode off"
-                        },
-                        1,
-                        "",
-                    );
-                    // DEVMODE-WIRE: append "developer mode on" / "developer mode off" to logs\privacy.log
+                let new_dev_active = br_contracts::developer::active(&s);
+                if new_dev_active != old_dev_active {
+                    let event = if new_dev_active {
+                        "developer mode on"
+                    } else {
+                        "developer mode off"
+                    };
+                    self.audit(session, event, 1, "");
+                    if let Some(ref home) = self.d.home
+                        && let Err(e) = crate::privacy_log::append(home, self.now(), event, &[])
+                    {
+                        Log::warn_err("privacy.log append failed", &e.to_string());
+                    }
                 }
                 if !s.privacy.search_history
                     && let Some(st) = (self.d.store)()

@@ -57,6 +57,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "mcp.bypassPermissions",
     "mcp.tools",
     "log.level",
+    "developer.mode",
 ];
 
 fn log_level_rank(level: &str) -> i32 {
@@ -253,6 +254,11 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("log.level");
     }
 
+    // developer
+    if !old.developer.mode && new.developer.mode {
+        out.push("developer.mode");
+    }
+
     out
 }
 
@@ -311,6 +317,8 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("mcp.tools".to_string(), json!(s.mcp.tools));
 
     map.insert("log.level".to_string(), json!(s.log.level));
+
+    map.insert("developer.mode".to_string(), json!(s.developer.mode));
 
     map
 }
@@ -516,6 +524,10 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "log.level" => {
             let Some(v) = value.as_str() else { return false };
             target.log.level = v.to_string();
+        }
+        "developer.mode" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.developer.mode = v;
         }
         _ => return false,
     }
@@ -808,5 +820,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn developer_mode_both_directions() {
+        let off = s();
+        let mut on = s();
+        on.developer.mode = true;
+        assert_eq!(weakened_keys(&off, &on), vec!["developer.mode"]);
+        assert!(weakened_keys(&on, &off).is_empty());
+        assert!(weakened_keys(&off, &off).is_empty());
+        assert!(weakened_keys(&on, &on).is_empty());
     }
 }

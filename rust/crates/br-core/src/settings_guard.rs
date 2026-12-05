@@ -127,6 +127,9 @@ impl SettingsGuard {
         if settings_store.load_error().is_some() {
             return GuardCheckOutcome::Skipped("settings.json unreadable".to_string());
         }
+        if br_contracts::developer::active(&settings_store.current()) {
+            return GuardCheckOutcome::Skipped("dev mode: guard not enforced".to_string());
+        }
         let Ok(subkey) = keys.derive(GUARD_KEY_LABEL) else {
             return GuardCheckOutcome::Skipped("data key not loaded".to_string());
         };
@@ -756,6 +759,53 @@ mod tests {
             }
             other => panic!("expected Restored, got {other:?}"),
         }
+        drop(db);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn guard_skips_only_when_developer_mode_is_active() {
+        let home = temp_home("devmode-active");
+        let kv = vault_with_key(&home);
+        let db = open_store(&home, &kv);
+        let store = SettingsStore::load(&home);
+        SettingsGuard::write(&home, &kv, Some(&db), &store.current()).unwrap();
+
+        // Out-of-app edit turns on developer.mode and weakens excludeOwnWindows.
+        let mut tampered = store.current();
+        tampered.developer.mode = true;
+        tampered.security.exclude_own_windows = false;
+        fs::write(
+            DataPaths::settings_file(&home),
+            serde_json::to_string_pretty(&tampered).unwrap(),
+        )
+        .unwrap();
+
+        // With machine flag PRESENT (ACTIVE): guard is not enforced and does not restore.
+        let reloaded_active = SettingsStore::load(&home);
+        br_contracts::developer::with_machine_flag_override(true, || {
+            assert_eq!(
+                SettingsGuard::check_and_reconcile(&home, &kv, &reloaded_active, Some(&db)),
+                GuardCheckOutcome::Skipped("dev mode: guard not enforced".to_string())
+            );
+        });
+        assert!(reloaded_active.current().developer.mode);
+        assert!(!reloaded_active.current().security.exclude_own_windows);
+
+        // With machine flag ABSENT (NOT active): guard enforces normally and restores both keys!
+        let reloaded_inactive = SettingsStore::load(&home);
+        br_contracts::developer::with_machine_flag_override(false, || {
+            match SettingsGuard::check_and_reconcile(&home, &kv, &reloaded_inactive, Some(&db)) {
+                GuardCheckOutcome::Restored { keys, updated, .. } => {
+                    assert!(keys.contains(&"developer.mode"), "keys={keys:?}");
+                    assert!(keys.contains(&"security.excludeOwnWindows"), "keys={keys:?}");
+                    assert!(!updated.developer.mode);
+                    assert!(updated.security.exclude_own_windows);
+                }
+                other => panic!("expected Restored when flag absent, got {other:?}"),
+            }
+        });
+
         drop(db);
         let _ = fs::remove_dir_all(&home);
     }

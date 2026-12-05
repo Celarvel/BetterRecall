@@ -281,6 +281,8 @@ pub struct AgentHost {
     on_worker_restart_for_test: Mutex<Option<RestartHook>>,
     settings_guard: Mutex<Option<ListenerGuard>>,
     purged_guard: Mutex<Option<ListenerGuard>>,
+    dev_mode_active: AtomicBool,
+    dev_guard_logged: AtomicBool,
 }
 
 impl AgentHost {
@@ -440,6 +442,8 @@ impl AgentHost {
             on_worker_restart_for_test: Mutex::new(None),
             settings_guard: Mutex::new(None),
             purged_guard: Mutex::new(None),
+            dev_mode_active: AtomicBool::new(false),
+            dev_guard_logged: AtomicBool::new(false),
         })
     }
 
@@ -579,7 +583,8 @@ impl AgentHost {
     pub fn run(self: &Arc<Self>) -> Result<(), String> {
         let s = self.settings();
         AgentLog::set_level(&s.log.level);
-        if br_contracts::developer::mode_on(&s) {
+        if br_contracts::developer::active(&s) {
+            self.dev_mode_active.store(true, Ordering::Release);
             AgentLog::warn(
                 "developer mode is on: security, privacy and integrity are not guaranteed",
             );
@@ -591,7 +596,9 @@ impl AgentHost {
             {
                 AgentLog::warn_err("developer-mode-used write failed", &e.to_string());
             }
-            // DEVMODE-WIRE: settings guard logs "dev mode: guard not enforced" once per start and does not restore values while developer.mode is on
+            if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::warn("dev mode: guard not enforced");
+            }
         }
         if br_contracts::developer::ignored_stored_fake(&s, br_integrity::is_release_build()) {
             AgentLog::warn(
@@ -1795,36 +1802,7 @@ impl AgentHost {
             });
         }
 
-        let dev_before = br_contracts::developer::mode_on(&old);
-        let dev_after = br_contracts::developer::mode_on(&s);
-        if dev_after != dev_before {
-            if dev_after {
-                if let Err(e) = br_contracts::developer::record_taint(
-                    &self.opt.home,
-                    &Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                ) {
-                    AgentLog::warn_err("developer-mode-used write failed", &e.to_string());
-                }
-            }
-            // DEVMODE-WIRE: settings guard skips/resumes enforcement when developer.mode toggles
-            if let Some(win) = self
-                .window
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-            {
-                let toast = if dev_after {
-                    "Developer Mode is on. Security, privacy and integrity are not guaranteed."
-                } else {
-                    "Developer Mode is off."
-                };
-                let win2 = win.clone();
-                win.invoke(move || {
-                    win2.notify("BetterRecall", toast);
-                });
-            }
-            self.raise_status(true);
-        }
+        self.sync_dev_mode_active(&s, true);
 
         if s.security.os_integrity != old.security.os_integrity {
             if s.security.os_integrity {
@@ -2703,7 +2681,101 @@ impl AgentHost {
         (running && !stalled, running && stalled)
     }
 
+    fn sync_dev_mode_active(&self, s: &Settings, from_settings_change: bool) {
+        let now_active = br_contracts::developer::active(s);
+        let was_active = self.dev_mode_active.swap(now_active, Ordering::AcqRel);
+        if now_active == was_active {
+            return;
+        }
+        let db = self.store();
+        if now_active {
+            AgentLog::warn(
+                "developer mode is on: security, privacy and integrity are not guaranteed",
+            );
+            if let Err(e) = br_contracts::developer::record_taint(
+                &self.opt.home,
+                &Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            ) {
+                AgentLog::warn_err("developer-mode-used write failed", &e.to_string());
+            }
+            if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::warn("dev mode: guard not enforced");
+            }
+            if !from_settings_change {
+                if let Some(ref st) = db
+                    && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                        ts: Utc::now(),
+                        pipe: "agent".to_string(),
+                        client_pid: std::process::id() as i32,
+                        client_image: String::new(),
+                        verb: "developer mode on".to_string(),
+                        result_count: 1,
+                        query_sha256: String::new(),
+                    })
+                {
+                    AgentLog::warn_err("audit append for developer mode on failed", &e.to_string());
+                }
+                if let Err(e) = br_core::privacy_log::append(
+                    &self.opt.home,
+                    Utc::now(),
+                    "developer mode on",
+                    &[],
+                ) {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+            }
+        } else {
+            if !from_settings_change || !br_contracts::developer::machine_flag_present() {
+                if let Some(ref st) = db
+                    && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                        ts: Utc::now(),
+                        pipe: "agent".to_string(),
+                        client_pid: std::process::id() as i32,
+                        client_image: String::new(),
+                        verb: "developer mode off".to_string(),
+                        result_count: 1,
+                        query_sha256: String::new(),
+                    })
+                {
+                    AgentLog::warn_err("audit append for developer mode off failed", &e.to_string());
+                }
+                if let Err(e) = br_core::privacy_log::append(
+                    &self.opt.home,
+                    Utc::now(),
+                    "developer mode off",
+                    &[],
+                ) {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+            }
+            self.reconcile_settings_guard();
+        }
+        if let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            let toast = if now_active {
+                "Developer Mode is on. Security, privacy and integrity are not guaranteed."
+            } else {
+                "Developer Mode is off."
+            };
+            let win2 = win.clone();
+            win.invoke(move || {
+                win2.notify("BetterRecall", toast);
+            });
+        }
+        self.raise_status(true);
+    }
+
     fn reconcile_settings_guard(&self) {
+        if br_contracts::developer::active(&self.settings()) {
+            if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::warn("dev mode: guard not enforced");
+            }
+            return;
+        }
         use br_core::{GuardCheckOutcome, SettingsGuard};
         let db = self.store();
         match SettingsGuard::check_and_reconcile(
@@ -3828,7 +3900,10 @@ impl AgentControl for AgentHost {
                 None
             },
             wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
-            developer_mode_used: br_contracts::developer::taint_file_exists(&self.opt.home),
+            developer_mode_used: {
+                self.sync_dev_mode_active(&s, false);
+                br_contracts::developer::taint_file_exists(&self.opt.home)
+            },
             reindex: self.reindex().and_then(|r| r.status()),
             gpu_yield: self.gpu_yield.status(&s),
         }
@@ -3949,7 +4024,6 @@ impl AgentControl for AgentHost {
 
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
-        // DEVMODE-WIRE: fresh_presence() is always true while br_contracts::developer::mode_on(&s) is true
         if !br_contracts::developer::effective_require_unlock(&s) {
             self.gate.release_user_lock();
             // Sweep 12 Cc3: with no unlock required, the Unlock after a panic is what resumes.

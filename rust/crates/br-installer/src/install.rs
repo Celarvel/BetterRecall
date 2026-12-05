@@ -934,6 +934,11 @@ fn uninstall_with_progress_inner(
     // Test and dev-root runs use a fake client profile (`Ctx::mcp_client_env`).
     shims::remove_client_entries(ctx);
 
+    // Remove the machine-level Developer Mode registry flag if present (ignoring any error).
+    if ctx.reg_prefix.is_empty() {
+        let _ = br_contracts::developer::delete_machine_flag();
+    }
+
     // 0.4.3: what Windows recorded about the executables (display names, compatibility
     // assistant, app-switch counters, tray icon state).
     if let Some(lad) = known_folder(&FOLDERID_LocalAppData) {

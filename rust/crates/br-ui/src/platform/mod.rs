@@ -5,6 +5,7 @@
 pub mod audio;
 #[cfg(windows)]
 pub mod clipboard;
+pub mod dev_mode;
 #[cfg(windows)]
 pub mod events;
 pub mod hotkey_probe;
