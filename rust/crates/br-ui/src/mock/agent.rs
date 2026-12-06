@@ -3020,7 +3020,7 @@ type MockOsiSample = (
 /// the replay warning while the model is still missing (a download clears it, as in the agent).
 fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
     let codes: &[&str] = match st.ocr_state.as_deref() {
-        Some("failing") => &["ocr-failing", "replay-text-unchecked"],
+        Some("failing") => &["ocr-failing-dropping", "replay-text-unchecked"],
         Some("no-models") if !st.models_downloaded.contains("ocr") => &["replay-text-unchecked"],
         Some("ner") => &["ner-unavailable"],
         _ => &[],
@@ -3249,10 +3249,10 @@ mod tests {
         let has = |a: &MockAgent, code: &str| a.status().warnings.iter().any(|w| w == code);
 
         let failing = MockAgent::new(MockOptions { ocr: Some("failing".into()), ..Default::default() });
-        assert!(has(&failing, "ocr-failing") && has(&failing, "replay-text-unchecked"));
+        assert!(has(&failing, "ocr-failing-dropping") && has(&failing, "replay-text-unchecked"));
         let r = failing.ocr_retry().unwrap();
         assert!(r.retried && r.models_missing.is_empty());
-        assert!(!has(&failing, "ocr-failing") && !has(&failing, "replay-text-unchecked"));
+        assert!(!has(&failing, "ocr-failing-dropping") && !has(&failing, "replay-text-unchecked"));
 
         // "Download later": Retry cannot help, the banner stays until the model is in.
         let no_models = MockAgent::new(MockOptions { ocr: Some("no-models".into()), ..Default::default() });

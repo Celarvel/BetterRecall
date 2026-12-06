@@ -1561,7 +1561,7 @@ impl Render for MainShell {
                         w.title,
                         w.message,
                     )
-                    .closable(true)
+                    .closable(w.closable)
                     .available_width(bar_avail_w)
                     .on_close(cx.listener(move |this, _, _window, cx| {
                         if code == "key-protection-dpapi" {
@@ -2130,7 +2130,10 @@ fn key_lost_texts(
 
 /// Warning codes whose banner offers Retry: text recognition is not working (0.4.3).
 pub fn is_text_recognition_warning(code: &str) -> bool {
-    matches!(code, "replay-text-unchecked" | "ocr-failing" | "ner-unavailable")
+    matches!(
+        code,
+        "replay-text-unchecked" | "ocr-failing" | "ocr-failing-dropping" | "ner-unavailable"
+    )
 }
 
 /// Result line after Retry on a text recognition banner.
@@ -2164,6 +2167,7 @@ pub struct WarningBanner {
     pub message: String,
     pub error: bool,
     pub can_reset: bool,
+    pub closable: bool,
 }
 
 /// How long a closed warning stays closed after the agent stopped reporting it.
@@ -2256,9 +2260,15 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "ocr-failing-dropping" => (
+                tr("New screens are not being saved").to_string(),
+                tr("Text recognition keeps failing, so new screens are dropped to protect your privacy. Retry, or open the log for details.").to_string(),
+                true,
+                false,
+            ),
             "ocr-failing" => (
                 tr("Text recognition is failing").to_string(),
-                tr("Screens are stored without their text, or not at all, so text search and on-screen redaction miss them. The log has details.").to_string(),
+                tr("Screens are saved without their text, so text search and on-screen redaction miss them. Retry, or open the log for details.").to_string(),
                 false,
                 false,
             ),
@@ -2341,7 +2351,8 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 false,
             ),
         };
-        out.push(WarningBanner { code: c.to_string(), title, message, error, can_reset });
+        let closable = c != "ocr-failing-dropping";
+        out.push(WarningBanner { code: c.to_string(), title, message, error, can_reset, closable });
     }
     out
 }
@@ -2428,7 +2439,7 @@ mod warning_banner_tests {
 
     #[test]
     fn text_recognition_codes_get_retry_and_retry_results_read_right() {
-        for c in ["replay-text-unchecked", "ocr-failing", "ner-unavailable"] {
+        for c in ["replay-text-unchecked", "ocr-failing", "ocr-failing-dropping", "ner-unavailable"] {
             assert!(is_text_recognition_warning(c), "{c}");
         }
         for c in ["settings-unreadable", "tpm-key-at-risk", "os-integrity", ""] {
@@ -2454,9 +2465,17 @@ mod warning_banner_tests {
         assert_eq!(b.len(), 3);
         assert_eq!(b[0].title, "Text recognition is failing");
         assert!(!b[0].error);
+        assert!(b[0].closable);
         assert!(b[1].error && b[1].can_reset);
         assert!(b[1].message.contains("settings.json"));
         assert_eq!(b[2].message, "Warning code: new-thing. The log has details.");
+
+        let drop_b = warning_banners(&["ocr-failing-dropping".to_string()]);
+        assert_eq!(drop_b.len(), 1);
+        assert_eq!(drop_b[0].title, "New screens are not being saved");
+        assert!(drop_b[0].error);
+        assert!(!drop_b[0].closable);
+        assert!(drop_b[0].message.contains("dropped to protect your privacy"));
     }
 
     #[test]
