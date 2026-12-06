@@ -215,14 +215,15 @@ pub fn encode_powershell_command(script: &str) -> String {
 
 /// Effective fake-inference flag.
 ///
-/// In dev/test builds (`!release_build`), either `developer.mode` or the internal
-/// `inference.fake` key enables fake inference. In release builds (`release_build`), fake
-/// inference follows `developer.mode` alone and a stored `inference.fake=true` is ignored.
+/// In dev/test builds (`!release_build`), `inference.fake` alone enables fake inference. In
+/// release builds (`release_build`), fake inference requires both `developer.mode` and
+/// `inference.fake`; Developer Mode alone never turns on fake inference, and a stored
+/// `inference.fake=true` is ignored while Developer Mode is off.
 pub fn effective_fake_inference(s: &Settings, release_build: bool) -> bool {
     if release_build {
-        mode_on(s)
+        mode_on(s) && s.inference.fake
     } else {
-        mode_on(s) || s.inference.fake
+        s.inference.fake
     }
 }
 
@@ -397,6 +398,7 @@ mod tests {
     #[test]
     fn release_build_rule_for_inference_fake() {
         let mut s = Settings::default();
+        // Both off: fake inference off in both dev/test and release builds.
         assert!(!effective_fake_inference(&s, false));
         assert!(!effective_fake_inference(&s, true));
         assert!(!ignored_stored_fake(&s, false));
@@ -409,16 +411,18 @@ mod tests {
         assert!(!ignored_stored_fake(&s, false));
         assert!(ignored_stored_fake(&s, true));
 
-        // Developer Mode on: active in both dev/test and release builds.
+        // Both developer.mode=true and inference.fake=true: active in both builds.
         s.developer.mode = true;
         assert!(effective_fake_inference(&s, false));
         assert!(effective_fake_inference(&s, true));
+        assert!(!ignored_stored_fake(&s, false));
         assert!(!ignored_stored_fake(&s, true));
 
-        // Developer Mode on alone (inference.fake=false): active in both.
+        // Developer Mode on alone (inference.fake=false): fake inference stays off in both builds.
         s.inference.fake = false;
-        assert!(effective_fake_inference(&s, false));
-        assert!(effective_fake_inference(&s, true));
+        assert!(!effective_fake_inference(&s, false));
+        assert!(!effective_fake_inference(&s, true));
+        assert!(!ignored_stored_fake(&s, false));
         assert!(!ignored_stored_fake(&s, true));
     }
 

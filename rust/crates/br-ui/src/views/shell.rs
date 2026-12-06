@@ -1760,12 +1760,18 @@ impl Render for MainShell {
             && !show_unlock
             && !self.recovery_open
             && !self.reset_confirm_open;
+        let shell_settings = self.agent.settings();
         let dev_banner = dev_mode_banner_state(
             br_contracts::developer::active_with(
-                self.agent.settings().developer.mode,
+                shell_settings.developer.mode,
                 self.dev_machine_flag.is_present(),
             ),
             st.developer_mode_used,
+        );
+        let fake_banner = fake_inference_banner_visible(
+            shell_settings.developer.mode,
+            shell_settings.inference.fake,
+            br_core::install_integrity::is_release_build(),
         );
         let content_host = v_flex()
             .id("content-host")
@@ -1794,6 +1800,24 @@ impl Render for MainShell {
                         .px(px(24.0))
                         .flex_shrink_0()
                         .child(bar.closable(false).available_width(bar_avail_w)),
+                )
+            })
+            .when(fake_banner, |d| {
+                d.child(
+                    div()
+                        .pt(px(9.0))
+                        .px(px(24.0))
+                        .flex_shrink_0()
+                        .child(
+                            FluentInfoBar::new(
+                                "main-fake-inference-bar",
+                                InfoBarSeverity::Warning,
+                                "",
+                                tr("Fake inference is on. New captures get placeholder results."),
+                            )
+                            .closable(false)
+                            .available_width(bar_avail_w),
+                        ),
                 )
             })
             .child(
@@ -2168,6 +2192,18 @@ pub fn dev_mode_banner_state(dev_mode_on: bool, developer_mode_used: bool) -> De
     }
 }
 
+/// Pure state derivation for the Fake Inference top InfoBar.
+pub fn fake_inference_banner_visible(
+    dev_mode_setting: bool,
+    inference_fake: bool,
+    release_build: bool,
+) -> bool {
+    let mut s = br_contracts::Settings::default();
+    s.developer.mode = dev_mode_setting;
+    s.inference.fake = inference_fake;
+    br_contracts::developer::effective_fake_inference(&s, release_build)
+}
+
 pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
@@ -2487,5 +2523,17 @@ mod warning_banner_tests {
             b[0].title,
             "Program files are damaged or changed (Developer Mode: not enforced)"
         );
+    }
+
+    #[test]
+    fn fake_inference_banner_follows_effective_fake_inference() {
+        assert!(!fake_inference_banner_visible(false, false, false));
+        assert!(!fake_inference_banner_visible(false, false, true));
+        assert!(fake_inference_banner_visible(false, true, false));
+        assert!(!fake_inference_banner_visible(false, true, true));
+        assert!(!fake_inference_banner_visible(true, false, false));
+        assert!(!fake_inference_banner_visible(true, false, true));
+        assert!(fake_inference_banner_visible(true, true, false));
+        assert!(fake_inference_banner_visible(true, true, true));
     }
 }

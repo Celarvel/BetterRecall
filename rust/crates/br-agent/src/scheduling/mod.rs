@@ -13,5 +13,5 @@ pub use governance::{
 };
 pub use reindex::{
     META_REINDEX_ACTIVE, RateTracker, ReindexRunner, ReindexStore, is_transient_ocr_error,
-    map_gate_state,
+    map_gate_state, reindex_allowed,
 };

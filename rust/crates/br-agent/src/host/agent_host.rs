@@ -1841,6 +1841,11 @@ impl AgentHost {
         if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
             self.supervisor.request_restart(key);
         }
+        if (old.inference.fake != s.inference.fake || old.developer.mode != s.developer.mode)
+            && let Some(rx) = self.reindex()
+        {
+            rx.on_space_changed();
+        }
         // 0.4.5-beta.part2: another OCR recogniser, precision, or NER device: keep the chosen
         // files (the Models page downloads them) and remove the ones no longer chosen.
         if old.ocr.model != s.ocr.model
