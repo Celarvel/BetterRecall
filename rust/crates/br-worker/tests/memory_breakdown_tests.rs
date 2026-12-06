@@ -424,9 +424,22 @@ fn run_pass(
 
     // BR_MEM_SOAK=N (warm pass only): N rounds of image embed + OCR + NER, a row every 50.
     let soak: usize = std::env::var("BR_MEM_SOAK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    if phase == "warm" {
+    if phase == "warm" && soak > 0 {
+        // Varied sizes and text, as real captures are (OCR shapes differ per size/line width).
+        let sizes = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (1024, 768), (800, 600), (1440, 900), (3840, 2160), (1920, 1200), (1280, 1024), (2880, 1800)];
+        let style = ScreenStyle { bg: [250, 250, 250], fg: [20, 20, 20], accent: Some([40, 90, 160]), grid: false, font_size: 26 };
+        let long = "The quarterly review meeting moved to Thursday at 3 pm in room 4B with the finance team";
+        let soak_screens: Vec<RenderedScreen> = sizes
+            .iter()
+            .enumerate()
+            .map(|(k, &(w, h))| {
+                let lines: Vec<String> = (0..(4 + k * 3)).map(|j| long[..20 + (j * 7 + k * 5) % 60].to_string()).collect();
+                let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                render_screen(w, h, &style, &refs)
+            })
+            .collect();
         for i in 1..=soak {
-            let sc = &screens[i % screens.len()];
+            let sc = &soak_screens[i % soak_screens.len()];
             let _ = engine.embed_image(&sc.as_input(), None, 1, None);
             let _ = engine.ocr(&sc.as_input(), true);
             if i % 50 == 0 {
@@ -460,6 +473,9 @@ fn breakdown_cold_then_warm() {
         .unwrap_or_else(|| "auto".to_string());
 
     let home = ScopedDir::new("mem-breakdown");
+    // Worker log at Debug: "mem after <step>" and per-run usage lines land in BR_MEM_LOGS (or <home>/logs).
+    let logs = std::env::var_os("BR_MEM_LOGS").map(PathBuf::from).unwrap_or_else(|| home.path().join("logs"));
+    br_worker::hosting::Log::init(Some(logs), "debug");
     let s = build_settings(&models_dir, &device, &ocr_device);
     let screens = build_screens();
     let ner_screens = build_ner_screens();
