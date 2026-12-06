@@ -3,7 +3,8 @@
 # Baseline eval of BetterRecall's NSFW gate (classifier + NudeNet detector) on images and
 # synthetic screenshot composites, mirroring the worker preprocessing in
 # rust/crates/br-worker/src/models/nsfw_{classifier,detector}.rs.
-# usage: python -I -X utf8 nsfw_eval.py <eval_root> <out_csv> [--threads N]
+# usage: python -I -X utf8 nsfw_eval.py <eval_root> <out_csv> [--threads N] [--only det|cls] [--det model.onnx]
+# --det evaluates another detector (a fine-tune) instead of the installed one.
 import csv, os, sys, time
 from pathlib import Path
 import numpy as np
@@ -50,7 +51,7 @@ def sess(path, threads):
 class Gate:
     def __init__(self, threads):
         self.cls = sess(MODELS / "nsfw-classifier" / "model_fp32.onnx", threads) if ONLY != "det" else None
-        self.det = sess(MODELS / "nsfw-detector" / "model.onnx", threads) if ONLY != "cls" else None
+        self.det = sess(Path(sys.argv[sys.argv.index("--det") + 1]) if "--det" in sys.argv else MODELS / "nsfw-detector" / "model.onnx", threads) if ONLY != "cls" else None
         self.t_cls, self.t_det = [], []
 
     def classify(self, im):

@@ -6,8 +6,8 @@
 # room (under 2 GB in use), then trains and exports. Logs to $D/chain.log.
 # usage: bash train_chain.sh
 D=J:/Agent/projects/nsfw-data; S=/e/BetterRecall/Scripts/nsfw
-PT=K:/cache/nsfw-train/venv/Scripts/python.exe; PD=K:/cache/dml-bench/venv/Scripts/python.exe
-DS=K:/cache/nsfw-train/ds; RUNS=$D/runs
+PT=J:/Agent/cache/nsfw-train/venv-cu/Scripts/python.exe;  # CUDA torch (cu130) PD=K:/cache/dml-bench/venv/Scripts/python.exe
+DS=J:/Agent/cache/nsfw-train/ds; RUNS=$D/runs  # on J: because K: (50 GB, shared) ran out of space
 log() { echo "$(date '+%F %T') $*"; }
 running() { powershell -NoProfile -c "@(Get-CimInstance Win32_Process | ? { \$_.Name -eq 'python.exe' -and \$_.CommandLine -like '*$1*' }).Count"; }
 cd $S
