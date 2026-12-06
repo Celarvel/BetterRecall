@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -157,6 +158,7 @@ struct RealState {
     /// Loads hello started and that have not finished yet.
     preload: Preload,
     preload_started: bool,
+    preload_trimmed: bool,
     /// Windows OCR has no language pack for the OCR languages: it cannot stand in for PaddleOCR.
     win_ocr_missing: bool,
     /// 0.4.5: an OCR language Windows OCR cannot read but PaddleOCR can (Vietnamese): the
@@ -224,13 +226,71 @@ fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
 /// agent's 10-minute hello timeout, so OCR never came up). Each load runs on a scratch copy of
 /// the state, off the engine lock, and is installed when done, so requests are never blocked
 /// behind it. Anything not preloaded loads lazily on first use.
+struct IdleTracker {
+    started: Instant,
+    last_activity_ms: AtomicU64,
+    in_flight: AtomicUsize,
+    stop: (Mutex<bool>, Condvar),
+}
+
+impl IdleTracker {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last_activity_ms: AtomicU64::new(0),
+            in_flight: AtomicUsize::new(0),
+            stop: (Mutex::new(false), Condvar::new()),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis().min(u64::MAX as u128) as u64
+    }
+
+    fn touch(&self) {
+        self.last_activity_ms.store(self.now_ms(), Ordering::Release);
+    }
+
+    fn begin_request(&self) -> RequestGuard<'_> {
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        RequestGuard(self)
+    }
+
+    fn is_busy(&self) -> bool {
+        self.in_flight.load(Ordering::Acquire) > 0
+    }
+
+    fn stop(&self) {
+        let (lock, cv) = &self.stop;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+}
+
+struct RequestGuard<'a>(&'a IdleTracker);
+
+impl Drop for RequestGuard<'_> {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub struct RealEngine {
     state: Arc<Mutex<RealState>>,
     /// Signalled whenever a preload step finishes.
     loaded: Arc<Condvar>,
     ner_gate: Mutex<NerGate>,
+    /// Tracks active requests and last activity for idle working-set trim.
+    idle: Arc<IdleTracker>,
     /// Preload on a background thread (the worker); off, hello loads before it answers (tests).
     background: bool,
+}
+
+impl Drop for RealEngine {
+    fn drop(&mut self) {
+        self.idle.stop();
+    }
 }
 
 impl RealEngine {
@@ -239,7 +299,9 @@ impl RealEngine {
         let mode = LaptopMode::parse(&settings.laptop_mode);
         let mut st = RealState::fresh(settings, home, None, None, true);
         st.power = Arc::new(PowerWatch::probe(mode));
-        Self::from_state(st, true)
+        let engine = Self::from_state(st, true);
+        engine.spawn_idle_trim_thread();
+        engine
     }
 
     /// Test seam: inject backends (`main` and `cpu`), disabling live DXGI/DirectML probing. Hello
@@ -285,8 +347,50 @@ impl RealEngine {
             state: Arc::new(Mutex::new(state)),
             loaded: Arc::new(Condvar::new()),
             ner_gate: Mutex::new(NerGate::new()),
+            idle: Arc::new(IdleTracker::new()),
             background,
         }
+    }
+
+    fn spawn_idle_trim_thread(&self) {
+        let state = Arc::clone(&self.state);
+        let idle = Arc::clone(&self.idle);
+        let _ = std::thread::Builder::new()
+            .name("BetterRecall.IdleTrim".to_string())
+            .spawn(move || {
+                const IDLE_MS: u64 = 120_000;
+                const CHECK_EVERY: Duration = Duration::from_secs(15);
+                let mut trimmed_for_ms: Option<u64> = None;
+                loop {
+                    let (lock, cv) = &idle.stop;
+                    let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if *g {
+                        return;
+                    }
+                    let (g, _) = cv
+                        .wait_timeout(g, CHECK_EVERY)
+                        .unwrap_or_else(|e| e.into_inner());
+                    if *g {
+                        return;
+                    }
+                    drop(g);
+                    if idle.is_busy() {
+                        continue;
+                    }
+                    let last = idle.last_activity_ms.load(Ordering::Acquire);
+                    let now = idle.now_ms();
+                    if now.saturating_sub(last) >= IDLE_MS && trimmed_for_ms != Some(last) {
+                        let preloading = state
+                            .lock()
+                            .map(|st| st.preload.pending())
+                            .unwrap_or(true);
+                        if !preloading && !idle.is_busy() {
+                            crate::memory::trim_working_set("idle");
+                            trimmed_for_ms = Some(last);
+                        }
+                    }
+                }
+            });
     }
 
     /// Loads hello started that are still running (for tests).
@@ -496,6 +600,7 @@ impl RealState {
             replan_model: None,
             preload: Preload::default(),
             preload_started: false,
+            preload_trimmed: false,
             win_ocr_missing: false,
             win_ocr_lacks: None,
             stand_in_logged: false,
@@ -1133,6 +1238,7 @@ impl RealState {
     fn select_device(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
         let res = self.select_device_inner(force);
         crate::memory::log_step("select_device");
+        crate::memory::trim_working_set("bench done");
         res
     }
 
@@ -1947,6 +2053,7 @@ impl RealState {
         };
         if self.nsfw.take().is_some() {
             crate::memory::log_step("drop_nsfw");
+            crate::memory::trim_working_set("drop nsfw");
         }
 
         let det_for_key = det
@@ -2637,19 +2744,23 @@ impl RealState {
                 "nsfw" => {
                     self.nsfw = None;
                     crate::memory::log_step("drop_nsfw");
+                    crate::memory::trim_working_set("drop nsfw");
                 }
                 "ocr" => {
                     self.ocr = None;
                     crate::memory::log_step("drop_ocr");
+                    crate::memory::trim_working_set("drop ocr");
                 }
                 "ner" => {
                     self.ner = None;
                     crate::memory::log_step("drop_ner");
+                    crate::memory::trim_working_set("drop ner");
                 }
                 "whisper" => {
                     self.whisper = None;
                     self.whisper_device = None;
                     crate::memory::log_step("drop_whisper");
+                    crate::memory::trim_working_set("drop whisper");
                 }
                 _ => {}
             }
@@ -2664,6 +2775,7 @@ impl RealState {
         self.embedder = None;
         self.choice = None;
         crate::memory::log_step("drop_embedder");
+        crate::memory::trim_working_set("drop embedder");
     }
 }
 
@@ -2673,17 +2785,18 @@ impl RealEngine {
     fn spawn_preload(&self, steps: Vec<PreloadStep>) {
         let state = Arc::clone(&self.state);
         let loaded = Arc::clone(&self.loaded);
+        let idle = Arc::clone(&self.idle);
         let home = state.lock().expect("real engine lock").home.clone();
         let bg_steps = steps.clone();
         let spawned = std::thread::Builder::new()
             .name("BetterRecall.WorkerPreload".to_string())
             .spawn(move || {
                 crate::models::needs::init_thread(home);
-                preload_run(&state, &loaded, &bg_steps);
+                preload_run(&state, &loaded, &idle, &bg_steps);
             });
         if let Err(e) = spawned {
             Log::warn(&format!("no preload thread ({e}); loading now"));
-            preload_run(&self.state, &self.loaded, &steps);
+            preload_run(&self.state, &self.loaded, &self.idle, &steps);
         }
     }
 }
@@ -2737,7 +2850,7 @@ impl IWorkerEngine for RealEngine {
                 Log::info(&format!("hello: loading [{}] in the background", order.join(", ")));
                 self.spawn_preload(steps);
             } else {
-                preload_run(&self.state, &self.loaded, &steps);
+                preload_run(&self.state, &self.loaded, &self.idle, &steps);
             }
         }
 
@@ -2833,6 +2946,7 @@ impl IWorkerEngine for RealEngine {
         nsfw_grid: i32,
         nsfw_detector: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
+        let _req = self.idle.begin_request();
         let mut st = self.state.lock().expect("real engine lock");
         // Lite has no image model: refuse before the NSFW gate loads (it is not installed there either).
         let text_only = match st.embedder.as_ref() {
@@ -2943,6 +3057,7 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
+        let _req = self.idle.begin_request();
         let mut st = self.state.lock().expect("real engine lock");
         if st.preload.embedder {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
@@ -2978,6 +3093,7 @@ impl IWorkerEngine for RealEngine {
         _source: &str,
         language: &str,
     ) -> Result<TranscribeResult, WorkerError> {
+        let _req = self.idle.begin_request();
         let started = Instant::now();
         let mut st = self.state.lock().expect("real engine lock");
         if st.vad.is_none() {
@@ -3091,6 +3207,7 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
+        let _req = self.idle.begin_request();
         let started = Instant::now();
         let (lines, engine) = {
             let mut st = self.state.lock().expect("real engine lock");
@@ -3214,7 +3331,12 @@ impl IWorkerEngine for RealEngine {
 
 /// Runs the preload steps in order. Every step's flag is cleared at the end, even after a panic,
 /// so no request waits for a load that will never finish.
-fn preload_run(state: &Mutex<RealState>, loaded: &Condvar, steps: &[PreloadStep]) {
+fn preload_run(
+    state: &Mutex<RealState>,
+    loaded: &Condvar,
+    idle: &IdleTracker,
+    steps: &[PreloadStep],
+) {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for &step in steps {
             preload_step(state, loaded, step);
@@ -3228,8 +3350,15 @@ fn preload_run(state: &Mutex<RealState>, loaded: &Condvar, steps: &[PreloadStep]
     for &step in steps {
         st.preload.set(step, false);
     }
+    let should_trim = !st.preload_trimmed && !st.preload.pending();
+    if should_trim {
+        st.preload_trimmed = true;
+    }
     drop(st);
     loaded.notify_all();
+    if should_trim && !idle.is_busy() {
+        crate::memory::trim_working_set("preload done");
+    }
 }
 
 /// One load on a scratch copy of the state, off the engine lock, then installed.

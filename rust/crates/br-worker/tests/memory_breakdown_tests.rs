@@ -11,6 +11,7 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,7 +19,12 @@ use std::time::Duration;
 use br_contracts::Settings;
 use br_worker::engine::{IWorkerEngine, ImageInput, RealEngine, TextKind};
 use br_worker::hosting::WorkerSettings;
-use br_worker::memory::process_memory_mb;
+use br_worker::inference::onnx::OnnxBackend;
+use br_worker::inference::openvino::OpenVinoBackend;
+use br_worker::inference::{DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, TensorType};
+use br_worker::memory::{process_memory_mb, trim_working_set};
+use br_worker::models::catalog::ModelCatalog;
+use br_worker::models::manifest::ModelManifest;
 use common::ScopedDir;
 use serde::Serialize;
 
@@ -507,6 +513,531 @@ fn breakdown_cold_then_warm() {
         let json = serde_json::to_string_pretty(&rows).expect("serialize memory breakdown JSON");
         fs::write(&out_path, json).unwrap_or_else(|e| {
             panic!("failed to write BR_MEM_OUT at {}: {e}", out_path.display());
+        });
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct GraphRow {
+    graph: String,
+    backend: String,
+    device: String,
+    file_mb: f64,
+    delta_private_load_mb: Option<i64>,
+    delta_ws_load_mb: Option<i64>,
+    delta_private_run_mb: Option<i64>,
+    delta_ws_run_mb: Option<i64>,
+    private_after_drop_mb: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+struct GraphEntry {
+    component: String,
+    label: String,
+    file_name: String,
+    path: PathBuf,
+    file_mb: f64,
+}
+
+fn graph_disk_mb(path: &Path) -> f64 {
+    let mut bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "xml" {
+        let bin = path.with_extension("bin");
+        if let Ok(m) = fs::metadata(&bin) {
+            bytes += m.len();
+        }
+    } else if ext == "onnx" {
+        let mut data_name = path.as_os_str().to_os_string();
+        data_name.push(".data");
+        if let Ok(m) = fs::metadata(PathBuf::from(data_name)) {
+            bytes += m.len();
+        }
+        let onnx_data = path.with_extension("onnx_data");
+        if let Ok(m) = fs::metadata(&onnx_data) {
+            bytes += m.len();
+        }
+    }
+    bytes as f64 / 1_048_576.0
+}
+
+fn discover_graphs(models_dir: &Path) -> Vec<GraphEntry> {
+    let components = [
+        ModelCatalog::EMBEDDING_GEMMA,
+        ModelCatalog::EMBEDDING_GEMMA_LITE,
+        ModelCatalog::SIGLIP,
+        ModelCatalog::OCR,
+        ModelCatalog::NER,
+        ModelCatalog::NSFW,
+        ModelCatalog::NSFW_DETECTOR,
+        ModelCatalog::VAD,
+    ];
+    let mut out = Vec::new();
+    for comp in components {
+        let dir = ModelCatalog::dir(models_dir, comp);
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| {
+                            e.eq_ignore_ascii_case("onnx") || e.eq_ignore_ascii_case("xml")
+                        })
+            })
+            .collect();
+        files.sort();
+        for path in files {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let file_mb = graph_disk_mb(&path);
+            out.push(GraphEntry {
+                component: comp.to_string(),
+                label: format!("{comp}/{file_name}"),
+                file_name,
+                path,
+                file_mb,
+            });
+        }
+    }
+    out
+}
+
+fn representative_shapes(
+    entry: &GraphEntry,
+    manifest: Option<&ModelManifest>,
+    needs_static: bool,
+) -> Option<HashMap<String, Vec<i64>>> {
+    if !needs_static {
+        return None;
+    }
+    let fname = entry.file_name.to_ascii_lowercase();
+    let mut shapes = HashMap::new();
+    match entry.component.as_str() {
+        ModelCatalog::OCR => {
+            if fname.starts_with("det") {
+                let input = manifest
+                    .and_then(|m| m.ocr.as_ref())
+                    .map(|o| o.det.input.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("x");
+                shapes.insert(input.to_string(), vec![1, 3, 1088, 1920]);
+            } else if fname.starts_with("rec") {
+                let input = manifest
+                    .and_then(|m| m.ocr.as_ref())
+                    .and_then(|o| o.rec.first())
+                    .map(|r| r.input.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("x");
+                shapes.insert(input.to_string(), vec![8, 3, 48, 1024]);
+            }
+        }
+        ModelCatalog::NER => {
+            let (ids, mask, max_tok) = manifest
+                .and_then(|m| m.ner.as_ref())
+                .map(|n| {
+                    let t = if n.max_tokens > 0 {
+                        i64::from(n.max_tokens.min(256))
+                    } else {
+                        128
+                    };
+                    (n.input_ids.as_str(), n.attention_mask.as_str(), t)
+                })
+                .unwrap_or(("input_ids", "attention_mask", 128));
+            if !ids.is_empty() {
+                shapes.insert(ids.to_string(), vec![1, max_tok]);
+            }
+            if !mask.is_empty() {
+                shapes.insert(mask.to_string(), vec![1, max_tok]);
+            }
+        }
+        ModelCatalog::NSFW => {
+            if let Some(c) = manifest.and_then(|m| m.classifier.as_ref())
+                && !c.input.is_empty()
+                && c.height > 0
+                && c.width > 0
+            {
+                shapes.insert(
+                    c.input.clone(),
+                    vec![1, 3, i64::from(c.height), i64::from(c.width)],
+                );
+            }
+        }
+        ModelCatalog::NSFW_DETECTOR => {
+            if let Some(d) = manifest.and_then(|m| m.detector.as_ref())
+                && !d.input.is_empty()
+                && d.size > 0
+            {
+                shapes.insert(
+                    d.input.clone(),
+                    vec![1, 3, i64::from(d.size), i64::from(d.size)],
+                );
+            }
+        }
+        ModelCatalog::EMBEDDING_GEMMA
+        | ModelCatalog::EMBEDDING_GEMMA_LITE
+        | ModelCatalog::SIGLIP => {
+            if fname.contains("text") {
+                if let Some(m) = manifest
+                    && let Some(t) = m
+                        .text
+                        .iter()
+                        .find(|t| t.seq == 256)
+                        .or_else(|| m.text.first())
+                {
+                    let seq = if t.seq > 0 { i64::from(t.seq) } else { 256 };
+                    if let (Some(ie), Some(emb)) = (t.inputs_embeds.as_deref(), m.embeddings.as_ref())
+                        && emb.dim > 0
+                    {
+                        shapes.insert(ie.to_string(), vec![1, seq, i64::from(emb.dim)]);
+                    } else if !t.input_ids.is_empty() {
+                        shapes.insert(t.input_ids.clone(), vec![1, seq]);
+                    }
+                    if let Some(am) = t.attention_mask.as_deref()
+                        && !am.is_empty()
+                    {
+                        shapes.insert(am.to_string(), vec![1, seq]);
+                    }
+                } else {
+                    shapes.insert("input_ids".to_string(), vec![1, 256]);
+                    shapes.insert("attention_mask".to_string(), vec![1, 256]);
+                }
+            } else if fname.contains("vision")
+                && let Some(v) = manifest.and_then(|m| m.vision.first())
+                && v.max_patches == 0
+                && !v.input.is_empty()
+                && v.height > 0
+                && v.width > 0
+            {
+                shapes.insert(
+                    v.input.clone(),
+                    vec![1, 3, i64::from(v.height), i64::from(v.width)],
+                );
+            }
+        }
+        _ => {}
+    }
+    if shapes.is_empty() {
+        None
+    } else {
+        Some(shapes)
+    }
+}
+
+fn zero_feed(
+    entry: &GraphEntry,
+    specs: &[br_worker::inference::TensorSpec],
+    shapes: Option<&HashMap<String, Vec<i64>>>,
+) -> Vec<HostTensor> {
+    let fname = entry.file_name.to_ascii_lowercase();
+    specs
+        .iter()
+        .map(|s| {
+            let dims: Vec<i64> = if let Some(fixed) = shapes.and_then(|m| m.get(&s.name)) {
+                fixed.clone()
+            } else {
+                s.shape
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &d)| {
+                        if d > 0 {
+                            d
+                        } else if s.shape.len() == 4 {
+                            match idx {
+                                0 => {
+                                    if entry.component == ModelCatalog::OCR && fname.starts_with("rec")
+                                    {
+                                        8
+                                    } else {
+                                        1
+                                    }
+                                }
+                                1 => 3,
+                                2 => {
+                                    if entry.component == ModelCatalog::OCR && fname.starts_with("det")
+                                    {
+                                        1088
+                                    } else if entry.component == ModelCatalog::OCR
+                                        && fname.starts_with("rec")
+                                    {
+                                        48
+                                    } else {
+                                        224
+                                    }
+                                }
+                                _ => {
+                                    if entry.component == ModelCatalog::OCR && fname.starts_with("det")
+                                    {
+                                        1920
+                                    } else if entry.component == ModelCatalog::OCR
+                                        && fname.starts_with("rec")
+                                    {
+                                        1024
+                                    } else {
+                                        224
+                                    }
+                                }
+                            }
+                        } else if idx == 0 {
+                            1
+                        } else if entry.component == ModelCatalog::VAD && s.name == "input" {
+                            512
+                        } else {
+                            256
+                        }
+                    })
+                    .collect()
+            };
+            let numel: usize = dims.iter().map(|&d| d.max(1) as usize).product();
+            match s.ty {
+                TensorType::Int64 | TensorType::Int32 => {
+                    HostTensor::l(&s.name, vec![0i64; numel], &dims)
+                }
+                _ => HostTensor::f(&s.name, vec![0.0f32; numel], &dims),
+            }
+        })
+        .collect()
+}
+
+fn measure_one_graph(
+    entry: &GraphEntry,
+    manifest: Option<&ModelManifest>,
+    backend: &dyn IInferenceBackend,
+    device: &DeviceInfo,
+) -> GraphRow {
+    let needs_static = device.kind != DeviceKind::Cpu;
+    let shapes = representative_shapes(entry, manifest, needs_static);
+    let (ws0, priv0) = process_memory_mb();
+    let loaded = backend.load(&entry.path, device, None, shapes.as_ref());
+    let (ws1, priv1) = process_memory_mb();
+    let session = match loaded {
+        Ok(s) => s,
+        Err(e) => {
+            trim_working_set(&format!("graph {}", entry.label));
+            let (_, priv3) = process_memory_mb();
+            return GraphRow {
+                graph: entry.label.clone(),
+                backend: backend.name().to_string(),
+                device: device.id.clone(),
+                file_mb: entry.file_mb,
+                delta_private_load_mb: None,
+                delta_ws_load_mb: None,
+                delta_private_run_mb: None,
+                delta_ws_run_mb: None,
+                private_after_drop_mb: priv3,
+                error: Some(format!("load: {e}")),
+            };
+        }
+    };
+
+    let feed = zero_feed(entry, session.inputs(), shapes.as_ref());
+    let run_res = session.run(&feed);
+    let (ws2, priv2) = process_memory_mb();
+    drop(session);
+    trim_working_set(&format!("graph {}", entry.label));
+    let (_, priv3) = process_memory_mb();
+
+    match run_res {
+        Ok(_) => GraphRow {
+            graph: entry.label.clone(),
+            backend: backend.name().to_string(),
+            device: device.id.clone(),
+            file_mb: entry.file_mb,
+            delta_private_load_mb: Some(priv1 - priv0),
+            delta_ws_load_mb: Some(ws1 - ws0),
+            delta_private_run_mb: Some(priv2 - priv1),
+            delta_ws_run_mb: Some(ws2 - ws1),
+            private_after_drop_mb: priv3,
+            error: None,
+        },
+        Err(e) => GraphRow {
+            graph: entry.label.clone(),
+            backend: backend.name().to_string(),
+            device: device.id.clone(),
+            file_mb: entry.file_mb,
+            delta_private_load_mb: Some(priv1 - priv0),
+            delta_ws_load_mb: Some(ws1 - ws0),
+            delta_private_run_mb: None,
+            delta_ws_run_mb: None,
+            private_after_drop_mb: priv3,
+            error: Some(format!("run: {e}")),
+        },
+    }
+}
+
+fn print_graph_row(r: &GraphRow) {
+    let fmt_opt = |v: Option<i64>| match v {
+        Some(n) => format!("{n:+}"),
+        None => "-".to_string(),
+    };
+    if let Some(ref err) = r.error {
+        println!(
+            "{:<36} | {:<12} | {:<6} | {:>7.1} | {:>13} | {:>8} | {:>12} | {:>7} | {:>18} | ERR: {err}",
+            r.graph,
+            r.backend,
+            r.device,
+            r.file_mb,
+            fmt_opt(r.delta_private_load_mb),
+            fmt_opt(r.delta_ws_load_mb),
+            fmt_opt(r.delta_private_run_mb),
+            fmt_opt(r.delta_ws_run_mb),
+            r.private_after_drop_mb,
+        );
+    } else {
+        println!(
+            "{:<36} | {:<12} | {:<6} | {:>7.1} | {:>13} | {:>8} | {:>12} | {:>7} | {:>18}",
+            r.graph,
+            r.backend,
+            r.device,
+            r.file_mb,
+            fmt_opt(r.delta_private_load_mb),
+            fmt_opt(r.delta_ws_load_mb),
+            fmt_opt(r.delta_private_run_mb),
+            fmt_opt(r.delta_ws_run_mb),
+            r.private_after_drop_mb,
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs BR_MEM_MODELS"]
+fn per_graph_breakdown() {
+    let models_dir = PathBuf::from(
+        std::env::var_os("BR_MEM_MODELS")
+            .expect("BR_MEM_MODELS must be set to an existing models root"),
+    );
+    assert!(
+        models_dir.is_dir(),
+        "BR_MEM_MODELS is not a directory: {}",
+        models_dir.display()
+    );
+    let target = std::env::var("BR_MEM_GRAPH_DEVICE")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "cpu".to_string());
+
+    let mut targets: Vec<(Box<dyn IInferenceBackend>, DeviceInfo)> = Vec::new();
+    match target.as_str() {
+        "cpu" => {
+            if let Ok(ort) = OnnxBackend::new(true)
+                && let Some(dev) = ort
+                    .devices()
+                    .iter()
+                    .find(|d| d.kind == DeviceKind::Cpu)
+                    .cloned()
+            {
+                targets.push((Box::new(ort), dev));
+            }
+            if let Some(ov) = OpenVinoBackend::try_create()
+                && let Some(dev) = ov
+                    .devices()
+                    .iter()
+                    .find(|d| d.kind == DeviceKind::Cpu)
+                    .cloned()
+            {
+                targets.push((Box::new(ov), dev));
+            }
+        }
+        "gpu" => {
+            if let Some(ov) = OpenVinoBackend::try_create()
+                && let Some(dev) = ov
+                    .devices()
+                    .iter()
+                    .find(|d| d.kind == DeviceKind::Gpu)
+                    .cloned()
+            {
+                targets.push((Box::new(ov), dev));
+            }
+        }
+        "npu" => {
+            if let Some(ov) = OpenVinoBackend::try_create()
+                && let Some(dev) = ov
+                    .devices()
+                    .iter()
+                    .find(|d| d.kind == DeviceKind::Npu)
+                    .cloned()
+            {
+                targets.push((Box::new(ov), dev));
+            }
+        }
+        other => panic!("unsupported BR_MEM_GRAPH_DEVICE={other:?} (expected cpu, gpu, or npu)"),
+    }
+    assert!(
+        !targets.is_empty(),
+        "no backend/device available for BR_MEM_GRAPH_DEVICE={target}"
+    );
+
+    let graphs = discover_graphs(&models_dir);
+    assert!(
+        !graphs.is_empty(),
+        "no .onnx or .xml graph files found under {}",
+        models_dir.display()
+    );
+    let manifests: HashMap<String, ModelManifest> = graphs
+        .iter()
+        .map(|g| g.component.as_str())
+        .filter_map(|comp| ModelCatalog::load(&models_dir, comp).map(|m| (comp.to_string(), m)))
+        .collect();
+
+    println!(
+        "{:<36} | {:<12} | {:<6} | {:>7} | {:>13} | {:>8} | {:>12} | {:>7} | {:>18}",
+        "graph",
+        "backend",
+        "device",
+        "file MB",
+        "+private load",
+        "+ws load",
+        "+private run",
+        "+ws run",
+        "private after drop"
+    );
+    println!("{}", "-".repeat(138));
+
+    let mut rows = Vec::new();
+    for entry in &graphs {
+        let is_xml = entry
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("xml"));
+        let manifest = manifests.get(&entry.component);
+        for (backend, device) in &targets {
+            if is_xml && backend.is_onnx_backend() {
+                continue;
+            }
+            let row = measure_one_graph(entry, manifest, backend.as_ref(), device);
+            print_graph_row(&row);
+            rows.push(row);
+        }
+    }
+
+    if let Some(out_os) = std::env::var_os("BR_MEM_GRAPH_OUT")
+        && !out_os.is_empty()
+    {
+        let out_path = PathBuf::from(out_os);
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).expect("create BR_MEM_GRAPH_OUT parent dir");
+        }
+        let json = serde_json::to_string_pretty(&rows).expect("serialize per-graph JSON");
+        fs::write(&out_path, json).unwrap_or_else(|e| {
+            panic!(
+                "failed to write BR_MEM_GRAPH_OUT at {}: {e}",
+                out_path.display()
+            );
         });
     }
 }

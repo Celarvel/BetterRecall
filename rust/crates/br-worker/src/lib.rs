@@ -112,6 +112,9 @@ pub fn run() -> i32 {
     crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
 
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
+    if !settings.fake {
+        crate::memory::set_low_memory_priority();
+    }
 
     let pipe = match AgentPipe::connect(&parsed.pipe, Duration::from_secs(10)) {
         Ok(p) => p,
@@ -191,6 +194,9 @@ fn bench_once(args: &[String]) -> i32 {
     // 0.4.5: the same throttling as a running worker, so the device choice uses the speeds
     // the worker really gets (benched unthrottled, the iGPU looked 4x faster than it ran).
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
+    if !settings.fake {
+        crate::memory::set_low_memory_priority();
+    }
     let tokens_str = br_contracts::format_image_tokens(
         if settings.image_tokens_auto { 0 } else { settings.image_tokens },
         settings.image_tokens,
