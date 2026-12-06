@@ -175,6 +175,11 @@ impl RateTracker {
     }
 }
 
+/// Pure gate: returns `false` (block/pause re-OCR and re-embed) while fake inference is effective.
+pub fn reindex_allowed(s: &Settings, release_build: bool) -> bool {
+    !br_contracts::developer::effective_fake_inference(s, release_build)
+}
+
 /// Maps paused / governance / laptop-mode image deferral to a reindex gate state.
 /// Returns `None` when the runner is allowed to proceed (`"running"`). Pure.
 pub fn map_gate_state(
@@ -245,6 +250,7 @@ struct RunnerState {
     last_offer_refresh_ms: i64,
     checked_persisted: bool,
     last_store_id: Option<usize>,
+    fake_skip_logged: bool,
 }
 
 impl RunnerState {
@@ -268,6 +274,7 @@ impl RunnerState {
             last_offer_refresh_ms: i64::MIN / 2,
             checked_persisted: false,
             last_store_id: None,
+            fake_skip_logged: false,
         }
     }
 
@@ -472,6 +479,10 @@ impl ReindexRunner {
     pub fn start_reindex(&self) -> Result<ReindexStatus, String> {
         let store = (self.inner.store)().ok_or_else(|| "Store is not open.".to_string())?;
         let s = (self.inner.settings)();
+        if !reindex_allowed(&s, br_integrity::is_release_build()) {
+            AgentLog::info("reindex skipped: fake inference is active");
+            return Err("Cannot update older captures while fake inference is on.".to_string());
+        }
         let ocr_model = {
             self.inner
                 .state
@@ -635,6 +646,7 @@ impl ReindexRunner {
         let store_id = store.store_identity();
         let now_ms = (self.inner.clock)();
         let s = (self.inner.settings)();
+        let fake_blocked = !reindex_allowed(&s, br_integrity::is_release_build());
 
         // Detect store switch and check persisted active flag once per store open.
         let (should_check_persisted, active, ocr_model, hello_seen) = {
@@ -644,6 +656,9 @@ impl ReindexRunner {
                 st.checked_persisted = false;
                 st.offers_dirty = true;
             }
+            if !fake_blocked {
+                st.fake_skip_logged = false;
+            }
             (
                 !st.checked_persisted,
                 st.active,
@@ -651,6 +666,49 @@ impl ReindexRunner {
                 st.hello_seen,
             )
         };
+
+        if fake_blocked {
+            if active {
+                let changed = {
+                    let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if !st.fake_skip_logged {
+                        st.fake_skip_logged = true;
+                        AgentLog::info("reindex paused: fake inference is active");
+                    }
+                    let c = st.state != Some("paused");
+                    st.state = Some("paused");
+                    st.rate.pause();
+                    c
+                };
+                if changed {
+                    (self.inner.on_progress)();
+                }
+            } else {
+                let persisted = should_check_persisted
+                    && store
+                        .get_meta(META_REINDEX_ACTIVE)
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        == Some("1");
+                let changed = {
+                    let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if persisted && !st.fake_skip_logged {
+                        st.fake_skip_logged = true;
+                        AgentLog::info("reindex skipped: fake inference is active");
+                    }
+                    let c = st.offer_ocr != 0 || st.offer_embed != 0;
+                    st.offer_ocr = 0;
+                    st.offer_embed = 0;
+                    st.offers_dirty = true;
+                    c
+                };
+                if changed {
+                    (self.inner.on_progress)();
+                }
+            }
+            return Duration::from_secs(5);
+        }
 
         if should_check_persisted {
             let persisted = store
@@ -839,6 +897,18 @@ impl ReindexRunner {
                 if !st.active {
                     return Duration::ZERO;
                 }
+            }
+            if !reindex_allowed(&(self.inner.settings)(), br_integrity::is_release_build()) {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                if !st.fake_skip_logged {
+                    st.fake_skip_logged = true;
+                    AgentLog::info("reindex paused: fake inference is active");
+                }
+                st.state = Some("paused");
+                st.rate.pause();
+                drop(st);
+                (self.inner.on_progress)();
+                return Duration::from_secs(5);
             }
 
             let thumb = match store.get_keyframe(&row.id) {

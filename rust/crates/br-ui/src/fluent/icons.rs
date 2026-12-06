@@ -66,6 +66,7 @@ pub const STORAGE: &str = "\u{EDA2}"; // storage
 pub const DOCUMENT: &str = "\u{E8A5}"; // log
 pub const CLOUD: &str = "\u{E753}"; // ai
 pub const DOWNLOAD: &str = "\u{E896}"; // models
+#[allow(dead_code)]
 pub const SYNC: &str = "\u{E777}"; // update
 
 // MediaTransportControls (WinUI 3 MediaPlayerElement)

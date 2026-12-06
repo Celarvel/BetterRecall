@@ -45,6 +45,7 @@ pub struct UpdateView {
     download_cancel: Option<br_core::CancelSource>,
     on_settings_changed: SettingsChangedCallback,
     focus_handle: FocusHandle,
+    embedded: bool,
 }
 
 impl UpdateView {
@@ -68,7 +69,24 @@ impl UpdateView {
             download_cancel: None,
             on_settings_changed,
             focus_handle: cx.focus_handle().tab_stop(true),
+            embedded: false,
         }
+    }
+
+    /// Renders without its own outer page title, scroll container, cards, or inline dialog overlay
+    /// (for embedding inside the About page's Version card).
+    pub fn with_embedded(mut self, embedded: bool) -> Self {
+        self.embedded = embedded;
+        self
+    }
+
+    pub fn is_confirming_install(&self) -> bool {
+        self.confirm_install
+    }
+
+    pub fn cancel_install_confirm(&mut self, cx: &mut Context<Self>) {
+        self.confirm_install = false;
+        cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -321,7 +339,7 @@ impl UpdateView {
         .detach();
     }
 
-    fn render_install_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_install_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.confirm_install {
             return None;
         }
@@ -449,8 +467,7 @@ impl Render for UpdateView {
             None
         };
 
-        let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
-            v_flex()
+        let status_body = v_flex()
                 .w_full()
                 .gap(px(10.0))
                 .child(
@@ -569,32 +586,58 @@ impl Render for UpdateView {
                                 )
                             }),
                     )
-                }),
-        );
+                });
 
         let weak_auto = cx.entity().downgrade();
-        let auto_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
-            v_flex()
+        let auto_body = v_flex()
+            .w_full()
+            .gap(px(6.0))
+            .child(
+                FluentToggleSwitch::new("update-auto-toggle", st.auto)
+                    .header(tr("Install updates automatically"))
+                    .on_off_content(tr("On"), tr("Off"))
+                    .disabled(!st.can_install || in_progress || st.state == "applying")
+                    .on_toggle(move |next, window, cx| {
+                        let _ = weak_auto.update(cx, |this, cx| {
+                            this.toggle_auto(next, window, cx);
+                        });
+                    }),
+            )
+            .child(
+                caption(tr(
+                    "When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
+                ))
+                .text_color(t.text_secondary),
+            );
+
+        if self.embedded {
+            return v_flex()
+                .id("update-embedded")
                 .w_full()
-                .gap(px(6.0))
+                .gap(px(12.0))
+                .when_some(self.result_banner.clone(), |d, (sev, msg)| {
+                    d.child(
+                        FluentInfoBar::new("update-result-bar", sev, "", msg)
+                            .closable(true)
+                            .on_close(cx.listener(|this, _, _, cx| {
+                                this.result_banner = None;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(status_body)
                 .child(
-                    FluentToggleSwitch::new("update-auto-toggle", st.auto)
-                        .header(tr("Install updates automatically"))
-                        .on_off_content(tr("On"), tr("Off"))
-                        .disabled(!st.can_install || in_progress || st.state == "applying")
-                        .on_toggle(move |next, window, cx| {
-                            let _ = weak_auto.update(cx, |this, cx| {
-                                this.toggle_auto(next, window, cx);
-                            });
-                        }),
+                    div()
+                        .w_full()
+                        .h(px(1.0))
+                        .bg(t.divider_stroke_default),
                 )
-                .child(
-                    caption(tr(
-                        "When on, BetterRecall checks GitHub once a day and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
-                    ))
-                    .text_color(t.text_secondary),
-                ),
-        );
+                .child(auto_body)
+                .into_any_element();
+        }
+
+        let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(status_body);
+        let auto_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(auto_body);
 
         let dialog_overlay = self.render_install_dialog(&t, cx);
 
@@ -647,6 +690,7 @@ impl Render for UpdateView {
                     ),
             )
             .when_some(dialog_overlay, |d, el| d.child(el))
+            .into_any_element()
     }
 }
 

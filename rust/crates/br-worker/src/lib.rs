@@ -8,6 +8,7 @@ pub mod audio;
 pub mod engine;
 pub mod hosting;
 pub mod inference;
+pub mod memory;
 pub mod models;
 pub mod protocol;
 pub mod vectors;
@@ -85,6 +86,9 @@ pub fn run() -> i32 {
     };
 
     Log::init(Some(DataPaths::logs_dir(&home)), &settings.log_level);
+    if Log::debug_enabled() {
+        spawn_usage_thread();
+    }
     let settings_src = if parsed.settings_from_stdin {
         "agent"
     } else {
@@ -108,6 +112,9 @@ pub fn run() -> i32 {
     crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
 
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
+    if !settings.fake {
+        crate::memory::set_low_memory_priority();
+    }
 
     let pipe = match AgentPipe::connect(&parsed.pipe, Duration::from_secs(10)) {
         Ok(p) => p,
@@ -187,6 +194,9 @@ fn bench_once(args: &[String]) -> i32 {
     // 0.4.5: the same throttling as a running worker, so the device choice uses the speeds
     // the worker really gets (benched unthrottled, the iGPU looked 4x faster than it ran).
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
+    if !settings.fake {
+        crate::memory::set_low_memory_priority();
+    }
     let tokens_str = br_contracts::format_image_tokens(
         if settings.image_tokens_auto { 0 } else { settings.image_tokens },
         settings.image_tokens,
@@ -214,6 +224,28 @@ fn bench_once(args: &[String]) -> i32 {
     }
     Log::info(&format!("bench-once chosen={}", result.chosen));
     0
+}
+
+fn spawn_usage_thread() {
+    let _ = std::thread::Builder::new()
+        .name("BetterRecall.WorkerUsage".to_string())
+        .spawn(|| {
+            let pid = std::process::id();
+            let mut prev = None;
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+                if !Log::debug_enabled() {
+                    continue;
+                }
+                let cur = br_contracts::usage::sample_process(pid);
+                Log::debug(&br_contracts::usage::format_process_usage(
+                    "worker",
+                    &cur,
+                    prev.as_ref(),
+                ));
+                prev = Some(cur);
+            }
+        });
 }
 
 fn exe_dir() -> PathBuf {

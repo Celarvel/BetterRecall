@@ -11,7 +11,7 @@ use std::time::Duration;
 use br_agent::capture::keyframe_pipeline::KeyframeReader;
 use br_agent::scheduling::{
     Governance, GovernanceDecision, GovernanceInputs, META_REINDEX_ACTIVE, RateTracker,
-    ReindexRunner, ReindexStore, UserNotificationState, map_gate_state,
+    ReindexRunner, ReindexStore, UserNotificationState, map_gate_state, reindex_allowed,
 };
 use br_agent::seams::ImageDecoder;
 use br_agent::worker::WorkerError;
@@ -578,4 +578,92 @@ fn reindex_ocr_on_lite_requeues_embeddings() {
     assert_eq!(1, st.replaced.len());
     assert!(st.replaced[0].3, "Lite re-OCR must requeue text embeddings");
     assert!(queue_signals.load(Ordering::Acquire) >= 1);
+}
+
+#[test]
+fn reindex_allowed_truth_table() {
+    let mut s = Settings::default();
+    assert!(reindex_allowed(&s, false));
+    assert!(reindex_allowed(&s, true));
+
+    s.inference.fake = true;
+    assert!(!reindex_allowed(&s, false));
+    assert!(reindex_allowed(&s, true));
+
+    s.developer.mode = true;
+    assert!(!reindex_allowed(&s, false));
+    assert!(!reindex_allowed(&s, true));
+
+    s.inference.fake = false;
+    assert!(reindex_allowed(&s, false));
+    assert!(reindex_allowed(&s, true));
+}
+
+#[test]
+fn reindex_blocked_and_pauses_while_fake_inference_is_active() {
+    let mut fs = FakeStoreState::default();
+    fs.ocr_rows.push((
+        StaleOcrRow {
+            rid: 1,
+            id: "s_1".into(),
+            title: "Doc".into(),
+            app: "code.exe".into(),
+        },
+        None,
+    ));
+    fs.keyframes.insert(
+        "s_1".into(),
+        ThumbData {
+            id: "s_1".into(),
+            mime: "image/webp".into(),
+            width: 4,
+            height: 4,
+            bytes: vec![1, 2, 3, 4],
+        },
+    );
+    fs.stale_vectors = 2;
+    let store = FakeReindexStore::new(fs);
+    let settings = Arc::new(Mutex::new(Settings::default()));
+
+    let s_for_r = store.clone();
+    let cfg_for_r = settings.clone();
+    let runner = ReindexRunner::new(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(move || cfg_for_r.lock().unwrap().clone()),
+        Some(Arc::new(FakeReader {
+            text: "real ocr".into(),
+        })),
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), Some(true)));
+
+    // Starting while fake inference is on is rejected.
+    settings.lock().unwrap().inference.fake = true;
+    assert!(runner.start_reindex().is_err());
+    assert!(runner.status().is_none());
+
+    // Turn fake inference off: starting succeeds.
+    settings.lock().unwrap().inference.fake = false;
+    let started = runner.start_reindex().expect("start when fake is off");
+    assert!(started.active);
+
+    // Turning fake inference on while active pauses the runner without touching the store.
+    settings.lock().unwrap().inference.fake = true;
+    let wait = runner.step(&CancelToken::none());
+    assert_eq!(Duration::from_secs(5), wait);
+    assert_eq!(
+        Some("paused"),
+        runner.status().and_then(|s| s.state).as_deref()
+    );
+    assert!(store.st.lock().unwrap().replaced.is_empty());
+    assert_eq!(0, store.st.lock().unwrap().queued_calls);
+
+    // Turning fake inference back off allows the paused runner to proceed.
+    settings.lock().unwrap().inference.fake = false;
+    let _ = runner.step(&CancelToken::none());
+    assert_eq!(1, store.st.lock().unwrap().replaced.len());
 }

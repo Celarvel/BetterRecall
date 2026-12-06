@@ -22,6 +22,7 @@ pub mod ocr_models;
 pub mod privacy_guard;
 pub mod settings;
 pub mod text;
+pub mod usage;
 pub mod whisper_languages;
 
 pub use cpu_threads::{CPU_THREADS_MAX, CpuThreadsBench, CpuThreadsRun};

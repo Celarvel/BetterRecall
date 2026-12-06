@@ -4,6 +4,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use br_contracts::full_path;
@@ -20,7 +21,18 @@ impl Log {
     pub const KEEP_FILES: usize = 14;
 
     pub fn init(logs_dir: Option<PathBuf>, level: &str) {
+        let lvl = match level {
+            "debug" => 0,
+            "warn" => 2,
+            "error" => 3,
+            _ => 1,
+        };
+        LEVEL.store(lvl, Ordering::Relaxed);
         sink().lock().expect("log lock").init(logs_dir, level);
+    }
+
+    pub fn debug_enabled() -> bool {
+        LEVEL.load(Ordering::Relaxed) == 0
     }
 
     pub fn debug(m: &str) {
@@ -39,6 +51,8 @@ impl Log {
         sink().lock().expect("log lock").write(3, "ERR", m);
     }
 }
+
+static LEVEL: AtomicU8 = AtomicU8::new(1);
 
 fn sink() -> &'static Mutex<LogSink> {
     static SINK: LazyLock<Mutex<LogSink>> = LazyLock::new(|| Mutex::new(LogSink::new()));

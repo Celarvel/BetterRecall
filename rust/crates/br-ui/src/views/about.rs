@@ -27,7 +27,7 @@ use crate::views::presence::{
     HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
-use crate::views::update_page::SettingsChangedCallback;
+use crate::views::update_page::{SettingsChangedCallback, UpdateView};
 
 /// Countdown duration before "Turn on" is enabled in the Developer Mode confirmation dialog.
 pub const DEV_MODE_COUNTDOWN_SECS: u64 = 10;
@@ -82,8 +82,8 @@ pub fn run_enable_developer_mode(
     }
 }
 
-/// Pure About-page disable flow: delete machine flag (logging and ignoring failure), then save
-/// `developer.mode=false`.
+/// Pure About-page disable flow: delete machine flag (logging and ignoring failure), turn off
+/// `inference.fake`, then save `developer.mode=false`.
 pub fn run_disable_developer_mode(
     agent: &dyn AgentApi,
     flag: &dyn DevModeMachineFlag,
@@ -91,10 +91,18 @@ pub fn run_disable_developer_mode(
     if let Err(e) = flag.delete() {
         br_core::Log::warn_err("developer mode machine flag delete failed", &e);
     }
+    if let Err(e) = agent.set_bool_setting("inference.fake", false) {
+        br_core::Log::warn_err("fake inference disable failed", &e.message);
+    }
     match agent.set_bool_setting("developer.mode", false) {
         Ok(_) => DevModeFlowOutcome::Disabled,
         Err(e) => DevModeFlowOutcome::Error(e.message),
     }
+}
+
+/// Pure visibility rule for the "Fake inference" switch inside the Developer Mode card.
+pub fn fake_switch_visible(dev_mode_active: bool) -> bool {
+    dev_mode_active
 }
 
 /// Pure state machine for the "Turn on Developer Mode?" 10-second countdown button.
@@ -172,6 +180,7 @@ pub struct AboutView {
     agent: Arc<dyn AgentApi>,
     machine_flag: Arc<dyn DevModeMachineFlag>,
     on_settings_changed: SettingsChangedCallback,
+    update_view: Entity<UpdateView>,
     focus_handle: FocusHandle,
     dialog_buttons: (FocusHandle, FocusHandle),
     presence_input: Entity<InputState>,
@@ -197,6 +206,9 @@ impl AboutView {
 
         let presence_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
+        let update_view = cx.new(|cx| {
+            UpdateView::new(agent.clone(), on_settings_changed.clone(), cx).with_embedded(true)
+        });
 
         Self {
             no_shell,
@@ -205,6 +217,7 @@ impl AboutView {
             agent,
             machine_flag,
             on_settings_changed,
+            update_view,
             focus_handle: cx.focus_handle(),
             dialog_buttons: (
                 cx.focus_handle().tab_stop(true),
@@ -216,6 +229,10 @@ impl AboutView {
             dev_dialog_busy: false,
             dev_dialog_error: None,
         }
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.update_view.update(cx, |v, cx| v.reload(cx));
     }
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -432,15 +449,47 @@ impl AboutView {
         })
         .detach();
     }
+
+    fn set_fake_inference(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dev_dialog_busy {
+            return;
+        }
+        self.dev_dialog_busy = true;
+        cx.notify();
+
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.set_bool_setting("inference.fake", value) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.dev_dialog_busy = false;
+                match res {
+                    Ok(_) => {
+                        this.status_message = None;
+                        (this.on_settings_changed)(window, cx);
+                    }
+                    Err(e) => {
+                        this.status_message =
+                            Some((true, friendly_error_text(e.kind, Some(&e.message))));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for AboutView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        let settings = self.agent.settings();
         let dev_mode_on = br_contracts::developer::active_with(
-            self.agent.settings().developer.mode,
+            settings.developer.mode,
             self.machine_flag.is_present(),
         );
+        let fake_inference_on = settings.inference.fake;
         let countdown = DevModeCountdown::new();
         let dialog_elapsed = self.dev_dialog_opened_at.map(|opened| opened.elapsed());
         let turn_on_disabled = dialog_elapsed
@@ -486,6 +535,12 @@ impl Render for AboutView {
 
         let bug_report_url =
             links::build_bug_report_url(env!("CARGO_PKG_VERSION"), &self.windows_build);
+        let update_dialog = if self.update_view.read(cx).is_confirming_install() {
+            self.update_view
+                .update(cx, |u, cx| u.render_install_dialog(&t, cx))
+        } else {
+            None
+        };
 
         let tab_weak = cx.entity().downgrade();
         let root = div()
@@ -507,6 +562,12 @@ impl Render for AboutView {
                         cx.notify();
                         cx.stop_propagation();
                     }
+                } else if ev.keystroke.key == "escape"
+                    && this.update_view.read(cx).is_confirming_install()
+                {
+                    this.update_view
+                        .update(cx, |u, cx| u.cancel_install_confirm(cx));
+                    cx.stop_propagation();
                 }
             }));
 
@@ -549,29 +610,41 @@ impl Render for AboutView {
                         .child(
                             fluent_card(&t).p(px(16.0)).child(
                                 v_flex()
-                                    .gap(px(4.0))
+                                    .w_full()
+                                    .gap(px(12.0))
                                     .child(
-                                        // Plan 0.4.2 item 9: the edition next to the version.
-                                        body_strong(trf(
-                                            "Version {0} \u{b7} {1}",
-                                            &[
-                                                &env!("CARGO_PKG_VERSION"),
-                                                &crate::views::edition::edition(
-                                                    &self.agent.settings(),
-                                                )
-                                                .product_name(),
-                                            ],
-                                        ))
-                                        .text_color(t.text_primary),
+                                        v_flex()
+                                            .gap(px(4.0))
+                                            .child(
+                                                // Plan 0.4.2 item 9: the edition next to the version.
+                                                body_strong(trf(
+                                                    "Version {0} \u{b7} {1}",
+                                                    &[
+                                                        &env!("CARGO_PKG_VERSION"),
+                                                        &crate::views::edition::edition(
+                                                            &self.agent.settings(),
+                                                        )
+                                                        .product_name(),
+                                                    ],
+                                                ))
+                                                .text_color(t.text_primary),
+                                            )
+                                            .child(
+                                                body(tr("Publisher: Celarvel"))
+                                                    .text_color(t.text_secondary),
+                                            )
+                                            .child(
+                                                body(tr("Licence: AGPL-3.0-only"))
+                                                    .text_color(t.text_secondary),
+                                            ),
                                     )
                                     .child(
-                                        body(tr("Publisher: Celarvel"))
-                                            .text_color(t.text_secondary),
+                                        div()
+                                            .w_full()
+                                            .h(px(1.0))
+                                            .bg(t.divider_stroke_default),
                                     )
-                                    .child(
-                                        body(tr("Licence: AGPL-3.0-only"))
-                                            .text_color(t.text_secondary),
-                                    ),
+                                    .child(self.update_view.clone()),
                             ),
                         )
                         .child(link_row(
@@ -650,47 +723,103 @@ impl Render for AboutView {
                         // Developer Mode card
                         .child(
                             fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
-                                h_flex()
+                                v_flex()
                                     .w_full()
-                                    .gap(px(16.0))
-                                    .items_center()
-                                    .justify_between()
+                                    .gap(px(12.0))
                                     .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(2.0))
+                                        h_flex()
+                                            .w_full()
+                                            .gap(px(16.0))
+                                            .items_center()
+                                            .justify_between()
                                             .child(
-                                                body_strong(tr("Developer Mode"))
-                                                    .text_color(t.text_primary),
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(2.0))
+                                                    .child(
+                                                        body_strong(tr("Developer Mode"))
+                                                            .text_color(t.text_primary),
+                                                    )
+                                                    .child(
+                                                        caption(tr(
+                                                            "Security checks relaxed for testing. Security and privacy are not guaranteed while it is on.",
+                                                        ))
+                                                        .text_color(t.text_secondary),
+                                                    ),
                                             )
                                             .child(
-                                                caption(tr(
-                                                    "Test vectors instead of models, and security checks relaxed for testing. Search results are meaningless.",
-                                                ))
-                                                .text_color(t.text_secondary),
+                                                FluentToggleSwitch::new(
+                                                    "about-developer-mode",
+                                                    dev_mode_on,
+                                                )
+                                                .disabled(self.dev_dialog_busy)
+                                                .accessible_name(tr("Developer Mode"))
+                                                .on_toggle({
+                                                    let weak = cx.entity().downgrade();
+                                                    move |next, window, cx| {
+                                                        let _ = weak.update(cx, |this, cx| {
+                                                            if next {
+                                                                this.open_dev_dialog(window, cx);
+                                                            } else {
+                                                                this.disable_developer_mode(
+                                                                    window, cx,
+                                                                );
+                                                            }
+                                                        });
+                                                    }
+                                                }),
                                             ),
                                     )
-                                    .child(
-                                        FluentToggleSwitch::new(
-                                            "about-developer-mode",
-                                            dev_mode_on,
+                                    .when(fake_switch_visible(dev_mode_on), |col| {
+                                        col.child(
+                                            div()
+                                                .w_full()
+                                                .h(px(1.0))
+                                                .bg(t.divider_stroke_default),
                                         )
-                                        .disabled(self.dev_dialog_busy)
-                                        .accessible_name(tr("Developer Mode"))
-                                        .on_toggle({
-                                            let weak = cx.entity().downgrade();
-                                            move |next, window, cx| {
-                                                let _ = weak.update(cx, |this, cx| {
-                                                    if next {
-                                                        this.open_dev_dialog(window, cx);
-                                                    } else {
-                                                        this.disable_developer_mode(window, cx);
-                                                    }
-                                                });
-                                            }
-                                        }),
-                                    ),
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .gap(px(16.0))
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(2.0))
+                                                        .child(
+                                                            body_strong(tr("Fake inference"))
+                                                                .text_color(t.text_primary),
+                                                        )
+                                                        .child(
+                                                            caption(tr(
+                                                                "Search, text recognition and redaction return placeholder results. For testing only.",
+                                                            ))
+                                                            .text_color(t.text_secondary),
+                                                        ),
+                                                )
+                                                .child(
+                                                    FluentToggleSwitch::new(
+                                                        "about-fake-inference",
+                                                        fake_inference_on,
+                                                    )
+                                                    .disabled(self.dev_dialog_busy)
+                                                    .accessible_name(tr("Fake inference"))
+                                                    .on_toggle({
+                                                        let weak = cx.entity().downgrade();
+                                                        move |next, window, cx| {
+                                                            let _ = weak.update(cx, |this, cx| {
+                                                                this.set_fake_inference(
+                                                                    next, window, cx,
+                                                                );
+                                                            });
+                                                        }
+                                                    }),
+                                                ),
+                                        )
+                                    }),
                             ),
                         )
                         .when_some(self.status_message.clone(), |col, (is_err, msg)| {
@@ -809,6 +938,7 @@ impl Render for AboutView {
                 cx,
             ))
         })
+        .when_some(update_dialog, |el, dlg| el.child(dlg))
     }
 }
 
@@ -927,18 +1057,29 @@ mod tests {
         assert!(agent.settings().developer.mode);
         assert!(flag.is_present());
 
-        // Turn off: deletes key and saves developer.mode=false (no presence needed).
+        // Turn off: deletes key and saves developer.mode=false and inference.fake=false (no presence needed).
+        agent.set_bool_setting("inference.fake", true).unwrap();
+        assert!(agent.settings().inference.fake);
         let off = run_disable_developer_mode(&agent, &flag);
         assert_eq!(off, DevModeFlowOutcome::Disabled);
         assert!(!flag.is_present());
         assert!(!agent.settings().developer.mode);
+        assert!(!agent.settings().inference.fake);
 
         // Even if key delete fails, setting is still saved false so ACTIVE becomes false.
         let out2 = run_enable_developer_mode(&agent, &flag, || agent.confirm_presence(None));
         assert_eq!(out2, DevModeFlowOutcome::Enabled);
+        agent.set_bool_setting("inference.fake", true).unwrap();
         flag.set_fail_delete(true);
         let off2 = run_disable_developer_mode(&agent, &flag);
         assert_eq!(off2, DevModeFlowOutcome::Disabled);
         assert!(!agent.settings().developer.mode);
+        assert!(!agent.settings().inference.fake);
+    }
+
+    #[test]
+    fn fake_switch_visible_only_when_dev_mode_active() {
+        assert!(!fake_switch_visible(false));
+        assert!(fake_switch_visible(true));
     }
 }

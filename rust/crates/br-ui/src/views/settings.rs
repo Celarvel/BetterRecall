@@ -53,7 +53,7 @@ use crate::views::settings_schema::{
     group_label, parse_collapsed, renamed_group, section_of_group,
 };
 use crate::views::os_integrity_page::OsIntegrityView;
-use crate::views::update_page::{SettingsChangedCallback, UpdateView};
+use crate::views::update_page::SettingsChangedCallback;
 
 pub type SettingsNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 
@@ -121,7 +121,6 @@ pub struct SettingsShellView {
     on_settings_changed: SettingsChangedCallback,
 
     models_view: Entity<ModelsView>,
-    update_view: Entity<UpdateView>,
     os_integrity_view: Entity<OsIntegrityView>,
     /// Benchmark, Help and About views, owned by the shell (`PAGE_GROUPS`).
     page_views: Vec<(&'static str, AnyView)>,
@@ -198,8 +197,6 @@ impl SettingsShellView {
             collapsed.retain(|&id| id != sec.id);
         }
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
-        let update_view =
-            cx.new(|cx| UpdateView::new(agent.clone(), on_settings_changed.clone(), cx));
         let os_integrity_view =
             cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), cx));
 
@@ -242,7 +239,6 @@ impl SettingsShellView {
             on_navigate,
             on_settings_changed,
             models_view,
-            update_view,
             os_integrity_view,
             page_views: Vec::new(),
             group_extras: Vec::new(),
@@ -394,8 +390,6 @@ impl SettingsShellView {
         }
         if self.active_group == "models" {
             self.models_view.update(cx, |v, cx| v.reload(cx));
-        } else if self.active_group == "update" {
-            self.update_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
         } else if crate::views::settings_schema::page_of_group(&self.active_group).is_none() {
@@ -2795,7 +2789,6 @@ impl Render for SettingsShellView {
 
         let active_body: AnyElement = match self.active_group.as_str() {
             "models" => self.models_view.clone().into_any_element(),
-            "update" => self.update_view.clone().into_any_element(),
             "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
             g => match self.page_views.iter().find(|(id, _)| *id == g) {
                 Some((_, view)) => view.clone().into_any_element(),

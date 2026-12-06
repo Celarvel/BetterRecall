@@ -35,10 +35,17 @@ struct Graph {
     cache_dir: Option<PathBuf>,
     dynamic: Option<Box<dyn IInferenceSession>>,
     by_shape: HashMap<String, Box<dyn IInferenceSession>>,
+    /// hf2: shape keys, least recently used first; at most `max_live` compiled shapes stay.
+    lru: Vec<String>,
+    max_live: usize,
 }
 
 impl Graph {
-    const MAX_SHAPES: usize = 48;
+    /// hf2: compiled static shapes kept per graph on GPU/NPU. Each one holds its own device
+    /// buffers in system memory (0.3-2 GB on an iGPU at a 1920 px detector); with up to 48 the
+    /// worker reached 8.3 GB. Older shapes are dropped and recompile from the disk cache.
+    pub const DET_LIVE: usize = 2;
+    pub const REC_LIVE: usize = 3;
 
     fn new(
         backend: Arc<dyn IInferenceBackend>,
@@ -47,6 +54,7 @@ impl Graph {
         input: String,
         cache_dir: Option<PathBuf>,
         per_shape: bool,
+        max_live: usize,
     ) -> Result<Self, WorkerError> {
         let dynamic = if per_shape {
             None
@@ -61,6 +69,8 @@ impl Graph {
             cache_dir,
             dynamic,
             by_shape: HashMap::new(),
+            lru: Vec::new(),
+            max_live: max_live.max(1),
         })
     }
 
@@ -81,13 +91,19 @@ impl Graph {
             .map(i64::to_string)
             .collect::<Vec<_>>()
             .join("x");
+        if let Some(pos) = self.lru.iter().position(|k| *k == key) {
+            let k = self.lru.remove(pos);
+            self.lru.push(k);
+        }
         if !self.by_shape.contains_key(&key) {
-            if self.by_shape.len() >= Self::MAX_SHAPES {
-                return Err(WorkerError::DeviceFailed(format!(
-                    "{} ocr: more than {} input shapes",
+            while self.by_shape.len() >= self.max_live && !self.lru.is_empty() {
+                let old = self.lru.remove(0);
+                self.by_shape.remove(&old);
+                crate::hosting::Log::debug(&format!(
+                    "{} ocr: dropped compiled shape {old} (keeps {})",
                     self.device.label(),
-                    Self::MAX_SHAPES
-                )));
+                    self.max_live
+                ));
             }
             let mut shapes = HashMap::new();
             shapes.insert(self.input.clone(), shape.to_vec());
@@ -98,6 +114,7 @@ impl Graph {
                 Some(&shapes),
             )?;
             self.by_shape.insert(key.clone(), sess);
+            self.lru.push(key.clone());
         }
         Ok(self.by_shape[&key].as_ref())
     }
@@ -185,6 +202,7 @@ impl PaddleOcr {
             det.input.clone(),
             cache_pb.clone(),
             per_shape,
+            Graph::DET_LIVE,
         )?;
 
         let mut recs = Vec::with_capacity(recs_spec.len());
@@ -209,6 +227,7 @@ impl PaddleOcr {
                     r.input.clone(),
                     cache_pb.clone(),
                     per_shape,
+                    Graph::REC_LIVE,
                 )?)
             } else {
                 None
@@ -284,7 +303,7 @@ impl PaddleOcr {
             Some(s) if i > 0 => (Arc::clone(&s.backend), s.device.clone(), s.cache_dir.clone(), s.device.kind == DeviceKind::Npu),
             _ => (Arc::clone(&self.backend), self.device.clone(), self.cache_dir.clone(), self.per_shape),
         };
-        match Graph::new(backend, device, r.path.clone(), r.spec.input.clone(), cache, per_shape) {
+        match Graph::new(backend, device, r.path.clone(), r.spec.input.clone(), cache, per_shape, Graph::REC_LIVE) {
             Ok(g) => {
                 r.graph = Some(g);
                 crate::hosting::Log::info(&format!(
