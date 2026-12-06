@@ -990,8 +990,6 @@ impl MainShell {
             self.replays_view.update(cx, |r, cx| r.on_leave(cx));
         } else if prev == Page::Chat && page != Page::Chat {
             self.chat_view.update(cx, |c, cx| c.on_leave(window, cx));
-        } else if prev == Page::Bench && page != Page::Bench {
-            self.bench_view.update(cx, |b, cx| b.on_leave(cx));
         } else if prev == Page::Danger && page != Page::Danger {
             self.danger_view.update(cx, |d, cx| d.on_leave(cx));
         }
@@ -2113,7 +2111,7 @@ pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String
     if missing("ner") {
         return (
             InfoBarSeverity::Warning,
-            tr("Text recognition is tried again, but the name and address detector (NER) is not installed. Download it in Settings > Models.").to_string(),
+            tr("Text recognition is tried again, but the personal data detector (BetterRecall NER 1.0) is not installed. Download it in Settings > Models.").to_string(),
         );
     }
     (

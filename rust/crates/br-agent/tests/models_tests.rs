@@ -101,7 +101,7 @@ fn models_list_reports_missing_partial_and_complete_on_test_home() {
     assert_eq!(list.components[0].state, "missing");
 
     assert_eq!(list.components[1].id, "ner");
-    assert_eq!(list.components[1].title, "NER");
+    assert_eq!(list.components[1].title, "BetterRecall NER 1.0");
     assert_eq!(list.components[1].state, "partial");
 
     assert_eq!(list.components[2].id, "silero-vad");
@@ -1394,4 +1394,73 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     );
     assert_eq!(*restarts2.lock().unwrap(), vec!["models".to_string()]);
     host2.shutdown();
+}
+
+// 0.4.5-beta.part3 hotfix1: an upgrade from part2 had no NER choice in selection.json, so the
+// Models page counted both NER variants. ensure_ner_choice writes it once and then leaves it alone.
+#[test]
+fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
+    let dir = TempDir::new("ner-choice-start");
+    let home = dir.path().join("home");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions {
+            home: home.clone(),
+            install_dir: install.clone(),
+        },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        Arc::clone(&core),
+        br_agent::host::AgentOptions {
+            install_dir: install,
+            home: home.clone(),
+            autostart: false,
+        },
+    );
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"ner"}"#.to_vec();
+    let full = b"ner-full-onnx".to_vec();
+    let int8 = b"ner-int8-onnx".to_vec();
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:9/",
+        vec![Component {
+            id: "ner".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("model.onnx", &full),
+                catalog_file("model.int8.onnx", &int8),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    // An OCR choice made earlier must survive.
+    fs::create_dir_all(&models).unwrap();
+    br_fetch::Selection::update(&models, |sel| {
+        sel.keep_only_in("ocr", &["a.onnx", "b.onnx"], &["a.onnx"]);
+    })
+    .unwrap();
+
+    host.ensure_ner_choice();
+    let sel = br_fetch::Selection::load(&models);
+    let ner_ex = sel.exclude_files.get("ner").cloned().unwrap_or_default();
+    assert!(ner_ex.contains("model.onnx"), "CPU keeps only the int8 variant: {ner_ex:?}");
+    assert!(!ner_ex.contains("model.int8.onnx"));
+    assert!(sel.exclude_files.get("ocr").is_some_and(|s| s.contains("b.onnx")));
+
+    // A choice already there (another device) is not overwritten.
+    br_fetch::Selection::update(&models, |sel| {
+        sel.keep_only_in("ner", &["model.onnx", "model.int8.onnx"], &["model.onnx"]);
+    })
+    .unwrap();
+    host.ensure_ner_choice();
+    let sel = br_fetch::Selection::load(&models);
+    let ner_ex = sel.exclude_files.get("ner").cloned().unwrap_or_default();
+    assert!(ner_ex.contains("model.int8.onnx"), "existing choice kept: {ner_ex:?}");
+    host.shutdown();
 }

@@ -110,7 +110,7 @@ fn embedding_precision_choice(value: &str) -> Option<&'static str> {
 pub(crate) fn embedding_precision_banner() -> (&'static str, &'static str) {
     (
         tr("INT8 or FP16?"),
-        tr("These are two builds of the same model. Both pass the same accuracy tests, so neither one is \"better quality\". BetterRecall picks the one that runs fastest on your hardware: INT8 is usually faster on NPUs and processors, FP16 on graphics cards."),
+        tr("These are two builds of the same model. Both pass the same accuracy tests, so neither one is \"better quality\". BetterRecall picks the one that runs fastest on your hardware. INT8 runs on the processor; FP16 also runs on Intel NPUs and graphics."),
     )
 }
 
@@ -1415,10 +1415,12 @@ impl Render for ModelsView {
                                         })),
                                 )
                             })
+                            // 0.4.5-beta.part3 hotfix1: the download buttons sit right under the
+                            // banners, before the edition and model choices.
+                            .child(actions_card)
                             .child(edition_card)
                             .child(embedding_card)
                             .child(ocr_card)
-                            .child(actions_card)
                             .child(v_flex().w_full().gap(px(8.0)).children(component_cards))
                             .child(folder_card),
                     ),
@@ -1693,7 +1695,7 @@ mod tests {
         let (title, body) = embedding_precision_banner();
         assert_eq!("INT8 or FP16?", title);
         assert!(body.contains("same accuracy tests"));
-        assert!(body.contains("INT8 is usually faster on NPUs and processors"));
+        assert!(body.contains("INT8 runs on the processor"));
     }
 
     #[test]

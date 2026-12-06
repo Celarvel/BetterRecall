@@ -1095,6 +1095,12 @@ impl AgentHost {
     }
 
     fn spawn_periodic_timers(self: &Arc<Self>) {
+        // 0.4.5-beta.part3 hotfix1: an upgrade from part2 never wrote the NER variant choice,
+        // so the Models page counted (and offered) both variants. Write it once at start.
+        let me = self.clone();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.NerChoiceAtStart".to_string())
+            .spawn(move || me.ensure_ner_choice());
         let mut list = self.timers.lock().unwrap_or_else(|e| e.into_inner());
         // Status tick: 1 s
         list.push(self.spawn_timer(
@@ -3680,6 +3686,39 @@ impl AgentHost {
             ner_keep.join(", ")
         ));
         self.tidy_models(&models_dir, &catalog);
+    }
+
+    /// 0.4.5-beta.part3 hotfix1: writes the NER variant this PC uses into `selection.json` when
+    /// it holds no NER choice yet (an install upgraded from 0.4.5-beta.part2 or older). Only the
+    /// NER entry changes and nothing is removed, so the embedding precision the benchmark pruned
+    /// and the OCR choice stay as they are.
+    pub fn ensure_ner_choice(&self) {
+        let _gate = self
+            .ocr_choice_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        if catalog.component("ner").is_none() {
+            return;
+        }
+        let s = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &s);
+        if br_fetch::Selection::load(&models_dir)
+            .exclude_files
+            .contains_key("ner")
+        {
+            return;
+        }
+        let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
+        if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+            sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
+        }) {
+            AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+            return;
+        }
+        AgentLog::info(&format!("model choice at start: ner keeps {}", ner_keep.join(", ")));
     }
 
     fn prune_after_bench(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {

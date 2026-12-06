@@ -77,16 +77,6 @@ SOURCES = {
                    "size": 7898759, "sha256": "8238bfc46d4cffe720ed6706e3842802467343497428693ff2bfb4e6b3caa36b"},
         },
     },
-    # Names and addresses for redaction: mmBERT-small token classifier, 41 PII labels, 22 languages, MIT (pinned 2026-11-11).
-    "ner": {
-        "repo": "Wismut/nym-pii-multilingual-small", "revision": "4348999cd3c2e20c49615e9af7c6bbb45b64cd85",
-        "licence": "MIT", "approx_mb": 151,
-        "files": {
-            "int8/model_int8.onnx": {"size": 138730982, "sha256": "139006aea2cbd8e709d322f056232570de54661f624143be4893aaa387190286"},
-            "int8/tokenizer.json": {"size": 12389891, "sha256": "c299144e68dfec1dc536204a7ae3712710c5c6cade9269a83f5042250d47d8de"},
-            "int8/config.json": {},
-        },
-    },
     "silero-vad": {
         "url": "https://github.com/snakers4/silero-vad/raw/v6.2.3/src/silero_vad/data/silero_vad.onnx",
         "repo": "snakers4/silero-vad", "revision": "v6.2.3", "licence": "MIT", "approx_mb": 2.3,

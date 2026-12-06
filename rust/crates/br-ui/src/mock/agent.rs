@@ -2517,6 +2517,14 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 state: state_of("ocr"),
             },
             ModelComponent {
+                id: "ner".to_string(),
+                title: "BetterRecall NER 1.0".to_string(),
+                description: "Redaction of names, addresses and other personal data".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 132_300_000,
+                state: state_of("ner"),
+            },
+            ModelComponent {
                 id: "whisper".to_string(),
                 title: "Speech transcription (Whisper)".to_string(),
                 description: "Optional local transcription of system audio and microphone."
@@ -2526,8 +2534,8 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 state: state_of("whisper"),
             },
         ],
-        full_bytes: 995_000_000,
-        minimal_bytes: 515_000_000,
+        full_bytes: 1_127_300_000,
+        minimal_bytes: 647_300_000,
         lite_bytes: 450_000_000,
         free_bytes: 128_000_000_000,
         downloading: false,

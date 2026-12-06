@@ -30,7 +30,6 @@ EXPORTS = {  # name -> (script, venv)
     "nsfw": ("export_nsfw.py", "venv"),
     "nsfw-detector": ("export_nsfw_detector.py", "venv"),
     "ocr": ("export_ocr.py", "venv"),
-    "ner": ("export_ner.py", "venv"),
 }
 
 

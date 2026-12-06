@@ -54,7 +54,18 @@ pub struct BenchView {
     run_started: Option<Instant>,
     /// Bumped per run so an old elapsed ticker stops when a new run starts.
     run_gen: u64,
+    /// 0.4.5-beta.part3 hotfix1: the last report is older than [`RECS_MAX_AGE`], so its
+    /// recommendations are dropped (the PC or the settings may have changed since).
+    recs_stale: bool,
     focus_handle: FocusHandle,
+}
+
+/// 0.4.5-beta.part3 hotfix1: recommendations of a benchmark older than this are not offered.
+pub(crate) const RECS_MAX_AGE: chrono::Duration = chrono::Duration::hours(1);
+
+/// True when a benchmark measured at `ts` is too old for its recommendations to be offered at `now`.
+pub(crate) fn recs_too_old(ts: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    now - ts > RECS_MAX_AGE
 }
 
 impl BenchView {
@@ -75,6 +86,7 @@ impl BenchView {
             run_cancel: None,
             run_started: None,
             run_gen: 0,
+            recs_stale: false,
             focus_handle,
         };
         view.reload(cx);
@@ -115,8 +127,8 @@ impl BenchView {
         .detach();
     }
 
-    /// BenchPage `Unloaded`: leaving the page cancels a running benchmark (the agent stops when the run connection
-    /// closes). Call from the shell when navigating away from Bench or hiding the window.
+    /// Hiding the window cancels a running benchmark (the agent stops when the run connection closes).
+    /// 0.4.5-beta.part3 hotfix1: switching to another page no longer does; Cancel sits beside Run.
     #[allow(dead_code)]
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.cancel_run(cx);
@@ -231,16 +243,20 @@ impl BenchView {
     }
 
     fn set_report(&mut self, rep: BenchReport, clear_bar: bool) {
-        self.recs = rep
-            .recommendations
-            .iter()
-            .cloned()
-            .map(|rec| RecRow {
-                rec,
-                selected: true,
-                error: None,
-            })
-            .collect();
+        self.recs_stale = recs_too_old(rep.ts, chrono::Utc::now());
+        self.recs = if self.recs_stale {
+            Vec::new()
+        } else {
+            rep.recommendations
+                .iter()
+                .cloned()
+                .map(|rec| RecRow {
+                    rec,
+                    selected: true,
+                    error: None,
+                })
+                .collect()
+        };
         self.report = Some(rep);
         if clear_bar {
             self.result_bar = None;
@@ -753,6 +769,14 @@ impl Render for BenchView {
                             )
                         })
                         .child(v_flex().w_full().children(rec_rows))
+                        .when(!has_recs && self.recs_stale, |col| {
+                            col.child(
+                                caption(tr("This benchmark is more than an hour old, so its recommendations are no longer shown. Run the benchmark again for new ones."))
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_color(t.text_secondary),
+                            )
+                        })
                         .when(has_recs, |col| {
                             col.child(
                                 h_flex().child(
@@ -1097,19 +1121,22 @@ impl Render for BenchView {
                                         this.run_benchmark(cx);
                                     })),
                             )
+                            // 0.4.5-beta.part3 hotfix1: always beside Run, so a run left going while
+                            // you were on another page can be stopped.
+                            .child(
+                                FluentButton::new("bench-cancel-btn")
+                                    .label(tr("Cancel benchmark"))
+                                    .disabled(!self.running)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_run(cx);
+                                    })),
+                            )
                             .when(self.running, |row| {
                                 let elapsed_ms = self
                                     .run_started
                                     .map(|t| t.elapsed().as_millis() as i64)
                                     .unwrap_or(0);
-                                row.child(
-                                    FluentButton::new("bench-cancel-btn")
-                                        .label(tr("Cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_run(cx);
-                                        })),
-                                )
-                                .child(FluentProgressRing::new("bench-busy").size(20.0))
+                                row.child(FluentProgressRing::new("bench-busy").size(20.0))
                                 .child(
                                     body(trf(
                                         "Running\u{2026} {0} elapsed. This can take a few minutes.",
@@ -1135,5 +1162,20 @@ impl Render for BenchView {
                     .when_some(recs_card, |col, el| col.child(el))
                     .when_some(raw_expander, |col, el| col.child(el)),
             )
+    }
+}
+
+#[cfg(test)]
+mod hotfix1_tests {
+    use super::recs_too_old;
+    use chrono::{Duration, TimeZone, Utc};
+
+    #[test]
+    fn recommendations_older_than_an_hour_are_dropped() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 6, 12, 0, 0).unwrap();
+        assert!(!recs_too_old(now - Duration::minutes(59), now));
+        assert!(!recs_too_old(now - Duration::hours(1), now));
+        assert!(recs_too_old(now - Duration::minutes(61), now));
+        assert!(recs_too_old(now - Duration::days(1), now));
     }
 }
