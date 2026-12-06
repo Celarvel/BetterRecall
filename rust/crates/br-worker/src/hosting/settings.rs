@@ -48,7 +48,7 @@ pub struct WorkerSettings {
     pub lite_edition: bool,
     /// `inference.embeddingPrecision` (`auto` | `fp16` | `int8`).
     pub embedding_precision: String,
-    /// 0.4.5-beta.part3 hotfix1 `inference.nerPrecision` (`auto` | `full` | `int8`).
+    /// 0.4.5-beta.part3.hf1 `inference.nerPrecision` (`auto` | `full` | `int8`).
     pub ner_precision: String,
 }
 

@@ -251,7 +251,7 @@ pub struct UiSettings {
     /// ids); empty = all open.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub settings_collapsed: String,
-    /// 0.4.5-beta.part3 hotfix1: notices the user closed (comma-separated notice ids, for
+    /// 0.4.5-beta.part3.hf1: notices the user closed (comma-separated notice ids, for
     /// example `embPrecision`); empty = all shown.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub notices_hidden: String,
@@ -601,7 +601,7 @@ pub struct InferenceSettings {
     /// (fastest passing precision on this device), `fp16`, or `int8`.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub embedding_precision: String,
-    /// 0.4.5-beta.part3 hotfix1: NER model precision (`crate::ner_models::NER_PRECISIONS`):
+    /// 0.4.5-beta.part3.hf1: NER model precision (`crate::ner_models::NER_PRECISIONS`):
     /// `auto` (INT8 on the CPU, Full on an iGPU/GPU), `full`, or `int8` (runs on the CPU).
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub ner_precision: String,

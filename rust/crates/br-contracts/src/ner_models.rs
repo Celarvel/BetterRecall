@@ -9,7 +9,7 @@ pub const FULL_FILE: &str = "model.onnx";
 /// CPU INT8 mix of the NER graph.
 pub const CPU_FILE: &str = "model.int8.onnx";
 
-/// `inference.nerPrecision` values (0.4.5-beta.part3 hotfix1): `auto` keeps the device rule
+/// `inference.nerPrecision` values (0.4.5-beta.part3.hf1): `auto` keeps the device rule
 /// (INT8 on the CPU, Full on an iGPU/GPU), `full` uses `model.onnx` everywhere, `int8` uses
 /// `model.int8.onnx` and runs NER on the CPU (the INT8 mix is an ONNX Runtime CPU graph).
 pub const NER_PRECISIONS: [&str; 3] = ["auto", "full", "int8"];

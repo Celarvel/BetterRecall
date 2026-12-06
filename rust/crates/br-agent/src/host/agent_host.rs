@@ -1095,7 +1095,7 @@ impl AgentHost {
     }
 
     fn spawn_periodic_timers(self: &Arc<Self>) {
-        // 0.4.5-beta.part3 hotfix1: an upgrade from part2 never wrote the NER variant choice,
+        // 0.4.5-beta.part3.hf1: an upgrade from part2 never wrote the NER variant choice,
         // so the Models page counted (and offered) both variants. Write it once at start.
         let me = self.clone();
         let _ = thread::Builder::new()
@@ -3693,7 +3693,7 @@ impl AgentHost {
         self.tidy_models(&models_dir, &catalog);
     }
 
-    /// 0.4.5-beta.part3 hotfix1: writes the NER variant this PC uses into `selection.json` when
+    /// 0.4.5-beta.part3.hf1: writes the NER variant this PC uses into `selection.json` when
     /// it holds no NER choice yet (an install upgraded from 0.4.5-beta.part2 or older). Only the
     /// NER entry changes and nothing is removed, so the embedding precision the benchmark pruned
     /// and the OCR choice stay as they are.

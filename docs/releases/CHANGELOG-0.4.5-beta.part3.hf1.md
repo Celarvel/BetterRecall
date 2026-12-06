@@ -1,4 +1,4 @@
-# BetterRecall 0.4.5-beta.part3.hotfix1: changelog (fixes and problems)
+# BetterRecall 0.4.5-beta.part3.hf1: changelog (fixes and problems)
 
 Covers `v045-hf1` on top of 0.4.5-beta.part3 (`dd3f4f7`). Source: the user's report on the main PC with part3 installed (Settings > Models, 2026-12-06).
 

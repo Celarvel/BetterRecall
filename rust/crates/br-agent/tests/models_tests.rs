@@ -1396,7 +1396,7 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     host2.shutdown();
 }
 
-// 0.4.5-beta.part3 hotfix1: an upgrade from part2 had no NER choice in selection.json, so the
+// 0.4.5-beta.part3.hf1: an upgrade from part2 had no NER choice in selection.json, so the
 // Models page counted both NER variants. ensure_ner_choice writes it once and then leaves it alone.
 #[test]
 fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {

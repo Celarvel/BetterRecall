@@ -54,13 +54,13 @@ pub struct BenchView {
     run_started: Option<Instant>,
     /// Bumped per run so an old elapsed ticker stops when a new run starts.
     run_gen: u64,
-    /// 0.4.5-beta.part3 hotfix1: the last report is older than [`RECS_MAX_AGE`], so its
+    /// 0.4.5-beta.part3.hf1: the last report is older than [`RECS_MAX_AGE`], so its
     /// recommendations are dropped (the PC or the settings may have changed since).
     recs_stale: bool,
     focus_handle: FocusHandle,
 }
 
-/// 0.4.5-beta.part3 hotfix1: recommendations of a benchmark older than this are not offered.
+/// 0.4.5-beta.part3.hf1: recommendations of a benchmark older than this are not offered.
 pub(crate) const RECS_MAX_AGE: chrono::Duration = chrono::Duration::hours(1);
 
 /// True when a benchmark measured at `ts` is too old for its recommendations to be offered at `now`.
@@ -128,7 +128,7 @@ impl BenchView {
     }
 
     /// Hiding the window cancels a running benchmark (the agent stops when the run connection closes).
-    /// 0.4.5-beta.part3 hotfix1: switching to another page no longer does; Cancel sits beside Run.
+    /// 0.4.5-beta.part3.hf1: switching to another page no longer does; Cancel sits beside Run.
     #[allow(dead_code)]
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.cancel_run(cx);
@@ -1121,7 +1121,7 @@ impl Render for BenchView {
                                         this.run_benchmark(cx);
                                     })),
                             )
-                            // 0.4.5-beta.part3 hotfix1: always beside Run, so a run left going while
+                            // 0.4.5-beta.part3.hf1: always beside Run, so a run left going while
                             // you were on another page can be stopped.
                             .child(
                                 FluentButton::new("bench-cancel-btn")

@@ -1190,7 +1190,7 @@ pub struct InferenceSettings {
     pub cpu_threads: i32,
     /// 0.4.5 part3 `inference.embeddingPrecision`: `auto`, `fp16` or `int8`.
     pub embedding_precision: String,
-    /// 0.4.5-beta.part3 hotfix1 `inference.nerPrecision`: `auto`, `full` or `int8`.
+    /// 0.4.5-beta.part3.hf1 `inference.nerPrecision`: `auto`, `full` or `int8`.
     pub ner_precision: String,
 }
 
@@ -1407,7 +1407,7 @@ pub struct UiSettings {
     pub donate_hidden: bool,
     /// 0.4.5: collapsed Settings sections, comma-separated section ids.
     pub settings_collapsed: String,
-    /// 0.4.5-beta.part3 hotfix1: closed notices, comma-separated notice ids.
+    /// 0.4.5-beta.part3.hf1: closed notices, comma-separated notice ids.
     pub notices_hidden: String,
 }
 

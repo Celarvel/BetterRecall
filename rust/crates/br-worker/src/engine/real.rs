@@ -2331,7 +2331,7 @@ impl RealState {
             crate::models::needs::need(&m, &[spec.tokenizer.as_str()]);
             return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
         }
-        // 0.4.5-beta.part3 hotfix1: `inference.nerPrecision` int8 runs on the CPU; full never
+        // 0.4.5-beta.part3.hf1: `inference.nerPrecision` int8 runs on the CPU; full never
         // uses the CPU INT8 file.
         let setting = br_contracts::ner_models::device_setting_for(
             &self.s.ocr_device,

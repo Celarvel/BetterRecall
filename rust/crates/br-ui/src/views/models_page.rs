@@ -111,7 +111,7 @@ pub(crate) fn embedding_precision_banner() -> (&'static str, &'static str) {
     )
 }
 
-/// 0.4.5-beta.part3 hotfix1: `ui.noticesHidden` id of the INT8 or FP16 notice.
+/// 0.4.5-beta.part3.hf1: `ui.noticesHidden` id of the INT8 or FP16 notice.
 const NOTICE_EMB_PRECISION: &str = "embPrecision";
 /// Choice sections inside model cards.
 const CHOICES_OCR: &str = "ocr";
@@ -226,9 +226,9 @@ pub struct ModelsView {
     ocr_error: Option<String>,
     ocr_error_locked: bool,
     open_dropdown: Option<&'static str>,
-    /// 0.4.5-beta.part3 hotfix1: model cards whose choices are unfolded (folded by default).
+    /// 0.4.5-beta.part3.hf1: model cards whose choices are unfolded (folded by default).
     choices_open: Vec<&'static str>,
-    /// 0.4.5-beta.part3 hotfix1: the INT8 or FP16 notice was closed in this session.
+    /// 0.4.5-beta.part3.hf1: the INT8 or FP16 notice was closed in this session.
     notice_closed: bool,
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     focus_handle: FocusHandle,
@@ -458,7 +458,7 @@ impl ModelsView {
         .inset_0()
     }
 
-    /// 0.4.5-beta.part3 hotfix1: the embedding precision choice, shown inside the embedding
+    /// 0.4.5-beta.part3.hf1: the embedding precision choice, shown inside the embedding
     /// model's card (collapsible) with the INT8 or FP16 notice, which can be closed for good.
     fn render_embedding_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let s = self.agent.settings();
@@ -518,7 +518,7 @@ impl ModelsView {
             .into_any_element()
     }
 
-    /// 0.4.5-beta.part3 hotfix1: closes a notice for good (`ui.noticesHidden`).
+    /// 0.4.5-beta.part3.hf1: closes a notice for good (`ui.noticesHidden`).
     fn close_notice(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.notice_closed = true;
         cx.notify();
@@ -538,7 +538,7 @@ impl ModelsView {
         .detach();
     }
 
-    /// 0.4.5-beta.part3 hotfix1: the NER model precision choice, inside the NER card.
+    /// 0.4.5-beta.part3.hf1: the NER model precision choice, inside the NER card.
     fn render_ner_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let s = self.agent.settings();
         let (label, caption_text) = ner_precision_choice(s.inference.ner_precision.as_str())
@@ -583,7 +583,7 @@ impl ModelsView {
             .into_any_element()
     }
 
-    /// 0.4.5-beta.part3 hotfix1: one line saying what is chosen, shown while the choices are folded.
+    /// 0.4.5-beta.part3.hf1: one line saying what is chosen, shown while the choices are folded.
     fn choices_summary(&self, id: &str) -> String {
         let s = self.agent.settings();
         match id {
@@ -610,7 +610,7 @@ impl ModelsView {
         }
     }
 
-    /// 0.4.5-beta.part3 hotfix1: the folding "choices" part at the bottom of a model card,
+    /// 0.4.5-beta.part3.hf1: the folding "choices" part at the bottom of a model card,
     /// collapsed by default.
     fn render_choices_expander(
         &self,
@@ -660,7 +660,7 @@ impl ModelsView {
             .into_any_element()
     }
 
-    /// 0.4.5-beta.part3 hotfix1: the OCR model and quantization choices, inside the OCR card.
+    /// 0.4.5-beta.part3.hf1: the OCR model and quantization choices, inside the OCR card.
     fn render_ocr_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let ocr = self.agent.settings().ocr;
         let model_val = ocr.model.as_str();
@@ -1342,7 +1342,7 @@ impl Render for ModelsView {
                 let show_dl = c.state != "complete" && !out_of_edition;
                 // 0.4.3: an installed or partly downloaded model can be uninstalled.
                 let show_rm = c.state == "complete" || c.state == "partial";
-                // 0.4.5-beta.part3 hotfix1: a model's choices sit in its own card, folded.
+                // 0.4.5-beta.part3.hf1: a model's choices sit in its own card, folded.
                 let choices = if c.id == "ocr" {
                     Some((CHOICES_OCR, tr("Model and quantization"), self.render_ocr_choices(&t, is_busy, cx)))
                 } else if c.id == "ner" {
@@ -1556,7 +1556,7 @@ impl Render for ModelsView {
                                         })),
                                 )
                             })
-                            // 0.4.5-beta.part3 hotfix1: the download buttons sit right under the
+                            // 0.4.5-beta.part3.hf1: the download buttons sit right under the
                             // banners, before the edition and model choices.
                             .child(actions_card)
                             .child(edition_card)
