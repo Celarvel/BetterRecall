@@ -47,11 +47,6 @@ pub(crate) fn ocr_model_name(model: OcrModel) -> &'static str {
     }
 }
 
-pub(crate) fn resolved_ocr_model_name(s: &crate::mock::Settings) -> &'static str {
-    let lite = crate::views::edition::edition(s) == Edition::Lite;
-    ocr_model_name(OcrModel::resolve(&s.ocr.model, lite))
-}
-
 fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value {
         "auto" => Some((

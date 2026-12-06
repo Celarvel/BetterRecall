@@ -97,7 +97,7 @@ fn models_list_reports_missing_partial_and_complete_on_test_home() {
     assert_eq!(list.components.len(), 3);
 
     assert_eq!(list.components[0].id, "ocr");
-    assert_eq!(list.components[0].title, "OCR");
+    assert_eq!(list.components[0].title, "BetterRecall OCR");
     assert_eq!(list.components[0].state, "missing");
 
     assert_eq!(list.components[1].id, "ner");

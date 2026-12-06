@@ -30,7 +30,7 @@ const COMPONENT_META: [(&str, &str, &str); 9] = [
     ),
     ("nsfw-classifier", "NSFW classifier", "Privacy filter"),
     ("nsfw-detector", "NSFW detector", "Privacy filter"),
-    ("ocr", "OCR", "On-screen text"),
+    ("ocr", "BetterRecall OCR", "On-screen text"),
     ("ner", "BetterRecall NER 1.0", "Redaction of names, addresses and other personal data"),
     ("siglip2-base", "SigLIP 2", "NPU image search fallback"),
     ("whisper-large-v3-turbo", "Whisper", "Audio transcription"),

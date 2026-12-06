@@ -2500,7 +2500,6 @@ fn build_models_list(st: &MockState) -> ModelsList {
             "missing".to_string()
         }
     };
-    let ocr_name = crate::views::models_page::resolved_ocr_model_name(&st.settings);
     ModelsList {
         models_dir: r"C:\Users\you\AppData\Local\BetterRecall\models".to_string(),
         repo: "Celarvel/BetterRecall-models".to_string(),
@@ -2516,7 +2515,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
             },
             ModelComponent {
                 id: "ocr".to_string(),
-                title: format!("Text recognition ({ocr_name})"),
+                title: "BetterRecall OCR".to_string(),
                 description: "On-device text reading and sensitive-field redaction.".to_string(),
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 95_000_000,
