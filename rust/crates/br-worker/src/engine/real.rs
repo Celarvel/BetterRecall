@@ -1082,6 +1082,12 @@ impl RealState {
     }
 
     fn select_device(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
+        let res = self.select_device_inner(force);
+        crate::memory::log_step("select_device");
+        res
+    }
+
+    fn select_device_inner(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
         let (primary, fallback, key) = self.models()?;
         let text_only = primary.as_ref().is_some_and(ModelManifest::is_text_only);
         let primary_name = primary
@@ -1175,6 +1181,7 @@ impl RealState {
                     }
                     Err(ex) => {
                         drop(e);
+                        crate::memory::log_step("drop_cached_embedder");
                         Log::warn(&format!(
                             "cached device failed to load ({}); benchmarking again",
                             ex.wire_message()
@@ -1295,6 +1302,7 @@ impl RealState {
         let mut chosen_embedder = chosen.as_ref().and_then(|c| keep.remove(&outcome_key(c)));
         // Dispose non-chosen compiled embedders before optional budget sweep so NPU memory stays free.
         drop(keep);
+        crate::memory::log_step("drop_bench_embedders");
 
         if let (Some(tok_rows), Some(c), Some(emb)) =
             (tokens.as_mut(), chosen.as_ref(), chosen_embedder.as_mut())
@@ -1857,6 +1865,12 @@ impl RealState {
         {
             return Ok(());
         }
+        let res = self.ensure_nsfw_inner(detector);
+        crate::memory::log_step("load_nsfw");
+        res
+    }
+
+    fn ensure_nsfw_inner(&mut self, detector: bool) -> Result<(), WorkerError> {
         let cls = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NSFW.to_string()))?;
         let det = if detector {
@@ -1868,7 +1882,9 @@ impl RealState {
         } else {
             None
         };
-        self.nsfw = None;
+        if self.nsfw.take().is_some() {
+            crate::memory::log_step("drop_nsfw");
+        }
 
         let det_for_key = det
             .as_ref()
@@ -2046,6 +2062,12 @@ impl RealState {
         if self.ocr.is_some() {
             return Ok(());
         }
+        let res = self.ensure_ocr_inner();
+        crate::memory::log_step("load_ocr");
+        res
+    }
+
+    fn ensure_ocr_inner(&mut self) -> Result<(), WorkerError> {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::OCR.to_string()))?;
         let spec = m
@@ -2321,6 +2343,12 @@ impl RealState {
         if self.ner.is_some() {
             return Ok(());
         }
+        let res = self.ensure_ner_inner();
+        crate::memory::log_step("load_ner");
+        res
+    }
+
+    fn ensure_ner_inner(&mut self) -> Result<(), WorkerError> {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()))?;
         let spec = m
@@ -2444,6 +2472,12 @@ impl RealState {
         if self.whisper.is_some() {
             return Ok(());
         }
+        let res = self.load_whisper_inner();
+        crate::memory::log_step("load_whisper");
+        res
+    }
+
+    fn load_whisper_inner(&mut self) -> Result<(), WorkerError> {
         if !ModelCatalog::whisper_present(&self.s.model_dir) {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::WHISPER.to_string(),
@@ -2531,12 +2565,22 @@ impl RealState {
             ));
             match component {
                 "embedder" => self.drop_embedder(),
-                "nsfw" => self.nsfw = None,
-                "ocr" => self.ocr = None,
-                "ner" => self.ner = None,
+                "nsfw" => {
+                    self.nsfw = None;
+                    crate::memory::log_step("drop_nsfw");
+                }
+                "ocr" => {
+                    self.ocr = None;
+                    crate::memory::log_step("drop_ocr");
+                }
+                "ner" => {
+                    self.ner = None;
+                    crate::memory::log_step("drop_ner");
+                }
                 "whisper" => {
                     self.whisper = None;
                     self.whisper_device = None;
+                    crate::memory::log_step("drop_whisper");
                 }
                 _ => {}
             }
@@ -2550,6 +2594,7 @@ impl RealState {
         }
         self.embedder = None;
         self.choice = None;
+        crate::memory::log_step("drop_embedder");
     }
 }
 
@@ -2844,10 +2889,22 @@ impl IWorkerEngine for RealEngine {
         let started = Instant::now();
         let mut st = self.state.lock().expect("real engine lock");
         if st.vad.is_none() {
-            let vad_path = ModelCatalog::vad_path(&st.s.model_dir)
-                .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::VAD.to_string()))?;
-            let cpu = st.cpu_ort_backend()?;
-            st.vad = Some(SileroVad::new(cpu.as_ref(), &vad_path)?);
+            let vad_res = (|| -> Result<SileroVad, WorkerError> {
+                let vad_path = ModelCatalog::vad_path(&st.s.model_dir)
+                    .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::VAD.to_string()))?;
+                let cpu = st.cpu_ort_backend()?;
+                SileroVad::new(cpu.as_ref(), &vad_path)
+            })();
+            match vad_res {
+                Ok(v) => {
+                    st.vad = Some(v);
+                    crate::memory::log_step("load_vad");
+                }
+                Err(e) => {
+                    crate::memory::log_step("load_vad");
+                    return Err(e);
+                }
+            }
         }
         let segs = st.vad.as_ref().expect("vad").segments(pcm_16k_mono)?;
         if segs.is_empty() {
@@ -2913,6 +2970,7 @@ impl IWorkerEngine for RealEngine {
             .expect("real engine lock");
         st.embedder = None;
         st.choice = None;
+        crate::memory::log_step("drop_embedder_for_bench");
         // User's bench chooses afresh; its reply tells the agent the model it chose.
         st.replan_model = None;
         st.select_device(true)
@@ -3109,6 +3167,14 @@ fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
     }
     st.preload.set(step, false);
     drop(st);
+    drop(scratch);
+    let mem_step = match step {
+        PreloadStep::Ocr => "preload_ocr",
+        PreloadStep::Embedder => "preload_embedder",
+        PreloadStep::Nsfw { .. } => "preload_nsfw",
+        PreloadStep::Whisper => "preload_whisper",
+    };
+    crate::memory::log_step(mem_step);
     loaded.notify_all();
 }
 
