@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -157,6 +158,7 @@ struct RealState {
     /// Loads hello started and that have not finished yet.
     preload: Preload,
     preload_started: bool,
+    preload_trimmed: bool,
     /// Windows OCR has no language pack for the OCR languages: it cannot stand in for PaddleOCR.
     win_ocr_missing: bool,
     /// 0.4.5: an OCR language Windows OCR cannot read but PaddleOCR can (Vietnamese): the
@@ -224,13 +226,71 @@ fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
 /// agent's 10-minute hello timeout, so OCR never came up). Each load runs on a scratch copy of
 /// the state, off the engine lock, and is installed when done, so requests are never blocked
 /// behind it. Anything not preloaded loads lazily on first use.
+struct IdleTracker {
+    started: Instant,
+    last_activity_ms: AtomicU64,
+    in_flight: AtomicUsize,
+    stop: (Mutex<bool>, Condvar),
+}
+
+impl IdleTracker {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last_activity_ms: AtomicU64::new(0),
+            in_flight: AtomicUsize::new(0),
+            stop: (Mutex::new(false), Condvar::new()),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis().min(u64::MAX as u128) as u64
+    }
+
+    fn touch(&self) {
+        self.last_activity_ms.store(self.now_ms(), Ordering::Release);
+    }
+
+    fn begin_request(&self) -> RequestGuard<'_> {
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        RequestGuard(self)
+    }
+
+    fn is_busy(&self) -> bool {
+        self.in_flight.load(Ordering::Acquire) > 0
+    }
+
+    fn stop(&self) {
+        let (lock, cv) = &self.stop;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+}
+
+struct RequestGuard<'a>(&'a IdleTracker);
+
+impl Drop for RequestGuard<'_> {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub struct RealEngine {
     state: Arc<Mutex<RealState>>,
     /// Signalled whenever a preload step finishes.
     loaded: Arc<Condvar>,
     ner_gate: Mutex<NerGate>,
+    /// Tracks active requests and last activity for idle working-set trim.
+    idle: Arc<IdleTracker>,
     /// Preload on a background thread (the worker); off, hello loads before it answers (tests).
     background: bool,
+}
+
+impl Drop for RealEngine {
+    fn drop(&mut self) {
+        self.idle.stop();
+    }
 }
 
 impl RealEngine {
@@ -239,7 +299,9 @@ impl RealEngine {
         let mode = LaptopMode::parse(&settings.laptop_mode);
         let mut st = RealState::fresh(settings, home, None, None, true);
         st.power = Arc::new(PowerWatch::probe(mode));
-        Self::from_state(st, true)
+        let engine = Self::from_state(st, true);
+        engine.spawn_idle_trim_thread();
+        engine
     }
 
     /// Test seam: inject backends (`main` and `cpu`), disabling live DXGI/DirectML probing. Hello
@@ -285,8 +347,50 @@ impl RealEngine {
             state: Arc::new(Mutex::new(state)),
             loaded: Arc::new(Condvar::new()),
             ner_gate: Mutex::new(NerGate::new()),
+            idle: Arc::new(IdleTracker::new()),
             background,
         }
+    }
+
+    fn spawn_idle_trim_thread(&self) {
+        let state = Arc::clone(&self.state);
+        let idle = Arc::clone(&self.idle);
+        let _ = std::thread::Builder::new()
+            .name("BetterRecall.IdleTrim".to_string())
+            .spawn(move || {
+                const IDLE_MS: u64 = 120_000;
+                const CHECK_EVERY: Duration = Duration::from_secs(15);
+                let mut trimmed_for_ms: Option<u64> = None;
+                loop {
+                    let (lock, cv) = &idle.stop;
+                    let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if *g {
+                        return;
+                    }
+                    let (g, _) = cv
+                        .wait_timeout(g, CHECK_EVERY)
+                        .unwrap_or_else(|e| e.into_inner());
+                    if *g {
+                        return;
+                    }
+                    drop(g);
+                    if idle.is_busy() {
+                        continue;
+                    }
+                    let last = idle.last_activity_ms.load(Ordering::Acquire);
+                    let now = idle.now_ms();
+                    if now.saturating_sub(last) >= IDLE_MS && trimmed_for_ms != Some(last) {
+                        let preloading = state
+                            .lock()
+                            .map(|st| st.preload.pending())
+                            .unwrap_or(true);
+                        if !preloading && !idle.is_busy() {
+                            crate::memory::trim_working_set("idle");
+                            trimmed_for_ms = Some(last);
+                        }
+                    }
+                }
+            });
     }
 
     /// Loads hello started that are still running (for tests).
@@ -496,6 +600,7 @@ impl RealState {
             replan_model: None,
             preload: Preload::default(),
             preload_started: false,
+            preload_trimmed: false,
             win_ocr_missing: false,
             win_ocr_lacks: None,
             stand_in_logged: false,
@@ -948,6 +1053,55 @@ impl RealState {
         Ok((primary, fallback, key))
     }
 
+    /// hf2: builds and loads the bench winner once, after the choice (the bench keeps no
+    /// compiled candidate). The compile cache the bench filled makes this a cache hit.
+    fn load_chosen_embedder(
+        &mut self,
+        c: &BenchOutcome,
+        primary: Option<&ModelManifest>,
+        fallback: Option<&ModelManifest>,
+        key: &DeviceCacheKey,
+    ) -> Option<Embedder> {
+        let m = [primary, fallback].into_iter().flatten().find(|m| m.name == c.model)?.clone();
+        let text_dev = c.text_device.clone().unwrap_or_else(|| c.device.clone());
+        let started = Instant::now();
+        let res = (|| -> Result<Embedder, WorkerError> {
+            let backend = self.embedder_backend(&c.device, m.is_text_only(), c.precision.as_deref())?;
+            let mut e = Embedder::with_precision(
+                backend,
+                c.device.clone(),
+                m.clone(),
+                self.s.image_tokens,
+                Some(self.compiled_dir(&m, key)),
+                Some(text_dev),
+                c.precision.clone(),
+            )?;
+            e.load_all(true, true)?;
+            Ok(e)
+        })();
+        crate::memory::log_step("load_chosen_embedder");
+        match res {
+            Ok(e) => {
+                Log::info(&format!(
+                    "bench winner {} {} loaded in {} ms",
+                    c.model,
+                    c.device.label(),
+                    started.elapsed().as_millis()
+                ));
+                Some(e)
+            }
+            Err(ex) => {
+                Log::warn(&format!(
+                    "bench winner {} {} failed to load: {}",
+                    c.model,
+                    c.device.label(),
+                    ex.wire_message()
+                ));
+                None
+            }
+        }
+    }
+
     fn compiled_dir(&self, m: &ModelManifest, key: &DeviceCacheKey) -> PathBuf {
         let sub_key = DeviceCacheKey {
             runtime: key.runtime.clone(),
@@ -1082,6 +1236,13 @@ impl RealState {
     }
 
     fn select_device(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
+        let res = self.select_device_inner(force);
+        crate::memory::log_step("select_device");
+        crate::memory::trim_working_set("bench done");
+        res
+    }
+
+    fn select_device_inner(&mut self, force: bool) -> Result<BenchResult, WorkerError> {
         let (primary, fallback, key) = self.models()?;
         let text_only = primary.as_ref().is_some_and(ModelManifest::is_text_only);
         let primary_name = primary
@@ -1175,6 +1336,7 @@ impl RealState {
                     }
                     Err(ex) => {
                         drop(e);
+                        crate::memory::log_step("drop_cached_embedder");
                         Log::warn(&format!(
                             "cached device failed to load ({}); benchmarking again",
                             ex.wire_message()
@@ -1215,6 +1377,9 @@ impl RealState {
                 .collect();
         }
         let allowed_ids: HashSet<String> = allowed.iter().map(|d| d.id.clone()).collect();
+        // hf2: keep no compiled candidate during the bench (one device x precision at a time);
+        // the winner is loaded once after the choice. Keeping all of them peaked at 6.8 GB.
+        let keep_none: HashSet<String> = HashSet::new();
         let measured = if force && !text_only {
             DevicePolicy::bench_devices(&allowed, &all_gpus)
         } else {
@@ -1232,7 +1397,7 @@ impl RealState {
                 &key,
                 &mut outcomes,
                 &mut keep,
-                &allowed_ids,
+                &keep_none,
                 &mut fp16_cpu_ref,
             )?;
         }
@@ -1271,7 +1436,7 @@ impl RealState {
                 &key,
                 &mut outcomes,
                 &mut keep,
-                &allowed_ids,
+                &keep_none,
                 &mut no_ref,
             )?;
         }
@@ -1293,8 +1458,14 @@ impl RealState {
             DevicePolicy::choose(&candidates, &primary_name, ModelCatalog::SIGLIP).cloned();
 
         let mut chosen_embedder = chosen.as_ref().and_then(|c| keep.remove(&outcome_key(c)));
+        if chosen_embedder.is_none()
+            && let Some(c) = chosen.as_ref()
+        {
+            chosen_embedder = self.load_chosen_embedder(c, primary.as_ref(), fallback.as_ref(), &key);
+        }
         // Dispose non-chosen compiled embedders before optional budget sweep so NPU memory stays free.
         drop(keep);
+        crate::memory::log_step("drop_bench_embedders");
 
         if let (Some(tok_rows), Some(c), Some(emb)) =
             (tokens.as_mut(), chosen.as_ref(), chosen_embedder.as_mut())
@@ -1357,7 +1528,13 @@ impl RealState {
             }
             return Err(WorkerError::DeviceFailed(why));
         };
-        let chosen_embedder = chosen_embedder.expect("chosen outcome had embedder");
+        let Some(chosen_embedder) = chosen_embedder else {
+            return Err(WorkerError::DeviceFailed(format!(
+                "{}: the chosen device {} did not load after the bench",
+                chosen.model,
+                chosen.device.label()
+            )));
+        };
         let new_choice = DeviceChoice {
             device: chosen.device.label().to_string(),
             device_id: chosen.device.id.clone(),
@@ -1857,6 +2034,12 @@ impl RealState {
         {
             return Ok(());
         }
+        let res = self.ensure_nsfw_inner(detector);
+        crate::memory::log_step("load_nsfw");
+        res
+    }
+
+    fn ensure_nsfw_inner(&mut self, detector: bool) -> Result<(), WorkerError> {
         let cls = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NSFW.to_string()))?;
         let det = if detector {
@@ -1868,7 +2051,10 @@ impl RealState {
         } else {
             None
         };
-        self.nsfw = None;
+        if self.nsfw.take().is_some() {
+            crate::memory::log_step("drop_nsfw");
+            crate::memory::trim_working_set("drop nsfw");
+        }
 
         let det_for_key = det
             .as_ref()
@@ -2046,6 +2232,12 @@ impl RealState {
         if self.ocr.is_some() {
             return Ok(());
         }
+        let res = self.ensure_ocr_inner();
+        crate::memory::log_step("load_ocr");
+        res
+    }
+
+    fn ensure_ocr_inner(&mut self) -> Result<(), WorkerError> {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::OCR.to_string()))?;
         let spec = m
@@ -2307,7 +2499,10 @@ impl RealState {
     fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
         self.ensure_ocr()?;
         let dev = self.ocr.as_ref().expect("ocr").device.clone();
-        let res = self.ocr.as_mut().expect("ocr").read(rgb);
+        let dev_label = NsfwDevicePlan::label(&dev);
+        let res = run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
+            self.ocr.as_mut().expect("ocr").read(rgb)
+        });
         match res {
             Ok(lines) => {
                 self.run_failures.remove("ocr");
@@ -2321,6 +2516,12 @@ impl RealState {
         if self.ner.is_some() {
             return Ok(());
         }
+        let res = self.ensure_ner_inner();
+        crate::memory::log_step("load_ner");
+        res
+    }
+
+    fn ensure_ner_inner(&mut self) -> Result<(), WorkerError> {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()))?;
         let spec = m
@@ -2422,7 +2623,10 @@ impl RealState {
         for attempt in 0..2 {
             self.ensure_ner()?;
             let dev = self.ner.as_ref().expect("ner").device().clone();
-            let res = self.ner.as_ref().expect("ner").find(texts);
+            let dev_label = NsfwDevicePlan::label(&dev);
+            let res = run_usage("ner", ModelCatalog::NER, &dev_label, || {
+                self.ner.as_ref().expect("ner").find(texts)
+            });
             match res {
                 Ok(ents) => {
                     self.run_failures.remove("ner");
@@ -2444,6 +2648,12 @@ impl RealState {
         if self.whisper.is_some() {
             return Ok(());
         }
+        let res = self.load_whisper_inner();
+        crate::memory::log_step("load_whisper");
+        res
+    }
+
+    fn load_whisper_inner(&mut self) -> Result<(), WorkerError> {
         if !ModelCatalog::whisper_present(&self.s.model_dir) {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::WHISPER.to_string(),
@@ -2531,12 +2741,26 @@ impl RealState {
             ));
             match component {
                 "embedder" => self.drop_embedder(),
-                "nsfw" => self.nsfw = None,
-                "ocr" => self.ocr = None,
-                "ner" => self.ner = None,
+                "nsfw" => {
+                    self.nsfw = None;
+                    crate::memory::log_step("drop_nsfw");
+                    crate::memory::trim_working_set("drop nsfw");
+                }
+                "ocr" => {
+                    self.ocr = None;
+                    crate::memory::log_step("drop_ocr");
+                    crate::memory::trim_working_set("drop ocr");
+                }
+                "ner" => {
+                    self.ner = None;
+                    crate::memory::log_step("drop_ner");
+                    crate::memory::trim_working_set("drop ner");
+                }
                 "whisper" => {
                     self.whisper = None;
                     self.whisper_device = None;
+                    crate::memory::log_step("drop_whisper");
+                    crate::memory::trim_working_set("drop whisper");
                 }
                 _ => {}
             }
@@ -2550,6 +2774,8 @@ impl RealState {
         }
         self.embedder = None;
         self.choice = None;
+        crate::memory::log_step("drop_embedder");
+        crate::memory::trim_working_set("drop embedder");
     }
 }
 
@@ -2559,17 +2785,18 @@ impl RealEngine {
     fn spawn_preload(&self, steps: Vec<PreloadStep>) {
         let state = Arc::clone(&self.state);
         let loaded = Arc::clone(&self.loaded);
+        let idle = Arc::clone(&self.idle);
         let home = state.lock().expect("real engine lock").home.clone();
         let bg_steps = steps.clone();
         let spawned = std::thread::Builder::new()
             .name("BetterRecall.WorkerPreload".to_string())
             .spawn(move || {
                 crate::models::needs::init_thread(home);
-                preload_run(&state, &loaded, &bg_steps);
+                preload_run(&state, &loaded, &idle, &bg_steps);
             });
         if let Err(e) = spawned {
             Log::warn(&format!("no preload thread ({e}); loading now"));
-            preload_run(&self.state, &self.loaded, &steps);
+            preload_run(&self.state, &self.loaded, &self.idle, &steps);
         }
     }
 }
@@ -2623,7 +2850,7 @@ impl IWorkerEngine for RealEngine {
                 Log::info(&format!("hello: loading [{}] in the background", order.join(", ")));
                 self.spawn_preload(steps);
             } else {
-                preload_run(&self.state, &self.loaded, &steps);
+                preload_run(&self.state, &self.loaded, &self.idle, &steps);
             }
         }
 
@@ -2719,6 +2946,7 @@ impl IWorkerEngine for RealEngine {
         nsfw_grid: i32,
         nsfw_detector: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
+        let _req = self.idle.begin_request();
         let mut st = self.state.lock().expect("real engine lock");
         // Lite has no image model: refuse before the NSFW gate loads (it is not installed there either).
         let text_only = match st.embedder.as_ref() {
@@ -2745,14 +2973,18 @@ impl IWorkerEngine for RealEngine {
         let rgb = ImagePipeline::decode(image)?;
         if nsfw_threshold.is_some() || nsfw_detector.is_some() {
             st.ensure_nsfw(nsfw_detector.is_some())?;
-            let gate_dev = st.nsfw.as_ref().expect("nsfw gate").device.clone();
+            let (gate_dev, gate_label) = {
+                let gate = st.nsfw.as_ref().expect("nsfw gate");
+                (gate.device.clone(), gate.device_label.clone())
+            };
             if let Some(t) = nsfw_threshold {
-                let res = st
-                    .nsfw
-                    .as_ref()
-                    .expect("nsfw gate")
-                    .classifier
-                    .score(&rgb, t, nsfw_grid);
+                let res = run_usage("nsfw_classifier", ModelCatalog::NSFW, &gate_label, || {
+                    st.nsfw
+                        .as_ref()
+                        .expect("nsfw gate")
+                        .classifier
+                        .score(&rgb, t, nsfw_grid)
+                });
                 match res {
                     Ok(score) => {
                         // S5-3: a passing classifier clears the count only when no detector stage follows,
@@ -2771,14 +3003,20 @@ impl IWorkerEngine for RealEngine {
                 }
             }
             if let Some(dt) = nsfw_detector {
-                let res = st
-                    .nsfw
-                    .as_ref()
-                    .expect("nsfw gate")
-                    .detector
-                    .as_ref()
-                    .expect("nsfw detector")
-                    .score(&rgb);
+                let res = run_usage(
+                    "nsfw_detector",
+                    ModelCatalog::NSFW_DETECTOR,
+                    &gate_label,
+                    || {
+                        st.nsfw
+                            .as_ref()
+                            .expect("nsfw gate")
+                            .detector
+                            .as_ref()
+                            .expect("nsfw detector")
+                            .score(&rgb)
+                    },
+                );
                 match res {
                     Ok(score) => {
                         st.run_failures.remove("nsfw");
@@ -2794,11 +3032,18 @@ impl IWorkerEngine for RealEngine {
             }
         }
         st.ensure_embedder()?;
-        let devs = {
+        let (devs, model_id) = {
             let emb = st.embedder.as_ref().expect("embedder");
-            [emb.device.clone(), emb.text_device.clone()]
+            let id = if Log::debug_enabled() {
+                emb.manifest.id.clone()
+            } else {
+                String::new()
+            };
+            ([emb.device.clone(), emb.text_device.clone()], id)
         };
-        let res = st.embedder.as_mut().expect("embedder").embed_image(&rgb, None);
+        let res = run_usage("embed_image", &model_id, devs[0].label(), || {
+            st.embedder.as_mut().expect("embedder").embed_image(&rgb, None)
+        });
         match res {
             Ok(v) => {
                 st.run_failures.remove("embedder");
@@ -2812,20 +3057,27 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
+        let _req = self.idle.begin_request();
         let mut st = self.state.lock().expect("real engine lock");
         if st.preload.embedder {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
         st.ensure_embedder()?;
-        let devs = {
+        let (devs, model_id) = {
             let emb = st.embedder.as_ref().expect("embedder");
-            [emb.device.clone(), emb.text_device.clone()]
+            let id = if Log::debug_enabled() {
+                emb.manifest.id.clone()
+            } else {
+                String::new()
+            };
+            ([emb.device.clone(), emb.text_device.clone()], id)
         };
-        let res = st
-            .embedder
-            .as_mut()
-            .expect("embedder")
-            .embed_text(text, kind);
+        let res = run_usage("embed_text", &model_id, devs[1].label(), || {
+            st.embedder
+                .as_mut()
+                .expect("embedder")
+                .embed_text(text, kind)
+        });
         match res {
             Ok(v) => {
                 st.run_failures.remove("embedder");
@@ -2841,15 +3093,30 @@ impl IWorkerEngine for RealEngine {
         _source: &str,
         language: &str,
     ) -> Result<TranscribeResult, WorkerError> {
+        let _req = self.idle.begin_request();
         let started = Instant::now();
         let mut st = self.state.lock().expect("real engine lock");
         if st.vad.is_none() {
-            let vad_path = ModelCatalog::vad_path(&st.s.model_dir)
-                .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::VAD.to_string()))?;
-            let cpu = st.cpu_ort_backend()?;
-            st.vad = Some(SileroVad::new(cpu.as_ref(), &vad_path)?);
+            let vad_res = (|| -> Result<SileroVad, WorkerError> {
+                let vad_path = ModelCatalog::vad_path(&st.s.model_dir)
+                    .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::VAD.to_string()))?;
+                let cpu = st.cpu_ort_backend()?;
+                SileroVad::new(cpu.as_ref(), &vad_path)
+            })();
+            match vad_res {
+                Ok(v) => {
+                    st.vad = Some(v);
+                    crate::memory::log_step("load_vad");
+                }
+                Err(e) => {
+                    crate::memory::log_step("load_vad");
+                    return Err(e);
+                }
+            }
         }
-        let segs = st.vad.as_ref().expect("vad").segments(pcm_16k_mono)?;
+        let segs = run_usage("vad", ModelCatalog::VAD, "CPU", || {
+            st.vad.as_ref().expect("vad").segments(pcm_16k_mono)
+        })?;
         if segs.is_empty() {
             return Ok(TranscribeResult {
                 speech: false,
@@ -2885,11 +3152,16 @@ impl IWorkerEngine for RealEngine {
             return Err(WorkerError::Loading(ModelCatalog::WHISPER.to_string()));
         }
         st.load_whisper()?;
-        let res = st
-            .whisper
+        let whisper_label = st
+            .whisper_device
             .as_ref()
-            .expect("whisper")
-            .transcribe(pcm_16k_mono, language, started);
+            .map_or("CPU", DeviceInfo::label);
+        let res = run_usage("whisper", ModelCatalog::WHISPER, whisper_label, || {
+            st.whisper
+                .as_ref()
+                .expect("whisper")
+                .transcribe(pcm_16k_mono, language, started)
+        });
         // S5-4: count runtime device failures like the other components, so a failing NPU/GPU
         // Whisper is unloaded and the next request picks another device.
         match res {
@@ -2913,6 +3185,7 @@ impl IWorkerEngine for RealEngine {
             .expect("real engine lock");
         st.embedder = None;
         st.choice = None;
+        crate::memory::log_step("drop_embedder_for_bench");
         // User's bench chooses afresh; its reply tells the agent the model it chose.
         st.replan_model = None;
         st.select_device(true)
@@ -2934,6 +3207,7 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
+        let _req = self.idle.begin_request();
         let started = Instant::now();
         let (lines, engine) = {
             let mut st = self.state.lock().expect("real engine lock");
@@ -3057,7 +3331,12 @@ impl IWorkerEngine for RealEngine {
 
 /// Runs the preload steps in order. Every step's flag is cleared at the end, even after a panic,
 /// so no request waits for a load that will never finish.
-fn preload_run(state: &Mutex<RealState>, loaded: &Condvar, steps: &[PreloadStep]) {
+fn preload_run(
+    state: &Mutex<RealState>,
+    loaded: &Condvar,
+    idle: &IdleTracker,
+    steps: &[PreloadStep],
+) {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for &step in steps {
             preload_step(state, loaded, step);
@@ -3071,8 +3350,15 @@ fn preload_run(state: &Mutex<RealState>, loaded: &Condvar, steps: &[PreloadStep]
     for &step in steps {
         st.preload.set(step, false);
     }
+    let should_trim = !st.preload_trimmed && !st.preload.pending();
+    if should_trim {
+        st.preload_trimmed = true;
+    }
     drop(st);
     loaded.notify_all();
+    if should_trim && !idle.is_busy() {
+        crate::memory::trim_working_set("preload done");
+    }
 }
 
 /// One load on a scratch copy of the state, off the engine lock, then installed.
@@ -3109,6 +3395,14 @@ fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
     }
     st.preload.set(step, false);
     drop(st);
+    drop(scratch);
+    let mem_step = match step {
+        PreloadStep::Ocr => "preload_ocr",
+        PreloadStep::Embedder => "preload_embedder",
+        PreloadStep::Nsfw { .. } => "preload_nsfw",
+        PreloadStep::Whisper => "preload_whisper",
+    };
+    crate::memory::log_step(mem_step);
     loaded.notify_all();
 }
 
@@ -3258,6 +3552,27 @@ fn folder_hash(dir: &Path) -> String {
         h.update(format!("{name}:{len}|").as_bytes());
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn run_usage<T>(component: &str, model: &str, device: &str, f: impl FnOnce() -> T) -> T {
+    if !Log::debug_enabled() {
+        return f();
+    }
+    let pid = std::process::id();
+    let before = br_contracts::usage::sample_process(pid);
+    let started = Instant::now();
+    let out = f();
+    let wall = started.elapsed().as_secs_f64() * 1000.0;
+    let after = br_contracts::usage::sample_process(pid);
+    let cpu = (after.cpu_ms - before.cpu_ms).max(0.0);
+    let gpu = (after.gpu_ms - before.gpu_ms).max(0.0);
+    let npu = (after.npu_ms - before.npu_ms).max(0.0);
+    let dpriv = after.private_mb - before.private_mb;
+    Log::debug(&format!(
+        "run {component} {model} on {device}: wall={wall:.1} cpu={cpu:.1} gpu={gpu:.1} npu={npu:.1} private={} ({dpriv:+}) ws={}",
+        after.private_mb, after.ws_mb
+    ));
+    out
 }
 
 fn round_dp(v: f64, digits: i32) -> f64 {

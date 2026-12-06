@@ -238,7 +238,18 @@ impl IInferenceBackend for OnnxBackend {
                     .with_execution_providers([dml])
                     .map_err(|e| ort_err(device, e))?;
             }
-            _ => {}
+            _ => {
+                if crate::memory::lean_memory() {
+                    let cpu = ep::CPU::default().with_arena_allocator(false).build();
+                    builder = builder
+                        .with_execution_providers([cpu])
+                        .map_err(|e| ort_err(device, e))?
+                        .with_memory_pattern(false)
+                        .map_err(|e| ort_err(device, e))?
+                        .with_config_entry("session.disable_prepacking", "1")
+                        .map_err(|e| ort_err(device, e))?;
+                }
+            }
         }
 
         let session = builder

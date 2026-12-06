@@ -231,6 +231,7 @@ pub struct AgentHost {
         crate::host::diag_log::ResourceMonitor,
         Option<(u64, std::time::Instant)>,
     )>,
+    usage_prev: Mutex<Option<br_contracts::usage::UsageSample>>,
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
     /// 0.4.4 `inference.laptopMode`: power-limited laptop and the last AC/battery state.
     laptop_power: crate::host::laptop_power::LaptopPower,
@@ -393,6 +394,7 @@ impl AgentHost {
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
             resource_monitor: Mutex::new(Default::default()),
+            usage_prev: Mutex::new(None),
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
             gpu_yield,
             quit_watcher: Mutex::new(None),
@@ -1151,6 +1153,27 @@ impl AgentHost {
             Duration::from_secs(15),
             |h| h.maybe_auto_fetch_ocr(),
         ));
+        // Periodic per-process usage at Debug level: 60 s (no-op at Info and above).
+        list.push(self.spawn_timer(
+            "BetterRecall.UsageTimer",
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            |h| h.usage_tick(),
+        ));
+    }
+
+    fn usage_tick(self: &Arc<Self>) {
+        if br_core::Log::level() != br_core::LogLevel::Debug {
+            return;
+        }
+        let cur = br_contracts::usage::sample_process(std::process::id());
+        let mut prev = self.usage_prev.lock().unwrap_or_else(|e| e.into_inner());
+        AgentLog::debug(&br_contracts::usage::format_process_usage(
+            "agent",
+            &cur,
+            prev.as_ref(),
+        ));
+        *prev = Some(cur);
     }
 
     /// 0.4.4 item 7: the first tick logs the system and the whole configuration and takes the

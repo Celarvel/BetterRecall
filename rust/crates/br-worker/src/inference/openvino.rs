@@ -488,6 +488,8 @@ impl IInferenceBackend for OpenVinoBackend {
         )
         .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
 
+        // `_model_guard` frees `ov_model` (`ov_model_free`) on scope exit right after compile
+        // (and on any early error return), so the uncompiled IR does not stay resident.
         let _model_guard = ModelGuard {
             ptr: model_ptr,
             api: api.clone(),
