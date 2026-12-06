@@ -13,12 +13,12 @@ use gpui::Keystroke;
 use crate::fluent::icons::{
     CLOUD, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FILTER, FONT_SIZE, HELP, HIDE, INFO,
     KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH,
-    STORAGE, SYNC, VIDEO, VOLUME,
+    STORAGE, VIDEO, VOLUME,
 };
 use crate::i18n::{tr, trf};
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
-/// Navigation entry in `SettingsShellPage`: a schema group, `osIntegrity`, `models` or `update`,
+/// Navigation entry in `SettingsShellPage`: a schema group, `osIntegrity` or `models`,
 /// or a page owned by the main shell (`PAGE_GROUPS`).
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsNavGroup {
@@ -32,7 +32,6 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     // General
     SettingsNavGroup { id: "appearance", label: "Appearance", glyph: COLOR_PALETTE },
     SettingsNavGroup { id: "shortcuts", label: "Shortcuts", glyph: KEYBOARD },
-    SettingsNavGroup { id: "update", label: "Update", glyph: SYNC },
     // Capture
     SettingsNavGroup { id: "capture", label: "Capture", glyph: MONITOR },
     SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
@@ -74,7 +73,7 @@ pub struct SettingsNavSection {
 
 /// Every group is in exactly one section, in `SETTINGS_NAV_GROUPS` order (a test checks).
 pub const SETTINGS_NAV_SECTIONS: &[SettingsNavSection] = &[
-    SettingsNavSection { id: "general", label: "General", groups: &["appearance", "shortcuts", "update"] },
+    SettingsNavSection { id: "general", label: "General", groups: &["appearance", "shortcuts"] },
     SettingsNavSection {
         id: "capture",
         label: "Capture",
@@ -118,7 +117,13 @@ pub fn format_collapsed(collapsed: &[&str]) -> String {
 
 /// Group ids from before 0.4.5 (deep links, `--page settings:<id>`) and where they went.
 pub fn renamed_group(id: &str) -> Option<&'static str> {
-    if id.eq_ignore_ascii_case("retention") { Some("storage") } else { None }
+    if id.eq_ignore_ascii_case("retention") {
+        Some("storage")
+    } else if id.eq_ignore_ascii_case("update") {
+        Some("about")
+    } else {
+        None
+    }
 }
 
 /// Settings groups that show a whole page owned by the main shell (its own lifecycle: Benchmark
@@ -2356,7 +2361,7 @@ mod tests {
     #[test]
     fn every_schema_group_has_descriptors() {
         for g in SETTINGS_NAV_GROUPS.iter().filter(|g| {
-            !matches!(g.id, "osIntegrity" | "models" | "update") && page_of_group(g.id).is_none()
+            !matches!(g.id, "osIntegrity" | "models") && page_of_group(g.id).is_none()
         }) {
             assert!(
                 descriptors_in_group(g.id).next().is_some(),
@@ -2385,6 +2390,7 @@ mod tests {
         assert_eq!(parse_collapsed("diagnostics, capture,nope"), vec!["capture", "diagnostics"]);
         assert_eq!(format_collapsed(&["diagnostics", "general"]), "general,diagnostics");
         assert_eq!(renamed_group("Retention"), Some("storage"));
+        assert_eq!(renamed_group("Update"), Some("about"));
         assert_eq!(section_of_group("nsfw").map(|s| s.id), Some("privacy"));
     }
 

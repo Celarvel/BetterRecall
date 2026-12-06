@@ -55,7 +55,7 @@ use crate::privacy::{AgentDescribeRedactor, RedactionMasks};
 use crate::replay::{ReplayLibrary, ReplaySampler};
 use crate::scheduling::{
     EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, ReindexRunner, ReindexStore,
-    SystemProbe,
+    SystemProbe, UserNotificationState,
 };
 use crate::seams::{CaptureSubsystem, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
@@ -274,6 +274,10 @@ pub struct AgentHost {
     end_session_writer_budget_ms_for_test: AtomicU64,
     models_downloading: Arc<AtomicBool>,
     ocr_choice_gate: Mutex<()>,
+    /// `(was_failing, last_shown)` for the `ocr-failing-dropping` tray balloon.
+    ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
+    /// True when the last tray balloon should open Home instead of Replays on click.
+    balloon_click_home: AtomicBool,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     update_downloading: Arc<AtomicBool>,
     updater: Arc<UpdateManager>,
@@ -287,6 +291,45 @@ pub struct AgentHost {
 }
 
 impl AgentHost {
+    /// Periodic check (15 s): shows a tray balloon on the rising edge of `ocr-failing-dropping`
+    /// and repeats at most every 6 hours while it persists (skipped during fullscreen/quiet states,
+    /// reset when cleared, paused, or OCR is turned off).
+    fn check_ocr_drop_balloon(&self) {
+        let s = self.settings();
+        let paused = self.pause.current().0.is_some();
+        let currently_failing = !paused
+            && s.ocr.enabled
+            && ocr_failure_drops_keyframes(&s)
+            && self.keyframes().is_some_and(|k| k.ocr_failing());
+        let quiet = is_balloon_quiet_state(SystemProbe::notification());
+        let show = {
+            let mut st = self
+                .ocr_drop_balloon
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let d = ocr_drop_balloon_step(Instant::now(), st.1, currently_failing, st.0, quiet);
+            *st = (d.next_was_failing, d.next_last_shown);
+            d.show
+        };
+        if show
+            && let Some(win) = self
+                .window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        {
+            self.balloon_click_home.store(true, Ordering::Release);
+            AgentLog::info("ocr-failing-dropping tray balloon shown");
+            let win2 = win.clone();
+            win.invoke(move || {
+                win2.notify(
+                    "BetterRecall is not saving new screens",
+                    "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry.",
+                );
+            });
+        }
+    }
+
     /// Slack on top of `replay.seconds` when deciding whether a purge reaches the replay ring.
     pub const RING_SLACK_SECS: i64 = 60;
 
@@ -436,6 +479,8 @@ impl AgentHost {
             end_session_writer_budget_ms_for_test: AtomicU64::new(2500),
             models_downloading,
             ocr_choice_gate: Mutex::new(()),
+            ocr_drop_balloon: Mutex::new((false, None)),
+            balloon_click_home: AtomicBool::new(false),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             update_downloading,
             updater,
@@ -665,9 +710,17 @@ impl AgentHost {
             }));
         }
         {
+            let me = Arc::downgrade(self);
             let install_dir = self.opt.install_dir.clone();
             window.set_on_balloon_clicked(Arc::new(move || {
-                UiLauncher::start(&install_dir, &["--replays"]);
+                let open_home = me
+                    .upgrade()
+                    .is_some_and(|h| h.balloon_click_home.swap(false, Ordering::AcqRel));
+                if open_home {
+                    UiLauncher::start(&install_dir, &["--page", "home"]);
+                } else {
+                    UiLauncher::start(&install_dir, &["--replays"]);
+                }
             }));
         }
         {
@@ -1146,12 +1199,16 @@ impl AgentHost {
             Duration::from_secs(60),
             |h| h.diag_tick(),
         ));
-        // Auto-fetch wanted-but-missing OCR files reported by the worker (e.g. fallback recogniser).
+        // Auto-fetch wanted-but-missing OCR files reported by the worker (e.g. fallback recogniser),
+        // and check whether OCR failures are dropping keyframes so we can alert via tray balloon.
         list.push(self.spawn_timer(
             "BetterRecall.OcrAutoFetchTimer",
             Duration::from_secs(5),
             Duration::from_secs(15),
-            |h| h.maybe_auto_fetch_ocr(),
+            |h| {
+                h.maybe_auto_fetch_ocr();
+                h.check_ocr_drop_balloon();
+            },
         ));
         // Periodic per-process usage at Debug level: 60 s (no-op at Info and above).
         list.push(self.spawn_timer(
@@ -1864,6 +1921,11 @@ impl AgentHost {
         if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
             self.supervisor.request_restart(key);
         }
+        if (old.inference.fake != s.inference.fake || old.developer.mode != s.developer.mode)
+            && let Some(rx) = self.reindex()
+        {
+            rx.on_space_changed();
+        }
         // 0.4.5-beta.part2: another OCR recogniser, precision, or NER device: keep the chosen
         // files (the Models page downloads them) and remove the ones no longer chosen.
         if old.ocr.model != s.ocr.model
@@ -2468,16 +2530,8 @@ impl AgentHost {
                 return "Capturing (search off: install the Microsoft Visual C++ 2015-2022 Redistributable, x64)".to_string();
             }
             if s.ocr.enabled && self.keyframes().is_some_and(|k| k.ocr_failing()) {
-                let any_text = s.privacy.redact_passwords
-                    || s.privacy.redact_cards
-                    || s.privacy.redact_ids
-                    || s.privacy.redact_birth_dates
-                    || s.privacy.redact_emails
-                    || s.privacy.redact_phones
-                    || s.privacy.redact_names
-                    || s.privacy.redact_addresses;
-                return if any_text {
-                    "Capturing (keyframes dropped: text recognition failing)".to_string()
+                return if ocr_failure_drops_keyframes(&s) {
+                    "Not saving new screens: text recognition failing".to_string()
                 } else {
                     "Capturing (keyframes without text: text recognition failing)".to_string()
                 };
@@ -2979,9 +3033,10 @@ impl AgentHost {
             // Sweep 13 N10: one screen gets no images while the others do.
             list.push("capture-output-stalled".to_string());
         }
-        if self.settings().ocr.enabled {
+        let s = self.settings();
+        if s.ocr.enabled {
             if self.keyframes().is_some_and(|k| k.ocr_failing()) {
-                list.push("ocr-failing".to_string());
+                list.push(ocr_failure_warning_code(&s).to_string());
             }
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
@@ -4459,6 +4514,7 @@ impl AgentControl for AgentHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
         {
+            self.balloon_click_home.store(false, Ordering::Release);
             win.notify(
                 "Replay saved",
                 &format!(
@@ -5024,5 +5080,189 @@ pub fn pick_hello_owner(
     match ui {
         Some((hwnd, pid)) if pid > 0 && ui_pid_of(hwnd) == Some(pid as u32) => hwnd,
         _ => own,
+    }
+}
+
+/// True when any on-screen text redaction rule is on, so privacy fails closed and drops keyframes
+/// while OCR is failing.
+pub fn ocr_failure_drops_keyframes(s: &Settings) -> bool {
+    s.privacy.redact_passwords
+        || s.privacy.redact_cards
+        || s.privacy.redact_ids
+        || s.privacy.redact_birth_dates
+        || s.privacy.redact_emails
+        || s.privacy.redact_phones
+        || s.privacy.redact_names
+        || s.privacy.redact_addresses
+}
+
+/// Warning code for OCR failure: `"ocr-failing-dropping"` when keyframes are dropped to protect
+/// privacy, `"ocr-failing"` when keyframes are still saved without text.
+pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
+    if ocr_failure_drops_keyframes(s) {
+        "ocr-failing-dropping"
+    } else {
+        "ocr-failing"
+    }
+}
+
+/// Minimum interval between repeated tray balloons while `ocr-failing-dropping` persists.
+pub const OCR_DROP_BALLOON_REPEAT: Duration = Duration::from_secs(6 * 3600);
+
+/// True when Windows is in a fullscreen, presentation, busy, or quiet-time state where tray
+/// balloons should wait.
+pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
+    matches!(
+        state,
+        UserNotificationState::Busy
+            | UserNotificationState::FullscreenD3D
+            | UserNotificationState::Presentation
+            | UserNotificationState::QuietTime
+    )
+}
+
+/// Result of one pure OCR-dropping tray balloon step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OcrDropBalloonDecision {
+    pub show: bool,
+    pub next_was_failing: bool,
+    pub next_last_shown: Option<Instant>,
+}
+
+/// Pure edge + 6-hour repeat state transition for the `ocr-failing-dropping` tray balloon.
+pub fn ocr_drop_balloon_step(
+    now: Instant,
+    last_shown: Option<Instant>,
+    currently_failing: bool,
+    was_failing: bool,
+    quiet: bool,
+) -> OcrDropBalloonDecision {
+    if !currently_failing {
+        return OcrDropBalloonDecision {
+            show: false,
+            next_was_failing: false,
+            next_last_shown: None,
+        };
+    }
+    let due = !was_failing
+        || last_shown.is_none_or(|t| now.saturating_duration_since(t) >= OCR_DROP_BALLOON_REPEAT);
+    if due && !quiet {
+        OcrDropBalloonDecision {
+            show: true,
+            next_was_failing: true,
+            next_last_shown: Some(now),
+        }
+    } else {
+        OcrDropBalloonDecision {
+            show: false,
+            next_was_failing: was_failing,
+            next_last_shown: last_shown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod ocr_alert_tests {
+    use super::*;
+
+    fn settings_no_redact() -> Settings {
+        let mut s = Settings::default();
+        s.privacy.redact_passwords = false;
+        s.privacy.redact_cards = false;
+        s.privacy.redact_ids = false;
+        s.privacy.redact_birth_dates = false;
+        s.privacy.redact_emails = false;
+        s.privacy.redact_phones = false;
+        s.privacy.redact_names = false;
+        s.privacy.redact_addresses = false;
+        s
+    }
+
+    #[test]
+    fn ocr_failure_dropping_vs_without_text_follows_redaction_flags() {
+        let base = settings_no_redact();
+        assert!(!ocr_failure_drops_keyframes(&base));
+        assert_eq!(ocr_failure_warning_code(&base), "ocr-failing");
+
+        let toggles: [fn(&mut Settings); 8] = [
+            |s| s.privacy.redact_passwords = true,
+            |s| s.privacy.redact_cards = true,
+            |s| s.privacy.redact_ids = true,
+            |s| s.privacy.redact_birth_dates = true,
+            |s| s.privacy.redact_emails = true,
+            |s| s.privacy.redact_phones = true,
+            |s| s.privacy.redact_names = true,
+            |s| s.privacy.redact_addresses = true,
+        ];
+        for toggle in toggles {
+            let mut s = settings_no_redact();
+            toggle(&mut s);
+            assert!(ocr_failure_drops_keyframes(&s));
+            assert_eq!(ocr_failure_warning_code(&s), "ocr-failing-dropping");
+        }
+    }
+
+    #[test]
+    fn ocr_drop_balloon_edge_six_hour_repeat_reset_and_quiet() {
+        let t0 = Instant::now();
+
+        // Quiet on rising edge: suppressed and keeps was_failing=false so it fires once quiet ends.
+        let d0 = ocr_drop_balloon_step(t0, None, true, false, true);
+        assert!(!d0.show);
+        assert!(!d0.next_was_failing);
+        assert_eq!(d0.next_last_shown, None);
+
+        // Rising edge when not quiet: fires immediately.
+        let t1 = t0 + Duration::from_secs(15);
+        let d1 = ocr_drop_balloon_step(t1, d0.next_last_shown, true, d0.next_was_failing, false);
+        assert!(d1.show);
+        assert!(d1.next_was_failing);
+        assert_eq!(d1.next_last_shown, Some(t1));
+
+        // Still failing before 6 hours: does not repeat.
+        let t2 = t1 + OCR_DROP_BALLOON_REPEAT - Duration::from_secs(1);
+        let d2 = ocr_drop_balloon_step(t2, d1.next_last_shown, true, d1.next_was_failing, false);
+        assert!(!d2.show);
+        assert!(d2.next_was_failing);
+        assert_eq!(d2.next_last_shown, Some(t1));
+
+        // At 6 hours while quiet: deferred, keeping old last_shown.
+        let t3 = t1 + OCR_DROP_BALLOON_REPEAT;
+        let d3 = ocr_drop_balloon_step(t3, d2.next_last_shown, true, d2.next_was_failing, true);
+        assert!(!d3.show);
+        assert!(d3.next_was_failing);
+        assert_eq!(d3.next_last_shown, Some(t1));
+
+        // Quiet ends: repeat fires and updates last_shown.
+        let t4 = t3 + Duration::from_secs(60);
+        let d4 = ocr_drop_balloon_step(t4, d3.next_last_shown, true, d3.next_was_failing, false);
+        assert!(d4.show);
+        assert!(d4.next_was_failing);
+        assert_eq!(d4.next_last_shown, Some(t4));
+
+        // Clears (or paused / OCR off): resets state so a subsequent failure alerts immediately.
+        let t5 = t4 + Duration::from_secs(30);
+        let d5 = ocr_drop_balloon_step(t5, d4.next_last_shown, false, d4.next_was_failing, false);
+        assert!(!d5.show);
+        assert!(!d5.next_was_failing);
+        assert_eq!(d5.next_last_shown, None);
+
+        let t6 = t5 + Duration::from_secs(30);
+        let d6 = ocr_drop_balloon_step(t6, d5.next_last_shown, true, d5.next_was_failing, false);
+        assert!(d6.show);
+        assert!(d6.next_was_failing);
+        assert_eq!(d6.next_last_shown, Some(t6));
+    }
+
+    #[test]
+    fn balloon_quiet_state_matches_fullscreen_and_dnd_states() {
+        assert!(is_balloon_quiet_state(UserNotificationState::Busy));
+        assert!(is_balloon_quiet_state(UserNotificationState::FullscreenD3D));
+        assert!(is_balloon_quiet_state(UserNotificationState::Presentation));
+        assert!(is_balloon_quiet_state(UserNotificationState::QuietTime));
+        assert!(!is_balloon_quiet_state(UserNotificationState::AcceptsNotifications));
+        assert!(!is_balloon_quiet_state(UserNotificationState::NotPresent));
+        assert!(!is_balloon_quiet_state(UserNotificationState::Unknown));
+        assert!(!is_balloon_quiet_state(UserNotificationState::App));
     }
 }

@@ -374,7 +374,7 @@ pub const PAGES: &[OnboardingPage] = &[
                 "Checks GitHub for signed updates.",
                 "",
                 Ctl::Toggle("update.auto"),
-                "update",
+                "about",
             ),
         ],
     },

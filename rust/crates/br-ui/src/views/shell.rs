@@ -147,6 +147,7 @@ pub struct MainShell {
     consent_view: Entity<ConsentView>,
     unlock_view: Entity<UnlockPanelView>,
     // Extra views reachable via --page player|mcp (About and Help live in `settings_view`)
+    about_view: Entity<AboutView>,
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
     onboarding_view: Entity<OnboardingView>,
@@ -431,6 +432,8 @@ impl MainShell {
 
         if show_main && initial_page == Page::Player {
             player_view.update(cx, |p, cx| p.on_enter(cx));
+        } else if initial_page == Page::About {
+            about_view.update(cx, |v, cx| v.reload(cx));
         }
 
         let focus_handle = cx.focus_handle();
@@ -502,6 +505,7 @@ impl MainShell {
             shortcuts_view,
             consent_view,
             unlock_view,
+            about_view,
             player_view,
             mcp_view,
             onboarding_view,
@@ -601,6 +605,8 @@ impl MainShell {
                     .update(cx, |v, cx| v.reload_from_agent(window, cx));
             } else if self.active_page == Page::Shortcuts {
                 self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
+            } else if self.active_page == Page::About {
+                self.about_view.update(cx, |v, cx| v.reload(cx));
             }
         }
         cx.notify();
@@ -968,9 +974,10 @@ impl MainShell {
         } else {
             page
         };
-        // A Settings link to a page group (`--page settings` with group bench) opens that page.
+        // A Settings link to a page group (`--page settings` with group bench, or renamed `update` -> `about`) opens that page.
         let (page, param) = match param
             .as_deref()
+            .map(|g| crate::views::settings_schema::renamed_group(g).unwrap_or(g))
             .and_then(crate::views::settings_schema::page_of_group)
         {
             Some(p) if page == Page::Settings => (p, None),
@@ -1081,6 +1088,9 @@ impl MainShell {
                 self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
                 let h = self.shortcuts_view.read(cx).focus_handle();
                 window.focus(&h, cx);
+            }
+            Page::About => {
+                self.about_view.update(cx, |v, cx| v.reload(cx));
             }
             Page::Consent => {
                 self.consent_view.update(cx, |v, cx| v.reset(cx));
@@ -1551,7 +1561,7 @@ impl Render for MainShell {
                         w.title,
                         w.message,
                     )
-                    .closable(true)
+                    .closable(w.closable)
                     .available_width(bar_avail_w)
                     .on_close(cx.listener(move |this, _, _window, cx| {
                         if code == "key-protection-dpapi" {
@@ -1760,12 +1770,18 @@ impl Render for MainShell {
             && !show_unlock
             && !self.recovery_open
             && !self.reset_confirm_open;
+        let shell_settings = self.agent.settings();
         let dev_banner = dev_mode_banner_state(
             br_contracts::developer::active_with(
-                self.agent.settings().developer.mode,
+                shell_settings.developer.mode,
                 self.dev_machine_flag.is_present(),
             ),
             st.developer_mode_used,
+        );
+        let fake_banner = fake_inference_banner_visible(
+            shell_settings.developer.mode,
+            shell_settings.inference.fake,
+            br_core::install_integrity::is_release_build(),
         );
         let content_host = v_flex()
             .id("content-host")
@@ -1794,6 +1810,24 @@ impl Render for MainShell {
                         .px(px(24.0))
                         .flex_shrink_0()
                         .child(bar.closable(false).available_width(bar_avail_w)),
+                )
+            })
+            .when(fake_banner, |d| {
+                d.child(
+                    div()
+                        .pt(px(9.0))
+                        .px(px(24.0))
+                        .flex_shrink_0()
+                        .child(
+                            FluentInfoBar::new(
+                                "main-fake-inference-bar",
+                                InfoBarSeverity::Warning,
+                                "",
+                                tr("Fake inference is on. New captures get placeholder results."),
+                            )
+                            .closable(false)
+                            .available_width(bar_avail_w),
+                        ),
                 )
             })
             .child(
@@ -2096,7 +2130,10 @@ fn key_lost_texts(
 
 /// Warning codes whose banner offers Retry: text recognition is not working (0.4.3).
 pub fn is_text_recognition_warning(code: &str) -> bool {
-    matches!(code, "replay-text-unchecked" | "ocr-failing" | "ner-unavailable")
+    matches!(
+        code,
+        "replay-text-unchecked" | "ocr-failing" | "ocr-failing-dropping" | "ner-unavailable"
+    )
 }
 
 /// Result line after Retry on a text recognition banner.
@@ -2130,6 +2167,7 @@ pub struct WarningBanner {
     pub message: String,
     pub error: bool,
     pub can_reset: bool,
+    pub closable: bool,
 }
 
 /// How long a closed warning stays closed after the agent stopped reporting it.
@@ -2166,6 +2204,18 @@ pub fn dev_mode_banner_state(dev_mode_on: bool, developer_mode_used: bool) -> De
     } else {
         DevModeBanner::None
     }
+}
+
+/// Pure state derivation for the Fake Inference top InfoBar.
+pub fn fake_inference_banner_visible(
+    dev_mode_setting: bool,
+    inference_fake: bool,
+    release_build: bool,
+) -> bool {
+    let mut s = br_contracts::Settings::default();
+    s.developer.mode = dev_mode_setting;
+    s.inference.fake = inference_fake;
+    br_contracts::developer::effective_fake_inference(&s, release_build)
 }
 
 pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
@@ -2210,9 +2260,15 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "ocr-failing-dropping" => (
+                tr("New screens are not being saved").to_string(),
+                tr("Text recognition keeps failing, so new screens are dropped to protect your privacy. Retry, or open the log for details.").to_string(),
+                true,
+                false,
+            ),
             "ocr-failing" => (
                 tr("Text recognition is failing").to_string(),
-                tr("Screens are stored without their text, or not at all, so text search and on-screen redaction miss them. The log has details.").to_string(),
+                tr("Screens are saved without their text, so text search and on-screen redaction miss them. Retry, or open the log for details.").to_string(),
                 false,
                 false,
             ),
@@ -2295,7 +2351,8 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 false,
             ),
         };
-        out.push(WarningBanner { code: c.to_string(), title, message, error, can_reset });
+        let closable = c != "ocr-failing-dropping";
+        out.push(WarningBanner { code: c.to_string(), title, message, error, can_reset, closable });
     }
     out
 }
@@ -2382,7 +2439,7 @@ mod warning_banner_tests {
 
     #[test]
     fn text_recognition_codes_get_retry_and_retry_results_read_right() {
-        for c in ["replay-text-unchecked", "ocr-failing", "ner-unavailable"] {
+        for c in ["replay-text-unchecked", "ocr-failing", "ocr-failing-dropping", "ner-unavailable"] {
             assert!(is_text_recognition_warning(c), "{c}");
         }
         for c in ["settings-unreadable", "tpm-key-at-risk", "os-integrity", ""] {
@@ -2408,9 +2465,17 @@ mod warning_banner_tests {
         assert_eq!(b.len(), 3);
         assert_eq!(b[0].title, "Text recognition is failing");
         assert!(!b[0].error);
+        assert!(b[0].closable);
         assert!(b[1].error && b[1].can_reset);
         assert!(b[1].message.contains("settings.json"));
         assert_eq!(b[2].message, "Warning code: new-thing. The log has details.");
+
+        let drop_b = warning_banners(&["ocr-failing-dropping".to_string()]);
+        assert_eq!(drop_b.len(), 1);
+        assert_eq!(drop_b[0].title, "New screens are not being saved");
+        assert!(drop_b[0].error);
+        assert!(!drop_b[0].closable);
+        assert!(drop_b[0].message.contains("dropped to protect your privacy"));
     }
 
     #[test]
@@ -2487,5 +2552,17 @@ mod warning_banner_tests {
             b[0].title,
             "Program files are damaged or changed (Developer Mode: not enforced)"
         );
+    }
+
+    #[test]
+    fn fake_inference_banner_follows_effective_fake_inference() {
+        assert!(!fake_inference_banner_visible(false, false, false));
+        assert!(!fake_inference_banner_visible(false, false, true));
+        assert!(fake_inference_banner_visible(false, true, false));
+        assert!(!fake_inference_banner_visible(false, true, true));
+        assert!(!fake_inference_banner_visible(true, false, false));
+        assert!(!fake_inference_banner_visible(true, false, true));
+        assert!(fake_inference_banner_visible(true, true, false));
+        assert!(fake_inference_banner_visible(true, true, true));
     }
 }

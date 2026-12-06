@@ -63,6 +63,10 @@ impl Page {
                 s.to_ascii_lowercase()
             }
         });
+        // `settings:update` alias: Update moved into the About page.
+        if page == Self::Settings && sub.as_deref() == Some("update") {
+            return (Self::About, None);
+        }
         (page, sub)
     }
 }
@@ -467,6 +471,13 @@ mod tests {
         assert_eq!(up.replay_link.as_deref(), Some("20261129T110628323Z@5000"));
         let sg_up = parse_slice(&["--page", "Settings:Storage"]).unwrap();
         assert_eq!(sg_up.settings_group.as_deref(), Some("storage"));
+
+        let su = parse_slice(&["--page", "settings:update"]).unwrap();
+        assert_eq!(su.page, Page::About);
+        assert_eq!(su.settings_group, None);
+        let su_up = parse_slice(&["--page", "Settings:Update"]).unwrap();
+        assert_eq!(su_up.page, Page::About);
+        assert_eq!(su_up.settings_group, None);
 
         assert_eq!(parse_slice(&["--replays"]).unwrap().page, Page::Replays);
         assert_eq!(parse_slice(&["--settings"]).unwrap().page, Page::Settings);

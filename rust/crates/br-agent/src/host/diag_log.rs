@@ -91,8 +91,19 @@ pub fn flatten(s: &Settings) -> BTreeMap<String, String> {
     out
 }
 
-/// One `diag config <section>: k=v ...` line per settings section. Pure.
+/// One `diag config <section>: k=v ...` line per settings section. Pure apart from the build
+/// profile check (see [`config_lines_with`]).
 pub fn config_lines(s: &Settings) -> Vec<String> {
+    config_lines_with(s, br_integrity::is_release_build())
+}
+
+/// Pure form of [`config_lines`] with an explicit `release_build` flag.
+///
+/// Logs `inference.fake` using its effective value plus Developer Mode state
+/// (e.g. `fake=true (developer mode on)`).
+pub fn config_lines_with(s: &Settings, release_build: bool) -> Vec<String> {
+    let eff_fake = br_contracts::developer::effective_fake_inference(s, release_build);
+    let dev_mode = br_contracts::developer::mode_on(s);
     let mut by_section: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in flatten(s) {
         let (section, field) = key.split_once('.').unwrap_or(("settings", key.as_str()));
@@ -100,7 +111,16 @@ pub fn config_lines(s: &Settings) -> Vec<String> {
         if !line.is_empty() {
             line.push(' ');
         }
-        let _ = write!(line, "{field}={value}");
+        if key == "inference.fake" {
+            let dev_label = if dev_mode {
+                "developer mode on"
+            } else {
+                "developer mode off"
+            };
+            let _ = write!(line, "{field}={eff_fake} ({dev_label})");
+        } else {
+            let _ = write!(line, "{field}={value}");
+        }
     }
     by_section
         .into_iter()
@@ -302,6 +322,35 @@ mod tests {
         // Every section of the JSON form has its own line.
         let sections = serde_json::to_value(&s).unwrap().as_object().unwrap().len();
         assert_eq!(sections, lines.len());
+    }
+
+    #[test]
+    fn config_lines_log_effective_fake_inference_and_developer_mode() {
+        let mut s = Settings::default();
+        let inf_line = |s: &Settings, release: bool| {
+            config_lines_with(s, release)
+                .into_iter()
+                .find(|l| l.starts_with("diag config inference: "))
+                .expect("inference line")
+        };
+
+        assert!(inf_line(&s, true).contains("fake=false (developer mode off)"));
+        assert!(inf_line(&s, false).contains("fake=false (developer mode off)"));
+
+        // Stored inference.fake=true with Developer Mode off: false in release, true in dev.
+        s.inference.fake = true;
+        assert!(inf_line(&s, true).contains("fake=false (developer mode off)"));
+        assert!(inf_line(&s, false).contains("fake=true (developer mode off)"));
+
+        // Both on: true in both builds.
+        s.developer.mode = true;
+        assert!(inf_line(&s, true).contains("fake=true (developer mode on)"));
+        assert!(inf_line(&s, false).contains("fake=true (developer mode on)"));
+
+        // Developer Mode on alone: fake stays false.
+        s.inference.fake = false;
+        assert!(inf_line(&s, true).contains("fake=false (developer mode on)"));
+        assert!(inf_line(&s, false).contains("fake=false (developer mode on)"));
     }
 
     #[test]
