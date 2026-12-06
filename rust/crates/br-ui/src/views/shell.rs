@@ -147,6 +147,7 @@ pub struct MainShell {
     consent_view: Entity<ConsentView>,
     unlock_view: Entity<UnlockPanelView>,
     // Extra views reachable via --page player|mcp (About and Help live in `settings_view`)
+    about_view: Entity<AboutView>,
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
     onboarding_view: Entity<OnboardingView>,
@@ -431,6 +432,8 @@ impl MainShell {
 
         if show_main && initial_page == Page::Player {
             player_view.update(cx, |p, cx| p.on_enter(cx));
+        } else if initial_page == Page::About {
+            about_view.update(cx, |v, cx| v.reload(cx));
         }
 
         let focus_handle = cx.focus_handle();
@@ -502,6 +505,7 @@ impl MainShell {
             shortcuts_view,
             consent_view,
             unlock_view,
+            about_view,
             player_view,
             mcp_view,
             onboarding_view,
@@ -601,6 +605,8 @@ impl MainShell {
                     .update(cx, |v, cx| v.reload_from_agent(window, cx));
             } else if self.active_page == Page::Shortcuts {
                 self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
+            } else if self.active_page == Page::About {
+                self.about_view.update(cx, |v, cx| v.reload(cx));
             }
         }
         cx.notify();
@@ -968,9 +974,10 @@ impl MainShell {
         } else {
             page
         };
-        // A Settings link to a page group (`--page settings` with group bench) opens that page.
+        // A Settings link to a page group (`--page settings` with group bench, or renamed `update` -> `about`) opens that page.
         let (page, param) = match param
             .as_deref()
+            .map(|g| crate::views::settings_schema::renamed_group(g).unwrap_or(g))
             .and_then(crate::views::settings_schema::page_of_group)
         {
             Some(p) if page == Page::Settings => (p, None),
@@ -1081,6 +1088,9 @@ impl MainShell {
                 self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
                 let h = self.shortcuts_view.read(cx).focus_handle();
                 window.focus(&h, cx);
+            }
+            Page::About => {
+                self.about_view.update(cx, |v, cx| v.reload(cx));
             }
             Page::Consent => {
                 self.consent_view.update(cx, |v, cx| v.reset(cx));

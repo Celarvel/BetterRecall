@@ -27,7 +27,7 @@ use crate::views::presence::{
     HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
-use crate::views::update_page::SettingsChangedCallback;
+use crate::views::update_page::{SettingsChangedCallback, UpdateView};
 
 /// Countdown duration before "Turn on" is enabled in the Developer Mode confirmation dialog.
 pub const DEV_MODE_COUNTDOWN_SECS: u64 = 10;
@@ -180,6 +180,7 @@ pub struct AboutView {
     agent: Arc<dyn AgentApi>,
     machine_flag: Arc<dyn DevModeMachineFlag>,
     on_settings_changed: SettingsChangedCallback,
+    update_view: Entity<UpdateView>,
     focus_handle: FocusHandle,
     dialog_buttons: (FocusHandle, FocusHandle),
     presence_input: Entity<InputState>,
@@ -205,6 +206,9 @@ impl AboutView {
 
         let presence_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
+        let update_view = cx.new(|cx| {
+            UpdateView::new(agent.clone(), on_settings_changed.clone(), cx).with_embedded(true)
+        });
 
         Self {
             no_shell,
@@ -213,6 +217,7 @@ impl AboutView {
             agent,
             machine_flag,
             on_settings_changed,
+            update_view,
             focus_handle: cx.focus_handle(),
             dialog_buttons: (
                 cx.focus_handle().tab_stop(true),
@@ -224,6 +229,10 @@ impl AboutView {
             dev_dialog_busy: false,
             dev_dialog_error: None,
         }
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.update_view.update(cx, |v, cx| v.reload(cx));
     }
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -526,6 +535,12 @@ impl Render for AboutView {
 
         let bug_report_url =
             links::build_bug_report_url(env!("CARGO_PKG_VERSION"), &self.windows_build);
+        let update_dialog = if self.update_view.read(cx).is_confirming_install() {
+            self.update_view
+                .update(cx, |u, cx| u.render_install_dialog(&t, cx))
+        } else {
+            None
+        };
 
         let tab_weak = cx.entity().downgrade();
         let root = div()
@@ -547,6 +562,12 @@ impl Render for AboutView {
                         cx.notify();
                         cx.stop_propagation();
                     }
+                } else if ev.keystroke.key == "escape"
+                    && this.update_view.read(cx).is_confirming_install()
+                {
+                    this.update_view
+                        .update(cx, |u, cx| u.cancel_install_confirm(cx));
+                    cx.stop_propagation();
                 }
             }));
 
@@ -589,29 +610,41 @@ impl Render for AboutView {
                         .child(
                             fluent_card(&t).p(px(16.0)).child(
                                 v_flex()
-                                    .gap(px(4.0))
+                                    .w_full()
+                                    .gap(px(12.0))
                                     .child(
-                                        // Plan 0.4.2 item 9: the edition next to the version.
-                                        body_strong(trf(
-                                            "Version {0} \u{b7} {1}",
-                                            &[
-                                                &env!("CARGO_PKG_VERSION"),
-                                                &crate::views::edition::edition(
-                                                    &self.agent.settings(),
-                                                )
-                                                .product_name(),
-                                            ],
-                                        ))
-                                        .text_color(t.text_primary),
+                                        v_flex()
+                                            .gap(px(4.0))
+                                            .child(
+                                                // Plan 0.4.2 item 9: the edition next to the version.
+                                                body_strong(trf(
+                                                    "Version {0} \u{b7} {1}",
+                                                    &[
+                                                        &env!("CARGO_PKG_VERSION"),
+                                                        &crate::views::edition::edition(
+                                                            &self.agent.settings(),
+                                                        )
+                                                        .product_name(),
+                                                    ],
+                                                ))
+                                                .text_color(t.text_primary),
+                                            )
+                                            .child(
+                                                body(tr("Publisher: Celarvel"))
+                                                    .text_color(t.text_secondary),
+                                            )
+                                            .child(
+                                                body(tr("Licence: AGPL-3.0-only"))
+                                                    .text_color(t.text_secondary),
+                                            ),
                                     )
                                     .child(
-                                        body(tr("Publisher: Celarvel"))
-                                            .text_color(t.text_secondary),
+                                        div()
+                                            .w_full()
+                                            .h(px(1.0))
+                                            .bg(t.divider_stroke_default),
                                     )
-                                    .child(
-                                        body(tr("Licence: AGPL-3.0-only"))
-                                            .text_color(t.text_secondary),
-                                    ),
+                                    .child(self.update_view.clone()),
                             ),
                         )
                         .child(link_row(
@@ -905,6 +938,7 @@ impl Render for AboutView {
                 cx,
             ))
         })
+        .when_some(update_dialog, |el, dlg| el.child(dlg))
     }
 }
 
