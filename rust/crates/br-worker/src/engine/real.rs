@@ -2331,7 +2331,14 @@ impl RealState {
             crate::models::needs::need(&m, &[spec.tokenizer.as_str()]);
             return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
         }
-        let setting = RealEngine::ner_device_setting(&self.s.ocr_device, &self.s.device);
+        // 0.4.5-beta.part3.hf1: `inference.nerPrecision` int8 runs on the CPU; full never
+        // uses the CPU INT8 file.
+        let setting = br_contracts::ner_models::device_setting_for(
+            &self.s.ocr_device,
+            &self.s.device,
+            &self.s.ner_precision,
+        );
+        let cpu_file_allowed = self.s.ner_precision.trim() != "full";
         let gpu_adapter = self.s.gpu_adapter.clone();
         let cands = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false)?;
         let had_cands = !cands.is_empty();
@@ -2339,6 +2346,7 @@ impl RealState {
         let mut last: Option<String> = None;
         for c in cands {
             let on_cpu = c.device.kind == DeviceKind::Cpu;
+            let on_cpu = on_cpu && cpu_file_allowed;
             let want = if on_cpu && !spec.cpu_file.is_empty() {
                 spec.cpu_file.as_str()
             } else {

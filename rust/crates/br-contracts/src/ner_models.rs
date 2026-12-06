@@ -9,6 +9,28 @@ pub const FULL_FILE: &str = "model.onnx";
 /// CPU INT8 mix of the NER graph.
 pub const CPU_FILE: &str = "model.int8.onnx";
 
+/// `inference.nerPrecision` values (0.4.5-beta.part3.hf1): `auto` keeps the device rule
+/// (INT8 on the CPU, Full on an iGPU/GPU), `full` uses `model.onnx` everywhere, `int8` uses
+/// `model.int8.onnx` and runs NER on the CPU (the INT8 mix is an ONNX Runtime CPU graph).
+pub const NER_PRECISIONS: [&str; 3] = ["auto", "full", "int8"];
+
+/// [`device_setting`] with `inference.nerPrecision` applied: `int8` always runs on the CPU.
+pub fn device_setting_for(ocr_device: &str, inference_device: &str, precision: &str) -> &'static str {
+    if precision.trim() == "int8" {
+        return "cpu";
+    }
+    device_setting(ocr_device, inference_device)
+}
+
+/// True when this PC uses the CPU INT8 file (`model.int8.onnx`) for these settings.
+pub fn uses_cpu_file(ocr_device: &str, inference_device: &str, precision: &str) -> bool {
+    match precision.trim() {
+        "full" => false,
+        "int8" => true,
+        _ => runs_on_cpu(ocr_device, inference_device),
+    }
+}
+
 /// Every NER model file that settings choose between in the `ner` component.
 pub fn choice_files() -> [&'static str; 2] {
     [FULL_FILE, CPU_FILE]
@@ -53,6 +75,17 @@ pub fn keep_files(ner_on_cpu: bool, on_disk: impl Fn(&str) -> bool) -> Vec<&'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precision_rules() {
+        assert!(uses_cpu_file("auto", "auto", "auto"));
+        assert!(!uses_cpu_file("igpu", "auto", "auto"));
+        assert!(!uses_cpu_file("auto", "auto", "full"));
+        assert!(uses_cpu_file("igpu", "auto", "int8"));
+        assert_eq!("cpu", device_setting_for("igpu", "auto", "int8"));
+        assert_eq!("igpu", device_setting_for("igpu", "auto", "full"));
+        assert_eq!("cpu", device_setting_for("auto", "auto", "full"));
+    }
 
     #[test]
     fn device_setting_rules() {

@@ -1217,6 +1217,7 @@ impl AgentApi for MockAgent {
             "ui.onboarded" => s.ui.onboarded = value,
             "ui.donateShown" => s.ui.donate_shown = value,
             "ui.settingsCollapsed" => s.ui.settings_collapsed = value,
+            "ui.noticesHidden" => s.ui.notices_hidden = value,
             "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
                 s.inference.edition = value
             }
@@ -1233,6 +1234,11 @@ impl AgentApi for MockAgent {
                     .contains(&value.as_str()) =>
             {
                 s.inference.embedding_precision = value
+            }
+            "inference.nerPrecision"
+                if br_contracts::ner_models::NER_PRECISIONS.contains(&value.as_str()) =>
+            {
+                s.inference.ner_precision = value
             }
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
@@ -2494,7 +2500,6 @@ fn build_models_list(st: &MockState) -> ModelsList {
             "missing".to_string()
         }
     };
-    let ocr_name = crate::views::models_page::resolved_ocr_model_name(&st.settings);
     ModelsList {
         models_dir: r"C:\Users\you\AppData\Local\BetterRecall\models".to_string(),
         repo: "Celarvel/BetterRecall-models".to_string(),
@@ -2510,11 +2515,19 @@ fn build_models_list(st: &MockState) -> ModelsList {
             },
             ModelComponent {
                 id: "ocr".to_string(),
-                title: format!("Text recognition ({ocr_name})"),
+                title: "BetterRecall OCR".to_string(),
                 description: "On-device text reading and sensitive-field redaction.".to_string(),
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 95_000_000,
                 state: state_of("ocr"),
+            },
+            ModelComponent {
+                id: "ner".to_string(),
+                title: "BetterRecall NER 1.0".to_string(),
+                description: "Redaction of names, addresses and other personal data".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 132_300_000,
+                state: state_of("ner"),
             },
             ModelComponent {
                 id: "whisper".to_string(),
@@ -2526,8 +2539,8 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 state: state_of("whisper"),
             },
         ],
-        full_bytes: 995_000_000,
-        minimal_bytes: 515_000_000,
+        full_bytes: 1_127_300_000,
+        minimal_bytes: 647_300_000,
         lite_bytes: 450_000_000,
         free_bytes: 128_000_000_000,
         downloading: false,

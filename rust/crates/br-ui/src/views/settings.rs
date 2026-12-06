@@ -3667,7 +3667,7 @@ mod password_text_tests {
         let list = agent.models_download("ocr").unwrap();
         let ocr = list.components.iter().find(|c| c.id == "ocr").unwrap();
         assert_eq!(ocr.state, "complete");
-        assert_eq!(ocr.title, "Text recognition (PaddleOCR (PP-OCRv6 small, original))");
+        assert_eq!(ocr.title, "BetterRecall OCR");
 
         // Switch from PaddleOCR to BetterRecall OCR -> sets auto and needs download.
         ed.load(saved);
