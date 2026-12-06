@@ -422,6 +422,19 @@ fn run_pass(
         record_step(rows, last_private, &format!("{phase}/nsfw"));
     }
 
+    // BR_MEM_SOAK=N (warm pass only): N rounds of image embed + OCR + NER, a row every 50.
+    let soak: usize = std::env::var("BR_MEM_SOAK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if phase == "warm" {
+        for i in 1..=soak {
+            let sc = &screens[i % screens.len()];
+            let _ = engine.embed_image(&sc.as_input(), None, 1, None);
+            let _ = engine.ocr(&sc.as_input(), true);
+            if i % 50 == 0 {
+                record_step(rows, last_private, &format!("{phase}/soak_{i}"));
+            }
+        }
+    }
+
     drop(engine);
     record_step(rows, last_private, &format!("{phase}/after_drop"));
 }

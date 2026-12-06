@@ -58,6 +58,12 @@ fn main() {
         None => std::process::exit(0),
     };
 
+    if !args.mock {
+        let home = br_contracts::DataPaths::home();
+        br_core::Log::init(br_contracts::DataPaths::logs_dir(&home), "ui");
+        spawn_usage_thread();
+    }
+
     let (sig_tx, sig_rx) = async_channel::bounded::<AppSignal>(16);
     let _event_listener = match EventListener::start(&event_names, sig_tx) {
         Ok(listener) => Some(listener),
@@ -308,7 +314,11 @@ fn main() {
                         platform::apply_display_affinity(hwnd, cap);
                     }
                     if !is_mock {
-                        let ui = agent_s.settings().ui;
+                        let settings = agent_s.settings();
+                        br_core::Log::set_level(br_core::Log::parse_level(Some(
+                            &settings.log.level,
+                        )));
+                        let ui = settings.ui;
                         theme::apply_theme_setting(&ui.theme, &ui.catppuccin_accent, cx);
                         crate::i18n::apply_language_setting(&ui.language, cx);
                     }
@@ -631,7 +641,11 @@ fn main() {
                             }
                             PipeUiEvent::SettingsLoaded => {
                                 let cap = cap_fn();
-                                let theme_ui = agent_ev.settings().ui;
+                                let settings = agent_ev.settings();
+                                br_core::Log::set_level(br_core::Log::parse_level(Some(
+                                    &settings.log.level,
+                                )));
+                                let theme_ui = settings.ui;
                                 cx.update(|cx| {
                                     theme::apply_theme_setting(&theme_ui.theme, &theme_ui.catppuccin_accent, cx);
                                     crate::i18n::apply_language_setting(&theme_ui.language, cx);
@@ -741,6 +755,28 @@ fn main() {
                     }
                 })
                 .detach();
+            }
+        });
+}
+
+fn spawn_usage_thread() {
+    let _ = std::thread::Builder::new()
+        .name("br-ui-usage".into())
+        .spawn(|| {
+            let pid = std::process::id();
+            let mut prev = None;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                if br_core::Log::level() != br_core::LogLevel::Debug {
+                    continue;
+                }
+                let cur = br_contracts::usage::sample_process(pid);
+                br_core::Log::debug(&br_contracts::usage::format_process_usage(
+                    "ui",
+                    &cur,
+                    prev.as_ref(),
+                ));
+                prev = Some(cur);
             }
         });
 }

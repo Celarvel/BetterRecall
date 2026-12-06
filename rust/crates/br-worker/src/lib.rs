@@ -86,6 +86,9 @@ pub fn run() -> i32 {
     };
 
     Log::init(Some(DataPaths::logs_dir(&home)), &settings.log_level);
+    if Log::debug_enabled() {
+        spawn_usage_thread();
+    }
     let settings_src = if parsed.settings_from_stdin {
         "agent"
     } else {
@@ -215,6 +218,28 @@ fn bench_once(args: &[String]) -> i32 {
     }
     Log::info(&format!("bench-once chosen={}", result.chosen));
     0
+}
+
+fn spawn_usage_thread() {
+    let _ = std::thread::Builder::new()
+        .name("BetterRecall.WorkerUsage".to_string())
+        .spawn(|| {
+            let pid = std::process::id();
+            let mut prev = None;
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+                if !Log::debug_enabled() {
+                    continue;
+                }
+                let cur = br_contracts::usage::sample_process(pid);
+                Log::debug(&br_contracts::usage::format_process_usage(
+                    "worker",
+                    &cur,
+                    prev.as_ref(),
+                ));
+                prev = Some(cur);
+            }
+        });
 }
 
 fn exe_dir() -> PathBuf {
