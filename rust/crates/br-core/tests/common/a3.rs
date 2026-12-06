@@ -372,6 +372,7 @@ impl FakeAgent {
                 unlock_needs: None,
                 pause_detail: None,
                 wrong_account: false,
+                developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
             }),
@@ -506,6 +507,25 @@ impl AgentControl for FakeAgent {
         } else {
             HelloVerifyResult::Canceled
         }
+    }
+
+    fn verify_user(&self, _ct: &CancelToken) -> HelloVerifyResult {
+        self.calls.lock().unwrap().push("verify_user".to_string());
+        if let Some(res) = *self.unlock_detailed_result.lock().unwrap() {
+            return res;
+        }
+        if self.unlock_result.load(Ordering::Acquire) {
+            HelloVerifyResult::Verified
+        } else {
+            HelloVerifyResult::Canceled
+        }
+    }
+
+    fn notify_privacy(&self, title: &str, body: &str) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("notify_privacy {title}: {body}"));
     }
 
     fn on_key_recovered(&self) {

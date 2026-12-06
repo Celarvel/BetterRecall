@@ -532,6 +532,7 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
         ocr_device: Some("onnx CPU".to_string()),
         image_embedding: None,
         ocr_model: None,
+        text_revision: None,
     };
     let j_absent = to_json_string(&hello).expect("ser hello absent");
     assert!(!j_absent.contains("ocrModel"));

@@ -358,7 +358,7 @@ const CHOICES_NSFW_DEV: &[SettingChoice] = &[
     SettingChoice { value: "cpu", label: "CPU" },
 ];
 const CHOICES_OCR_ENGINE: &[SettingChoice] = &[
-    SettingChoice { value: "onnx", label: "PaddleOCR" },
+    SettingChoice { value: "onnx", label: "BetterRecall OCR" },
     SettingChoice { value: "windows", label: "Windows" },
 ];
 const CHOICES_OCR_DEV: &[SettingChoice] = &[
@@ -405,6 +405,7 @@ const CHOICES_BG_RELOCK: &[SettingChoice] = &[
     SettingChoice { value: "60", label: "1 hour" },
 ];
 const CHOICES_INF_TOKENS: &[SettingChoice] = &[
+    SettingChoice { value: "0", label: "Automatic" },
     SettingChoice { value: "70", label: "70 (fastest)" },
     SettingChoice { value: "140", label: "140" },
     SettingChoice { value: "280", label: "280 (most detail)" },
@@ -916,7 +917,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ocr.engine", group: "ocr", kind: SettingKind::Choice,
         label: "Engine",
-        description: Some("PaddleOCR reads many scripts and needs its model folder. Windows uses the text recognition languages installed in Windows."),
+        description: Some("BetterRecall OCR and PaddleOCR read many scripts and run on this PC. Windows uses the text recognition languages installed in Windows."),
         min: None, max: None, choices: CHOICES_OCR_ENGINE, warning: None,
         enabled_when: Some(("ocr.enabled", "true")),
     },
@@ -930,7 +931,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ocr.device", group: "ocr", kind: SettingKind::Choice,
         label: "Device",
-        description: Some("Where PaddleOCR runs. Automatic keeps it off the CPU and your graphics cards when it can. If the chosen device fails, the CPU is used."),
+        description: Some("Where the text recognition model runs. Automatic keeps it off the CPU and your graphics cards when it can. If the chosen device fails, the CPU is used."),
         min: None, max: None, choices: CHOICES_OCR_DEV, warning: None,
         enabled_when: Some(("ocr.engine", "onnx")),
     },
@@ -980,7 +981,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "inference.imageTokens", group: "inference", kind: SettingKind::IntChoice,
         label: "Image detail",
-        description: Some("Tokens per image. Fewer is faster."),
+        description: Some("Tokens per image. Fewer is faster. Automatic uses the benchmark's pick for this PC."),
         min: None, max: None, choices: CHOICES_INF_TOKENS, warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -994,12 +995,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Stop the model process after idle (seconds)",
         description: None,
         min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
-    },
-    SettingDescriptor {
-        key: "inference.fake", group: "inference", kind: SettingKind::Bool,
-        label: "Fake inference (developers)",
-        description: Some("Test vectors instead of models. Search results are meaningless."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
 
     // ---- governance ----
@@ -1557,6 +1552,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "ocr.model" => s.ocr.model.clone(),
         "ocr.precision" => s.ocr.precision.clone(),
         "inference.device" => s.inference.device.clone(),
+        "inference.embeddingPrecision" => s.inference.embedding_precision.clone(),
         "inference.gpuAdapter" => s.inference.gpu_adapter.clone(),
         "inference.modelDir" => s.inference.model_dir.clone(),
         "inference.edition" => s.inference.edition.clone(),
@@ -1594,6 +1590,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "ocr.model" => s.ocr.model = v,
         "ocr.precision" => s.ocr.precision = v,
         "inference.device" => s.inference.device = v,
+        "inference.embeddingPrecision" => s.inference.embedding_precision = v,
         "inference.gpuAdapter" => s.inference.gpu_adapter = v,
         "inference.modelDir" => s.inference.model_dir = v,
         "inference.edition" => s.inference.edition = v,
@@ -1942,12 +1939,16 @@ impl SettingsEditor {
     /// those edits and never reverts outside changes. Returns the pending keys that were kept.
     pub fn refresh(&mut self, fresh: Settings) -> Vec<&'static str> {
         let pending = self.changed_keys();
+        let ocr_model_pending = self.original.ocr.model != self.working.ocr.model;
         let old_working = std::mem::replace(&mut self.working, fresh.clone());
         self.original = fresh;
         for key in &pending {
             if let Some(d) = find_descriptor(key) {
                 copy_setting(&old_working, &mut self.working, d);
             }
+        }
+        if ocr_model_pending {
+            self.working.ocr.model = old_working.ocr.model;
         }
         // an error for a key that is no longer pending came from the old values
         self.errors.retain(|k, _| pending.contains(k));
@@ -1979,6 +1980,14 @@ impl SettingsEditor {
             }
         }
         self.revalidate_key(key);
+    }
+
+    pub fn set_ocr_engine(&mut self, engine: &'static str, model: Option<&'static str>) {
+        set_string(&mut self.working, "ocr.engine", engine.to_string());
+        if let Some(m) = model {
+            set_string(&mut self.working, "ocr.model", m.to_string());
+        }
+        self.revalidate_key("ocr.engine");
     }
 
     pub fn set_raw_text(&mut self, key: &'static str, text: String) {
@@ -2074,6 +2083,8 @@ impl SettingsEditor {
                 | SettingKind::Path
                 | SettingKind::Adapter => {
                     get_string(&self.original, d.key) == get_string(&self.working, d.key)
+                        && (d.key != "ocr.engine"
+                            || self.original.ocr.model == self.working.ocr.model)
                 }
                 SettingKind::StringList => {
                     get_string_list(&self.original, d.key) == get_string_list(&self.working, d.key)
@@ -2306,6 +2317,25 @@ mod tests {
     }
 
     #[test]
+    fn image_tokens_choices_include_automatic_first() {
+        let d = find_descriptor("inference.imageTokens").unwrap();
+        assert_eq!("inference", d.group);
+        assert_eq!(SettingKind::IntChoice, d.kind);
+        assert_eq!(("0", "Automatic"), (d.choices[0].value, d.choices[0].label));
+        let values: Vec<&str> = d.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vec!["0", "70", "140", "280"], values);
+        let mut s = Settings::default();
+        assert_eq!(0, get_int(&s, "inference.imageTokens"));
+        assert!(validate_descriptor(d, &s, None).is_none());
+        for valid in [70, 140, 280, 0] {
+            set_int(&mut s, "inference.imageTokens", valid);
+            assert!(validate_descriptor(d, &s, None).is_none(), "valid={valid}");
+        }
+        set_int(&mut s, "inference.imageTokens", 35);
+        assert!(validate_descriptor(d, &s, None).is_some());
+    }
+
+    #[test]
     fn cpu_threads_is_an_auto_plus_numbers_card_in_inference() {
         let d = find_descriptor("inference.cpuThreads").unwrap();
         assert_eq!("inference", d.group);
@@ -2405,5 +2435,35 @@ mod tests {
         assert!(!has_enough_space(100_000_000, 104_000_000));
         assert_eq!(missing_space_bytes(100_000_000, 104_000_000), 1_000_000);
         assert_eq!(short_revision("abcdef123456"), "abcdef1");
+    }
+
+    #[test]
+    fn no_setting_other_than_ocr_engine_mentions_paddle_ocr() {
+        for d in ALL_SETTINGS {
+            assert!(!d.label.contains("PaddleOCR"), "{} label", d.key);
+            if let Some(desc) = d.description {
+                if d.key == "ocr.engine" {
+                    assert!(desc.contains("PaddleOCR"), "ocr.engine description should mention PaddleOCR");
+                } else {
+                    assert!(!desc.contains("PaddleOCR"), "{} description", d.key);
+                }
+            }
+            if let Some(warn) = d.warning {
+                assert!(!warn.contains("PaddleOCR"), "{} warning", d.key);
+            }
+            for c in d.choices {
+                assert!(!c.label.contains("PaddleOCR"), "{} choice {}", d.key, c.value);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_schema_has_no_fake_inference_row() {
+        assert!(find_descriptor("inference.fake").is_none());
+        assert!(
+            ALL_SETTINGS
+                .iter()
+                .all(|d| d.key != "inference.fake" && !d.label.contains("Fake inference"))
+        );
     }
 }

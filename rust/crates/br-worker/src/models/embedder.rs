@@ -36,6 +36,9 @@ pub struct Embedder {
     pub manifest: ModelManifest,
     pub device: DeviceInfo,
     pub text_device: DeviceInfo,
+    /// Precision build loaded for multi-precision ONNX manifests (`"fp16"` | `"int8"`), or `None`
+    /// for single-precision / OpenVINO IR manifests.
+    pub precision: Option<String>,
     /// Text lengths dropped because `text_device` failed to compile them (NPU compiler limits).
     pub dropped_lengths: Vec<i32>,
 }
@@ -48,6 +51,26 @@ impl Embedder {
         image_tokens: i32,
         cache_dir: Option<PathBuf>,
         text_device: Option<DeviceInfo>,
+    ) -> Result<Self, WorkerError> {
+        Self::with_precision(
+            backend,
+            device,
+            manifest,
+            image_tokens,
+            cache_dir,
+            text_device,
+            None,
+        )
+    }
+
+    pub fn with_precision(
+        backend: Arc<dyn IInferenceBackend>,
+        device: DeviceInfo,
+        manifest: ModelManifest,
+        image_tokens: i32,
+        cache_dir: Option<PathBuf>,
+        text_device: Option<DeviceInfo>,
+        precision: Option<String>,
     ) -> Result<Self, WorkerError> {
         let text_device = text_device.unwrap_or_else(|| device.clone());
         let tok_spec = manifest.tokenizer.clone().ok_or_else(|| {
@@ -97,6 +120,7 @@ impl Embedder {
             manifest,
             device,
             text_device,
+            precision,
             dropped_lengths: Vec::new(),
         })
     }
@@ -153,10 +177,11 @@ impl Embedder {
         shapes: Option<&BTreeMap<String, Vec<i64>>>,
         device: &DeviceInfo,
     ) -> Result<&dyn IInferenceSession, WorkerError> {
-        let file = self
-            .manifest
-            .file_for(file, self.backend.is_onnx_backend())
-            .to_string();
+        let file = self.manifest.file_for_precision(
+            file,
+            self.precision.as_deref(),
+            self.backend.is_onnx_backend(),
+        );
         let mut raw_key = format!("{}|{}", device.id, file);
         // ONNX Runtime ignores static shapes (dynamic graphs), so one session serves every text length
         // instead of one copy of the weights per length.
@@ -221,6 +246,30 @@ impl Embedder {
         Self::embed_shapes(g.inputs_embeds.as_deref(), g.attention_mask.as_deref(), g.seq, dim)
     }
 
+    /// Static input shapes for a single dynamic `vision.onnx` reshaped to `v`'s `maxPatches`
+    /// budget (used on OpenVINO devices such as NPU/iGPU so each budget compiles and caches
+    /// separately). Returns `None` for legacy static IR `.xml` vision graphs or non-patch models.
+    pub fn vision_shapes(v: &VisionGraph) -> Option<BTreeMap<String, Vec<i64>>> {
+        let pos_name = v.positions_input.as_deref()?;
+        if !v.file.to_ascii_lowercase().ends_with(".onnx") {
+            return None;
+        }
+        let m = v.patch_budget() as i64;
+        if m <= 0 || v.patch_size <= 0 {
+            return None;
+        }
+        let patch_dim = (v.patch_size * v.patch_size * 3) as i64;
+        let mut d = BTreeMap::new();
+        d.insert(v.input.clone(), vec![1, m, patch_dim]);
+        d.insert(pos_name.to_string(), vec![1, m, 2]);
+        if let Some(ref pool_name) = v.pool_input
+            && v.tokens > 0
+        {
+            d.insert(pool_name.clone(), vec![1, v.tokens as i64, m]);
+        }
+        Some(d)
+    }
+
     fn max_soft_tokens(v: &VisionGraph) -> i32 {
         if v.positions_input.is_some() {
             v.tokens
@@ -256,7 +305,8 @@ impl Embedder {
         let text_dev = self.text_device.clone();
         let vision_graph = if vision { self.vision.clone() } else { None };
         if let Some(ref v) = vision_graph {
-            self.session(&v.file, None, &dev)?;
+            let shapes = Self::vision_shapes(v);
+            self.session(&v.file, shapes.as_ref(), &dev)?;
         }
         if text {
             let snapshot = self.text.clone();
@@ -395,7 +445,8 @@ impl Embedder {
                     &[1, v.tokens as i64, m],
                 ));
             }
-            let out = self.session(&v.file, None, &dev)?.run(&inputs)?;
+            let shapes = Self::vision_shapes(&v);
+            let out = self.session(&v.file, shapes.as_ref(), &dev)?.run(&inputs)?;
             (out, p.soft_tokens)
         } else {
             let pixels = ImagePipeline::to_tensor(image, v.height, v.width, &v.preprocess);

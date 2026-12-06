@@ -155,10 +155,8 @@ impl UiLauncher {
             return false;
         }
         let mut cmd = Command::new(&exe);
-        cmd.args(args);
-        if let Some(dir) = exe.parent() {
-            cmd.current_dir(dir);
-        }
+        cmd.args(args)
+            .current_dir(DataPaths::ensure_run_dir(&DataPaths::home()));
         match cmd.spawn() {
             Ok(child) => {
                 unsafe {

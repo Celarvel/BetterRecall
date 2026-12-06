@@ -828,3 +828,31 @@ fn cpu_threads_out_of_range_in_the_file_goes_back_to_auto() {
     assert_eq!(0, s.current().inference.cpu_threads);
     assert_eq!(70, s.current().inference.image_tokens);
 }
+
+#[test]
+fn image_tokens_defaults_to_auto_validates_and_preserves_stored_140() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!(0, s.current().inference.image_tokens);
+    for valid in [70, 140, 280, 0] {
+        assert_eq!(
+            None,
+            s.try_update(&j(&format!(r#"{{"inference":{{"imageTokens":{valid}}}}}"#)))
+        );
+        assert_eq!(valid, s.current().inference.image_tokens);
+    }
+    assert_eq!(
+        Some("Invalid inference.imageTokens.".to_string()),
+        s.try_update(&j(r#"{"inference":{"imageTokens":35}}"#))
+    );
+    assert_eq!(0, s.current().inference.image_tokens);
+
+    let h2 = TempHome::new(None);
+    fs::write(
+        DataPaths::settings_file(h2.path()),
+        r#"{"inference":{"imageTokens":140}}"#,
+    )
+    .unwrap();
+    let s2 = SettingsStore::load(h2.path());
+    assert_eq!(140, s2.current().inference.image_tokens);
+}

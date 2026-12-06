@@ -557,6 +557,8 @@ pub struct AgentStatus {
     pub pause_detail: Option<String>,
     /// The data belongs to another Windows account: no wipe action is offered.
     pub wrong_account: bool,
+    /// True while `<home>\developer-mode-used` exists (Developer Mode was used on this PC).
+    pub developer_mode_used: bool,
     /// 0.4.5: background re-OCR and re-embedding offer / progress.
     pub reindex: Option<ReindexStatus>,
     /// 0.4.5: BetterRecall gives the GPU to these programs (`governance.gpuYield`).
@@ -1119,6 +1121,58 @@ impl Default for PrivacySettings {
     }
 }
 
+/// Resolves UI `inference.imageTokens` (0 = Automatic) using `br_core::Recommender::pick_image_tokens`.
+pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {
+    if matches!(settings.inference.image_tokens, 70 | 140 | 280) {
+        return settings.inference.image_tokens;
+    }
+    let Some(rep) = report else {
+        return br_contracts::IMAGE_TOKEN_FALLBACK;
+    };
+    let Some(ref inf) = rep.inference else {
+        return br_contracts::IMAGE_TOKEN_FALLBACK;
+    };
+    let dev_setting = settings.inference.device.trim();
+    let device = if dev_setting.is_empty() || dev_setting.eq_ignore_ascii_case("auto") {
+        inf.chosen.as_str()
+    } else {
+        dev_setting
+    };
+    if device.trim().is_empty() || device.eq_ignore_ascii_case("none") {
+        return br_contracts::IMAGE_TOKEN_FALLBACK;
+    }
+    let all_monitors = (rep.hardware.monitors.len() as i32).max(1);
+    let monitors = if settings.capture.monitors.is_empty() {
+        all_monitors
+    } else {
+        let distinct: std::collections::HashSet<i32> =
+            settings.capture.monitors.iter().copied().collect();
+        let n = if !rep.hardware.monitors.is_empty() {
+            distinct
+                .iter()
+                .filter(|&&i| rep.hardware.monitors.iter().any(|m| m.index == i))
+                .count() as i32
+        } else {
+            distinct.len() as i32
+        };
+        n.max(1)
+    };
+    let kps = br_core::Recommender::expected_keyframes_per_second(
+        monitors,
+        settings.capture.interval_ms,
+    );
+    let rows: Vec<br_contracts::TokenBench> = inf
+        .tokens
+        .iter()
+        .map(|t| br_contracts::TokenBench {
+            device: t.device.clone(),
+            image_tokens: t.image_tokens,
+            image_ms: t.image_ms,
+        })
+        .collect();
+    br_core::Recommender::pick_image_tokens(&rows, device, kps)
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct InferenceSettings {
@@ -1134,6 +1188,8 @@ pub struct InferenceSettings {
     pub laptop_mode: String,
     /// 0.4.5 `inference.cpuThreads`: 0 is Auto.
     pub cpu_threads: i32,
+    /// 0.4.5 part3 `inference.embeddingPrecision`: `auto`, `fp16` or `int8`.
+    pub embedding_precision: String,
 }
 
 impl Default for InferenceSettings {
@@ -1142,12 +1198,13 @@ impl Default for InferenceSettings {
             device: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
-            image_tokens: 140,
+            image_tokens: 0,
             idle_exit_s: 120,
             fake: false,
             edition: "full".to_string(),
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
+            embedding_precision: "auto".to_string(),
         }
     }
 }
@@ -1459,6 +1516,12 @@ pub struct UpdateSettings {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct DeveloperSettings {
+    pub mode: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub capture: CaptureSettings,
     pub keyframes: KeyframeSettings,
@@ -1479,6 +1542,7 @@ pub struct Settings {
     pub ocr: OcrSettings,
     pub ai: AiSettings,
     pub update: UpdateSettings,
+    pub developer: DeveloperSettings,
 }
 
 impl Settings {
@@ -1514,6 +1578,7 @@ impl Settings {
             "privacy.redactNames" => self.privacy.redact_names,
             "privacy.redactAddresses" => self.privacy.redact_addresses,
             "inference.fake" => self.inference.fake,
+            "developer.mode" => self.developer.mode,
             "governance.ecoQos" => self.governance.eco_qos,
             "governance.pauseOnBattery" => self.governance.pause_on_battery,
             "security.excludeOwnWindows" => self.security.exclude_own_windows,

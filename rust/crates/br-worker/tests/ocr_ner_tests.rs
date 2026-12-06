@@ -157,6 +157,7 @@ fn install_mock_ner(model_dir: &Path, tokenizer_json: Option<&str>) {
         revision: "syn1".to_string(),
         ner: Some(NerSpec {
             file: "model.onnx".to_string(),
+            cpu_file: String::new(),
             tokenizer: "tokenizer.json".to_string(),
             input_ids: "input_ids".to_string(),
             attention_mask: "attention_mask".to_string(),
@@ -2496,4 +2497,581 @@ fn ocr_model_and_precision_pick_the_recogniser_file_045_part2() {
     let (got, need) = br_ocr_case("ocr-br-original", &all, "original", "auto");
     assert_eq!(vec!["rec.onnx".to_string()], got);
     assert!(need.is_empty(), "{need:?}");
+}
+
+#[test]
+fn load_dict_drops_trailing_empty_lines_and_keeps_inner_and_space() {
+    let dir = ScopedDir::new("load-dict-trailing");
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("trailing_lf.txt", "a\nb\n", &["a", "b"]),
+        ("inner_empty.txt", "a\n\nb", &["a", "", "b"]),
+        ("two_trailing_lf.txt", "a\nb\n\n", &["a", "b"]),
+        ("bom_crlf.txt", "\u{FEFF}a\r\nb\r\n", &["a", "b"]),
+        ("space_middle.txt", "a\n \nb\n", &["a", " ", "b"]),
+        ("space_last.txt", "a\n \n", &["a", " "]),
+        ("only_newlines.txt", "\n\n", &[]),
+    ];
+    for (file, content, expected) in cases {
+        let p = dir.path().join(file);
+        fs::write(&p, content.as_bytes()).unwrap();
+        let got = PaddleOcr::load_dict(&p).unwrap();
+        let exp: Vec<String> = expected.iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(exp, got, "case {file}");
+    }
+}
+
+#[test]
+fn dict_with_trailing_newline_matches_manifest_classes() {
+    let dir = ScopedDir::new("dict-trailing-classes");
+    let models = dir.path().join("models");
+    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    let dict_body = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA\n";
+    let files = vec![
+        write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
+        write_stub_file(&ocr_dir, "rec.onnx", b"stub-rec"),
+        write_stub_file(&ocr_dir, "dict-vi.txt", dict_body.as_bytes()),
+    ];
+    let dict = PaddleOcr::load_dict(&ocr_dir.join("dict-vi.txt")).unwrap();
+    assert_eq!(24, dict.len());
+    let table = OcrMath::table(&dict);
+    assert_eq!(26, table.len());
+
+    let rec = OcrRecSpec {
+        name: "br".to_string(),
+        file: "rec.onnx".to_string(),
+        dict: "dict-vi.txt".to_string(),
+        input: "x".to_string(),
+        height: 48,
+        languages: vec!["en".to_string()],
+        classes: 26,
+        replaces_main: true,
+        model: "medium".to_string(),
+    };
+    let manifest = ModelManifest {
+        name: ModelCatalog::OCR.to_string(),
+        id: "synthetic/ocr".to_string(),
+        revision: "syn-nl".to_string(),
+        ocr: Some(OcrSpec {
+            det: OcrDetSpec {
+                file: "det.onnx".to_string(),
+                input: "x".to_string(),
+                thresh: 0.2,
+                box_thresh: 0.45,
+                unclip: 1.0,
+                mean: vec![0.5, 0.5, 0.5],
+                std: vec![0.5, 0.5, 0.5],
+                max_side: 320,
+            },
+            rec: vec![rec.clone()],
+        }),
+        files,
+        dir: ocr_dir,
+        ..ModelManifest::default()
+    };
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let backend = recording_backend(loaded);
+    let ocr = PaddleOcr::new(backend, dev_cpu(), &manifest, &[rec], None, Some(false));
+    assert!(ocr.is_ok(), "trailing newline dict must match classes = entries + 2");
+}
+
+#[test]
+fn replaces_main_class_mismatch_falls_back_to_main() {
+    let setup = |name: &str, include_main: bool| {
+        let dir = ScopedDir::new(name);
+        let models = dir.path().join("models");
+        let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+        let dict = "a\nb\nc\nd\ne\nf\nC\nJ\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nS\nA";
+        let rec_main_mf = write_stub_file(&ocr_dir, "rec.onnx", b"stub-rec");
+        if !include_main {
+            fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
+        }
+        let files = vec![
+            write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
+            rec_main_mf,
+            write_stub_file(&ocr_dir, "dict-main.txt", dict.as_bytes()),
+            write_stub_file(&ocr_dir, "rec-br.onnx", b"stub-br-fp32"),
+            write_stub_file(&ocr_dir, "rec-br.int8.onnx", b"stub-br-int8"),
+            write_stub_file(&ocr_dir, "dict-vi.txt", dict.as_bytes()),
+        ];
+        let m = ModelManifest {
+            name: ModelCatalog::OCR.to_string(),
+            id: "synthetic/ocr".to_string(),
+            revision: "syn-br-bad".to_string(),
+            ocr: Some(OcrSpec {
+                det: OcrDetSpec {
+                    file: "det.onnx".to_string(),
+                    input: "x".to_string(),
+                    thresh: 0.2,
+                    box_thresh: 0.45,
+                    unclip: 1.0,
+                    mean: vec![0.5, 0.5, 0.5],
+                    std: vec![0.5, 0.5, 0.5],
+                    max_side: 320,
+                },
+                rec: vec![
+                    OcrRecSpec {
+                        name: "main".to_string(),
+                        file: "rec.onnx".to_string(),
+                        dict: "dict-main.txt".to_string(),
+                        input: "x".to_string(),
+                        height: 48,
+                        languages: vec!["en".to_string()],
+                        classes: 26,
+                        replaces_main: false,
+                        model: String::new(),
+                    },
+                    OcrRecSpec {
+                        name: "br".to_string(),
+                        file: "rec-br.onnx".to_string(),
+                        dict: "dict-vi.txt".to_string(),
+                        input: "x".to_string(),
+                        height: 48,
+                        languages: vec!["en".to_string()],
+                        classes: 999,
+                        replaces_main: true,
+                        model: "medium".to_string(),
+                    },
+                ],
+            }),
+            files,
+            ..ModelManifest::default()
+        };
+        write_manifest(&ocr_dir, &m);
+        let s = test_settings(dir.path(), |x| {
+            x.inference.device = "cpu".into();
+            x.ocr.enabled = true;
+            x.ocr.engine = "onnx".into();
+            x.ocr.languages = "en-US".into();
+            x.ocr.model = "auto".into();
+            x.ocr.precision = "auto".into();
+            x.privacy.nsfw_filter = false;
+        });
+        (dir, s)
+    };
+
+    // With `main` present, `br` class mismatch falls back to `main` and stays cached.
+    let (dir, s) = setup("ocr-br-bad-fallback", true);
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b = recording_backend(Arc::clone(&loaded));
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+
+    let resp1 = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp1.ok, "expected fallback to main: {:?}", resp1.error);
+    assert_eq!(vec!["rec.onnx".to_string()], *loaded.lock().unwrap());
+
+    let resp2 = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp2.ok, "second frame should reuse cached main: {:?}", resp2.error);
+    assert_eq!(vec!["rec.onnx".to_string()], *loaded.lock().unwrap());
+
+    let hello = engine.hello(768).unwrap();
+    assert!(
+        hello
+            .ocr_model
+            .as_deref()
+            .is_some_and(|id| id.starts_with("rec.onnx@")),
+        "hello should report main after fallback, got {:?}",
+        hello.ocr_model
+    );
+
+    // Without `main` on disk, no usable recogniser is left and the error stays as today.
+    let (dir_no_main, s_no_main) = setup("ocr-br-bad-no-main", false);
+    let loaded2 = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b2 = recording_backend(Arc::clone(&loaded2));
+    let engine2 = RealEngine::with_backends(
+        s_no_main.clone(),
+        dir_no_main.path().to_path_buf(),
+        Arc::clone(&b2),
+        b2,
+    );
+    let h2 = RequestHandler::new(&engine2, || s_no_main.clone());
+    let resp_err = send_req(&h2, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(!resp_err.ok, "expected error when neither replacesMain nor main is usable");
+    // C4: when replacesMain fails to load and main is absent, main is marked needed for fallback.
+    let needed_err =
+        br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir_no_main.path()));
+    let need_err: Vec<String> = needed_err
+        .components
+        .get(ModelCatalog::OCR)
+        .map(|s| s.iter().cloned().collect())
+        .unwrap_or_default();
+    assert!(
+        need_err.iter().any(|f| f == "rec.onnx"),
+        "expected rec.onnx in needed after replacesMain load failure, got {need_err:?}"
+    );
+}
+
+#[test]
+fn replaces_main_omits_main_from_needed_when_present() {
+    let dir = ScopedDir::new("ocr-br-no-main-needed");
+    let models = dir.path().join("models");
+    install_br_ocr(&models, &["rec-br.int8.onnx"]);
+    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    // Simulate default install where main's files were not downloaded / were pruned.
+    fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
+    fs::remove_file(ocr_dir.join("dict-main.txt")).unwrap();
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.ocr.model = "auto".into();
+        x.ocr.precision = "auto".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b = recording_backend(Arc::clone(&loaded));
+    let engine = RealEngine::with_backends(s.clone(), dir.path().to_path_buf(), Arc::clone(&b), b);
+    let h = RequestHandler::new(&engine, || s.clone());
+    let resp = send_req(&h, &ocr_request(256, 24, false), &bgra_pixel_bytes(256, 24));
+    assert!(resp.ok, "{:?}", resp.error);
+    assert_eq!(vec!["rec-br.int8.onnx".to_string()], *loaded.lock().unwrap());
+    let needed = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(dir.path()));
+    let need: Vec<String> = needed
+        .components
+        .get(ModelCatalog::OCR)
+        .map(|s| s.iter().cloned().collect())
+        .unwrap_or_default();
+    assert!(need.is_empty(), "main files must not be needed while replacesMain works: {need:?}");
+}
+
+#[test]
+fn npu_else_windows_ocr_with_only_int8_falls_back_to_windows_ocr() {
+    if WindowsOcr::try_create(&[]).is_none() {
+        eprintln!("no Windows OCR language pack on this PC: skipped");
+        return;
+    }
+    let dir = ScopedDir::new("laptop-ocr-npu-int8-only");
+    let models = dir.path().join("models");
+    install_br_ocr(&models, &["rec-br.int8.onnx"]);
+    let ocr_dir = ModelCatalog::dir(&models, ModelCatalog::OCR);
+    fs::remove_file(ocr_dir.join("rec.onnx")).unwrap();
+    fs::remove_file(ocr_dir.join("dict-main.txt")).unwrap();
+    let s = test_settings(dir.path(), |x| {
+        x.inference.device = "cpu".into();
+        x.inference.laptop_mode = "npuElseWindowsOcr".into();
+        x.ocr.enabled = true;
+        x.ocr.engine = "onnx".into();
+        x.ocr.languages = "en-US".into();
+        x.ocr.model = "auto".into();
+        x.ocr.precision = "int8".into();
+        x.privacy.nsfw_filter = false;
+    });
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cpu_b = recording_backend(Arc::clone(&loaded));
+    let main: Arc<dyn IInferenceBackend> = Arc::new(IgpuBackend {
+        inner: Arc::clone(&cpu_b),
+        devices: vec![common::dev_npu(), common::dev_cpu()],
+    });
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, cpu_b).with_power(
+        br_contracts::PowerState {
+            power_limited: true,
+            on_battery: false,
+        },
+    );
+    let hello = engine.hello(768).unwrap();
+    assert!(hello.ocr_device.is_none(), "{:?}", hello.ocr_device);
+    let bytes = bgra_pixel_bytes(64, 64);
+    assert_eq!(
+        "windows",
+        engine.ocr(&ocr_input(&bytes, 64, 64), false).unwrap().engine
+    );
+}
+
+#[test]
+fn ner_stays_on_cpu_by_default_and_during_gpu_yield() {
+    assert_eq!("cpu", RealEngine::ner_device_setting("auto", "auto"));
+    assert_eq!("cpu", RealEngine::ner_device_setting("npu", "npu"));
+    assert_eq!("cpu", RealEngine::ner_device_setting("igpu", "npu"));
+    assert_eq!("cpu", RealEngine::ner_device_setting("gpu", "cpu"));
+    assert_eq!("igpu", RealEngine::ner_device_setting("igpu", "auto"));
+    assert_eq!("gpu", RealEngine::ner_device_setting("gpu", "auto"));
+
+    // Even with an OpenVINO iGPU present, NER loads on CPU by default and when yielding.
+    for (label, ocr_dev, inf_dev) in [("default", "auto", "auto"), ("yielding", "npu", "npu")] {
+        let dir = ScopedDir::new(&format!("ner-device-{label}"));
+        let models = dir.path().join("models");
+        install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+        install_mock_ner(&models, None);
+        let s = test_settings(dir.path(), |x| {
+            x.inference.device = inf_dev.into();
+            x.ocr.enabled = true;
+            x.ocr.engine = "onnx".into();
+            x.ocr.device = ocr_dev.into();
+            x.privacy.nsfw_filter = false;
+        });
+        let ner_devices = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let ner_devices_c = Arc::clone(&ner_devices);
+        let inner = ocr_ner_mock_backend(
+            true,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        struct RecordingNerDevice {
+            inner: Arc<dyn IInferenceBackend>,
+            devices: Vec<DeviceInfo>,
+            is_ov: bool,
+            ner_devices: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        impl IInferenceBackend for RecordingNerDevice {
+            fn name(&self) -> &str {
+                if self.is_ov { "OpenVINO" } else { "CPU" }
+            }
+            fn version(&self) -> &str {
+                "1"
+            }
+            fn npu_driver_version(&self) -> &str {
+                "1"
+            }
+            fn devices(&self) -> &[DeviceInfo] {
+                &self.devices
+            }
+            fn is_openvino_backend(&self) -> bool {
+                self.is_ov
+            }
+            fn load(
+                &self,
+                model_path: &Path,
+                device: &DeviceInfo,
+                cache_dir: Option<&Path>,
+                static_shapes: Option<&HashMap<String, Vec<i64>>>,
+            ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+                if model_path.file_name().and_then(|s| s.to_str()) == Some("model.onnx") {
+                    self.ner_devices.lock().unwrap().push(device.id.clone());
+                }
+                self.inner.load(model_path, device, cache_dir, static_shapes)
+            }
+        }
+        let main: Arc<dyn IInferenceBackend> = Arc::new(RecordingNerDevice {
+            inner: Arc::clone(&inner),
+            devices: vec![common::dev_igpu(), common::dev_cpu()],
+            is_ov: true,
+            ner_devices: Arc::clone(&ner_devices_c),
+        });
+        let cpu: Arc<dyn IInferenceBackend> = Arc::new(RecordingNerDevice {
+            inner,
+            devices: vec![common::dev_cpu()],
+            is_ov: false,
+            ner_devices: Arc::clone(&ner_devices_c),
+        });
+        let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, cpu);
+        let bytes = bgra_pixel_bytes(64, 64);
+        let res = engine.ocr(&ocr_input(&bytes, 64, 64), true).unwrap();
+        assert!(!res.lines.is_empty());
+        assert_eq!(vec!["CPU".to_string()], *ner_devices.lock().unwrap(), "{label}");
+    }
+}
+
+fn install_mock_ner_variants(
+    model_dir: &Path,
+    cpu_file: &str,
+    keep_full: bool,
+    keep_cpu: bool,
+) {
+    let dir = ModelCatalog::dir(model_dir, ModelCatalog::NER);
+    let tok_text = sample_bpe_tokenizer_json();
+    let mut files = vec![
+        write_stub_file(&dir, "model.onnx", b"stub-ner-full"),
+        write_stub_file(&dir, "tokenizer.json", tok_text.as_bytes()),
+    ];
+    if !cpu_file.is_empty() {
+        files.push(write_stub_file(&dir, cpu_file, b"stub-ner-int8"));
+    }
+    if !keep_full {
+        let _ = fs::remove_file(dir.join("model.onnx"));
+    }
+    if !cpu_file.is_empty() && !keep_cpu {
+        let _ = fs::remove_file(dir.join(cpu_file));
+    }
+    let mut entities = HashMap::new();
+    entities.insert("GIVEN_NAME".to_string(), "person".to_string());
+    entities.insert("SURNAME".to_string(), "person".to_string());
+    entities.insert("STREET_ADDRESS".to_string(), "address".to_string());
+    let m = ModelManifest {
+        name: ModelCatalog::NER.to_string(),
+        id: "synthetic/ner".to_string(),
+        revision: "syn1".to_string(),
+        ner: Some(NerSpec {
+            file: "model.onnx".to_string(),
+            cpu_file: cpu_file.to_string(),
+            tokenizer: "tokenizer.json".to_string(),
+            input_ids: "input_ids".to_string(),
+            attention_mask: "attention_mask".to_string(),
+            output: "logits".to_string(),
+            max_tokens: 64,
+            labels: vec![
+                "O".to_string(),
+                "B-GIVEN_NAME".to_string(),
+                "I-GIVEN_NAME".to_string(),
+                "B-SURNAME".to_string(),
+                "B-STREET_ADDRESS".to_string(),
+            ],
+            entities,
+        }),
+        files,
+        ..ModelManifest::default()
+    };
+    write_manifest(&dir, &m);
+}
+
+#[test]
+fn ner_cpu_file_selection_fallback_and_missing() {
+    struct RecordingNerLoad {
+        inner: Arc<dyn IInferenceBackend>,
+        devices: Vec<DeviceInfo>,
+        is_ov: bool,
+        loads: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+    impl IInferenceBackend for RecordingNerLoad {
+        fn name(&self) -> &str {
+            if self.is_ov { "OpenVINO" } else { "CPU" }
+        }
+        fn version(&self) -> &str {
+            "1"
+        }
+        fn npu_driver_version(&self) -> &str {
+            "1"
+        }
+        fn devices(&self) -> &[DeviceInfo] {
+            &self.devices
+        }
+        fn is_openvino_backend(&self) -> bool {
+            self.is_ov
+        }
+        fn load(
+            &self,
+            model_path: &Path,
+            device: &DeviceInfo,
+            cache_dir: Option<&Path>,
+            static_shapes: Option<&HashMap<String, Vec<i64>>>,
+        ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+            let folder = model_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if folder == "ner" {
+                let name = model_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                self.loads
+                    .lock()
+                    .unwrap()
+                    .push((device.id.clone(), name));
+            }
+            self.inner.load(model_path, device, cache_dir, static_shapes)
+        }
+    }
+
+    let run = |tag: &str, ocr_dev: &str, cpu_file: &str, keep_full: bool, keep_cpu: bool| {
+        let dir = ScopedDir::new(&format!("ner-variant-{tag}"));
+        let models = dir.path().join("models");
+        install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+        install_mock_ner_variants(&models, cpu_file, keep_full, keep_cpu);
+        let s = test_settings(dir.path(), |x| {
+            x.inference.device = "auto".into();
+            x.ocr.enabled = true;
+            x.ocr.engine = "onnx".into();
+            x.ocr.device = ocr_dev.into();
+            x.privacy.nsfw_filter = false;
+        });
+        let loads = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let inner = ocr_ner_mock_backend(
+            true,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        let main: Arc<dyn IInferenceBackend> = Arc::new(RecordingNerLoad {
+            inner: Arc::clone(&inner),
+            devices: vec![common::dev_igpu(), common::dev_cpu()],
+            is_ov: true,
+            loads: Arc::clone(&loads),
+        });
+        let cpu: Arc<dyn IInferenceBackend> = Arc::new(RecordingNerLoad {
+            inner,
+            devices: vec![common::dev_cpu()],
+            is_ov: false,
+            loads: Arc::clone(&loads),
+        });
+        let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, cpu);
+        let bytes = bgra_pixel_bytes(64, 64);
+        let res = engine.ocr(&ocr_input(&bytes, 64, 64), true).unwrap();
+        let needed = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(
+            dir.path(),
+        ));
+        let used = br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_used(
+            dir.path(),
+        ));
+        let loaded = loads.lock().unwrap().clone();
+        (res, loaded, needed, used)
+    };
+
+    // 1. CPU loads cpuFile when present, records it as used, needs nothing.
+    let (res, loaded, needed, used) = run("cpu-int8", "auto", "model.int8.onnx", true, true);
+    assert!(!res.entities_missing);
+    assert_eq!(vec![("CPU".to_string(), "model.int8.onnx".to_string())], loaded);
+    assert!(!needed.components.contains_key("ner"));
+    assert!(
+        used.components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.int8.onnx"))
+    );
+
+    // 2. CPU falls back to file when cpuFile is absent, and reports cpuFile as needed.
+    let (res, loaded, needed, used) = run("cpu-fallback", "auto", "model.int8.onnx", true, false);
+    assert!(!res.entities_missing);
+    assert_eq!(vec![("CPU".to_string(), "model.onnx".to_string())], loaded);
+    assert!(
+        needed
+            .components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.int8.onnx"))
+    );
+    assert!(
+        used.components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.onnx"))
+    );
+
+    // 3. iGPU skips when model.onnx is absent (reports it needed), falls back to CPU cpuFile.
+    let (res, loaded, needed, used) = run("igpu-skip", "igpu", "model.int8.onnx", false, true);
+    assert!(!res.entities_missing);
+    assert_eq!(vec![("CPU".to_string(), "model.int8.onnx".to_string())], loaded);
+    assert!(
+        needed
+            .components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.onnx"))
+    );
+    assert!(
+        used.components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.int8.onnx"))
+    );
+
+    // 4. Manifest without cpuFile behaves as a single-file model.
+    let (res, loaded, needed, used) = run("single-file", "auto", "", true, false);
+    assert!(!res.entities_missing);
+    assert_eq!(vec![("CPU".to_string(), "model.onnx".to_string())], loaded);
+    assert!(!needed.components.contains_key("ner"));
+    assert!(
+        used.components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.onnx"))
+    );
+
+    // 5. Neither file on disk: no candidate loads and NER reports entities_missing.
+    let (res, loaded, needed, _used) = run("none-on-disk", "auto", "model.int8.onnx", false, false);
+    assert!(res.entities_missing);
+    assert!(loaded.is_empty());
+    assert!(
+        needed
+            .components
+            .get("ner")
+            .is_some_and(|s| s.contains("model.int8.onnx"))
+    );
 }

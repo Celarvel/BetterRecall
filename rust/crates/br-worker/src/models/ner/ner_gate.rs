@@ -100,7 +100,7 @@ impl NerGate {
             let mins = Self::BACKOFF_MS / 60_000;
             // Type only: a message could quote line text.
             Log::warn(&format!(
-                "ner failed ({kind}): names and addresses not redacted, pattern redaction still runs; retry in {mins} min"
+                "ner failed ({kind}): model redaction off, pattern redaction still runs; retry in {mins} min"
             ));
         }
     }

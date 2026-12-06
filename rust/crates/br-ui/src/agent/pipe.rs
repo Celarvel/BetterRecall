@@ -69,9 +69,9 @@ impl AgentStart {
             return false;
         };
         let mut cmd = Command::new(&path);
-        if let Some(dir) = path.parent() {
-            cmd.current_dir(dir);
-        }
+        cmd.current_dir(br_contracts::DataPaths::ensure_run_dir(
+            &br_contracts::DataPaths::home(),
+        ));
         cmd.spawn().is_ok()
     }
 }
@@ -396,6 +396,7 @@ impl Default for CachedState {
                 unlock_needs: "none".to_string(),
                 pause_detail: None,
                 wrong_account: false,
+                developer_mode_used: false,
                 reindex: None,
                 gpu_yield: None,
             },
@@ -1067,6 +1068,18 @@ impl AgentApi for PipeAgent {
         }
         self.refresh_status();
         Ok(reply.until.unwrap_or_else(Utc::now))
+    }
+
+    fn confirm_presence(&self, secret: Option<&str>) -> Result<(), AgentError> {
+        let _topmost = secret
+            .is_none_or(str::is_empty)
+            .then(|| self.before_hello());
+        let mut line = String::from("confirm-presence");
+        if let Some(p) = secret.filter(|p| !p.is_empty()) {
+            line.push(' ');
+            line.push_str(p);
+        }
+        self.send_main_raw(&line).into_unit()
     }
 
     fn ui_presence(&self, presence: &'static str) {

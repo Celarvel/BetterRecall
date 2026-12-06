@@ -22,7 +22,7 @@ pub mod worker;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ use br_contracts::{
 };
 use br_core::{AgentControl, CancelToken, CoreHost};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::Com::{CO_MTA_USAGE_COOKIE, CoIncrementMTAUsage};
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE,
 };
@@ -60,6 +61,31 @@ pub fn second_instance_action(args: &[String]) -> SecondInstanceAction {
 }
 
 struct OwnedMutex(HANDLE);
+
+struct MtaCookie(#[allow(dead_code)] CO_MTA_USAGE_COOKIE);
+
+// SAFETY: CO_MTA_USAGE_COOKIE is an opaque process-wide handle never dereferenced or decremented.
+unsafe impl Send for MtaCookie {}
+unsafe impl Sync for MtaCookie {}
+
+static AGENT_MTA_COOKIE: OnceLock<Option<MtaCookie>> = OnceLock::new();
+
+/// Keeps the process-wide COM/WinRT MTA alive for the agent's lifetime so WinRT activation
+/// factories (such as Windows Hello `UserConsentVerifier` invoked on short-lived threads in
+/// `br-core`) are not invalidated when a worker thread exits.
+pub fn keep_process_mta_alive() -> bool {
+    AGENT_MTA_COOKIE
+        .get_or_init(|| match unsafe { CoIncrementMTAUsage() } {
+            Ok(cookie) => Some(MtaCookie(cookie)),
+            Err(e) => {
+                AgentLog::info(&format!(
+                    "winrt: CoIncrementMTAUsage failed ({e}); continuing"
+                ));
+                None
+            }
+        })
+        .is_some()
+}
 
 impl Drop for OwnedMutex {
     fn drop(&mut self) {
@@ -217,6 +243,10 @@ pub fn run_with_args(args: &[String]) -> i32 {
         return 3;
     }
 
+    // Move out of the install folder early (Start menu / legacy launchers may start us there)
+    // so GPU or child-process work cannot drop driver files into the signed install tree.
+    let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
+
     // Sweep 9 C2: while Setup holds its mutex for this data folder (closing the app, swapping
     // files, measuring the models with the worker), no agent runs beside it. Review 3: only
     // Setup's own start (`--from-setup`, right before it releases) waits; any other start (UI, MCP
@@ -262,6 +292,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
 
     AgentLog::init(DataPaths::logs_dir(&home), "info");
     AgentLog::info(&format!("agent start, pid {pid_str}"));
+    keep_process_mta_alive();
 
     let core = CoreHost::create(CoreHostOptions {
         home: home.clone(),

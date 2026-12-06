@@ -1071,3 +1071,327 @@ fn needed_files_are_listed_and_downloaded_on_request() {
     assert_eq!(phases, vec!["done".to_string()]);
     host.shutdown();
 }
+
+#[test]
+fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
+    let dir = TempDir::new("ocr-choice-race");
+    let home = dir.path().join("home");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions {
+            home: home.clone(),
+            install_dir: install.clone(),
+        },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        Arc::clone(&core),
+        br_agent::host::AgentOptions {
+            install_dir: install,
+            home: home.clone(),
+            autostart: false,
+        },
+    );
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"ocr"}"#.to_vec();
+    let det = b"det-onnx".to_vec();
+    let dict_vi = b"dict-vi".to_vec();
+    let rec_med = b"rec-br-int8".to_vec();
+    let rec_lite = b"rec-br-lite-int8".to_vec();
+    let rec_main = b"rec-main".to_vec();
+    let dict_main = b"dict-main".to_vec();
+    let mut files = HashMap::new();
+    files.insert("/ocr/manifest.json".to_string(), manifest.clone());
+    files.insert("/ocr/det.onnx".to_string(), det.clone());
+    files.insert("/ocr/dict-vi.txt".to_string(), dict_vi.clone());
+    files.insert("/ocr/rec-br.int8.onnx".to_string(), rec_med.clone());
+    files.insert("/ocr/rec-br-lite.int8.onnx".to_string(), rec_lite.clone());
+    files.insert("/ocr/rec-main.onnx".to_string(), rec_main.clone());
+    files.insert("/ocr/dict-main.txt".to_string(), dict_main.clone());
+    let server = LocalHttpServer::start(files);
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "ocr".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("det.onnx", &det),
+                catalog_file("dict-vi.txt", &dict_vi),
+                catalog_file("rec-br.int8.onnx", &rec_med),
+                catalog_file("rec-br-lite.int8.onnx", &rec_lite),
+                catalog_file("rec-main.onnx", &rec_main),
+                catalog_file("dict-main.txt", &dict_main),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    // Seed Medium int8 on disk (no rec-main.onnx / dict-main.txt).
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
+    fs::write(models.join("ocr").join("det.onnx"), &det).unwrap();
+    fs::write(models.join("ocr").join("dict-vi.txt"), &dict_vi).unwrap();
+    fs::write(models.join("ocr").join("rec-br.int8.onnx"), &rec_med).unwrap();
+
+    // Switch to Lite int8 and race apply_ocr_choice against models_download("ocr").
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({
+                "ocr": { "model": "lite", "precision": "int8", "device": "cpu" }
+            }))
+            .is_none()
+    );
+    let h_choice = Arc::clone(&host);
+    let choice_thread = thread::spawn(move || h_choice.apply_ocr_choice());
+    let mut done_saw_pruned = false;
+    host.models_download(
+        "ocr",
+        &mut |p| {
+            if p.phase == "done" {
+                done_saw_pruned = !models.join("ocr").join("rec-br.int8.onnx").exists();
+            }
+        },
+        &CancelToken::none(),
+    )
+    .expect("download ocr must succeed without InUse race");
+    choice_thread.join().unwrap();
+
+    assert!(models.join("ocr").join("rec-br-lite.int8.onnx").is_file());
+    assert!(
+        !models.join("ocr").join("rec-br.int8.onnx").exists(),
+        "previous recogniser must be pruned"
+    );
+    assert!(done_saw_pruned, "previous recogniser must be pruned before 'done'");
+    // B4: original recogniser must not be downloaded when not already on disk.
+    assert!(!models.join("ocr").join("rec-main.onnx").exists());
+    assert!(!models.join("ocr").join("dict-main.txt").exists());
+    host.shutdown();
+}
+
+#[test]
+fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
+    let dir = TempDir::new("ner-choice");
+    let home = dir.path().join("home");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions {
+            home: home.clone(),
+            install_dir: install.clone(),
+        },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        Arc::clone(&core),
+        br_agent::host::AgentOptions {
+            install_dir: install,
+            home: home.clone(),
+            autostart: false,
+        },
+    );
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"ner"}"#.to_vec();
+    let full = b"ner-full-onnx".to_vec();
+    let int8 = b"ner-int8-onnx".to_vec();
+    let tok = b"tokenizer-json".to_vec();
+    let mut files = HashMap::new();
+    files.insert("/ner/manifest.json".to_string(), manifest.clone());
+    files.insert("/ner/model.onnx".to_string(), full.clone());
+    files.insert("/ner/model.int8.onnx".to_string(), int8.clone());
+    files.insert("/ner/tokenizer.json".to_string(), tok.clone());
+    let server = LocalHttpServer::start(files);
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "ner".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("model.onnx", &full),
+                catalog_file("model.int8.onnx", &int8),
+                catalog_file("tokenizer.json", &tok),
+            ],
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+
+    // Seed an old-size stock model.onnx (different byte length from catalog's model.onnx):
+    // on CPU this must NOT cause model.onnx to be kept or re-downloaded.
+    fs::create_dir_all(models.join("ner")).unwrap();
+    fs::write(models.join("ner").join("model.onnx"), b"old-stock-model-different-size").unwrap();
+    host.apply_ocr_choice();
+    let sel_upgrade = br_fetch::Selection::load(&models);
+    let ner_ex = sel_upgrade.exclude_files.get("ner").cloned().unwrap_or_default();
+    assert!(ner_ex.contains("model.onnx"), "old-size model.onnx must not be kept: {ner_ex:?}");
+    assert!(!ner_ex.contains("model.int8.onnx"));
+
+    // Default settings -> CPU -> download fetches only model.int8.onnx (not model.onnx).
+    host.models_download("ner", &mut |_| {}, &CancelToken::none())
+        .expect("fresh ner download");
+    assert!(models.join("ner").join("model.int8.onnx").is_file());
+    assert!(!models.join("ner").join("model.onnx").exists());
+
+    // Switch to iGPU -> apply_ocr_choice keeps model.int8.onnx until model.onnx is downloaded.
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "ocr": { "device": "igpu" } }))
+            .is_none()
+    );
+    host.apply_ocr_choice();
+    assert!(models.join("ner").join("model.int8.onnx").is_file());
+
+    // Download ner -> fetches model.onnx and prunes model.int8.onnx before "done".
+    let mut done_saw_pruned = false;
+    host.models_download(
+        "ner",
+        &mut |p| {
+            if p.phase == "done" {
+                done_saw_pruned = !models.join("ner").join("model.int8.onnx").exists();
+            }
+        },
+        &CancelToken::none(),
+    )
+    .expect("igpu ner download");
+    assert!(models.join("ner").join("model.onnx").is_file());
+    assert!(!models.join("ner").join("model.int8.onnx").exists());
+    assert!(done_saw_pruned, "old NER variant must be pruned before 'done'");
+    host.shutdown();
+}
+
+#[test]
+fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
+    let dir = TempDir::new("auto-fetch-ocr");
+    let host = make_test_host(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"ocr"}"#.to_vec();
+    let rec_br = b"rec-br-onnx".to_vec();
+    let rec_main = b"rec-main-onnx".to_vec();
+    let dict_main = b"dict-main-txt".to_vec();
+    let siglip_manifest = br#"{"id":"siglip2-base"}"#.to_vec();
+    let mut files = HashMap::new();
+    files.insert("/ocr/manifest.json".to_string(), manifest.clone());
+    files.insert("/ocr/rec-br.onnx".to_string(), rec_br.clone());
+    files.insert("/ocr/rec-main.onnx".to_string(), rec_main.clone());
+    files.insert("/ocr/dict-main.txt".to_string(), dict_main.clone());
+    files.insert(
+        "/siglip2-base/manifest.json".to_string(),
+        siglip_manifest.clone(),
+    );
+    let server = LocalHttpServer::start(files);
+    let catalog = make_test_catalog(
+        &server.base_url(),
+        vec![
+            Component {
+                id: "ocr".to_string(),
+                sets: vec![
+                    "full".to_string(),
+                    "minimal".to_string(),
+                    "lite".to_string(),
+                ],
+                bytes: 0,
+                files: vec![
+                    catalog_file("manifest.json", &manifest),
+                    catalog_file("rec-br.onnx", &rec_br),
+                    catalog_file("rec-main.onnx", &rec_main),
+                    catalog_file("dict-main.txt", &dict_main),
+                ],
+            },
+            Component {
+                id: "siglip2-base".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 0,
+                files: vec![catalog_file("manifest.json", &siglip_manifest)],
+            },
+        ],
+    );
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
+    fs::write(models.join("ocr").join("rec-br.onnx"), &rec_br).unwrap();
+    let mut sel = br_fetch::Selection::default();
+    sel.exclude(
+        "ocr",
+        Some(&["rec-main.onnx".to_string(), "dict-main.txt".to_string()]),
+    );
+    sel.exclude("siglip2-base", None);
+    sel.save(&models).unwrap();
+
+    // Worker reports missing fallback ocr files AND siglip2-base.
+    br_contracts::ModelFileList::record(
+        &DataPaths::models_needed(&home),
+        "ocr",
+        &["rec-main.onnx", "dict-main.txt"],
+    )
+    .unwrap();
+    br_contracts::ModelFileList::record(&DataPaths::models_needed(&home), "siglip2-base", &[])
+        .unwrap();
+    br_contracts::ModelFileList::record_set(
+        &DataPaths::models_used(&home),
+        "ocr",
+        &["rec-br.onnx"],
+    )
+    .unwrap();
+
+    let restarts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let restarts_cb = Arc::clone(&restarts);
+    host.set_on_worker_restart_for_test(Some(Arc::new(move |why| {
+        restarts_cb.lock().unwrap().push(why.to_string());
+    })));
+
+    // First, offline: fails, keeps models-needed.json offer, and does not retry a second time.
+    host.set_catalog_for_test(Some(make_test_catalog(
+        "http://127.0.0.1:1/",
+        catalog.components.clone(),
+    )));
+    assert!(host.auto_fetch_ocr_now_for_test());
+    assert!(restarts.lock().unwrap().is_empty());
+    assert!(
+        br_contracts::ModelFileList::load(&DataPaths::models_needed(&home))
+            .components
+            .contains_key("ocr")
+    );
+    assert!(
+        !host.auto_fetch_ocr_now_for_test(),
+        "same missing set must not be retried a second time in the same run"
+    );
+
+    // Fresh host with reachable server: downloads only ocr files, updates selection.json,
+    // clears models-used.json for ocr, restarts worker, and leaves siglip2-base untouched.
+    host.shutdown();
+    let host2 = make_test_host(&dir);
+    host2.set_catalog_for_test(Some(catalog));
+    let restarts2 = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let restarts2_cb = Arc::clone(&restarts2);
+    host2.set_on_worker_restart_for_test(Some(Arc::new(move |why| {
+        restarts2_cb.lock().unwrap().push(why.to_string());
+    })));
+    assert!(host2.auto_fetch_ocr_now_for_test());
+    let got: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.contains(&"/ocr/rec-main.onnx".to_string()));
+    assert!(got.contains(&"/ocr/dict-main.txt".to_string()));
+    assert!(models.join("ocr").join("rec-main.onnx").is_file());
+    assert!(models.join("ocr").join("dict-main.txt").is_file());
+    assert!(!models.join("siglip2-base").exists());
+    let remaining_needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&home));
+    assert!(!remaining_needed.components.contains_key("ocr"));
+    assert!(remaining_needed.components.contains_key("siglip2-base"));
+    assert!(
+        !br_fetch::Selection::load(&models)
+            .exclude_files
+            .contains_key("ocr")
+    );
+    assert!(
+        !br_contracts::ModelFileList::load(&DataPaths::models_used(&home))
+            .components
+            .contains_key("ocr")
+    );
+    assert_eq!(*restarts2.lock().unwrap(), vec!["models".to_string()]);
+    host2.shutdown();
+}

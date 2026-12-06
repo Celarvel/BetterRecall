@@ -19,6 +19,8 @@ pub struct WorkerSettings {
     pub device: String,
     pub model_dir: PathBuf,
     pub image_tokens: i32,
+    /// True when the input had `inference.imageTokens == 0` (Automatic) before fallback to 140.
+    pub image_tokens_auto: bool,
     pub idle_exit_s: i32,
     pub dim: i32,
     pub audio_language: String,
@@ -44,6 +46,8 @@ pub struct WorkerSettings {
     pub ocr_precision: String,
     /// `inference.edition` is `lite` (`ocr.model` `auto` then means BetterRecall OCR Lite).
     pub lite_edition: bool,
+    /// `inference.embeddingPrecision` (`auto` | `fp16` | `int8`).
+    pub embedding_precision: String,
 }
 
 impl WorkerSettings {
@@ -140,6 +144,7 @@ impl WorkerSettings {
                 "security" => merge_section("security", sec_map, &mut out.security, warn),
                 "log" => merge_section("log", sec_map, &mut out.log, warn),
                 "ocr" => merge_section("ocr", sec_map, &mut out.ocr, warn),
+                "developer" => merge_section("developer", sec_map, &mut out.developer, warn),
                 _ => {}
             }
         }
@@ -155,10 +160,11 @@ impl WorkerSettings {
         } else {
             "auto".to_string()
         };
+        let image_tokens_auto = inf.image_tokens == 0;
         let image_tokens = if Self::TOKEN_BUDGETS.contains(&inf.image_tokens) {
             inf.image_tokens
         } else {
-            140
+            br_contracts::IMAGE_TOKEN_FALLBACK
         };
         let dim = if Self::DIMS.contains(&s.index.dim) {
             s.index.dim
@@ -228,11 +234,18 @@ impl WorkerSettings {
             0
         };
 
+        let release_build = br_integrity::is_release_build();
+        if br_contracts::developer::ignored_stored_fake(s, release_build) {
+            Log::warn("settings: inference.fake=true ignored in release build (use Developer Mode)");
+        }
+        let fake = br_contracts::developer::effective_fake_inference(s, release_build);
+
         Self {
-            fake: inf.fake,
+            fake,
             device,
             model_dir,
             image_tokens,
+            image_tokens_auto,
             idle_exit_s,
             dim,
             audio_language,
@@ -261,6 +274,13 @@ impl WorkerSettings {
                 "auto".to_string()
             },
             lite_edition: inf.edition.trim() == "lite",
+            embedding_precision: if br_contracts::embedding_models::EMBEDDING_PRECISIONS
+                .contains(&inf.embedding_precision.trim())
+            {
+                inf.embedding_precision.trim().to_string()
+            } else {
+                "auto".to_string()
+            },
             laptop_mode,
             cpu_threads,
         }

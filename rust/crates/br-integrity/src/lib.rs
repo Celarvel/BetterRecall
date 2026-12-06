@@ -75,6 +75,7 @@ const EMBEDDED_TRUST_ROOT: Option<(&[u8], &[u8])> = Some((
 const EMBEDDED_TRUST_ROOT: Option<(&[u8], &[u8])> = None;
 
 static STARTUP_REVOKED_KEY: AtomicBool = AtomicBool::new(false);
+static STARTUP_DEV_MODE_BYPASSED: AtomicBool = AtomicBool::new(false);
 static STARTUP_SIGNED_BY: Mutex<Option<String>> = Mutex::new(None);
 
 /// Embedded version-1 trust root bytes (`trust-1.json` and `trust-1.sig.json`).
@@ -151,9 +152,20 @@ pub fn embedded_trust_root() -> Option<TrustRoot> {
     EMBEDDED_TRUST_ROOT.map(|(t, s)| TrustRoot::new(t.to_vec(), s.to_vec()))
 }
 
+/// True in release builds (compiled with `BR_TRUST_ROOT` embedded).
+pub fn is_release_build() -> bool {
+    EMBEDDED_TRUST_ROOT.is_some()
+}
+
 /// True when [`enforce_or_exit`] verified the install with a release key that has been revoked.
 pub fn startup_key_revoked() -> bool {
     STARTUP_REVOKED_KEY.load(AtomicOrdering::Acquire)
+}
+
+/// True when [`enforce_or_exit`] saw an integrity failure that was not enforced because Developer
+/// Mode was on.
+pub fn startup_dev_mode_bypassed() -> bool {
+    STARTUP_DEV_MODE_BYPASSED.load(AtomicOrdering::Acquire)
 }
 
 /// Owner of the release key that signed the installed `integrity.sig.json`, set by
@@ -263,6 +275,38 @@ impl IntegrityError {
             Self::BadSignature(_) => INTEGRITY_SIG_JSON,
             Self::BadManifest(_) => INTEGRITY_JSON,
             Self::Io { path, .. } => path,
+        }
+    }
+
+    /// True when the failure is a revoked signing key; Developer Mode never relaxes revocation.
+    pub fn is_revoked_key(&self) -> bool {
+        matches!(self, Self::BadSignature(msg) if msg.contains(&TrustError::RevokedKey.to_string()))
+    }
+}
+
+/// Decision returned by [`enforce_decision`] for an integrity check outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnforceAction {
+    /// Check passed or skipped; continue normally.
+    Allow,
+    /// Check failed, but Developer Mode is on and the error is not a revoked signing key:
+    /// log with `"dev mode: not enforced"` and continue.
+    AllowDevModeNotEnforced,
+    /// Check failed and must stop the process with the given exit code.
+    Exit(i32),
+}
+
+/// Pure decision function for [`enforce_or_exit`]: Developer Mode relaxes file/manifest failures
+/// (returning [`EnforceAction::AllowDevModeNotEnforced`]), but never relaxes a revoked signing key.
+pub fn enforce_decision(outcome: &CheckOutcome, dev_mode: bool) -> EnforceAction {
+    match outcome {
+        CheckOutcome::Skipped | CheckOutcome::Ok(_) => EnforceAction::Allow,
+        CheckOutcome::Failed(err) => {
+            if dev_mode && !err.is_revoked_key() {
+                EnforceAction::AllowDevModeNotEnforced
+            } else {
+                EnforceAction::Exit(exit_code_for(err))
+            }
         }
     }
 }
@@ -827,19 +871,81 @@ pub fn log_failure(root: &Path, kind: ProgramKind, err: &IntegrityError) {
 
 /// Appends one failure line to `home\logs\integrity.log` (ignoring log I/O errors).
 pub fn log_failure_in(home: &Path, root: &Path, kind: ProgramKind, err: &IntegrityError) {
-    append_integrity_log(home, root, kind, err);
+    append_integrity_log(home, root, kind, err, false);
 }
 
-/// Enforces install integrity at program start.
-///
-/// In dev/test builds (no `BR_TRUST_ROOT`), returns immediately. If signed by a revoked release
-/// key, records [`startup_key_revoked`] = true, logs a warning, and allows startup. On any other
-/// failure in a release build: appends one line to `<home>\logs\integrity.log` (ignoring log
-/// errors), shows one `MessageBoxW` for [`ProgramKind::Gui`] or writes to stderr for
-/// [`ProgramKind::Headless`], and exits with code 86 (or 87 on I/O error).
-pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
-    match check_install(root) {
-        CheckOutcome::Skipped => {}
+/// Appends one failure line to `<home>\logs\integrity.log` with the `"dev mode: not enforced"`
+/// marker (ignoring log I/O errors).
+pub fn log_failure_dev_mode(root: &Path, kind: ProgramKind, err: &IntegrityError) {
+    let home = DataPaths::home();
+    log_failure_dev_mode_in(&home, root, kind, err);
+}
+
+/// Appends one failure line to `home\logs\integrity.log` with the `"dev mode: not enforced"`
+/// marker (ignoring log I/O errors).
+pub fn log_failure_dev_mode_in(home: &Path, root: &Path, kind: ProgramKind, err: &IntegrityError) {
+    append_integrity_log(home, root, kind, err, true);
+}
+
+/// Appends one line to `home\logs\integrity.log` when a known driver dump is removed (ignoring
+/// log I/O errors).
+pub fn log_driver_dump_removed_in(home: &Path, root: &Path, path: &Path) {
+    append_driver_dump_removed_log(home, root, path);
+}
+
+/// Removes known GPU driver dump files (`kernel.errors.txt`, case-insensitive) anywhere under
+/// `root`, returning the removed file paths. Never touches any other unlisted file or follows
+/// symlinks.
+pub fn remove_known_driver_dumps(root: &Path) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    remove_known_driver_dumps_in(root, &mut removed);
+    removed
+}
+
+fn remove_known_driver_dumps_in(dir: &Path, removed: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        children.push((name, entry.path(), ft));
+    }
+    children.sort_by(|a, b| cmp_ordinal_ignore_case(&a.0, &b.0));
+
+    for (name, path, ft) in children {
+        if ft.is_dir() {
+            remove_known_driver_dumps_in(&path, removed);
+        } else if ft.is_file() && is_known_driver_dump(&name) && fs::remove_file(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+}
+
+fn is_known_driver_dump(name: &str) -> bool {
+    name.eq_ignore_ascii_case("kernel.errors.txt")
+}
+
+/// Testable core of [`enforce_or_exit`] without process exit or UI dialog: reads `developer.mode`
+/// leniently from `home\settings.json`, logs failures to `home\logs\integrity.log`, and returns the
+/// [`EnforceAction`].
+pub fn enforce_outcome_in(
+    home: &Path,
+    root: &Path,
+    kind: ProgramKind,
+    outcome: CheckOutcome,
+) -> (EnforceAction, Option<IntegrityError>) {
+    let dev_mode = br_contracts::developer::read_mode_from_home(home)
+        && br_contracts::developer::machine_flag_present();
+    let action = enforce_decision(&outcome, dev_mode);
+    match outcome {
+        CheckOutcome::Skipped => (action, None),
         CheckOutcome::Ok(signed_by) => {
             STARTUP_REVOKED_KEY.store(signed_by.revoked_warning, AtomicOrdering::Release);
             if !signed_by.owner.is_empty() {
@@ -848,19 +954,51 @@ pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
                     .unwrap_or_else(|p| p.into_inner()) = Some(signed_by.owner.clone());
             }
             if signed_by.revoked_warning {
-                append_revoked_startup_log(&DataPaths::home(), root, kind, &signed_by.keyid);
+                append_revoked_startup_log(home, root, kind, &signed_by.keyid);
             }
+            (action, None)
         }
-        CheckOutcome::Failed(err) => {
-            let msg = failure_message(&err);
-            log_failure(root, kind, &err);
+        CheckOutcome::Failed(err) => match action {
+            EnforceAction::AllowDevModeNotEnforced => {
+                STARTUP_DEV_MODE_BYPASSED.store(true, AtomicOrdering::Release);
+                log_failure_dev_mode_in(home, root, kind, &err);
+                (action, Some(err))
+            }
+            EnforceAction::Exit(_) => {
+                log_failure_in(home, root, kind, &err);
+                (action, Some(err))
+            }
+            EnforceAction::Allow => (action, Some(err)),
+        },
+    }
+}
 
-            match kind {
-                ProgramKind::Gui => show_error_dialog(&msg),
-                ProgramKind::Headless => eprintln!("{msg}"),
-            }
-            std::process::exit(exit_code_for(&err));
+/// Enforces install integrity at program start.
+///
+/// In dev/test builds (no `BR_TRUST_ROOT`), returns immediately. If signed by a revoked release
+/// key, records [`startup_key_revoked`] = true, logs a warning, and allows startup. When Developer
+/// Mode is on in `<home>\settings.json`, a non-revocation failure logs with `"dev mode: not
+/// enforced"`, records [`startup_dev_mode_bypassed`] = true, and returns instead of exiting.
+/// On any other failure in a release build: appends one line to `<home>\logs\integrity.log`
+/// (ignoring log errors), shows one `MessageBoxW` for [`ProgramKind::Gui`] or writes to stderr
+/// for [`ProgramKind::Headless`], and exits with code 86 (or 87 on I/O error).
+pub fn enforce_or_exit(root: &Path, kind: ProgramKind) {
+    let home = DataPaths::home();
+    let removed = remove_known_driver_dumps(root);
+    if !removed.is_empty() {
+        for path in &removed {
+            append_driver_dump_removed_log(&home, root, path);
         }
+    }
+    let outcome = check_install(root);
+    let (action, err) = enforce_outcome_in(&home, root, kind, outcome);
+    if let (EnforceAction::Exit(code), Some(err)) = (action, err) {
+        let msg = failure_message(&err);
+        match kind {
+            ProgramKind::Gui => show_error_dialog(&msg),
+            ProgramKind::Headless => eprintln!("{msg}"),
+        }
+        std::process::exit(code);
     }
 }
 
@@ -1199,7 +1337,13 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-fn append_integrity_log(home: &Path, root: &Path, kind: ProgramKind, err: &IntegrityError) {
+fn append_integrity_log(
+    home: &Path,
+    root: &Path,
+    kind: ProgramKind,
+    err: &IntegrityError,
+    dev_mode_not_enforced: bool,
+) {
     let logs_dir = DataPaths::logs_dir(home);
     let _ = fs::create_dir_all(&logs_dir);
     let log_path = logs_dir.join("integrity.log");
@@ -1208,12 +1352,21 @@ fn append_integrity_log(home: &Path, root: &Path, kind: ProgramKind, err: &Integ
             ProgramKind::Gui => "gui",
             ProgramKind::Headless => "headless",
         };
-        let _ = writeln!(
-            f,
-            "{} [{kind_str}] root={} error={err}",
-            utc_now(),
-            root.display()
-        );
+        if dev_mode_not_enforced {
+            let _ = writeln!(
+                f,
+                "{} [{kind_str}] root={} error={err} (dev mode: not enforced)",
+                utc_now(),
+                root.display()
+            );
+        } else {
+            let _ = writeln!(
+                f,
+                "{} [{kind_str}] root={} error={err}",
+                utc_now(),
+                root.display()
+            );
+        }
     }
 }
 
@@ -1248,6 +1401,22 @@ fn append_trust_log(home: &Path, version: u64, reason: &str) {
     }
 }
 
+fn append_driver_dump_removed_log(home: &Path, root: &Path, path: &Path) {
+    let logs_dir = DataPaths::logs_dir(home);
+    let _ = fs::create_dir_all(&logs_dir);
+    let log_path = logs_dir.join("integrity.log");
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        let _ = writeln!(
+            f,
+            "{} [cleanup] root={} removed known driver dump {}",
+            utc_now(),
+            root.display(),
+            rel.display()
+        );
+    }
+}
+
 fn utc_now() -> String {
     let st = unsafe { GetSystemTime() };
     format!(
@@ -1269,5 +1438,110 @@ fn show_error_dialog(msg: &str) {
             PCWSTR(title.as_ptr()),
             MB_OK | MB_ICONERROR,
         );
+    }
+}
+
+#[cfg(test)]
+mod dev_mode_tests {
+    use super::*;
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .filter(|v| !v.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("br-int-devmode-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn dev_mode_relaxes_changed_file_and_logs_marker_but_not_revoked_key() {
+        let changed = CheckOutcome::Failed(IntegrityError::Changed("BetterRecall.Agent.exe".into()));
+        assert_eq!(enforce_decision(&changed, false), EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+        assert_eq!(enforce_decision(&changed, true), EnforceAction::AllowDevModeNotEnforced);
+
+        let revoked = CheckOutcome::Failed(IntegrityError::BadSignature(
+            TrustError::RevokedKey.to_string(),
+        ));
+        assert_eq!(enforce_decision(&revoked, false), EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+        assert_eq!(enforce_decision(&revoked, true), EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+
+        assert_eq!(enforce_decision(&CheckOutcome::Skipped, false), EnforceAction::Allow);
+        assert_eq!(enforce_decision(&CheckOutcome::Skipped, true), EnforceAction::Allow);
+    }
+
+    #[test]
+    fn enforce_outcome_reads_settings_json_and_logs_dev_mode_not_enforced() {
+        let home = temp_home("enforce");
+        let root = home.join("install");
+        fs::create_dir_all(&root).unwrap();
+
+        // Without developer.mode: exits (regardless of machine flag).
+        fs::write(DataPaths::settings_file(&home), r#"{"developer":{"mode":false}}"#).unwrap();
+        let (action_off, _) = br_contracts::developer::with_machine_flag_override(false, || {
+            enforce_outcome_in(
+                &home,
+                &root,
+                ProgramKind::Headless,
+                CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
+            )
+        });
+        assert_eq!(action_off, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+
+        let (action_flag_only, _) = br_contracts::developer::with_machine_flag_override(true, || {
+            enforce_outcome_in(
+                &home,
+                &root,
+                ProgramKind::Headless,
+                CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
+            )
+        });
+        assert_eq!(action_flag_only, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+
+        // With developer.mode = true but machine flag absent: still exits (normal enforcement).
+        fs::write(DataPaths::settings_file(&home), r#"{"developer":{"mode":true}}"#).unwrap();
+        let (action_mode_only, _) =
+            br_contracts::developer::with_machine_flag_override(false, || {
+                enforce_outcome_in(
+                    &home,
+                    &root,
+                    ProgramKind::Headless,
+                    CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
+                )
+            });
+        assert_eq!(action_mode_only, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+
+        // With developer.mode = true AND machine flag present: returns AllowDevModeNotEnforced and logs marker.
+        let (action_on, _) = br_contracts::developer::with_machine_flag_override(true, || {
+            enforce_outcome_in(
+                &home,
+                &root,
+                ProgramKind::Headless,
+                CheckOutcome::Failed(IntegrityError::Changed("foo.exe".into())),
+            )
+        });
+        assert_eq!(action_on, EnforceAction::AllowDevModeNotEnforced);
+        let log = fs::read_to_string(DataPaths::logs_dir(&home).join("integrity.log")).unwrap();
+        assert!(
+            log.contains("dev mode: not enforced"),
+            "expected dev mode marker in integrity.log, got: {log}"
+        );
+
+        // Revoked key still exits even when Developer Mode is active.
+        let (action_revoked, _) = br_contracts::developer::with_machine_flag_override(true, || {
+            enforce_outcome_in(
+                &home,
+                &root,
+                ProgramKind::Headless,
+                CheckOutcome::Failed(IntegrityError::BadSignature(
+                    TrustError::RevokedKey.to_string(),
+                )),
+            )
+        });
+        assert_eq!(action_revoked, EnforceAction::Exit(INTEGRITY_EXIT_CODE));
+
+        let _ = fs::remove_dir_all(&home);
     }
 }

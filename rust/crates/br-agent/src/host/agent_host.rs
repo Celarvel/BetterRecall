@@ -221,6 +221,7 @@ pub struct AgentHost {
     audio_sync: Mutex<()>,
     save_lock: Mutex<()>,
     bench_lock: Mutex<()>,
+    last_bench: Arc<Mutex<Option<BenchReport>>>,
     cts: CancelSource,
     window: Mutex<Option<Arc<MessageWindow>>>,
     /// 0.4.4: br-ui's window in front and the UI's process id (`hello-owner`).
@@ -247,6 +248,8 @@ pub struct AgentHost {
     retention_skip_logged: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
+    /// `(guard_tampered, restored_keys)` for the UI warning banner.
+    privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
     mcp_identity: crate::host::mcp_approval::McpIdentity,
@@ -269,6 +272,8 @@ pub struct AgentHost {
     on_stop_pipes_for_test: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     end_session_writer_budget_ms_for_test: AtomicU64,
     models_downloading: Arc<AtomicBool>,
+    ocr_choice_gate: Mutex<()>,
+    ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     update_downloading: Arc<AtomicBool>,
     updater: Arc<UpdateManager>,
     auto_update_thread: Mutex<Option<AutoUpdateHandle>>,
@@ -276,6 +281,8 @@ pub struct AgentHost {
     on_worker_restart_for_test: Mutex<Option<RestartHook>>,
     settings_guard: Mutex<Option<ListenerGuard>>,
     purged_guard: Mutex<Option<ListenerGuard>>,
+    dev_mode_active: AtomicBool,
+    dev_guard_logged: AtomicBool,
 }
 
 impl AgentHost {
@@ -292,11 +299,19 @@ impl AgentHost {
         let settings_for_json = settings_store.clone();
         let gpu_yield = Arc::new(crate::host::gpu_yield::GpuYield::new(&opt.install_dir));
         let gpu_yield_for_json = gpu_yield.clone();
+        let last_bench = Arc::new(Mutex::new(core.load_bench_report()));
+        let last_bench_for_json = last_bench.clone();
+        let core_for_json = core.clone();
         let launcher = Arc::new(ProcessWorkerLauncher::new(
             worker_exe,
             move || settings_for_eco.current().governance.eco_qos,
             Some(Arc::new(move || {
-                Self::worker_json(&settings_for_json.effective(), gpu_yield_for_json.active())
+                let bench = Self::cached_bench(&last_bench_for_json, &core_for_json);
+                Self::worker_json(
+                    &settings_for_json.effective(),
+                    bench.as_ref(),
+                    gpu_yield_for_json.active(),
+                )
             })),
         ));
         let settings_for_idle = settings_store.clone();
@@ -329,7 +344,8 @@ impl AgentHost {
         // 0.4.3: the UI pipe checks its own relock state before it gets here; MCP tools use the
         // pipe window. Replays are locked when both are closed.
         replays.set_locked(Some(Arc::new(move || {
-            let require = settings_for_locked.current().security.require_unlock;
+            let require =
+                br_contracts::developer::effective_require_unlock(&settings_for_locked.current());
             !gate_for_replays.is_open(require) && !gate_for_replays.is_ui_open(require)
         })));
 
@@ -372,6 +388,7 @@ impl AgentHost {
             audio_sync: Mutex::new(()),
             save_lock: Mutex::new(()),
             bench_lock: Mutex::new(()),
+            last_bench,
             cts: CancelSource::new(),
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
@@ -391,6 +408,7 @@ impl AgentHost {
             retention_skip_logged: AtomicBool::new(false),
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
+            privacy_guard_notice: Mutex::new(None),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
             mcp_identity,
@@ -415,6 +433,8 @@ impl AgentHost {
             on_stop_pipes_for_test: Mutex::new(None),
             end_session_writer_budget_ms_for_test: AtomicU64::new(2500),
             models_downloading,
+            ocr_choice_gate: Mutex::new(()),
+            ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             update_downloading,
             updater,
             auto_update_thread: Mutex::new(None),
@@ -422,6 +442,8 @@ impl AgentHost {
             on_worker_restart_for_test: Mutex::new(None),
             settings_guard: Mutex::new(None),
             purged_guard: Mutex::new(None),
+            dev_mode_active: AtomicBool::new(false),
+            dev_guard_logged: AtomicBool::new(false),
         })
     }
 
@@ -561,6 +583,28 @@ impl AgentHost {
     pub fn run(self: &Arc<Self>) -> Result<(), String> {
         let s = self.settings();
         AgentLog::set_level(&s.log.level);
+        if br_contracts::developer::active(&s) {
+            self.dev_mode_active.store(true, Ordering::Release);
+            AgentLog::warn(
+                "developer mode is on: security, privacy and integrity are not guaranteed",
+            );
+            if !br_contracts::developer::taint_file_exists(&self.opt.home)
+                && let Err(e) = br_contracts::developer::record_taint(
+                    &self.opt.home,
+                    &Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                )
+            {
+                AgentLog::warn_err("developer-mode-used write failed", &e.to_string());
+            }
+            if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::warn("dev mode: guard not enforced");
+            }
+        }
+        if br_contracts::developer::ignored_stored_fake(&s, br_integrity::is_release_build()) {
+            AgentLog::warn(
+                "inference.fake=true ignored in release build (turn on Developer Mode to use fake inference)",
+            );
+        }
         // Setup's edition choice becomes `inference.edition` (Setup never edits settings.json).
         if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
             && let Some(edition) = StartupRegistration::read_setup_edition()
@@ -1094,6 +1138,13 @@ impl AgentHost {
             Duration::from_secs(60),
             |h| h.diag_tick(),
         ));
+        // Auto-fetch wanted-but-missing OCR files reported by the worker (e.g. fallback recogniser).
+        list.push(self.spawn_timer(
+            "BetterRecall.OcrAutoFetchTimer",
+            Duration::from_secs(5),
+            Duration::from_secs(15),
+            |h| h.maybe_auto_fetch_ocr(),
+        ));
     }
 
     /// 0.4.4 item 7: the first tick logs the system and the whole configuration and takes the
@@ -1218,6 +1269,7 @@ impl AgentHost {
                         .unwrap_or_else(|e| e.into_inner()) = None;
                     // Fix 2: verify the TPM can still unwrap the key at store open.
                     let _ = self.core.keys().check_tpm_health();
+                    self.reconcile_settings_guard();
                     // Sweep 10 L18: a pause does not survive a restart (it lives in memory), so
                     // neither may its timeline span: end any span still open from before.
                     if let Some(st) = self.core.store()
@@ -1750,6 +1802,8 @@ impl AgentHost {
             });
         }
 
+        self.sync_dev_mode_active(&s, true);
+
         if s.security.os_integrity != old.security.os_integrity {
             if s.security.os_integrity {
                 let me = self.clone();
@@ -1777,15 +1831,18 @@ impl AgentHost {
                 c.retry_all();
             }
         }
-        if let Some(key) = WorkerSettingsDiff::changed(&old, &s) {
+        let bench = self.current_bench();
+        if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
             self.supervisor.request_restart(key);
         }
-        // 0.4.5-beta.part2: another OCR recogniser or precision: keep its files (the Models page
-        // downloads them) and remove the ones no longer chosen.
+        // 0.4.5-beta.part2: another OCR recogniser, precision, or NER device: keep the chosen
+        // files (the Models page downloads them) and remove the ones no longer chosen.
         if old.ocr.model != s.ocr.model
             || old.ocr.precision != s.ocr.precision
             || old.ocr.device != s.ocr.device
+            || old.inference.device != s.inference.device
             || old.inference.edition != s.inference.edition
+            || old.inference.embedding_precision != s.inference.embedding_precision
         {
             let me = self.clone();
             let _ = thread::Builder::new()
@@ -2161,8 +2218,8 @@ impl AgentHost {
             self.replays().on_purge_all();
             if self.settings().security.key_protection == KeyVault::MODE_PASSPHRASE {
                 self.pause.set("keylocked", None);
-                self.raise_status(true);
             }
+            self.raise_status(true);
         } else if let Some(sc) = self.scheduler() {
             let ids: HashSet<String> = n.ids.iter().cloned().collect();
             let _ = sc.remove(&ids);
@@ -2189,28 +2246,81 @@ impl AgentHost {
         }
     }
 
+    fn cached_bench(cache: &Mutex<Option<BenchReport>>, core: &CoreHost) -> Option<BenchReport> {
+        if let Some(rep) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Some(rep);
+        }
+        let loaded = core.load_bench_report()?;
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(loaded.clone());
+        Some(loaded)
+    }
+
+    fn current_bench(&self) -> Option<BenchReport> {
+        Self::cached_bench(&self.last_bench, &self.core)
+    }
+
+    /// Raw `inference.imageTokens` setting and its resolved concrete budget (`70`/`140`/`280`).
+    pub fn resolved_image_tokens(&self) -> (i32, i32) {
+        let s = self.settings();
+        let bench = self.current_bench();
+        (
+            s.inference.image_tokens,
+            br_core::Recommender::resolve_image_tokens(&s, bench.as_ref()),
+        )
+    }
+
+    fn apply_bench_report(&self, report: BenchReport) {
+        let s = self.settings();
+        let prev = self.current_bench();
+        let old_tokens = br_core::Recommender::resolve_image_tokens(&s, prev.as_ref());
+        let new_tokens = br_core::Recommender::resolve_image_tokens(&s, Some(&report));
+        *self.last_bench.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+        if old_tokens != new_tokens {
+            AgentLog::info(&format!(
+                "inference.imageTokens: {}",
+                br_contracts::format_image_tokens(s.inference.image_tokens, new_tokens)
+            ));
+            self.supervisor.request_restart("inference.imageTokens");
+        }
+    }
+
     /// The worker's `--settings-stdin` JSON; while yielding the GPU its model devices are
-    /// NPU-else-CPU (0.4.5 `governance.gpuYield`).
-    fn worker_json(s: &Settings, yielding: bool) -> String {
+    /// NPU-else-CPU (0.4.5 `governance.gpuYield`). Automatic (`0`) image tokens are resolved here.
+    fn worker_json(s: &Settings, bench: Option<&BenchReport>, yielding: bool) -> String {
         if yielding {
             let mut y = s.clone();
             br_contracts::gpu_yield::worker_settings_while_yielding(&mut y);
-            WorkerSettingsDiff::json(&y)
+            WorkerSettingsDiff::json_with_bench(&y, bench)
         } else {
-            WorkerSettingsDiff::json(s)
+            WorkerSettingsDiff::json_with_bench(s, bench)
         }
     }
 
     /// 0.4.5 `governance.gpuYield`, every 5 s: a yield that starts or ends restarts the worker
     /// when that moves a model (some device could use a GPU), and indexing picks up again.
     fn gpu_yield_tick(&self) {
+        self.gpu_yield_tick_inner(false);
+    }
+
+    fn gpu_yield_tick_inner(&self, sync_stop: bool) {
         let s = self.settings();
         let Some(c) = self.gpu_yield.tick(&s, Utc::now()) else {
             return;
         };
         AgentLog::info(&self.gpu_yield.describe(c, &s));
-        if Self::worker_json(&s, true) != Self::worker_json(&s, false) {
-            self.supervisor.request_restart("gpu-yield");
+        let bench = self.current_bench();
+        if Self::worker_json(&s, bench.as_ref(), true)
+            != Self::worker_json(&s, bench.as_ref(), false)
+        {
+            if c.active {
+                if sync_stop {
+                    self.supervisor.restart_now("gpu-yield");
+                } else {
+                    self.supervisor.request_restart_now("gpu-yield");
+                }
+            } else {
+                self.supervisor.request_restart("gpu-yield");
+            }
         }
         if !c.active
             && let Some(sc) = self.scheduler()
@@ -2221,6 +2331,8 @@ impl AgentHost {
     }
 
     /// 0.4.5 `gpu yield <seconds> [name]` / `gpu release` (IPC): an add-on asks for the GPU.
+    /// Waits for any GPU-holding worker to stop before returning so VRAM is free when `gpu yield`
+    /// replies `yielding: true`.
     pub fn request_gpu(&self, seconds: Option<u64>, by: &str) {
         match seconds {
             Some(sec) => self.gpu_yield.request(
@@ -2229,7 +2341,17 @@ impl AgentHost {
             ),
             None => self.gpu_yield.release(),
         }
-        self.gpu_yield_tick();
+        self.gpu_yield_tick_inner(seconds.is_some());
+        if seconds.is_some() && self.gpu_yield.active() {
+            let s = self.settings();
+            let bench = self.current_bench();
+            if Self::worker_json(&s, bench.as_ref(), true)
+                != Self::worker_json(&s, bench.as_ref(), false)
+                && (self.supervisor.restart_pending() || !self.supervisor.is_running())
+            {
+                self.supervisor.restart_now("gpu-yield");
+            }
+        }
     }
 
     /// 0.4.4 laptop mode, every status tick: image embedding waits on battery, the keyframe
@@ -2560,6 +2682,230 @@ impl AgentHost {
         (running && !stalled, running && stalled)
     }
 
+    fn sync_dev_mode_active(&self, s: &Settings, from_settings_change: bool) {
+        let now_active = br_contracts::developer::active(s);
+        let was_active = self.dev_mode_active.swap(now_active, Ordering::AcqRel);
+        if now_active == was_active {
+            return;
+        }
+        let db = self.store();
+        if now_active {
+            AgentLog::warn(
+                "developer mode is on: security, privacy and integrity are not guaranteed",
+            );
+            if let Err(e) = br_contracts::developer::record_taint(
+                &self.opt.home,
+                &Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            ) {
+                AgentLog::warn_err("developer-mode-used write failed", &e.to_string());
+            }
+            if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::warn("dev mode: guard not enforced");
+            }
+            if !from_settings_change {
+                if let Some(ref st) = db
+                    && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                        ts: Utc::now(),
+                        pipe: "agent".to_string(),
+                        client_pid: std::process::id() as i32,
+                        client_image: String::new(),
+                        verb: "developer mode on".to_string(),
+                        result_count: 1,
+                        query_sha256: String::new(),
+                    })
+                {
+                    AgentLog::warn_err("audit append for developer mode on failed", &e.to_string());
+                }
+                if let Err(e) = br_core::privacy_log::append(
+                    &self.opt.home,
+                    Utc::now(),
+                    "developer mode on",
+                    &[],
+                ) {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+            }
+        } else {
+            if !from_settings_change || !br_contracts::developer::machine_flag_present() {
+                if let Some(ref st) = db
+                    && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                        ts: Utc::now(),
+                        pipe: "agent".to_string(),
+                        client_pid: std::process::id() as i32,
+                        client_image: String::new(),
+                        verb: "developer mode off".to_string(),
+                        result_count: 1,
+                        query_sha256: String::new(),
+                    })
+                {
+                    AgentLog::warn_err("audit append for developer mode off failed", &e.to_string());
+                }
+                if let Err(e) = br_core::privacy_log::append(
+                    &self.opt.home,
+                    Utc::now(),
+                    "developer mode off",
+                    &[],
+                ) {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+            }
+            self.reconcile_settings_guard();
+        }
+        if let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            let toast = if now_active {
+                "Developer Mode is on. Security, privacy and integrity are not guaranteed."
+            } else {
+                "Developer Mode is off."
+            };
+            let win2 = win.clone();
+            win.invoke(move || {
+                win2.notify("BetterRecall", toast);
+            });
+        }
+        self.raise_status(true);
+    }
+
+    fn reconcile_settings_guard(&self) {
+        if br_contracts::developer::active(&self.settings()) {
+            if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::warn("dev mode: guard not enforced");
+            }
+            return;
+        }
+        use br_core::{GuardCheckOutcome, SettingsGuard};
+        let db = self.store();
+        match SettingsGuard::check_and_reconcile(
+            &self.opt.home,
+            self.core.keys(),
+            self.core.settings(),
+            db.as_deref(),
+        ) {
+            GuardCheckOutcome::Restored {
+                keys,
+                guard_tampered,
+                ..
+            } => {
+                *self
+                    .settings_snapshot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+                let keys_str = keys.join(", ");
+                *self
+                    .privacy_guard_notice
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) =
+                    Some((guard_tampered, keys.iter().map(|k| (*k).to_string()).collect()));
+                if let Some(ref st) = db {
+                    if guard_tampered
+                        && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                            ts: Utc::now(),
+                            pipe: "agent".to_string(),
+                            client_pid: std::process::id() as i32,
+                            client_image: String::new(),
+                            verb: "settings guard tampered".to_string(),
+                            result_count: 1,
+                            query_sha256: String::new(),
+                        })
+                    {
+                        AgentLog::warn_err(
+                            "audit append for guard tamper failed",
+                            &e.to_string(),
+                        );
+                    }
+                    if let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                        ts: Utc::now(),
+                        pipe: "agent".to_string(),
+                        client_pid: std::process::id() as i32,
+                        client_image: String::new(),
+                        verb: format!("settings restored {keys_str}"),
+                        result_count: keys.len() as i32,
+                        query_sha256: String::new(),
+                    }) {
+                        AgentLog::warn_err(
+                            "audit append for settings restore failed",
+                            &e.to_string(),
+                        );
+                    }
+                }
+                if guard_tampered
+                    && let Err(e) = br_core::privacy_log::append(
+                        &self.opt.home,
+                        Utc::now(),
+                        "settings_guard_tampered",
+                        &keys,
+                    )
+                {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+                if let Err(e) = br_core::privacy_log::append(
+                    &self.opt.home,
+                    Utc::now(),
+                    "settings_restored",
+                    &keys,
+                ) {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+                let toast_body = if guard_tampered {
+                    format!(
+                        "BetterRecall's privacy record was changed outside the app. Restored: {keys_str}"
+                    )
+                } else {
+                    format!(
+                        "Privacy settings were changed outside BetterRecall and were restored: {keys_str}"
+                    )
+                };
+                self.notify_privacy("BetterRecall privacy restored", &toast_body);
+                AgentLog::warn(&format!(
+                    "settings restored from guard (tampered={guard_tampered}): {keys_str}"
+                ));
+            }
+            GuardCheckOutcome::GuardTampered | GuardCheckOutcome::BadMac => {
+                *self
+                    .privacy_guard_notice
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some((true, Vec::new()));
+                if let Some(ref st) = db
+                    && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                        ts: Utc::now(),
+                        pipe: "agent".to_string(),
+                        client_pid: std::process::id() as i32,
+                        client_image: String::new(),
+                        verb: "settings guard tampered".to_string(),
+                        result_count: 1,
+                        query_sha256: String::new(),
+                    })
+                {
+                    AgentLog::warn_err("audit append for guard tamper failed", &e.to_string());
+                }
+                if let Err(e) = br_core::privacy_log::append(
+                    &self.opt.home,
+                    Utc::now(),
+                    "settings_guard_tampered",
+                    &[],
+                ) {
+                    AgentLog::warn_err("privacy.log append failed", &e.to_string());
+                }
+                self.notify_privacy(
+                    "BetterRecall privacy record changed",
+                    "BetterRecall's privacy record was changed outside the app.",
+                );
+                AgentLog::warn("settings guard tampered outside the app");
+            }
+            GuardCheckOutcome::FirstUseWritten => {
+                AgentLog::info("settings-guard.json created (first use)");
+            }
+            GuardCheckOutcome::UpdatedStronger => {
+                AgentLog::info("settings-guard.json updated to keep stronger privacy settings");
+            }
+            GuardCheckOutcome::Unchanged | GuardCheckOutcome::Skipped(_) => {}
+        }
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
         if self.core.settings().load_error().is_some() {
@@ -2571,6 +2917,9 @@ impl AgentHost {
         // Sweep 9 F2: a worker refused to start on its install integrity check (exit 86).
         if self.supervisor.integrity_failed() {
             list.push("files-damaged".to_string());
+        }
+        if br_core::install_integrity::dev_mode_bypassed() {
+            list.push("files-damaged-dev-mode".to_string());
         }
         if self.release_key_revoked() {
             list.push("release-key-revoked".to_string());
@@ -2616,6 +2965,19 @@ impl AgentHost {
         }
         if self.settings().security.os_integrity && self.os_integrity.critical_open() {
             list.push("os-integrity".to_string());
+        }
+        if let Some((tampered, ref keys)) = *self
+            .privacy_guard_notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            if tampered && keys.is_empty() {
+                list.push("privacy-tampered".to_string());
+            } else if tampered {
+                list.push(format!("privacy-tampered:{}", keys.join(", ")));
+            } else if !keys.is_empty() {
+                list.push(format!("privacy-restored:{}", keys.join(", ")));
+            }
         }
         if list.is_empty() { None } else { Some(list) }
     }
@@ -3050,6 +3412,153 @@ impl AgentHost {
         }
     }
 
+    /// Checks `models-needed.json` and, if the worker reported missing `ocr` files that are
+    /// allowed for automatic download and not yet attempted in this agent run, marks that set
+    /// as tried and returns it.
+    fn plan_auto_fetch_ocr(&self) -> Option<Vec<String>> {
+        let needed_path = DataPaths::models_needed(&self.opt.home);
+        if !needed_path.is_file() {
+            return None;
+        }
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return None;
+        };
+        let live_settings = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        if !models_dir.join("ocr").join("manifest.json").is_file() {
+            return None;
+        }
+        let raw_needed = br_contracts::ModelFileList::load(&needed_path);
+        let lite = br_contracts::Edition::parse(&live_settings.inference.edition)
+            == br_contracts::Edition::Lite;
+        let downloading = self.models_downloading.load(Ordering::Acquire)
+            || self.update_downloading.load(Ordering::Acquire)
+            || br_fetch::models_download_running(&models_dir);
+        let applying = self.updater.is_applying();
+        let mut tried = self
+            .ocr_auto_fetch_tried
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let files = crate::host::models::auto_fetch_ocr(
+            &raw_needed,
+            &catalog,
+            lite,
+            downloading,
+            applying,
+            &tried,
+        )?;
+        let mut ocr_only = br_contracts::ModelFileList::default();
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        ocr_only.add("ocr", &refs);
+        if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
+            return None;
+        }
+        tried.insert(files.clone());
+        Some(files)
+    }
+
+    /// Downloads only the reported missing `ocr` files through the same path as
+    /// `models_download("needed")`, leaving other components in `models-needed.json` untouched.
+    fn download_needed_ocr(&self, files: &[String]) {
+        if self.update_downloading.load(Ordering::Acquire) || self.updater.is_applying() {
+            return;
+        }
+        let Ok((catalog, is_test)) = self.effective_catalog() else {
+            return;
+        };
+        let live_settings = self.core.settings().current();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live_settings);
+        let needed_path = DataPaths::models_needed(&self.opt.home);
+
+        AgentLog::info(&format!(
+            "models: auto-downloading needed ocr files: {}",
+            files.join(", ")
+        ));
+
+        if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+            sel.include(&catalog, "ocr", Some(files));
+        }) {
+            AgentLog::warn(&format!(
+                "models: auto-download ocr selection.json failed: {e}"
+            ));
+            return;
+        }
+        {
+            let used_path = DataPaths::models_used(&self.opt.home);
+            let mut used = br_contracts::ModelFileList::load(&used_path);
+            if used.components.remove("ocr").is_some()
+                && let Err(e) = used.save(&used_path)
+            {
+                AgentLog::warn(&format!("models-used.json: {e}"));
+            }
+        }
+
+        let needed_ids = vec!["ocr".to_string()];
+        let ctx = crate::host::models::DownloadContext {
+            models_dir: &models_dir,
+            catalog: &catalog,
+            fast_retries: is_test,
+            downloading_flag: &self.models_downloading,
+            update_downloading_flag: Some(&self.update_downloading),
+            update_applying: Some(&|| self.updater.is_applying()),
+            needed: Some(&needed_ids),
+        };
+        let ct = self.cts.token();
+        let res = crate::host::models::download_models(&ctx, "needed", &mut |_| {}, &ct, || {
+            if let Some(ref hook) = *self
+                .on_worker_restart_for_test
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+            {
+                hook("models");
+            }
+            self.supervisor.request_restart("models");
+        });
+        if let Err(e) = res {
+            AgentLog::warn(&format!("models: auto-download ocr failed: {e}"));
+            return;
+        }
+
+        let mut ocr_only = br_contracts::ModelFileList::default();
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        ocr_only.add("ocr", &refs);
+        if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
+            let mut current = br_contracts::ModelFileList::load(&needed_path);
+            if let Some(set) = current.components.get_mut("ocr") {
+                for f in files {
+                    set.remove(f);
+                }
+                if set.is_empty() {
+                    current.components.remove("ocr");
+                }
+            }
+            if current.is_empty() {
+                let _ = std::fs::remove_file(&needed_path);
+            } else if let Err(e) = current.save(&needed_path) {
+                AgentLog::warn(&format!("models-needed.json: {e}"));
+            }
+        }
+    }
+
+    fn maybe_auto_fetch_ocr(self: &Arc<Self>) {
+        let Some(files) = self.plan_auto_fetch_ocr() else {
+            return;
+        };
+        let me = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name("BetterRecall.OcrAutoFetch".to_string())
+            .spawn(move || me.download_needed_ocr(&files));
+    }
+
+    #[doc(hidden)]
+    pub fn auto_fetch_ocr_now_for_test(&self) -> bool {
+        let Some(files) = self.plan_auto_fetch_ocr() else {
+            return false;
+        };
+        self.download_needed_ocr(&files);
+        true
+    }
+
     /// 0.4.5-beta.part2: which of the OCR choice files this PC keeps for the settings `s`.
     fn ocr_keep(models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
         static HW: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
@@ -3072,22 +3581,104 @@ impl AgentHost {
         br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| dir.join(f).is_file())
     }
 
-    /// 0.4.5-beta.part2: after an OCR setting change, writes the OCR choice into
-    /// `selection.json` and removes recogniser files no longer chosen.
-    fn apply_ocr_choice(&self) {
+    /// Which of the NER model variant files this PC keeps for the settings `s`. A file counts as
+    /// on disk only when its size matches the catalog entry for `ner/<file>` (so an older stock
+    /// `model.onnx` on an upgrade does not cause a CPU PC to keep and re-download the new one).
+    fn ner_keep(
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+        s: &Settings,
+    ) -> Vec<&'static str> {
+        let on_cpu = br_contracts::ner_models::runs_on_cpu(&s.ocr.device, &s.inference.device);
+        let dir = models_dir.join("ner");
+        let comp = catalog.component("ner");
+        br_contracts::ner_models::keep_files(on_cpu, |f| {
+            let Some(expected) = comp
+                .and_then(|c| c.files.iter().find(|cf| cf.path == f))
+                .map(|cf| cf.size)
+            else {
+                return false;
+            };
+            std::fs::metadata(dir.join(f))
+                .map(|m| m.is_file() && m.len() == expected)
+                .unwrap_or(false)
+        })
+    }
+
+    fn embedding_keep(
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+        s: &Settings,
+        lite: bool,
+        chosen_after_bench: Option<br_contracts::embedding_models::EmbeddingPrecision>,
+    ) -> Option<(&'static str, Vec<&'static str>)> {
+        let comp_id = if lite {
+            br_contracts::embedding_models::COMPONENT_LITE
+        } else {
+            br_contracts::embedding_models::COMPONENT_FULL
+        };
+        let comp = catalog.component(comp_id)?;
+        // Only apply precision selection when the catalog ships the multi-precision ONNX files.
+        let has_precisions = comp.files.iter().any(|f| f.path == "text.fp16.onnx");
+        if !has_precisions {
+            return None;
+        }
+        let dir = models_dir.join(comp_id);
+        let keep = br_contracts::embedding_models::keep_files(
+            &s.inference.embedding_precision,
+            lite,
+            chosen_after_bench,
+            |f| {
+                comp.files
+                    .iter()
+                    .find(|cf| cf.path == f)
+                    .is_some_and(|cf| {
+                        std::fs::metadata(dir.join(f))
+                            .map(|m| m.is_file() && m.len() == cf.size)
+                            .unwrap_or(false)
+                    })
+            },
+        );
+        Some((comp_id, keep))
+    }
+
+    /// 0.4.5-beta.part2: after an OCR, NER, or embedding precision setting change, writes the
+    /// choices into `selection.json` and removes variant files no longer chosen. Serialized with
+    /// `models_download` via `ocr_choice_gate` so a settings change right before or during
+    /// `models download` never races `ModelsDirLock` or leaves the old variant behind.
+    pub fn apply_ocr_choice(&self) {
+        let _gate = self
+            .ocr_choice_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Ok((catalog, _)) = self.effective_catalog() else {
             return;
         };
         let s = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &s);
         let keep = Self::ocr_keep(&models_dir, &s);
+        let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
+        let lite = s.inference.edition.trim() == "lite";
+        let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None);
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
             sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+            sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &ner_keep);
+            if let Some((cid, ref files)) = emb_keep {
+                sel.keep_only_in(
+                    cid,
+                    &br_contracts::embedding_models::choice_files(lite),
+                    files,
+                );
+            }
         }) {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
             return;
         }
-        AgentLog::info(&format!("ocr choice: keeps {}", keep.join(", ")));
+        AgentLog::info(&format!(
+            "model choice: ocr keeps {}, ner keeps {}",
+            keep.join(", "),
+            ner_keep.join(", ")
+        ));
         self.tidy_models(&models_dir, &catalog);
     }
 
@@ -3097,10 +3688,16 @@ impl AgentHost {
         }
         let home = &self.opt.home;
         let device_cache = DataPaths::device_cache(home);
-        let chosen = std::fs::read_to_string(&device_cache)
+        let device_cache_json = std::fs::read_to_string(&device_cache)
             .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let chosen = device_cache_json
+            .as_ref()
             .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
+        let chosen_precision = device_cache_json
+            .as_ref()
+            .and_then(|v| v["chosen"]["precision"].as_str())
+            .and_then(br_contracts::embedding_models::EmbeddingPrecision::parse);
         // Sweep 13 N1: a benchmark older than the SigLIP 2 install never had SigLIP 2 to choose
         // (Setup's stage 2 writes device.json, then downloads SigLIP 2 on an NPU failure; a user
         // download comes later too), so it says nothing against keeping it.
@@ -3114,15 +3711,32 @@ impl AgentHost {
         };
         let chosen = chosen.filter(|_| bench_saw_siglip);
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
-        let ocr_keep = Self::ocr_keep(models_dir, &self.core.settings().current());
+        let cur = self.core.settings().current();
+        let ocr_keep = Self::ocr_keep(models_dir, &cur);
+        let ner_keep = Self::ner_keep(models_dir, catalog, &cur);
+        let lite = cur.inference.edition.trim() == "lite";
+        let emb_keep = Self::embedding_keep(models_dir, catalog, &cur, lite, chosen_precision);
         // Sweep 13 N12: changed under the selection lock (Setup may write it at the same time).
         let res = br_fetch::Selection::update(models_dir, |sel| {
-            // 0.4.5-beta.part2: only the OCR recogniser `ocr.model`/`ocr.precision` choose.
+            // 0.4.5-beta.part2: only the OCR recogniser `ocr.model`/`ocr.precision` choose, and
+            // only the NER variant for the NER device setting.
             sel.keep_only_in(
                 "ocr",
                 &br_contracts::ocr_models::choice_files(),
                 &ocr_keep,
             );
+            sel.keep_only_in(
+                "ner",
+                &br_contracts::ner_models::choice_files(),
+                &ner_keep,
+            );
+            if let Some((cid, ref files)) = emb_keep {
+                sel.keep_only_in(
+                    cid,
+                    &br_contracts::embedding_models::choice_files(lite),
+                    files,
+                );
+            }
             if let Some(model) = chosen
                 && !model.is_empty()
                 && model != br_fetch::selection::SIGLIP
@@ -3348,6 +3962,10 @@ impl AgentControl for AgentHost {
                 None
             },
             wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
+            developer_mode_used: {
+                self.sync_dev_mode_active(&s, false);
+                br_contracts::developer::taint_file_exists(&self.opt.home)
+            },
             reindex: self.reindex().and_then(|r| r.status()),
             gpu_yield: self.gpu_yield.status(&s),
         }
@@ -3391,6 +4009,9 @@ impl AgentControl for AgentHost {
 
     fn resume(&self, reason: &str) {
         Self::clear_for_resume(&self.pause, reason);
+        if let Some(g) = self.guard.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            g.refresh();
+        }
         if let Some(st) = self.store()
             && let Err(e) = st.end_pause_spans(Utc::now())
         {
@@ -3408,11 +4029,13 @@ impl AgentControl for AgentHost {
     }
 
     fn is_unlocked(&self) -> bool {
-        self.gate.is_ui_open(self.settings().security.require_unlock)
+        self.gate
+            .is_ui_open(br_contracts::developer::effective_require_unlock(&self.settings()))
     }
 
     fn is_unlocked_for_pipes(&self) -> bool {
-        self.gate.is_open(self.settings().security.require_unlock)
+        self.gate
+            .is_open(br_contracts::developer::effective_require_unlock(&self.settings()))
     }
 
     fn ui_presence(&self, presence: &str) {
@@ -3463,7 +4086,7 @@ impl AgentControl for AgentHost {
 
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
-        if !s.security.require_unlock {
+        if !br_contracts::developer::effective_require_unlock(&s) {
             self.gate.release_user_lock();
             // Sweep 12 Cc3: with no unlock required, the Unlock after a panic is what resumes.
             if !self.core.keys().needs_passphrase() {
@@ -3490,15 +4113,38 @@ impl AgentControl for AgentHost {
     }
 
     fn verify_user(&self, ct: &CancelToken) -> HelloVerifyResult {
+        self.verify_user_message(
+            "Confirm it is you to set a new BetterRecall unlock password",
+            ct,
+        )
+    }
+
+    fn verify_user_message(&self, message: &str, ct: &CancelToken) -> HelloVerifyResult {
         let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
-        self.core.keys().verify_user_detailed(
-            hwnd,
-            "Confirm it is you to set a new BetterRecall unlock password",
-            Some(&cancel_flag),
-        )
+        self.core
+            .keys()
+            .verify_user_detailed(hwnd, message, Some(&cancel_flag))
+    }
+
+    fn notify_privacy(&self, title: &str, body: &str) {
+        if let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            win.notify(title, body);
+        }
+    }
+
+    fn dismiss_privacy_restored_notice(&self) {
+        *self
+            .privacy_guard_notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn on_key_recovered(&self) {
@@ -3513,6 +4159,7 @@ impl AgentControl for AgentHost {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
                 AgentLog::info("store open after recovery code");
+                self.reconcile_settings_guard();
                 self.maintenance();
                 if let Some(sc) = self.scheduler() {
                     sc.signal();
@@ -3808,6 +4455,19 @@ impl AgentControl for AgentHost {
         })?;
         // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
         self.prune_stale_models();
+        let mut updated = self.current_bench().unwrap_or_else(|| BenchReport {
+            ts: Utc::now(),
+            took_ms: 0,
+            hardware: br_contracts::HardwareInfo::default(),
+            inference: None,
+            encoders: Vec::new(),
+            capture: None,
+            search: None,
+            recommendations: Vec::new(),
+            cpu_threads: None,
+        });
+        updated.inference = Some(res.clone());
+        self.apply_bench_report(updated);
         Ok(res)
     }
 
@@ -3859,6 +4519,7 @@ impl AgentControl for AgentHost {
         ));
         // 0.4.3: the benchmark wrote `cache\device.json`; prune what this PC does not use.
         self.prune_stale_models();
+        self.apply_bench_report(report.clone());
         Ok(report)
     }
 
@@ -3900,6 +4561,21 @@ impl AgentControl for AgentHost {
             ));
         }
         let (catalog, is_test) = self.effective_catalog()?;
+        // B3: serialize with any in-flight `apply_ocr_choice` so `selection.json` and the
+        // models folder lock never race, and read `live_settings` under the gate so the
+        // download matches the final OCR choice. Skip when another download is already active
+        // so `download_models` fails fast instead of blocking.
+        let _ocr_gate = if !target.eq_ignore_ascii_case("needed")
+            && !self.models_downloading.load(Ordering::Acquire)
+        {
+            Some(
+                self.ocr_choice_gate
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            )
+        } else {
+            None
+        };
         let live_settings = self.core.settings().current();
         // Sweep 10 M13: in Lite a single component outside the Lite set would be deleted again
         // at the next start; refuse it (whole sets stay allowed: the Full switch downloads
@@ -3961,13 +4637,28 @@ impl AgentControl for AgentHost {
                 sel.include(&catalog, target, None);
             }
             // 0.4.5-beta.part2: a whole-component or set download brings only the OCR recogniser
-            // the settings choose (a "needed" download brings the precision the worker asked for).
+            // and NER variant the settings choose (a "needed" download brings what the worker asked for).
             if !target.eq_ignore_ascii_case("needed") {
                 sel.keep_only_in(
                     "ocr",
                     &br_contracts::ocr_models::choice_files(),
                     &Self::ocr_keep(&models_dir, &live_settings),
                 );
+                sel.keep_only_in(
+                    "ner",
+                    &br_contracts::ner_models::choice_files(),
+                    &Self::ner_keep(&models_dir, &catalog, &live_settings),
+                );
+                let lite = live_settings.inference.edition.trim() == "lite";
+                if let Some((cid, ref files)) =
+                    Self::embedding_keep(&models_dir, &catalog, &live_settings, lite, None)
+                {
+                    sel.keep_only_in(
+                        cid,
+                        &br_contracts::embedding_models::choice_files(lite),
+                        files,
+                    );
+                }
             }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
@@ -4030,6 +4721,47 @@ impl AgentControl for AgentHost {
             // An edition switch deletes the other edition's models once its own set is in.
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
                 self.prune_stale_models();
+            } else if target.eq_ignore_ascii_case("ocr") {
+                // B3: refresh selection.json now that the chosen recogniser is on disk, then
+                // prune the previous recogniser before reporting "done".
+                let cur = self.core.settings().current();
+                let keep = Self::ocr_keep(&models_dir, &cur);
+                if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+                    sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
+                }) {
+                    AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+                }
+                self.tidy_models(&models_dir, &catalog);
+            } else if target.eq_ignore_ascii_case("ner") {
+                // Refresh selection.json now that the chosen NER variant is on disk, then prune
+                // the previous variant before reporting "done".
+                let cur = self.core.settings().current();
+                let keep = Self::ner_keep(&models_dir, &catalog, &cur);
+                if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+                    sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
+                }) {
+                    AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+                }
+                self.tidy_models(&models_dir, &catalog);
+            } else if target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_FULL)
+                || target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE)
+            {
+                let cur = self.core.settings().current();
+                let lite = target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE);
+                if let Some((cid, ref keep)) =
+                    Self::embedding_keep(&models_dir, &catalog, &cur, lite, None)
+                {
+                    if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+                        sel.keep_only_in(
+                            cid,
+                            &br_contracts::embedding_models::choice_files(lite),
+                            keep,
+                        );
+                    }) {
+                        AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+                    }
+                    self.tidy_models(&models_dir, &catalog);
+                }
             }
             if target.eq_ignore_ascii_case("full") {
                 self.queue_vectorless_screens_in_full();

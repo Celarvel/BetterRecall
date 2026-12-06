@@ -215,6 +215,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
             &hwcheck::hardware_profile(hw, hwcheck::intel_cpu()),
             &ctx.home,
             crate::edition::installed_edition(&ctx) == br_contracts::Edition::Lite,
+            catalog.as_ref(),
         )
     });
 

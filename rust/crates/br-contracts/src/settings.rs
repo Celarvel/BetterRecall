@@ -65,6 +65,8 @@ pub struct Settings {
     pub ai: AiSettings,
     #[serde(deserialize_with = "deser_or_default")]
     pub update: UpdateSettings,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub developer: DeveloperSettings,
 }
 
 /// Auto-update from GitHub Releases (R8). Off by default.
@@ -72,6 +74,16 @@ pub struct Settings {
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdateSettings {
     pub auto: bool,
+}
+
+/// Developer Mode: relaxes unlock, presence, settings guard, and install integrity enforcement
+/// and uses test vectors instead of AI models. Off by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeveloperSettings {
+    /// When true, security, privacy and integrity checks are relaxed for testing and fake
+    /// inference is enabled. Turning it on writes `<home>\developer-mode-used`.
+    pub mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -565,6 +577,7 @@ pub struct InferenceSettings {
     pub gpu_adapter: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub model_dir: String,
+    /// 0 is Automatic (picks from the last benchmark); explicit budgets are 70, 140 or 280.
     pub image_tokens: i32,
     pub idle_exit_s: i32,
     pub fake: bool,
@@ -579,6 +592,10 @@ pub struct InferenceSettings {
     /// 0.4.5: threads for background AI work on the CPU; 0 is Auto (efficiency cores on a hybrid
     /// CPU, else the benchmark's pick or a quarter of the logical processors).
     pub cpu_threads: i32,
+    /// Embedding model precision (`crate::embedding_models::EMBEDDING_PRECISIONS`): `auto`
+    /// (fastest passing precision on this device), `fp16`, or `int8`.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub embedding_precision: String,
 }
 
 impl Default for InferenceSettings {
@@ -587,12 +604,13 @@ impl Default for InferenceSettings {
             device: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
-            image_tokens: 140,
+            image_tokens: 0,
             idle_exit_s: 120,
             fake: false,
             edition: "full".to_string(),
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
+            embedding_precision: "auto".to_string(),
         }
     }
 }
@@ -606,6 +624,7 @@ pub struct GovernanceSettings {
     pub pause_on_battery: bool,
     /// 0.4.5: what BetterRecall does while another program runs AI work on the GPU (one of
     /// `GPU_YIELD_MODES`): `cpu` moves its models to the NPU or CPU, `pause` also holds indexing.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
     pub gpu_yield: String,
 }
 
@@ -1019,6 +1038,20 @@ fn non_empty_trimmed_len_128(s: &str) -> bool {
     (1..=128).contains(&n) && !s.trim().is_empty()
 }
 
+/// Concrete image token budgets supported by the vision embedder.
+pub const IMAGE_TOKEN_BUDGETS: [i32; 3] = [70, 140, 280];
+/// Fallback image token budget when `inference.imageTokens` is Automatic (0) and no benchmark applies.
+pub const IMAGE_TOKEN_FALLBACK: i32 = 140;
+
+/// Formats `inference.imageTokens` for status/diagnostics: `"Automatic (140)"` for 0, else `"140"`.
+pub fn format_image_tokens(setting: i32, resolved: i32) -> String {
+    if setting == 0 {
+        format!("Automatic ({resolved})")
+    } else {
+        resolved.to_string()
+    }
+}
+
 /// Allowed `security.foregroundRelockMin` values (0.4.3).
 pub const FOREGROUND_RELOCK_MIN: [i32; 3] = [15, 30, 60];
 /// Allowed `security.backgroundRelockMin` values; 0 relocks at once (0.4.3).
@@ -1038,7 +1071,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 87] = [
+    let rules: [(&'static str, bool); 88] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1120,7 +1153,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ),
         ("inference.gpuAdapter", non_empty_trimmed_len_128(&s.inference.gpu_adapter)),
         ("inference.modelDir", abs_or_empty(&s.inference.model_dir)),
-        ("inference.imageTokens", matches!(s.inference.image_tokens, 70 | 140 | 280)),
+        ("inference.imageTokens", matches!(s.inference.image_tokens, 0 | 70 | 140 | 280)),
         ("inference.idleExitS", range_i32(s.inference.idle_exit_s, 10, 3600)),
         (
             "inference.edition",
@@ -1133,6 +1166,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         (
             "inference.cpuThreads",
             range_i32(s.inference.cpu_threads, 0, crate::cpu_threads::CPU_THREADS_MAX),
+        ),
+        (
+            "inference.embeddingPrecision",
+            crate::embedding_models::EMBEDDING_PRECISIONS
+                .contains(&s.inference.embedding_precision.as_str()),
         ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
@@ -1245,4 +1283,58 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         return Some("ai.dailyTokens");
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_yield_null_deserializes_to_empty_string() {
+        let s: Settings = serde_json::from_str(r#"{"governance":{"gpuYield":null}}"#).unwrap();
+        assert_eq!(s.governance.gpu_yield, "");
+        assert_eq!(validate_settings(&s), Some("governance.gpuYield"));
+    }
+
+    #[test]
+    fn image_tokens_defaults_to_auto_validates_and_keeps_stored_140() {
+        let mut s = Settings::default();
+        assert_eq!(s.inference.image_tokens, 0);
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in [0, 70, 140, 280] {
+            s.inference.image_tokens = valid;
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        s.inference.image_tokens = 35;
+        assert_eq!(validate_settings(&s), Some("inference.imageTokens"));
+
+        let stored: Settings = serde_json::from_str(r#"{"inference":{"imageTokens":140}}"#).unwrap();
+        assert_eq!(stored.inference.image_tokens, 140);
+        assert_eq!(validate_settings(&stored), None);
+
+        assert_eq!(format_image_tokens(0, 140), "Automatic (140)");
+        assert_eq!(format_image_tokens(0, 280), "Automatic (280)");
+        assert_eq!(format_image_tokens(140, 140), "140");
+    }
+
+    #[test]
+    fn embedding_precision_defaults_to_auto_and_validates() {
+        let mut s = Settings::default();
+        assert_eq!(s.inference.embedding_precision, "auto");
+        assert_eq!(validate_settings(&s), None);
+
+        for valid in ["auto", "fp16", "int8"] {
+            s.inference.embedding_precision = valid.to_string();
+            assert_eq!(validate_settings(&s), None, "valid={valid}");
+        }
+        for invalid in ["", "fp32", "bf16"] {
+            s.inference.embedding_precision = invalid.to_string();
+            assert_eq!(
+                validate_settings(&s),
+                Some("inference.embeddingPrecision"),
+                "invalid={invalid}"
+            );
+        }
+    }
 }

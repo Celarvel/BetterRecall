@@ -1327,7 +1327,7 @@ fn process_grab(
     {
         let cpu0 = current_thread_cpu_ms();
         let ocr_sw = Instant::now();
-        let (result, permanent, why) = read_ocr(inner, &**reader, &g, red.entities(), ct);
+        let (result, permanent, why) = read_ocr(inner, &**reader, &g, red.ner_wanted(), ct);
         let ocr_ms = ocr_sw.elapsed().as_secs_f64() * 1000.0;
         inner.last_ocr_ms.store(ocr_ms.to_bits(), Ordering::Relaxed);
         add_f64_atomic(&inner.ocr_ms_total, ocr_ms);

@@ -18,6 +18,7 @@ use crate::engine::{EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput,
 use crate::hosting::{CpuTopology, FullSpeed, Log, PowerWatch, WorkerSettings};
 use crate::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
+    PrecisionCandidate, PrecisionRef,
 };
 use crate::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use crate::inference::gpu_selection::GpuSelection;
@@ -28,7 +29,7 @@ use crate::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
 use crate::models::catalog::ModelCatalog;
 use crate::models::embedder::Embedder;
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
-use crate::models::manifest::{ModelManifest, OcrRecSpec};
+use crate::models::manifest::{ModelManifest, OcrRecSpec, OcrSpec};
 use crate::models::ner::{NerGate, PiiNer};
 use crate::models::nsfw_gate::{NsfwCandidate, NsfwGate};
 use crate::models::ocr::windows_ocr::user_profile_languages;
@@ -48,13 +49,14 @@ const NSFW_LOADING: &str = "nsfw gate";
 pub const BENCH_TEXT: &str =
     "BetterRecall benchmark: quarterly sales spreadsheet, Tabelle mit Umsatzzahlen, bảng doanh thu.";
 
-type OutcomeKey = (String, String, Option<String>);
+type OutcomeKey = (String, String, Option<String>, Option<String>);
 
 fn outcome_key(o: &BenchOutcome) -> OutcomeKey {
     (
         o.model.clone(),
         o.device.id.clone(),
         o.text_device.as_ref().map(|d| d.id.clone()),
+        o.precision.clone(),
     )
 }
 
@@ -168,6 +170,43 @@ struct RealState {
     paddle_deferred: bool,
     /// PaddleOCR failed to load on the NPU: `npuElseWindowsOcr` then reads with Windows OCR.
     paddle_npu_failed: bool,
+    /// `replacesMain` recognisers that failed to load for a manifest hash: `(manifest_hash, name)`.
+    /// Skipped until the manifest changes or the worker restarts; warning logged once on insert.
+    failed_replaces_main: HashSet<(String, String)>,
+}
+
+/// Picks OCR recognisers in reading order; when `allow_replaces_main` is false, `replacesMain`
+/// entries are excluded so `main` (`rec[0]`) is selected as fallback.
+fn pick_ocr_recs(
+    spec: &OcrSpec,
+    present: &[OcrRecSpec],
+    codes: &[String],
+    allow_replaces_main: bool,
+) -> Vec<OcrRecSpec> {
+    let mut all: Vec<OcrRecSpec> = present
+        .iter()
+        .filter(|r| allow_replaces_main || !r.replaces_main)
+        .cloned()
+        .collect();
+    let main_present = spec
+        .rec
+        .first()
+        .is_some_and(|r| all.iter().any(|p| p.name == r.name));
+    if !main_present && !all.iter().any(|r| r.replaces_main) {
+        return Vec::new();
+    }
+    // Keep main first so pick_recognisers drops it (not a script) for `replacesMain`;
+    // with main's files absent its entry still stands there to be dropped.
+    if let Some(main) = spec.rec.first() {
+        match all.iter().position(|r| r.name == main.name) {
+            Some(i) => {
+                let m0 = all.remove(i);
+                all.insert(0, m0);
+            }
+            None => all.insert(0, main.clone()),
+        }
+    }
+    OcrMath::pick_recognisers(&all, codes)
 }
 
 /// 0.4.5-beta.part2: the OCR precision class of a device (the CPU, OpenVINO's NPU or iGPU, or a
@@ -316,6 +355,13 @@ impl RealEngine {
             .cloned()
     }
 
+    /// Device setting for `PiiNer`: CPU by default (runs on every OCR frame when any redaction
+    /// category is on, and must stay off the Intel iGPU during GPU yield), or an explicit
+    /// `igpu`/`gpu` choice on `ocr.device` when `inference.device` is not pinning models off GPU.
+    pub fn ner_device_setting(ocr_device: &str, inference_device: &str) -> &'static str {
+        br_contracts::ner_models::device_setting(ocr_device, inference_device)
+    }
+
     /// Snapshot of accelerators marked failed in this process (for tests).
     pub fn failed_devices(&self) -> Vec<String> {
         self.state
@@ -456,6 +502,7 @@ impl RealState {
             power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
             paddle_deferred: false,
             paddle_npu_failed: false,
+            failed_replaces_main: HashSet::new(),
         }
     }
 
@@ -475,6 +522,7 @@ impl RealState {
         s.gpus = self.gpus.clone();
         s.failed_devices = self.failed_devices.clone();
         s.replan_model = self.replan_model.clone();
+        s.failed_replaces_main = self.failed_replaces_main.clone();
         s.power = Arc::clone(&self.power);
         s
     }
@@ -520,6 +568,8 @@ impl RealState {
             self.whisper_device = o.whisper_device.take();
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
+        self.failed_replaces_main
+            .extend(o.failed_replaces_main.drain());
     }
 
     /// What hello leaves loading, in order: PaddleOCR (what keyframes wait for), the embedder,
@@ -566,10 +616,10 @@ impl RealState {
         steps
     }
 
-    /// Model id, revision and execution provider the embedder will have, while it still loads:
-    /// the cached device choice, else the only installed embedder. `None` when that is not known
-    /// (no device cache and both EmbeddingGemma 2 and SigLIP 2 installed, or none).
-    fn expected_embedder(&mut self) -> Option<(String, String, Option<String>)> {
+    /// Model id, revision, optional textRevision and execution provider the embedder will have,
+    /// while it still loads: the cached device choice, else the only installed embedder. `None`
+    /// when that is not known (no device cache and both embedders installed, or none).
+    fn expected_embedder(&mut self) -> Option<(String, String, Option<String>, Option<String>)> {
         let (primary, fallback, key) = self.models().ok()?;
         if let Some(cached) = DeviceCache::read(&DataPaths::device_cache(&self.home), &key)
             && let Some(cc) = cached.chosen
@@ -579,10 +629,17 @@ impl RealState {
             } else {
                 primary.as_ref()
             }?;
-            return Some((m.id.clone(), m.revision.clone(), Some(cc.ep)));
+            return Some((
+                m.id.clone(),
+                m.revision.clone(),
+                m.text_revision.clone(),
+                Some(cc.ep),
+            ));
         }
         match (primary, fallback) {
-            (Some(m), None) | (None, Some(m)) => Some((m.id, m.revision, None)),
+            (Some(m), None) | (None, Some(m)) => {
+                Some((m.id, m.revision, m.text_revision, None))
+            }
             _ => None,
         }
     }
@@ -696,11 +753,23 @@ impl RealState {
         &mut self,
         d: &DeviceInfo,
         text_only: bool,
+        precision: Option<&str>,
     ) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
-        if text_only && d.kind == DeviceKind::Cpu {
+        // The int8 embedding graphs use ONNX Runtime's dynamic quantization (MatMulInteger):
+        // OpenVINO runs them with wrong results (text cosine 0.83 on CPU, about 0 on the NPU vs
+        // ONNX Runtime), so on the CPU they always go through ONNX Runtime.
+        if (text_only || precision == Some("int8")) && d.kind == DeviceKind::Cpu {
             return self.cpu_ort_backend();
         }
         self.backend_for(d)
+    }
+
+    /// int8 embedding graphs run on the CPU (ONNX Runtime) and on ONNX Runtime devices only,
+    /// never through OpenVINO on a GPU or NPU (see `embedder_backend`).
+    fn precision_allowed_on(&mut self, d: &DeviceInfo, precision: &str) -> bool {
+        precision != "int8"
+            || d.kind == DeviceKind::Cpu
+            || self.backend_for(d).is_ok_and(|b| b.is_onnx_backend())
     }
 
     /// Devices for the text-only (Lite) embedder, in benchmark order: a DirectML card when
@@ -869,7 +938,11 @@ impl RealState {
             runtime_version: b.version().to_string(),
             npu_driver: b.npu_driver_version().to_string(),
             model_hash,
-            setting: DeviceCacheKey::setting_of(&self.embedder_setting(), &self.s.gpu_adapter),
+            setting: DeviceCacheKey::setting_of_with_precision(
+                &self.embedder_setting(),
+                &self.s.gpu_adapter,
+                &self.s.embedding_precision,
+            ),
             image_tokens: self.s.image_tokens,
         };
         Ok((primary, fallback, key))
@@ -933,8 +1006,14 @@ impl RealState {
             return Ok(None);
         };
         let text_only = m.is_text_only();
-        // As `embedder_backend` picks for the CPU: ONNX Runtime for a text-only graph, else main.
-        let backend = if text_only {
+        let precision = self
+            .choice
+            .as_ref()
+            .and_then(|c| c.precision.clone())
+            .or_else(|| m.available_precisions().into_iter().next());
+        // As `embedder_backend` picks for the CPU: ONNX Runtime for a text-only or int8 graph,
+        // else main.
+        let backend = if text_only || precision.as_deref() == Some("int8") {
             self.cpu_ort_backend()?
         } else {
             self.main_backend()?
@@ -954,13 +1033,14 @@ impl RealState {
             CpuTopology::set_session_threads(n);
             // No compile cache: a cached CPU blob may keep the thread count it was compiled with.
             let timed = (|| -> Result<f64, WorkerError> {
-                let mut e = Embedder::new(
+                let mut e = Embedder::with_precision(
                     Arc::clone(&backend),
                     dev.clone(),
                     m.clone(),
                     self.s.image_tokens,
                     None,
                     Some(dev.clone()),
+                    precision.clone(),
                 )?;
                 e.load_all(true, true)?;
                 let (_, ms) = if text_only {
@@ -1062,20 +1142,26 @@ impl RealState {
             if let (Some(d), Some(td), Some(manifest)) = (dev, text_dev, m) {
                 let started = Instant::now();
                 let compiled = self.compiled_dir(manifest, &key);
-                let backend = self.embedder_backend(&d, text_only)?;
-                let mut e = Embedder::new(
+                let backend = self.embedder_backend(&d, text_only, cc.precision.as_deref())?;
+                let mut e = Embedder::with_precision(
                     backend,
                     d,
                     manifest.clone(),
                     self.s.image_tokens,
                     Some(compiled),
                     Some(td),
+                    cc.precision.clone(),
                 )?;
                 match e.load_all(true, true) {
                     Ok(()) => {
                         let ms = started.elapsed().as_millis();
+                        let prec_note = cc
+                            .precision
+                            .as_deref()
+                            .map(|p| format!(" [{p}]"))
+                            .unwrap_or_default();
                         Log::info(&format!(
-                            "device from cache: {} {} {}, load {ms} ms",
+                            "device from cache: {} {} {}{prec_note}, load {ms} ms",
                             cc.device, cc.ep, cc.model
                         ));
                         self.embedder = Some(e);
@@ -1135,6 +1221,10 @@ impl RealState {
             allowed.clone()
         };
 
+        let mut fp16_cpu_ref: Option<PrecisionRef> = primary
+            .as_ref()
+            .and_then(|p| DeviceCache::read_fp16_ref(&cache_path, &p.hash));
+
         if let Some(ref p) = primary {
             self.bench_model(
                 p,
@@ -1143,6 +1233,7 @@ impl RealState {
                 &mut outcomes,
                 &mut keep,
                 &allowed_ids,
+                &mut fp16_cpu_ref,
             )?;
         }
         let npu_primary_failed = outcomes
@@ -1173,6 +1264,7 @@ impl RealState {
             } else {
                 allowed.clone()
             };
+            let mut no_ref: Option<PrecisionRef> = None;
             self.bench_model(
                 fb,
                 &fb_devices,
@@ -1180,6 +1272,7 @@ impl RealState {
                 &mut outcomes,
                 &mut keep,
                 &allowed_ids,
+                &mut no_ref,
             )?;
         }
 
@@ -1275,6 +1368,7 @@ impl RealState {
             } else {
                 None
             },
+            precision: chosen.precision.clone(),
         };
         if force {
             self.failed_devices.remove(&new_choice.device_id);
@@ -1300,6 +1394,7 @@ impl RealState {
                 key: Some(key),
                 chosen: Some(new_choice.clone()),
                 bench: Some(result.clone()),
+                fp16_cpu_ref,
                 written_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             };
             if let Err(e) = DeviceCache::write(&cache_path, &file) {
@@ -1327,6 +1422,7 @@ impl RealState {
         Ok(result)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bench_model(
         &mut self,
         m: &ModelManifest,
@@ -1335,6 +1431,7 @@ impl RealState {
         outcomes: &mut Vec<BenchOutcome>,
         keep: &mut HashMap<OutcomeKey, Embedder>,
         keep_ids: &HashSet<String>,
+        fp16_cpu_ref: &mut Option<PrecisionRef>,
     ) -> Result<(), WorkerError> {
         let image = RealEngine::bench_image();
         let mut ref_img: Option<Vec<f32>> = None;
@@ -1351,6 +1448,173 @@ impl RealState {
                 .cloned(),
         );
         let cpu = devices.iter().find(|d| d.kind == DeviceKind::Cpu).cloned();
+
+        if m.has_precisions() {
+            // Compute the fp16 CPU reference once per manifest hash (or reuse the cached one).
+            if fp16_cpu_ref
+                .as_ref()
+                .is_none_or(|r| r.model_hash != m.hash)
+                && m.precision_present("fp16")
+                && let Some(ref c) = cpu
+            {
+                let mut tmp_img = None;
+                let mut tmp_txt = None;
+                let _ = self.bench_one_precision(
+                    m,
+                    c,
+                    c,
+                    key,
+                    &image,
+                    Some("fp16"),
+                    true,
+                    &mut tmp_img,
+                    &mut tmp_txt,
+                    None,
+                );
+                if let Some(rt) = tmp_txt {
+                    *fp16_cpu_ref = Some(PrecisionRef {
+                        model_hash: m.hash.clone(),
+                        image: tmp_img.unwrap_or_default(),
+                        text: rt,
+                    });
+                }
+            }
+            if let Some(ref r) = *fp16_cpu_ref
+                && r.model_hash == m.hash
+            {
+                if !r.image.is_empty() {
+                    ref_img = Some(r.image.clone());
+                }
+                if !r.text.is_empty() {
+                    ref_txt = Some(r.text.clone());
+                }
+            }
+
+            let pref = self.s.embedding_precision.clone();
+            let forced = matches!(pref.as_str(), "fp16" | "int8");
+            // Precisions to measure in order: forced first (then fallback), or all available for auto.
+            let mut try_precisions: Vec<String> = if forced {
+                let mut v = Vec::new();
+                if m.precision_present(&pref) {
+                    v.push(pref.clone());
+                } else {
+                    // Report missing forced precision files so the agent can offer/fetch them.
+                    let missing_files: Vec<String> = m
+                        .text
+                        .iter()
+                        .map(|t| t.file.as_str())
+                        .chain(m.vision.iter().map(|v| v.file.as_str()))
+                        .map(|f| br_contracts::embedding_models::precision_file(f, &pref))
+                        .filter(|f| m.is_absent(f))
+                        .collect();
+                    if !missing_files.is_empty() {
+                        let refs: Vec<&str> = missing_files.iter().map(String::as_str).collect();
+                        crate::models::needs::need(m, &refs);
+                    }
+                    Log::warn(&format!(
+                        "{}: forced precision {pref} is not on disk; trying fallback",
+                        m.name
+                    ));
+                }
+                for p in m.available_precisions() {
+                    if p != pref {
+                        v.push(p);
+                    }
+                }
+                v
+            } else {
+                m.available_precisions()
+            };
+            if try_precisions.is_empty() {
+                try_precisions = m.precisions.clone();
+            }
+
+            for dev in order {
+                let should_keep = keep_ids.contains(&dev.id);
+                let mut dev_outcomes: Vec<BenchOutcome> = Vec::new();
+                for prec in &try_precisions {
+                    if !self.precision_allowed_on(&dev, prec) {
+                        continue;
+                    }
+                    let o = self.bench_one_precision(
+                        m,
+                        &dev,
+                        &dev,
+                        key,
+                        &image,
+                        Some(prec.as_str()),
+                        false,
+                        &mut ref_img,
+                        &mut ref_txt,
+                        if should_keep { Some(keep) } else { None },
+                    );
+                    let passed = o.ok;
+                    dev_outcomes.push(o);
+                    // When forced precision passes on this device, no need to measure the fallback.
+                    if forced && prec == &pref && passed {
+                        break;
+                    }
+                }
+                let candidates: Vec<PrecisionCandidate> = dev_outcomes
+                    .iter()
+                    .map(|o| PrecisionCandidate {
+                        precision: o.precision.clone().unwrap_or_default(),
+                        ok: o.ok,
+                        total_ms: o.image_ms + o.text_ms,
+                        cosine: o.cosine,
+                        error: o.error.clone(),
+                    })
+                    .collect();
+                let picked = DevicePolicy::choose_precision(&pref, &candidates);
+                let winner = match picked {
+                    Some((cand, fell_back)) => {
+                        if fell_back {
+                            Log::warn(&format!(
+                                "{}: forced precision {pref} failed on {}; falling back to {}",
+                                m.name, dev.id, cand.precision
+                            ));
+                        }
+                        dev_outcomes
+                            .into_iter()
+                            .find(|o| o.precision.as_deref() == Some(cand.precision.as_str()) && o.ok)
+                    }
+                    None => dev_outcomes.into_iter().next(),
+                };
+                if let Some(o) = winner {
+                    let try_split = !o.ok
+                        && dev.kind != DeviceKind::Cpu
+                        && ref_img.is_some()
+                        && m.vision
+                            .iter()
+                            .any(|v| v.fusion.as_ref().is_some_and(|f| f.inputs_embeds.is_some()));
+                    let split_prec = o.precision.clone();
+                    outcomes.push(o);
+                    if try_split && let Some(ref c) = cpu {
+                        let same_backend = match (self.backend_for(&dev), self.backend_for(c)) {
+                            (Ok(b1), Ok(b2)) => Arc::ptr_eq(&b1, &b2),
+                            _ => false,
+                        };
+                        if same_backend {
+                            let split_o = self.bench_one_precision(
+                                m,
+                                &dev,
+                                c,
+                                key,
+                                &image,
+                                split_prec.as_deref(),
+                                false,
+                                &mut ref_img,
+                                &mut ref_txt,
+                                if should_keep { Some(keep) } else { None },
+                            );
+                            outcomes.push(split_o);
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+
         for dev in order {
             let should_keep = keep_ids.contains(&dev.id);
             let o = self.bench_one(
@@ -1405,40 +1669,78 @@ impl RealState {
         ref_txt: &mut Option<Vec<f32>>,
         keep: Option<&mut HashMap<OutcomeKey, Embedder>>,
     ) -> BenchOutcome {
+        self.bench_one_precision(
+            m, dev, text_dev, key, image, None, false, ref_img, ref_txt, keep,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bench_one_precision(
+        &mut self,
+        m: &ModelManifest,
+        dev: &DeviceInfo,
+        text_dev: &DeviceInfo,
+        key: &DeviceCacheKey,
+        image: &RgbImage,
+        precision: Option<&str>,
+        computing_fp16_ref: bool,
+        ref_img: &mut Option<Vec<f32>>,
+        ref_txt: &mut Option<Vec<f32>>,
+        keep: Option<&mut HashMap<OutcomeKey, Embedder>>,
+    ) -> BenchOutcome {
         let where_str = if dev.id == text_dev.id {
             dev.id.clone()
         } else {
             format!("{}+text:{}", dev.id, text_dev.id)
         };
+        let prec_tag = precision.map(|p| format!(" [{p}]")).unwrap_or_default();
         let dir = self.compiled_dir(m, key);
         let blobs_before = count_files(&dir);
         let text_only = m.is_text_only();
+        let is_multi_prec = precision.is_some();
         let attempt = (|| -> Result<(Embedder, BenchOutcome), WorkerError> {
             let started = Instant::now();
-            let backend = self.embedder_backend(dev, text_only)?;
+            let backend = self.embedder_backend(dev, text_only, precision)?;
             let is_ov = backend.is_openvino_backend();
-            let mut e = Embedder::new(
+            let target_tokens = if computing_fp16_ref {
+                140
+            } else {
+                self.s.image_tokens
+            };
+            let mut e = Embedder::with_precision(
                 backend,
                 dev.clone(),
                 m.clone(),
-                self.s.image_tokens,
+                target_tokens,
                 Some(dir.clone()),
                 Some(text_dev.clone()),
+                precision.map(str::to_string),
             )?;
             e.load_all(true, true)?;
             let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
             let cached = is_ov && count_files(&dir) == blobs_before;
-            let runs = if dev.kind == DeviceKind::Cpu { 1 } else { 3 };
+            let runs = if dev.kind == DeviceKind::Cpu || computing_fp16_ref {
+                1
+            } else {
+                3
+            };
             // Text-only (Lite): the device is picked on text embedding alone.
             let (img, img_ms) = if text_only {
                 (Vec::new(), 0.0)
+            } else if is_multi_prec && target_tokens != 140 {
+                // Self-test at fixed 140 tokens, latency at configured budget.
+                let (_, ms) = time_fn(|| e.embed_image(image, None), runs)?;
+                let self_img = e.embed_image(image, Some(140))?;
+                (self_img, ms)
             } else {
                 time_fn(|| e.embed_image(image, None), runs)?
             };
             let text_runs = if dev.kind == text_dev.kind { runs } else { 1 };
             let (txt, txt_ms) = time_fn(|| e.embed_text(BENCH_TEXT, TextKind::Query), text_runs)?;
             let nan = VectorMath::has_non_finite(&img) || VectorMath::has_non_finite(&txt);
-            let cos = if dev.kind == DeviceKind::Cpu && text_dev.kind == DeviceKind::Cpu {
+            let cos = if computing_fp16_ref
+                || (!is_multi_prec && dev.kind == DeviceKind::Cpu && text_dev.kind == DeviceKind::Cpu)
+            {
                 if nan {
                     return Err(WorkerError::DeviceFailed(
                         "CPU reference output contains NaN".to_string(),
@@ -1447,6 +1749,23 @@ impl RealState {
                 *ref_img = Some(img);
                 *ref_txt = Some(txt);
                 1.0
+            } else if is_multi_prec {
+                // Compare against the cached/computed fp16 CPU reference when present; if fp16 was
+                // pruned on this PC and no ref is cached, finiteness alone gates acceptance.
+                match (ref_img.as_deref(), ref_txt.as_deref()) {
+                    (ri, Some(rt)) => {
+                        let c1 = if text_only {
+                            1.0
+                        } else if let Some(ri) = ri {
+                            VectorMath::cosine(&img, ri).unwrap_or(f64::NAN)
+                        } else {
+                            1.0
+                        };
+                        let c2 = VectorMath::cosine(&txt, rt).unwrap_or(f64::NAN);
+                        c1.min(c2)
+                    }
+                    _ => 1.0,
+                }
             } else {
                 let (Some(ri), Some(rt)) = (ref_img.as_deref(), ref_txt.as_deref()) else {
                     return Err(WorkerError::DeviceFailed("no CPU reference".to_string()));
@@ -1459,13 +1778,20 @@ impl RealState {
                 let c2 = VectorMath::cosine(&txt, rt).unwrap_or(f64::NAN);
                 c1.min(c2)
             };
-            let ok = DevicePolicy::accept(cos, nan);
+            let (ok, min_cos) = if is_multi_prec {
+                (
+                    DevicePolicy::accept_precision(cos, nan),
+                    DevicePolicy::PRECISION_MIN_COSINE,
+                )
+            } else {
+                (DevicePolicy::accept(cos, nan), DevicePolicy::MIN_COSINE)
+            };
             let err = if ok {
                 None
             } else if nan {
                 Some("output contains NaN".to_string())
             } else {
-                Some(format!("cosine {cos:.4} below {}", DevicePolicy::MIN_COSINE))
+                Some(format!("cosine {cos:.4} below {min_cos}"))
             };
             let o = BenchOutcome {
                 device: dev.clone(),
@@ -1478,6 +1804,7 @@ impl RealState {
                 compile_ms,
                 text_device: Some(text_dev.clone()),
                 compile_cached: cached,
+                precision: precision.map(str::to_string),
             };
             let dropped = if e.dropped_lengths.is_empty() {
                 String::new()
@@ -1486,7 +1813,7 @@ impl RealState {
                 format!(" dropped lengths [{}]", items.join(","))
             };
             Log::info(&format!(
-                "bench {} {where_str}: ok={ok} compile={compile_ms:.0}ms image={img_ms:.1}ms text={txt_ms:.1}ms cos={cos:.6}{dropped}",
+                "bench {} {where_str}{prec_tag}: ok={ok} compile={compile_ms:.0}ms image={img_ms:.1}ms text={txt_ms:.1}ms cos={cos:.6}{dropped}",
                 m.name
             ));
             Ok((e, o))
@@ -1506,7 +1833,7 @@ impl RealState {
                     WorkerError::DeviceFailed(detail) => WorkerErrors::clean(detail),
                     other => other.wire_message(),
                 };
-                Log::warn(&format!("bench {} {where_str} failed: {msg}", m.name));
+                Log::warn(&format!("bench {} {where_str}{prec_tag} failed: {msg}", m.name));
                 BenchOutcome {
                     device: dev.clone(),
                     model: m.name.clone(),
@@ -1518,6 +1845,7 @@ impl RealState {
                     compile_ms: 0.0,
                     text_device: Some(text_dev.clone()),
                     compile_cached: false,
+                    precision: precision.map(str::to_string),
                 }
             }
         }
@@ -1749,9 +2077,21 @@ impl RealState {
         // 0.4.3: files missing on this PC are skipped and offered for download; the rest read.
         // 0.4.5: every recogniser present takes part (the others load on first use), so text in
         // a script outside the profile languages is still read.
+        // When a `replacesMain` recogniser is chosen and has not failed to load, omit `main`
+        // (`spec.rec[0]`) from the needed list; if the chosen recogniser later fails to load,
+        // `main` is marked needed again below.
+        let main_replaced = rec_all.iter().any(|r| {
+            r.replaces_main
+                && !self
+                    .failed_replaces_main
+                    .contains(&(m.hash.clone(), r.name.clone()))
+        });
+        let main_name = spec.rec.first().map(|r| r.name.as_str());
         let absent: Vec<&str> = rec_all
             .iter()
-            .filter(|r| r.model.is_empty())
+            .filter(|r| {
+                r.model.is_empty() && !(main_replaced && main_name == Some(r.name.as_str()))
+            })
             .flat_map(|r| [r.file.as_str(), r.dict.as_str()])
             .chain(rec_all.iter().filter(|r| !r.model.is_empty()).map(|r| r.dict.as_str()))
             .filter(|f| m.is_absent(f))
@@ -1762,6 +2102,13 @@ impl RealState {
         let present: Vec<OcrRecSpec> = rec_all
             .iter()
             .filter(|r| {
+                if r.replaces_main
+                    && self
+                        .failed_replaces_main
+                        .contains(&(m.hash.clone(), r.name.clone()))
+                {
+                    return false;
+                }
                 if !r.model.is_empty() {
                     return !br_absent && !m.is_absent(&r.dict);
                 }
@@ -1769,24 +2116,7 @@ impl RealState {
             })
             .cloned()
             .collect();
-        let main_present = spec.rec.first().is_some_and(|r| present.iter().any(|p| p.name == r.name));
-        let recs = if main_present || present.iter().any(|r| r.replaces_main) {
-            let mut all = present.clone();
-            // Keep main first so pick_recognisers drops it (not a script) for `replacesMain`;
-            // with main's files absent its entry still stands there to be dropped.
-            if let Some(main) = spec.rec.first() {
-                match all.iter().position(|r| r.name == main.name) {
-                    Some(i) => {
-                        let m0 = all.remove(i);
-                        all.insert(0, m0);
-                    }
-                    None => all.insert(0, main.clone()),
-                }
-            }
-            OcrMath::pick_recognisers(&all, &codes)
-        } else {
-            Vec::new()
-        };
+        let recs = pick_ocr_recs(spec, &present, &codes, true);
         if recs.is_empty() || m.is_absent(&spec.det.file) {
             return Err(WorkerError::ModelNotInstalled(
                 ModelCatalog::OCR.to_string(),
@@ -1808,6 +2138,68 @@ impl RealState {
             let p = OcrPrecision::resolve(&self.s.ocr_precision, ocr_device_class(&c.device), lite);
             crate::models::needs::need(&m, &[chosen.file(p)]);
         }
+        match self.try_build_ocr(&m, spec, &recs, &cands) {
+            Ok((o, npu_failed)) => {
+                self.paddle_npu_failed |= npu_failed;
+                self.ocr = Some(o);
+                Ok(())
+            }
+            Err((err, npu_failed)) => {
+                // If the `replacesMain` recogniser failed to load and `main` is present on disk,
+                // fall back to `main` for this manifest hash instead of failing every read.
+                if recs.first().is_some_and(|r| r.replaces_main) {
+                    let fallback = pick_ocr_recs(spec, &present, &codes, false);
+                    if !fallback.is_empty() {
+                        let failed_name = recs[0].name.clone();
+                        let fallback_name = fallback[0].name.clone();
+                        if let Ok((o, fb_npu_failed)) =
+                            self.try_build_ocr(&m, spec, &fallback, &cands)
+                        {
+                            if self
+                                .failed_replaces_main
+                                .insert((m.hash.clone(), failed_name.clone()))
+                            {
+                                let detail = match &err {
+                                    WorkerError::Internal(d) | WorkerError::DeviceFailed(d) => {
+                                        WorkerErrors::clean(d)
+                                    }
+                                    other => other.wire_message(),
+                                };
+                                Log::warn(&format!(
+                                    "ocr: {failed_name} recogniser failed to load, falling back to {fallback_name}: {detail}"
+                                ));
+                            }
+                            self.paddle_npu_failed |= fb_npu_failed;
+                            self.ocr = Some(o);
+                            return Ok(());
+                        }
+                    } else if !matches!(&err, WorkerError::DeviceFailed(d) if d == "ocr has no device")
+                        && let Some(main) = spec.rec.first()
+                    {
+                        let main_absent: Vec<&str> = [main.file.as_str(), main.dict.as_str()]
+                            .into_iter()
+                            .filter(|f| m.is_absent(f))
+                            .collect();
+                        if !main_absent.is_empty() {
+                            crate::models::needs::need(&m, &main_absent);
+                        }
+                    }
+                }
+                self.paddle_npu_failed |= npu_failed;
+                Err(err)
+            }
+        }
+    }
+
+    fn try_build_ocr(
+        &self,
+        m: &ModelManifest,
+        spec: &OcrSpec,
+        recs: &[OcrRecSpec],
+        cands: &[BackendCandidate],
+    ) -> Result<(PaddleOcr, bool), (WorkerError, bool)> {
+        let lite = self.s.lite_edition;
+        let chosen = OcrModel::resolve(&self.s.ocr_model, lite);
         // 0.4.5: script recognisers run on the CPU when main gets an NPU or GPU (no per-shape
         // compiles for recognisers that read a few lines a day).
         let cpu = cands
@@ -1815,13 +2207,14 @@ impl RealState {
             .find(|c| c.device.kind == DeviceKind::Cpu)
             .map(|c| (Arc::clone(&c.backend), c.device.clone(), c.cache_dir.clone()));
         let mut last: Option<String> = None;
+        let mut npu_failed = false;
         for c in cands {
             let started = Instant::now();
             let script_cpu = if c.device.kind == DeviceKind::Cpu { None } else { cpu.clone() };
             // 0.4.5-beta.part2: the BetterRecall recogniser in this device's precision, or the
             // closest one on disk (int8 never leaves the CPU); the wanted file is offered for
             // download when another one stands in.
-            let mut recs_c = recs.clone();
+            let mut recs_c = recs.to_vec();
             if let Some(i) = recs_c.iter().position(|r| !r.model.is_empty()) {
                 let class = ocr_device_class(&c.device);
                 let want = OcrPrecision::resolve(&self.s.ocr_precision, class, lite);
@@ -1832,7 +2225,7 @@ impl RealState {
                     .find(|f| m.has_file(f));
                 let wanted_ok = class == OcrDeviceClass::Cpu || !want.cpu_only();
                 if pick != Some(chosen.file(want)) && wanted_ok {
-                    crate::models::needs::need(&m, &[chosen.file(want)]);
+                    crate::models::needs::need(m, &[chosen.file(want)]);
                 }
                 match pick {
                     Some(f) => recs_c[i].file = f.to_string(),
@@ -1843,6 +2236,9 @@ impl RealState {
                             want.as_str(),
                             NsfwDevicePlan::label(&c.device)
                         ));
+                        if c.device.kind == DeviceKind::Npu {
+                            npu_failed = true;
+                        }
                         continue;
                     }
                 }
@@ -1853,7 +2249,7 @@ impl RealState {
             match PaddleOcr::new(
                 Arc::clone(&c.backend),
                 c.device.clone(),
-                &m,
+                m,
                 &recs_c,
                 c.cache_dir.as_deref(),
                 None,
@@ -1877,9 +2273,8 @@ impl RealState {
                         started.elapsed().as_millis()
                     ));
                     let used: Vec<&str> = used.iter().map(String::as_str).collect();
-                    crate::models::needs::used(&m, &used);
-                    self.ocr = Some(o);
-                    return Ok(());
+                    crate::models::needs::used(m, &used);
+                    return Ok((o, npu_failed));
                 }
                 Err(WorkerError::DeviceFailed(detail)) => {
                     let msg = WorkerErrors::clean(&detail);
@@ -1890,20 +2285,23 @@ impl RealState {
                         c.device.id
                     ));
                     if c.device.kind == DeviceKind::Npu {
-                        self.paddle_npu_failed = true;
+                        npu_failed = true;
                     }
                     last = Some(msg);
                 }
                 Err(e) => {
                     // C14: non-device/config failures abort immediately so hello stays isolated.
-                    return Err(e);
+                    return Err((e, npu_failed));
                 }
             }
         }
-        Err(WorkerError::DeviceFailed(match last {
-            None => "ocr has no device".to_string(),
-            Some(l) => format!("ocr failed on every device ({l})"),
-        }))
+        Err((
+            WorkerError::DeviceFailed(match last {
+                None => "ocr has no device".to_string(),
+                Some(l) => format!("ocr failed on every device ({l})"),
+            }),
+            npu_failed,
+        ))
     }
 
     fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
@@ -1925,19 +2323,66 @@ impl RealState {
         }
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()))?;
-        let cands = self.candidates("auto", "auto", "ner", &m.hash, false, false)?;
+        let spec = m
+            .ner
+            .as_ref()
+            .ok_or_else(|| WorkerError::Internal("ner manifest lacks ner".into()))?;
+        if !spec.tokenizer.is_empty() && m.is_absent(&spec.tokenizer) {
+            crate::models::needs::need(&m, &[spec.tokenizer.as_str()]);
+            return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
+        }
+        let setting = RealEngine::ner_device_setting(&self.s.ocr_device, &self.s.device);
+        let gpu_adapter = self.s.gpu_adapter.clone();
+        let cands = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false)?;
+        let had_cands = !cands.is_empty();
+        let mut any_file = false;
         let mut last: Option<String> = None;
         for c in cands {
+            let on_cpu = c.device.kind == DeviceKind::Cpu;
+            let want = if on_cpu && !spec.cpu_file.is_empty() {
+                spec.cpu_file.as_str()
+            } else {
+                spec.file.as_str()
+            };
+            let pick = if on_cpu && !spec.cpu_file.is_empty() && m.has_file(&spec.cpu_file) {
+                Some(spec.cpu_file.as_str())
+            } else if m.has_file(&spec.file) {
+                Some(spec.file.as_str())
+            } else {
+                None
+            };
+            if pick != Some(want) && !want.is_empty() {
+                crate::models::needs::need(&m, &[want]);
+            }
+            let Some(file) = pick else {
+                Log::info(&format!(
+                    "ner: {want} not on disk for {}; next device",
+                    NsfwDevicePlan::label(&c.device)
+                ));
+                continue;
+            };
+            any_file = true;
             let started = Instant::now();
-            match PiiNer::new(c.backend.as_ref(), &c.device, &m, c.cache_dir.as_deref()) {
+            match PiiNer::new_with_file(
+                c.backend.as_ref(),
+                &c.device,
+                &m,
+                file,
+                c.cache_dir.as_deref(),
+            ) {
                 Ok(n) => {
                     let label = NsfwDevicePlan::label(&c.device);
                     Log::info(&format!(
-                        "ner on {label} ({} {}), load {} ms",
+                        "ner on {label} ({} {}): {file}, load {} ms",
                         c.device.ep,
                         c.device.id,
                         started.elapsed().as_millis()
                     ));
+                    if spec.tokenizer.is_empty() {
+                        crate::models::needs::used(&m, &[file]);
+                    } else {
+                        crate::models::needs::used(&m, &[file, spec.tokenizer.as_str()]);
+                    }
                     self.ner = Some(n);
                     return Ok(());
                 }
@@ -1955,6 +2400,9 @@ impl RealState {
                     last = Some(msg);
                 }
             }
+        }
+        if !any_file && had_cands {
+            return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
         }
         Err(WorkerError::DeviceFailed(match last {
             None => "ner has no device".to_string(),
@@ -2174,21 +2622,24 @@ impl IWorkerEngine for RealEngine {
         let mut st = self.state.lock().expect("real engine lock");
         let mut device = "CPU".to_string();
         let mut ep = backend_ep;
-        let mut model = "google/embeddinggemma-2".to_string();
+        let mut model = br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string();
         let mut rev = String::new();
+        let mut text_revision: Option<String> = None;
         if let (Some(c), Some(e)) = (&st.choice, &st.embedder) {
             device = c.device.clone();
             ep = c.ep.clone();
             model = e.manifest.id.clone();
             rev = e.manifest.revision.clone();
+            text_revision = e.manifest.text_revision.clone();
         } else if st.preload.embedder {
             // Still loading: no device is claimed ("none" shows as "Not loaded"); the first reply
             // after the load names it. Model and revision are said when they are already certain,
             // so the agent can accept the embedding space.
             device = "none".to_string();
-            if let Some((m, r, e)) = st.expected_embedder() {
+            if let Some((m, r, tr, e)) = st.expected_embedder() {
                 model = m;
                 rev = r;
+                text_revision = tr;
                 if let Some(e) = e {
                     ep = e;
                 }
@@ -2217,8 +2668,13 @@ impl IWorkerEngine for RealEngine {
             None
         } else {
             ModelCatalog::load(&st.s.model_dir, ModelCatalog::OCR).and_then(|m| {
-                m.ocr_model_id(
+                let allow_replaces_main = !st
+                    .failed_replaces_main
+                    .iter()
+                    .any(|(hash, _)| hash == &m.hash);
+                m.ocr_model_id_with(
                     OcrModel::resolve(&st.s.ocr_model, st.s.lite_edition).manifest_model(),
+                    allow_replaces_main,
                 )
             })
         };
@@ -2236,6 +2692,7 @@ impl IWorkerEngine for RealEngine {
             ocr_device,
             image_embedding,
             ocr_model,
+            text_revision,
         })
     }
 
@@ -2529,7 +2986,17 @@ impl IWorkerEngine for RealEngine {
                             Log::info("ocr: Windows OCR reads while PaddleOCR loads");
                         }
                     }
-                    OcrRoute::Paddle => break st.ocr_onnx(rgb).map(|l| (l, "onnx")),
+                    OcrRoute::Paddle => match st.ocr_onnx(rgb) {
+                        Ok(l) => break Ok((l, "onnx")),
+                        Err(e) if !prefer_windows && st.ocr_prefers_windows() => {
+                            Log::info(&format!(
+                                "ocr: PaddleOCR unavailable on NPU ({}): falling back to Windows OCR",
+                                e.wire_message()
+                            ));
+                            continue;
+                        }
+                        Err(e) => break Err(e),
+                    },
                     OcrRoute::WaitForPaddle => {
                         let left = wait_until.saturating_duration_since(Instant::now());
                         if left.is_zero() {

@@ -5,7 +5,9 @@
 //! install/data layout, and Whisper language table shared across BetterRecall crates.
 
 pub mod cpu_threads;
+pub mod developer;
 pub mod edition;
+pub mod embedding_models;
 pub mod framing;
 pub mod gpu_yield;
 pub mod json;
@@ -15,7 +17,9 @@ pub mod logfiles;
 pub mod mcp_tools;
 pub mod model_files;
 pub mod models;
+pub mod ner_models;
 pub mod ocr_models;
+pub mod privacy_guard;
 pub mod settings;
 pub mod text;
 pub mod whisper_languages;
@@ -55,12 +59,18 @@ pub use models::{
     TranscriptSegment, UnlockReply, UpdateProgress, UpdateStatus, VersionReply, WorkerHello,
     WorkerRequest, WorkerResponse,
 };
+pub use privacy_guard::{
+    GUARDED_PRIVACY_KEYS, apply_guarded_key, extract_guarded_values, restore_weakened_keys,
+    weakened_keys,
+};
 pub use settings::{
-    AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, GovernanceSettings,
-    HotkeySettings, IndexSettings, InferenceSettings, IpcSettings, KeyframeSettings, LogSettings,
-    McpSettings, OcrSettings, PrivacySettings, ReplaySettings, RetentionSettings, SecuritySettings,
-    Settings, StorageSettings, UiSettings, UpdateSettings, all_hotkeys, hotkey_ok, is_abs_path,
-    valid_ai_endpoint, valid_hotkey, valid_ocr_languages, validate_settings,
+    AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, DeveloperSettings,
+    GovernanceSettings,
+    HotkeySettings, IMAGE_TOKEN_BUDGETS, IMAGE_TOKEN_FALLBACK, IndexSettings, InferenceSettings,
+    IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PrivacySettings,
+    ReplaySettings, RetentionSettings, SecuritySettings, Settings, StorageSettings, UiSettings,
+    UpdateSettings, all_hotkeys, format_image_tokens, hotkey_ok, is_abs_path, valid_ai_endpoint,
+    valid_hotkey, valid_ocr_languages, validate_settings,
 };
 pub use text::strip_suffix_ci;
 pub use whisper_languages::WhisperLanguages;

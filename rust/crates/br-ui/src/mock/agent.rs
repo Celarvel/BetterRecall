@@ -181,6 +181,7 @@ struct MockState {
     password_blocked_until: Option<DateTime<Utc>>,
     ai_key_set: bool,
     last_unlock: Option<DateTime<Utc>>,
+    last_presence: Option<DateTime<Utc>>,
     mcp_approvals: Vec<McpStandingApproval>,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
     describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
@@ -199,6 +200,8 @@ struct MockState {
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
+    developer_mode_used: bool,
+    dev_machine_flag: bool,
 }
 
 pub struct MockAgent {
@@ -723,6 +726,7 @@ impl MockAgent {
                 password_blocked_until: None,
                 ai_key_set: true,
                 last_unlock: None,
+            last_presence: None,
                 purge_tokens: HashMap::new(),
                 describe_tokens: HashMap::new(),
                 models_downloaded: ["embedder", "ocr"]
@@ -753,6 +757,8 @@ impl MockAgent {
                 }),
                 reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
                 reindex_started_at: None,
+                developer_mode_used: false,
+                dev_machine_flag: false,
                 mcp_approvals: vec![McpStandingApproval {
                     client: "signer:Anthropic, PBC|claude.exe".to_string(),
                     display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
@@ -760,6 +766,12 @@ impl MockAgent {
                 }],
             }),
         }
+    }
+    /// Effective concrete image token budget (`70`/`140`/`280`), resolving `0` (Automatic) against the mock bench.
+    #[allow(dead_code)]
+    pub fn resolved_image_tokens(&self) -> i32 {
+        let st = self.state.lock().unwrap();
+        resolve_ui_image_tokens(&st.settings, st.last_bench.as_ref())
     }
 }
 
@@ -983,6 +995,7 @@ impl AgentApi for MockAgent {
             },
             wrong_account: st.pause_reason.as_deref() == Some("keylost")
                 && st.key_state.as_deref() == Some("wrong-account"),
+            developer_mode_used: st.developer_mode_used,
             reindex,
             gpu_yield: None,
         }
@@ -999,6 +1012,9 @@ impl AgentApi for MockAgent {
             return Err(AgentError::server(
                 "No unlock password is set. Set one in Settings > Security first.",
             ));
+        }
+        if !matches!(next.inference.image_tokens, 0 | 70 | 140 | 280) {
+            return Err(AgentError::server("Invalid inference.imageTokens."));
         }
         if !br_contracts::settings::UI_THEMES.contains(&next.ui.theme.as_str()) {
             return Err(AgentError::server("Invalid ui.theme."));
@@ -1021,8 +1037,25 @@ impl AgentApi for MockAgent {
         }
         // Preserve read-only capture.consented
         next.capture.consented = st.settings.capture.consented;
+        if let (Some(old_c), Some(new_c)) = (
+            to_contract_settings(&st.settings),
+            to_contract_settings(&next),
+        ) {
+            let weakened = br_contracts::weakened_keys(&old_c, &new_c);
+            if !weakened.is_empty() && !has_fresh_presence(&st) {
+                return Err(AgentError::server(format!(
+                    "{} ({})",
+                    AgentErrors::PRESENCE_REQUIRED,
+                    weakened.join(", ")
+                )));
+            }
+        }
         if !next.privacy.search_history {
             st.history.clear();
+        }
+        if next.developer.mode {
+            st.developer_mode_used = true;
+            st.locked = false;
         }
         st.settings = next.clone();
         Ok(next)
@@ -1030,24 +1063,70 @@ impl AgentApi for MockAgent {
 
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
+        let before = st.settings.clone();
+        let mut candidate = st.settings.clone();
         if matches!(key, "ai.bypassPermissions" | "mcp.bypassPermissions") {
-            // Same rule as the agent: turning Bypass on needs an unlock in the last 60 s.
-            let now = st.now();
-            if value
-                && st
-                    .last_unlock
-                    .is_none_or(|t| now - t > chrono::Duration::seconds(60))
-            {
-                return Err(AgentError::server(AgentErrors::UNLOCK_REQUIRED));
-            }
             if key == "ai.bypassPermissions" {
-                st.settings.ai.bypass_permissions = value;
+                candidate.ai.bypass_permissions = value;
             } else {
-                st.settings.mcp.bypass_permissions = value;
+                candidate.mcp.bypass_permissions = value;
+            }
+            if let (Some(old_c), Some(new_c)) = (
+                to_contract_settings(&before),
+                to_contract_settings(&candidate),
+            ) {
+                let weakened = br_contracts::weakened_keys(&old_c, &new_c);
+                if !weakened.is_empty() && !has_fresh_presence(&st) {
+                    return Err(AgentError::server(format!(
+                        "{} ({})",
+                        AgentErrors::PRESENCE_REQUIRED,
+                        weakened.join(", ")
+                    )));
+                }
+            }
+            st.settings = candidate;
+            return Ok(st.settings.clone());
+        }
+        if key == "developer.mode" {
+            candidate.developer.mode = value;
+            if let (Some(old_c), Some(new_c)) = (
+                to_contract_settings(&before),
+                to_contract_settings(&candidate),
+            ) {
+                let weakened = br_contracts::weakened_keys(&old_c, &new_c);
+                if !weakened.is_empty() && !has_fresh_presence(&st) {
+                    return Err(AgentError::server(format!(
+                        "{} ({})",
+                        AgentErrors::PRESENCE_REQUIRED,
+                        weakened.join(", ")
+                    )));
+                }
+            }
+            let changed = st.settings.developer.mode != value;
+            st.settings.developer.mode = value;
+            if value {
+                st.developer_mode_used = true;
+                st.locked = false;
+            }
+            if changed {
+                let ts = st.now();
+                st.audit.push(AuditEntry {
+                    ts,
+                    pipe: "ui".to_string(),
+                    client_pid: 1000,
+                    client_image: "BetterRecall.UI.exe".to_string(),
+                    verb: if value {
+                        "developer mode on".to_string()
+                    } else {
+                        "developer mode off".to_string()
+                    },
+                    result_count: 1,
+                    query_sha256: String::new(),
+                });
             }
             return Ok(st.settings.clone());
         }
-        let s = &mut st.settings;
+        let s = &mut candidate;
         match key {
             "capture.enabled" => s.capture.enabled = value,
             "capture.eventTriggers" => s.capture.event_triggers = value,
@@ -1070,9 +1149,6 @@ impl AgentApi for MockAgent {
             "privacy.recordSite" => s.privacy.record_site = value,
             "privacy.searchHistory" => {
                 s.privacy.search_history = value;
-                if !value {
-                    st.history.clear();
-                }
             }
             "privacy.redactPasswords" => s.privacy.redact_passwords = value,
             "privacy.redactCards" => s.privacy.redact_cards = value,
@@ -1110,6 +1186,23 @@ impl AgentApi for MockAgent {
             "update.auto" => s.update.auto = value,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
+        if let (Some(old_c), Some(new_c)) = (
+            to_contract_settings(&before),
+            to_contract_settings(&candidate),
+        ) {
+            let weakened = br_contracts::weakened_keys(&old_c, &new_c);
+            if !weakened.is_empty() && !has_fresh_presence(&st) {
+                return Err(AgentError::server(format!(
+                    "{} ({})",
+                    AgentErrors::PRESENCE_REQUIRED,
+                    weakened.join(", ")
+                )));
+            }
+        }
+        if !candidate.privacy.search_history {
+            st.history.clear();
+        }
+        st.settings = candidate;
         Ok(st.settings.clone())
     }
 
@@ -1134,6 +1227,12 @@ impl AgentApi for MockAgent {
                 if br_contracts::ocr_models::OCR_PRECISIONS.contains(&value.as_str()) =>
             {
                 s.ocr.precision = value
+            }
+            "inference.embeddingPrecision"
+                if br_contracts::embedding_models::EMBEDDING_PRECISIONS
+                    .contains(&value.as_str()) =>
+            {
+                s.inference.embedding_precision = value
             }
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
@@ -1284,8 +1383,18 @@ impl AgentApi for MockAgent {
         Ok(until)
     }
 
+    fn confirm_presence(&self, _secret: Option<&str>) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        st.last_presence = Some(now);
+        Ok(())
+    }
+
     fn consent(&self) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
+        if !has_fresh_presence(&st) && (st.hello_available || st.password_set) {
+            return Err(AgentError::server(AgentErrors::PRESENCE_REQUIRED));
+        }
         st.settings.capture.consented = true;
         Ok(())
     }
@@ -1696,6 +1805,7 @@ impl AgentApi for MockAgent {
         st.replays.clear();
         st.chats.clear();
         st.history.clear();
+        st.developer_mode_used = false;
         st.locked = false;
         st.unlocked_until = Some(now + Duration::minutes(i64::from(st.settings.security.unlock_timeout_min.max(1))));
         Ok(PurgeAllResult {
@@ -2302,7 +2412,7 @@ impl AgentApi for MockAgent {
 
     fn models_list(&self) -> ModelsList {
         let st = self.state.lock().unwrap();
-        build_models_list(&st.models_downloaded)
+        build_models_list(&st)
     }
 
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError> {
@@ -2327,13 +2437,13 @@ impl AgentApi for MockAgent {
                 st.models_downloaded.insert(id.to_string());
             }
         }
-        Ok(build_models_list(&st.models_downloaded))
+        Ok(build_models_list(&st))
     }
 
     fn models_remove(&self, id: &str) -> Result<ModelsList, AgentError> {
         let mut st = self.state.lock().unwrap();
         st.models_downloaded.remove(id);
-        Ok(build_models_list(&st.models_downloaded))
+        Ok(build_models_list(&st))
     }
 
     fn update_status(&self) -> UpdateStatus {
@@ -2376,14 +2486,15 @@ fn build_ai_status(st: &MockState) -> AiStatus {
     }
 }
 
-fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
+fn build_models_list(st: &MockState) -> ModelsList {
     let state_of = |id: &str| {
-        if downloaded.contains(id) {
+        if st.models_downloaded.contains(id) {
             "complete".to_string()
         } else {
             "missing".to_string()
         }
     };
+    let ocr_name = crate::views::models_page::resolved_ocr_model_name(&st.settings);
     ModelsList {
         models_dir: r"C:\Users\you\AppData\Local\BetterRecall\models".to_string(),
         repo: "Celarvel/BetterRecall-models".to_string(),
@@ -2391,7 +2502,7 @@ fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
         components: vec![
             ModelComponent {
                 id: "embedder".to_string(),
-                title: "Visual & text search (EmbeddingGemma)".to_string(),
+                title: "BetterRecall Embedding 1.0".to_string(),
                 description: "Multimodal embeddings for hybrid screen and text search.".to_string(),
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 420_000_000,
@@ -2399,7 +2510,7 @@ fn build_models_list(downloaded: &HashSet<String>) -> ModelsList {
             },
             ModelComponent {
                 id: "ocr".to_string(),
-                title: "Text recognition (PaddleOCR)".to_string(),
+                title: format!("Text recognition ({ocr_name})"),
                 description: "On-device text reading and sensitive-field redaction.".to_string(),
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 95_000_000,
@@ -2694,33 +2805,35 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
         .find(|e| e.adapter == ARC && e.codec == "av1" && e.layout == "composited" && e.width == 6400 && e.fps == 60)
         .unwrap();
 
-    // Matches MockBench.cs Build(): 5 recommendations
+    // Matches MockBench.cs Build(): omit inference.imageTokens when Automatic (0)
     let interval = f64::from(settings.capture.interval_ms.max(200));
     let kps = 3.0 * 0.3 / (interval / 1000.0);
-    for tok in [280i32, 140, 70] {
-        if let Some(tb) = inference
-            .tokens
-            .iter()
-            .find(|x| x.device == "NPU" && x.image_tokens == tok)
-            && (tb.image_ms / 1000.0) * kps <= 0.5
-        {
-            if settings.inference.image_tokens != tok {
-                let kps_r = (kps * 1000.0).round() / 1000.0;
-                let load_r = ((tb.image_ms / 1000.0) * kps * 100.0 * 10.0).round() / 10.0;
-                recs.push(Recommendation {
-                    key: "inference.imageTokens".to_string(),
-                    value: tok.to_string(),
-                    current: settings.inference.image_tokens.to_string(),
-                    reason: "R_tokens_budget".to_string(),
-                    args: vec![
-                        tok.to_string(),
-                        format_one_decimal(tb.image_ms),
-                        format_one_decimal(kps_r),
-                        format_one_decimal(load_r),
-                    ],
-                });
+    if settings.inference.image_tokens != 0 {
+        for tok in [280i32, 140, 70] {
+            if let Some(tb) = inference
+                .tokens
+                .iter()
+                .find(|x| x.device == "NPU" && x.image_tokens == tok)
+                && (tb.image_ms / 1000.0) * kps <= 0.5
+            {
+                if settings.inference.image_tokens != tok {
+                    let kps_r = (kps * 1000.0).round() / 1000.0;
+                    let load_r = ((tb.image_ms / 1000.0) * kps * 100.0 * 10.0).round() / 10.0;
+                    recs.push(Recommendation {
+                        key: "inference.imageTokens".to_string(),
+                        value: tok.to_string(),
+                        current: settings.inference.image_tokens.to_string(),
+                        reason: "R_tokens_budget".to_string(),
+                        args: vec![
+                            tok.to_string(),
+                            format_one_decimal(tb.image_ms),
+                            format_one_decimal(kps_r),
+                            format_one_decimal(load_r),
+                        ],
+                    });
+                }
+                break;
             }
-            break;
         }
     }
 
@@ -2985,6 +3098,23 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
     out
 }
 
+fn to_contract_settings(s: &Settings) -> Option<br_contracts::Settings> {
+    let val = serde_json::to_value(s).ok()?;
+    serde_json::from_value(val).ok()
+}
+
+fn has_fresh_presence(st: &MockState) -> bool {
+    if br_contracts::developer::active_with(st.settings.developer.mode, st.dev_machine_flag) {
+        return true;
+    }
+    let now = st.now();
+    let latest = match (st.last_unlock, st.last_presence) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    latest.is_some_and(|t| now - t <= Duration::seconds(60))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2994,7 +3124,11 @@ mod tests {
     fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {
         let agent = MockAgent::new(MockOptions::default());
         let err = agent.set_bool_setting("mcp.bypassPermissions", true).unwrap_err();
-        assert_eq!(AgentErrors::UNLOCK_REQUIRED, err.message);
+        assert!(
+            AgentErrors::is_presence_required(&err.message),
+            "got {}",
+            err.message
+        );
         agent.unlock(None).unwrap();
         assert!(agent.set_bool_setting("mcp.bypassPermissions", true).unwrap().mcp.bypass_permissions);
         // Turning it off needs nothing.
@@ -3144,6 +3278,7 @@ mod tests {
         let agent = MockAgent::new(MockOptions::default());
         agent.set_bool_setting("capture.enabled", false).unwrap();
         assert!(!agent.status().capturing);
+        agent.confirm_presence(None).unwrap();
         agent.set_bool_setting("audio.system", true).unwrap();
         assert!(agent.status().audio.system);
         assert!(!agent.status().audio.mic);
@@ -3312,6 +3447,30 @@ mod tests {
         assert_eq!(format_bytes(replays[0].bytes), "76.7 MB");
         assert_eq!(format_bytes(replays[1].bytes), "75.3 MB");
         assert_eq!(format_bytes(replays[2].bytes), "64.5 MB");
+    }
+
+    #[test]
+    fn mock_accepts_automatic_image_tokens_and_resolves_from_bench() {
+        let agent = MockAgent::new(MockOptions::default());
+        assert_eq!(agent.settings().inference.image_tokens, 0);
+        // Default mock bench has NPU 280 tokens at 771.9 ms -> duty 34.7% <= 50% -> 280.
+        assert_eq!(agent.resolved_image_tokens(), 280);
+        // Automatic emits no inference.imageTokens recommendation.
+        let bench = agent.bench_last().unwrap().unwrap();
+        assert!(!bench.recommendations.iter().any(|r| r.key == "inference.imageTokens"));
+
+        // Switching device to CPU resolves Automatic against CPU rows (only 70 fits under 50%).
+        let mut s = agent.settings();
+        s.inference.device = "cpu".to_string();
+        s.inference.image_tokens = 0;
+        let saved = agent.apply_settings(s).unwrap();
+        assert_eq!(saved.inference.image_tokens, 0);
+        assert_eq!(agent.resolved_image_tokens(), 70);
+
+        // Invalid token budget is rejected.
+        let mut bad = agent.settings();
+        bad.inference.image_tokens = 35;
+        assert!(agent.apply_settings(bad).is_err());
     }
 }
 

@@ -1,0 +1,835 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) BetterRecall contributors
+
+//! Direction-aware privacy guard: identifies settings changes that lower privacy protection
+//! and extracts/applies the guarded subset of [`Settings`] for `keys\settings-guard.json`.
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde_json::{Value, json};
+
+use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
+use crate::settings::{AiShare, Settings};
+
+/// Every `section.key` that [`weakened_keys`] can report.
+pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
+    "security.excludeOwnWindows",
+    "security.requireUnlock",
+    "security.memoryIsolation",
+    "security.lockOnSessionLock",
+    "security.unlockTimeoutMin",
+    "security.foregroundRelockMin",
+    "privacy.denyProcesses",
+    "privacy.denyPathPrefixes",
+    "privacy.denyTitlePatterns",
+    "privacy.honorDisplayAffinity",
+    "privacy.pauseOnLock",
+    "privacy.browserBadgeDetection",
+    "privacy.nsfwFilter",
+    "privacy.nsfwDetector",
+    "privacy.redactPasswords",
+    "privacy.redactCards",
+    "privacy.redactIds",
+    "privacy.redactBirthDates",
+    "privacy.redactEmails",
+    "privacy.redactPhones",
+    "privacy.redactNames",
+    "privacy.redactAddresses",
+    "privacy.nsfwThreshold",
+    "privacy.nsfwDetectorThreshold",
+    "privacy.recordSite",
+    "privacy.searchHistory",
+    "audio.system",
+    "audio.mic",
+    "replay.encryptExports",
+    "ai.enabled",
+    "ai.fullImages",
+    "ai.share",
+    "ai.bypassPermissions",
+    "ipc.enabled",
+    "ipc.allowControl",
+    "ipc.allowPurge",
+    "ipc.allowThumbnails",
+    "ipc.requireUnlocked",
+    "ipc.allowClients",
+    "mcp.enabled",
+    "mcp.fullImages",
+    "mcp.bypassPermissions",
+    "mcp.tools",
+    "log.level",
+    "developer.mode",
+];
+
+fn log_level_rank(level: &str) -> i32 {
+    match level.to_ascii_lowercase().as_str() {
+        "error" => 0,
+        "warn" => 1,
+        "info" => 2,
+        "debug" => 3,
+        "trace" => 4,
+        _ => 0,
+    }
+}
+
+fn any_removed(old: &[String], new: &[String]) -> bool {
+    let new_set: HashSet<&str> = new.iter().map(String::as_str).collect();
+    old.iter().any(|item| !new_set.contains(item.as_str()))
+}
+
+fn allow_clients_weakened(old: &[String], new: &[String]) -> bool {
+    if old.is_empty() {
+        return false;
+    }
+    if new.is_empty() {
+        return true;
+    }
+    let old_set: HashSet<&str> = old.iter().map(String::as_str).collect();
+    new.iter().any(|item| !old_set.contains(item.as_str()))
+}
+
+fn mcp_tools_weakened(old: &Settings, new: &Settings) -> bool {
+    for def in MCP_TOOLS {
+        if !old.mcp.tool_on(def.name) && new.mcp.tool_on(def.name) {
+            return true;
+        }
+    }
+    for (k, &v) in &new.mcp.tools {
+        if v && mcp_tool(k).is_none() && !old.mcp.tools.get(k).copied().unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns every setting key whose change from `old` to `new` lowers privacy protection.
+/// Changes toward more privacy, or unchanged values, are never listed.
+pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
+    let mut out = Vec::new();
+
+    // security
+    if old.security.exclude_own_windows && !new.security.exclude_own_windows {
+        out.push("security.excludeOwnWindows");
+    }
+    if old.security.require_unlock && !new.security.require_unlock {
+        out.push("security.requireUnlock");
+    }
+    if old.security.memory_isolation && !new.security.memory_isolation {
+        out.push("security.memoryIsolation");
+    }
+    if old.security.lock_on_session_lock && !new.security.lock_on_session_lock {
+        out.push("security.lockOnSessionLock");
+    }
+    if new.security.unlock_timeout_min > old.security.unlock_timeout_min {
+        out.push("security.unlockTimeoutMin");
+    }
+    if new.security.foreground_relock_min > old.security.foreground_relock_min {
+        out.push("security.foregroundRelockMin");
+    }
+
+    // privacy
+    if any_removed(&old.privacy.deny_processes, &new.privacy.deny_processes) {
+        out.push("privacy.denyProcesses");
+    }
+    if any_removed(&old.privacy.deny_path_prefixes, &new.privacy.deny_path_prefixes) {
+        out.push("privacy.denyPathPrefixes");
+    }
+    if any_removed(&old.privacy.deny_title_patterns, &new.privacy.deny_title_patterns) {
+        out.push("privacy.denyTitlePatterns");
+    }
+    if old.privacy.honor_display_affinity && !new.privacy.honor_display_affinity {
+        out.push("privacy.honorDisplayAffinity");
+    }
+    if old.privacy.pause_on_lock && !new.privacy.pause_on_lock {
+        out.push("privacy.pauseOnLock");
+    }
+    if old.privacy.browser_badge_detection && !new.privacy.browser_badge_detection {
+        out.push("privacy.browserBadgeDetection");
+    }
+    if old.privacy.nsfw_filter && !new.privacy.nsfw_filter {
+        out.push("privacy.nsfwFilter");
+    }
+    if old.privacy.nsfw_detector && !new.privacy.nsfw_detector {
+        out.push("privacy.nsfwDetector");
+    }
+    if old.privacy.redact_passwords && !new.privacy.redact_passwords {
+        out.push("privacy.redactPasswords");
+    }
+    if old.privacy.redact_cards && !new.privacy.redact_cards {
+        out.push("privacy.redactCards");
+    }
+    if old.privacy.redact_ids && !new.privacy.redact_ids {
+        out.push("privacy.redactIds");
+    }
+    if old.privacy.redact_birth_dates && !new.privacy.redact_birth_dates {
+        out.push("privacy.redactBirthDates");
+    }
+    if old.privacy.redact_emails && !new.privacy.redact_emails {
+        out.push("privacy.redactEmails");
+    }
+    if old.privacy.redact_phones && !new.privacy.redact_phones {
+        out.push("privacy.redactPhones");
+    }
+    if old.privacy.redact_names && !new.privacy.redact_names {
+        out.push("privacy.redactNames");
+    }
+    if old.privacy.redact_addresses && !new.privacy.redact_addresses {
+        out.push("privacy.redactAddresses");
+    }
+    if new.privacy.nsfw_threshold > old.privacy.nsfw_threshold {
+        out.push("privacy.nsfwThreshold");
+    }
+    if new.privacy.nsfw_detector_threshold > old.privacy.nsfw_detector_threshold {
+        out.push("privacy.nsfwDetectorThreshold");
+    }
+    if !old.privacy.record_site && new.privacy.record_site {
+        out.push("privacy.recordSite");
+    }
+    if !old.privacy.search_history && new.privacy.search_history {
+        out.push("privacy.searchHistory");
+    }
+
+    // audio
+    if !old.audio.system && new.audio.system {
+        out.push("audio.system");
+    }
+    if !old.audio.mic && new.audio.mic {
+        out.push("audio.mic");
+    }
+
+    // replay
+    if old.replay.encrypt_exports && !new.replay.encrypt_exports {
+        out.push("replay.encryptExports");
+    }
+
+    // ai
+    if !old.ai.enabled && new.ai.enabled {
+        out.push("ai.enabled");
+    }
+    if !old.ai.full_images && new.ai.full_images {
+        out.push("ai.fullImages");
+    }
+    if AiShare::rank(Some(&new.ai.share)) > AiShare::rank(Some(&old.ai.share)) {
+        out.push("ai.share");
+    }
+    if !old.ai.bypass_permissions && new.ai.bypass_permissions {
+        out.push("ai.bypassPermissions");
+    }
+
+    // ipc
+    if !old.ipc.enabled && new.ipc.enabled {
+        out.push("ipc.enabled");
+    }
+    if !old.ipc.allow_control && new.ipc.allow_control {
+        out.push("ipc.allowControl");
+    }
+    if !old.ipc.allow_purge && new.ipc.allow_purge {
+        out.push("ipc.allowPurge");
+    }
+    if !old.ipc.allow_thumbnails && new.ipc.allow_thumbnails {
+        out.push("ipc.allowThumbnails");
+    }
+    if old.ipc.require_unlocked && !new.ipc.require_unlocked {
+        out.push("ipc.requireUnlocked");
+    }
+    if allow_clients_weakened(&old.ipc.allow_clients, &new.ipc.allow_clients) {
+        out.push("ipc.allowClients");
+    }
+
+    // mcp
+    if !old.mcp.enabled && new.mcp.enabled {
+        out.push("mcp.enabled");
+    }
+    if !old.mcp.full_images && new.mcp.full_images {
+        out.push("mcp.fullImages");
+    }
+    if !old.mcp.bypass_permissions && new.mcp.bypass_permissions {
+        out.push("mcp.bypassPermissions");
+    }
+    if mcp_tools_weakened(old, new) {
+        out.push("mcp.tools");
+    }
+
+    // log
+    if log_level_rank(&new.log.level) > log_level_rank(&old.log.level) {
+        out.push("log.level");
+    }
+
+    // developer
+    if !old.developer.mode && new.developer.mode {
+        out.push("developer.mode");
+    }
+
+    out
+}
+
+/// Extracts every key [`weakened_keys`] can report from `s` into a sorted map suitable for
+/// canonical JSON serialization in `keys\settings-guard.json`.
+pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+    map.insert("security.excludeOwnWindows".to_string(), json!(s.security.exclude_own_windows));
+    map.insert("security.requireUnlock".to_string(), json!(s.security.require_unlock));
+    map.insert("security.memoryIsolation".to_string(), json!(s.security.memory_isolation));
+    map.insert("security.lockOnSessionLock".to_string(), json!(s.security.lock_on_session_lock));
+    map.insert("security.unlockTimeoutMin".to_string(), json!(s.security.unlock_timeout_min));
+    map.insert("security.foregroundRelockMin".to_string(), json!(s.security.foreground_relock_min));
+
+    map.insert("privacy.denyProcesses".to_string(), json!(s.privacy.deny_processes));
+    map.insert("privacy.denyPathPrefixes".to_string(), json!(s.privacy.deny_path_prefixes));
+    map.insert("privacy.denyTitlePatterns".to_string(), json!(s.privacy.deny_title_patterns));
+    map.insert("privacy.honorDisplayAffinity".to_string(), json!(s.privacy.honor_display_affinity));
+    map.insert("privacy.pauseOnLock".to_string(), json!(s.privacy.pause_on_lock));
+    map.insert("privacy.browserBadgeDetection".to_string(), json!(s.privacy.browser_badge_detection));
+    map.insert("privacy.nsfwFilter".to_string(), json!(s.privacy.nsfw_filter));
+    map.insert("privacy.nsfwDetector".to_string(), json!(s.privacy.nsfw_detector));
+    map.insert("privacy.redactPasswords".to_string(), json!(s.privacy.redact_passwords));
+    map.insert("privacy.redactCards".to_string(), json!(s.privacy.redact_cards));
+    map.insert("privacy.redactIds".to_string(), json!(s.privacy.redact_ids));
+    map.insert("privacy.redactBirthDates".to_string(), json!(s.privacy.redact_birth_dates));
+    map.insert("privacy.redactEmails".to_string(), json!(s.privacy.redact_emails));
+    map.insert("privacy.redactPhones".to_string(), json!(s.privacy.redact_phones));
+    map.insert("privacy.redactNames".to_string(), json!(s.privacy.redact_names));
+    map.insert("privacy.redactAddresses".to_string(), json!(s.privacy.redact_addresses));
+    map.insert("privacy.nsfwThreshold".to_string(), json!(s.privacy.nsfw_threshold));
+    map.insert("privacy.nsfwDetectorThreshold".to_string(), json!(s.privacy.nsfw_detector_threshold));
+    map.insert("privacy.recordSite".to_string(), json!(s.privacy.record_site));
+    map.insert("privacy.searchHistory".to_string(), json!(s.privacy.search_history));
+
+    map.insert("audio.system".to_string(), json!(s.audio.system));
+    map.insert("audio.mic".to_string(), json!(s.audio.mic));
+
+    map.insert("replay.encryptExports".to_string(), json!(s.replay.encrypt_exports));
+
+    map.insert("ai.enabled".to_string(), json!(s.ai.enabled));
+    map.insert("ai.fullImages".to_string(), json!(s.ai.full_images));
+    map.insert("ai.share".to_string(), json!(s.ai.share));
+    map.insert("ai.bypassPermissions".to_string(), json!(s.ai.bypass_permissions));
+
+    map.insert("ipc.enabled".to_string(), json!(s.ipc.enabled));
+    map.insert("ipc.allowControl".to_string(), json!(s.ipc.allow_control));
+    map.insert("ipc.allowPurge".to_string(), json!(s.ipc.allow_purge));
+    map.insert("ipc.allowThumbnails".to_string(), json!(s.ipc.allow_thumbnails));
+    map.insert("ipc.requireUnlocked".to_string(), json!(s.ipc.require_unlocked));
+    map.insert("ipc.allowClients".to_string(), json!(s.ipc.allow_clients));
+
+    map.insert("mcp.enabled".to_string(), json!(s.mcp.enabled));
+    map.insert("mcp.fullImages".to_string(), json!(s.mcp.full_images));
+    map.insert("mcp.bypassPermissions".to_string(), json!(s.mcp.bypass_permissions));
+    map.insert("mcp.tools".to_string(), json!(s.mcp.tools));
+
+    map.insert("log.level".to_string(), json!(s.log.level));
+
+    map.insert("developer.mode".to_string(), json!(s.developer.mode));
+
+    map
+}
+
+fn parse_string_vec(v: &Value) -> Option<Vec<String>> {
+    let arr = v.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        out.push(item.as_str()?.to_string());
+    }
+    Some(out)
+}
+
+fn parse_tools_map(v: &Value) -> Option<BTreeMap<String, bool>> {
+    let obj = v.as_object()?;
+    let mut out = BTreeMap::new();
+    for (k, val) in obj {
+        out.insert(k.clone(), val.as_bool()?);
+    }
+    Some(out)
+}
+
+/// Applies a single guarded key/value from `settings-guard.json` onto `target`.
+/// Returns `true` if the key was recognized and its value had the expected JSON type.
+pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> bool {
+    match key {
+        "security.excludeOwnWindows" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.security.exclude_own_windows = v;
+        }
+        "security.requireUnlock" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.security.require_unlock = v;
+        }
+        "security.memoryIsolation" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.security.memory_isolation = v;
+        }
+        "security.lockOnSessionLock" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.security.lock_on_session_lock = v;
+        }
+        "security.unlockTimeoutMin" => {
+            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
+                return false;
+            };
+            target.security.unlock_timeout_min = v;
+        }
+        "security.foregroundRelockMin" => {
+            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
+                return false;
+            };
+            target.security.foreground_relock_min = v;
+        }
+        "privacy.denyProcesses" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            target.privacy.deny_processes = v;
+        }
+        "privacy.denyPathPrefixes" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            target.privacy.deny_path_prefixes = v;
+        }
+        "privacy.denyTitlePatterns" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            target.privacy.deny_title_patterns = v;
+        }
+        "privacy.honorDisplayAffinity" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.honor_display_affinity = v;
+        }
+        "privacy.pauseOnLock" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.pause_on_lock = v;
+        }
+        "privacy.browserBadgeDetection" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.browser_badge_detection = v;
+        }
+        "privacy.nsfwFilter" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.nsfw_filter = v;
+        }
+        "privacy.nsfwDetector" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.nsfw_detector = v;
+        }
+        "privacy.redactPasswords" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.redact_passwords = v;
+        }
+        "privacy.redactCards" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.redact_cards = v;
+        }
+        "privacy.redactIds" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.redact_ids = v;
+        }
+        "privacy.redactBirthDates" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.redact_birth_dates = v;
+        }
+        "privacy.redactEmails" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.redact_emails = v;
+        }
+        "privacy.redactPhones" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.redact_phones = v;
+        }
+        "privacy.redactNames" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.redact_names = v;
+        }
+        "privacy.redactAddresses" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.redact_addresses = v;
+        }
+        "privacy.nsfwThreshold" => {
+            let Some(v) = value.as_f64() else { return false };
+            target.privacy.nsfw_threshold = v;
+        }
+        "privacy.nsfwDetectorThreshold" => {
+            let Some(v) = value.as_f64() else { return false };
+            target.privacy.nsfw_detector_threshold = v;
+        }
+        "privacy.recordSite" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.record_site = v;
+        }
+        "privacy.searchHistory" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.privacy.search_history = v;
+        }
+        "audio.system" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.audio.system = v;
+        }
+        "audio.mic" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.audio.mic = v;
+        }
+        "replay.encryptExports" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.replay.encrypt_exports = v;
+        }
+        "ai.enabled" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ai.enabled = v;
+        }
+        "ai.fullImages" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ai.full_images = v;
+        }
+        "ai.share" => {
+            let Some(v) = value.as_str() else { return false };
+            target.ai.share = v.to_string();
+        }
+        "ai.bypassPermissions" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ai.bypass_permissions = v;
+        }
+        "ipc.enabled" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ipc.enabled = v;
+        }
+        "ipc.allowControl" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ipc.allow_control = v;
+        }
+        "ipc.allowPurge" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ipc.allow_purge = v;
+        }
+        "ipc.allowThumbnails" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ipc.allow_thumbnails = v;
+        }
+        "ipc.requireUnlocked" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ipc.require_unlocked = v;
+        }
+        "ipc.allowClients" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            target.ipc.allow_clients = v;
+        }
+        "mcp.enabled" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.mcp.enabled = v;
+        }
+        "mcp.fullImages" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.mcp.full_images = v;
+        }
+        "mcp.bypassPermissions" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.mcp.bypass_permissions = v;
+        }
+        "mcp.tools" => {
+            let Some(v) = parse_tools_map(value) else { return false };
+            target.mcp.tools = v;
+        }
+        "log.level" => {
+            let Some(v) = value.as_str() else { return false };
+            target.log.level = v.to_string();
+        }
+        "developer.mode" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.developer.mode = v;
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Compares `file` against `guard_values`. Every key where `file` is less private than the guard
+/// is restored to the guard's value; changes toward more privacy are kept. Returns the restored keys.
+pub fn restore_weakened_keys(
+    guard_values: &BTreeMap<String, Value>,
+    file: &mut Settings,
+) -> Vec<&'static str> {
+    let mut guard_settings = file.clone();
+    for (k, v) in guard_values {
+        apply_guarded_key(&mut guard_settings, k, v);
+    }
+    let weakened = weakened_keys(&guard_settings, file);
+    for &k in &weakened {
+        if let Some(v) = guard_values.get(k) {
+            apply_guarded_key(file, k, v);
+        }
+    }
+    weakened
+}
+
+#[cfg(test)]
+mod tests {
+    type Case = (&'static str, fn(&mut Settings), fn(&mut Settings));
+
+    use super::*;
+
+    fn s() -> Settings {
+        Settings::default()
+    }
+
+    #[test]
+    fn unchanged_settings_report_nothing() {
+        let a = s();
+        assert!(weakened_keys(&a, &a).is_empty());
+    }
+
+    #[test]
+    fn guarded_keys_list_matches_extract() {
+        let vals = extract_guarded_values(&s());
+        assert_eq!(vals.len(), GUARDED_PRIVACY_KEYS.len());
+        for &k in GUARDED_PRIVACY_KEYS {
+            assert!(vals.contains_key(k), "missing {k}");
+        }
+    }
+
+    #[test]
+    fn security_keys_both_directions() {
+        let base = s();
+
+        let cases: Vec<Case> = vec![
+            (
+                "security.excludeOwnWindows",
+                |x| x.security.exclude_own_windows = true,
+                |x| x.security.exclude_own_windows = false,
+            ),
+            (
+                "security.requireUnlock",
+                |x| x.security.require_unlock = true,
+                |x| x.security.require_unlock = false,
+            ),
+            (
+                "security.memoryIsolation",
+                |x| x.security.memory_isolation = true,
+                |x| x.security.memory_isolation = false,
+            ),
+            (
+                "security.lockOnSessionLock",
+                |x| x.security.lock_on_session_lock = true,
+                |x| x.security.lock_on_session_lock = false,
+            ),
+            (
+                "security.unlockTimeoutMin",
+                |x| x.security.unlock_timeout_min = 15,
+                |x| x.security.unlock_timeout_min = 30,
+            ),
+            (
+                "security.foregroundRelockMin",
+                |x| x.security.foreground_relock_min = 15,
+                |x| x.security.foreground_relock_min = 60,
+            ),
+        ];
+
+        for (key, strong, weak) in cases {
+            let mut a = base.clone();
+            let mut b = base.clone();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+        }
+    }
+
+    #[test]
+    fn privacy_bools_and_thresholds_both_directions() {
+        let base = s();
+        let cases: Vec<Case> = vec![
+            ("privacy.honorDisplayAffinity", |x| x.privacy.honor_display_affinity = true, |x| x.privacy.honor_display_affinity = false),
+            ("privacy.pauseOnLock", |x| x.privacy.pause_on_lock = true, |x| x.privacy.pause_on_lock = false),
+            ("privacy.browserBadgeDetection", |x| x.privacy.browser_badge_detection = true, |x| x.privacy.browser_badge_detection = false),
+            ("privacy.nsfwFilter", |x| x.privacy.nsfw_filter = true, |x| x.privacy.nsfw_filter = false),
+            ("privacy.nsfwDetector", |x| x.privacy.nsfw_detector = true, |x| x.privacy.nsfw_detector = false),
+            ("privacy.redactPasswords", |x| x.privacy.redact_passwords = true, |x| x.privacy.redact_passwords = false),
+            ("privacy.redactCards", |x| x.privacy.redact_cards = true, |x| x.privacy.redact_cards = false),
+            ("privacy.redactIds", |x| x.privacy.redact_ids = true, |x| x.privacy.redact_ids = false),
+            ("privacy.redactBirthDates", |x| x.privacy.redact_birth_dates = true, |x| x.privacy.redact_birth_dates = false),
+            ("privacy.redactEmails", |x| x.privacy.redact_emails = true, |x| x.privacy.redact_emails = false),
+            ("privacy.redactPhones", |x| x.privacy.redact_phones = true, |x| x.privacy.redact_phones = false),
+            ("privacy.redactNames", |x| x.privacy.redact_names = true, |x| x.privacy.redact_names = false),
+            ("privacy.redactAddresses", |x| x.privacy.redact_addresses = true, |x| x.privacy.redact_addresses = false),
+            ("privacy.nsfwThreshold", |x| x.privacy.nsfw_threshold = 0.5, |x| x.privacy.nsfw_threshold = 0.9),
+            ("privacy.nsfwDetectorThreshold", |x| x.privacy.nsfw_detector_threshold = 0.3, |x| x.privacy.nsfw_detector_threshold = 0.7),
+            ("privacy.recordSite", |x| x.privacy.record_site = false, |x| x.privacy.record_site = true),
+            ("privacy.searchHistory", |x| x.privacy.search_history = false, |x| x.privacy.search_history = true),
+        ];
+
+        for (key, strong, weak) in cases {
+            let mut a = base.clone();
+            let mut b = base.clone();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+        }
+    }
+
+    #[test]
+    fn deny_lists_order_and_add_ok_removal_weakens() {
+        let mut a = s();
+        a.privacy.deny_processes = vec!["a.exe".into(), "b.exe".into()];
+        a.privacy.deny_path_prefixes = vec![r"C:\secret".into(), r"D:\vault".into()];
+        a.privacy.deny_title_patterns = vec!["InPrivate".into(), "Incognito".into()];
+
+        // Reorder + add is NOT weakening.
+        let mut reordered = a.clone();
+        reordered.privacy.deny_processes = vec!["b.exe".into(), "a.exe".into(), "c.exe".into()];
+        reordered.privacy.deny_path_prefixes = vec![r"D:\vault".into(), r"C:\secret".into(), r"E:\priv".into()];
+        reordered.privacy.deny_title_patterns = vec!["Incognito".into(), "InPrivate".into(), "Private".into()];
+        assert!(weakened_keys(&a, &reordered).is_empty());
+
+        // Removing any entry IS weakening.
+        let mut b = a.clone();
+        b.privacy.deny_processes = vec!["a.exe".into()];
+        assert_eq!(weakened_keys(&a, &b), vec!["privacy.denyProcesses"]);
+
+        let mut c = a.clone();
+        c.privacy.deny_path_prefixes = vec![r"C:\secret".into()];
+        assert_eq!(weakened_keys(&a, &c), vec!["privacy.denyPathPrefixes"]);
+
+        let mut d = a.clone();
+        d.privacy.deny_title_patterns = vec!["InPrivate".into()];
+        assert_eq!(weakened_keys(&a, &d), vec!["privacy.denyTitlePatterns"]);
+    }
+
+    #[test]
+    fn audio_and_replay_both_directions() {
+        let base = s();
+        let cases: Vec<Case> = vec![
+            ("audio.system", |x| x.audio.system = false, |x| x.audio.system = true),
+            ("audio.mic", |x| x.audio.mic = false, |x| x.audio.mic = true),
+            ("replay.encryptExports", |x| x.replay.encrypt_exports = true, |x| x.replay.encrypt_exports = false),
+        ];
+        for (key, strong, weak) in cases {
+            let mut a = base.clone();
+            let mut b = base.clone();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+        }
+    }
+
+    #[test]
+    fn ai_keys_both_directions() {
+        let base = s();
+        let cases: Vec<Case> = vec![
+            ("ai.enabled", |x| x.ai.enabled = false, |x| x.ai.enabled = true),
+            ("ai.fullImages", |x| x.ai.full_images = false, |x| x.ai.full_images = true),
+            ("ai.bypassPermissions", |x| x.ai.bypass_permissions = false, |x| x.ai.bypass_permissions = true),
+            ("ai.share", |x| x.ai.share = AiShare::METADATA.into(), |x| x.ai.share = AiShare::TEXT.into()),
+            ("ai.share", |x| x.ai.share = AiShare::TEXT.into(), |x| x.ai.share = AiShare::TEXT_IMAGES.into()),
+            ("ai.share", |x| x.ai.share = AiShare::METADATA.into(), |x| x.ai.share = AiShare::TEXT_IMAGES.into()),
+        ];
+        for (key, strong, weak) in cases {
+            let mut a = base.clone();
+            let mut b = base.clone();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+        }
+    }
+
+    #[test]
+    fn ipc_keys_both_directions() {
+        let base = s();
+        let cases: Vec<Case> = vec![
+            ("ipc.enabled", |x| x.ipc.enabled = false, |x| x.ipc.enabled = true),
+            ("ipc.allowControl", |x| x.ipc.allow_control = false, |x| x.ipc.allow_control = true),
+            ("ipc.allowPurge", |x| x.ipc.allow_purge = false, |x| x.ipc.allow_purge = true),
+            ("ipc.allowThumbnails", |x| x.ipc.allow_thumbnails = false, |x| x.ipc.allow_thumbnails = true),
+            ("ipc.requireUnlocked", |x| x.ipc.require_unlocked = true, |x| x.ipc.require_unlocked = false),
+        ];
+        for (key, strong, weak) in cases {
+            let mut a = base.clone();
+            let mut b = base.clone();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+        }
+
+        // ipc.allowClients: empty -> non-empty is strengthening.
+        let mut empty = base.clone();
+        empty.ipc.allow_clients = vec![];
+        let mut one = base.clone();
+        one.ipc.allow_clients = vec![r"C:\app\a.exe".into()];
+        assert!(weakened_keys(&empty, &one).is_empty());
+        // non-empty -> empty is weakening.
+        assert_eq!(weakened_keys(&one, &empty), vec!["ipc.allowClients"]);
+        // gaining an entry is weakening; shrinking or reordering is not.
+        let mut two = base.clone();
+        two.ipc.allow_clients = vec![r"C:\app\a.exe".into(), r"C:\app\b.exe".into()];
+        assert_eq!(weakened_keys(&one, &two), vec!["ipc.allowClients"]);
+        assert!(weakened_keys(&two, &one).is_empty());
+        let mut two_rev = base.clone();
+        two_rev.ipc.allow_clients = vec![r"C:\app\b.exe".into(), r"C:\app\a.exe".into()];
+        assert!(weakened_keys(&two, &two_rev).is_empty());
+    }
+
+    #[test]
+    fn mcp_keys_and_tools_both_directions() {
+        let base = s();
+        let cases: Vec<Case> = vec![
+            ("mcp.enabled", |x| x.mcp.enabled = false, |x| x.mcp.enabled = true),
+            ("mcp.fullImages", |x| x.mcp.full_images = false, |x| x.mcp.full_images = true),
+            ("mcp.bypassPermissions", |x| x.mcp.bypass_permissions = false, |x| x.mcp.bypass_permissions = true),
+        ];
+        for (key, strong, weak) in cases {
+            let mut a = base.clone();
+            let mut b = base.clone();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+        }
+
+        // Turning a default-off tool on weakens; turning it off strengthens.
+        let a = base.clone();
+        let mut b = base.clone();
+        b.mcp.tools.insert("get_images".into(), true);
+        assert_eq!(weakened_keys(&a, &b), vec!["mcp.tools"]);
+        assert!(weakened_keys(&b, &a).is_empty());
+
+        // Turning a default-on tool off strengthens; turning it back on weakens.
+        let mut off = base.clone();
+        off.mcp.tools.insert("search_history".into(), false);
+        assert!(weakened_keys(&a, &off).is_empty());
+        assert_eq!(weakened_keys(&off, &a), vec!["mcp.tools"]);
+    }
+
+    #[test]
+    fn log_level_both_directions() {
+        let levels = ["error", "warn", "info", "debug", "trace"];
+        for i in 0..levels.len() {
+            for j in 0..levels.len() {
+                let mut a = s();
+                let mut b = s();
+                a.log.level = levels[i].into();
+                b.log.level = levels[j].into();
+                if j > i {
+                    assert_eq!(
+                        weakened_keys(&a, &b),
+                        vec!["log.level"],
+                        "{} -> {}",
+                        levels[i],
+                        levels[j]
+                    );
+                } else {
+                    assert!(
+                        weakened_keys(&a, &b).is_empty(),
+                        "{} -> {}",
+                        levels[i],
+                        levels[j]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn developer_mode_both_directions() {
+        let off = s();
+        let mut on = s();
+        on.developer.mode = true;
+        assert_eq!(weakened_keys(&off, &on), vec!["developer.mode"]);
+        assert!(weakened_keys(&on, &off).is_empty());
+        assert!(weakened_keys(&off, &off).is_empty());
+        assert!(weakened_keys(&on, &on).is_empty());
+    }
+}

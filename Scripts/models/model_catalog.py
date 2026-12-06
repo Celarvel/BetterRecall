@@ -27,11 +27,13 @@ LITE = ["embeddinggemma-2-lite", "ocr"]
 LITE_ONLY = ["embeddinggemma-2-lite"]
 # Components shipped as OpenVINO IR plus an ONNX twin of every graph (0.4.3): each file is tagged
 # with its backend, so Setup and the agent download only the graphs the PC's backends load.
+# 0.4.5 part3: a component with no IR (BetterRecall Embedding 1.0 is ONNX only, read by OpenVINO
+# and ONNX Runtime alike) is not a twin: its graphs stay untagged so every PC downloads them.
 TWIN_GRAPHS = ["embeddinggemma-2", "siglip2-base"]
 
 
-def backend_of(comp: str, rel: str) -> str | None:
-    if comp not in TWIN_GRAPHS:
+def backend_of(comp: str, rel: str, has_ir: bool) -> str | None:
+    if comp not in TWIN_GRAPHS or not has_ir:
         return None
     if rel.endswith((".xml", ".bin")):
         return "openvino"
@@ -54,6 +56,7 @@ def main(revision: str | None) -> None:
     present = {e["path"].split("/", 1)[0] for e in tree if e["type"] == "file"}
     for comp in MINIMAL + FULL_ONLY + [c for c in LITE_ONLY if c in present]:
         files = []
+        has_ir = any(e["type"] == "file" and e["path"].startswith(comp + "/") and e["path"].endswith(".xml") for e in tree)
         for e in sorted((e for e in tree if e["type"] == "file" and e["path"].startswith(comp + "/")), key=lambda e: e["path"]):
             rel = e["path"].split("/", 1)[1]
             if "lfs" in e:
@@ -64,7 +67,7 @@ def main(revision: str | None) -> None:
                     raise SystemExit(f"{e['path']}: size {len(data)} != tree {e['size']}")
                 size, sha = len(data), hashlib.sha256(data).hexdigest()
             entry = {"path": rel, "size": size, "sha256": sha}
-            backend = backend_of(comp, rel)
+            backend = backend_of(comp, rel, has_ir)
             if backend:
                 entry["backend"] = backend
             files.append(entry)

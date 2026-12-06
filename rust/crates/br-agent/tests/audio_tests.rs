@@ -695,6 +695,7 @@ fn ah2_s8_replay_audio_mute_follows_the_guard() {
             secrets: None,
             fg_epoch: 0,
             is_closed_sentinel: false,
+            probes_off: false,
         });
     };
 

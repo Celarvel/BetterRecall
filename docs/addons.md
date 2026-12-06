@@ -62,7 +62,7 @@ br("gpu yield 3600 ComfyUI")   # needs ipc.allowControl
 br("gpu release")
 ```
 
-`gpu` answers `{"yielding":true,"mode":"cpu","programs":[{"pid":0,"name":"ComfyUI","vramMb":0,"runtime":"ipc"}],"requestedUntil":"..."}`. While yielding, BetterRecall restarts its worker with its models on the NPU, or the CPU when there is no NPU; with `governance.gpuYield` `pause`, indexing also waits. The GPU comes back at least a minute after the last request or detected program, and not before the cooldown since the yield started (2 minutes, doubled each time a new yield starts within 10 minutes of the last one, up to 30 minutes), so an add-on that asks and releases in a loop cannot restart the worker in a loop.
+`gpu` answers `{"yielding":true,"mode":"cpu","programs":[{"pid":0,"name":"ComfyUI","vramMb":0,"runtime":"ipc"}],"requestedUntil":"..."}`. `gpu yield` stops any running GPU-holding worker before replying so GPU memory is free when it returns. While yielding, BetterRecall restarts its worker with its models on the NPU, or the CPU when there is no NPU; with `governance.gpuYield` `pause`, indexing also waits. The GPU comes back at least a minute after the last request or detected program, and not before the cooldown since the yield started (2 minutes, doubled each time a new yield starts within 10 minutes of the last one, up to 30 minutes), so an add-on that asks and releases in a loop cannot restart the worker in a loop.
 
 ## Events
 

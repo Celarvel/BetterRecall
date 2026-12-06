@@ -1044,6 +1044,7 @@ fn history_facets_site_search_and_export_guards_and_zip() {
     assert_eq!(0, list.unwrap()["items"].as_array().unwrap().len());
     assert!(f.store.history(50).unwrap().is_empty());
 
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     let (ok, _, _) = f.call(&mut ui_s, r#"settings set {"privacy":{"searchHistory":true}}"#);
     assert!(ok);
     let (ok, _, _) = f.call(&mut ui_s, "history add keep-then-clear");

@@ -771,8 +771,10 @@ impl Render for BenchView {
         });
 
         // A device the bench measured at one budget only shows that time under the set budget.
-        let set_tokens = self.agent.settings().inference.image_tokens;
+        let cur_settings = self.agent.settings();
+        let raw_tokens = cur_settings.inference.image_tokens;
         let raw_expander = self.report.as_ref().map(|rep| {
+            let set_tokens = crate::mock::resolve_ui_image_tokens(&cur_settings, Some(rep));
             let expanded = self.raw_expanded;
             let hover_bg = t.subtle_fill_secondary;
 
@@ -969,6 +971,12 @@ impl Render for BenchView {
                     })
                     .collect();
 
+                let image_detail_line = if raw_tokens == 0 {
+                    trf("Image detail: Automatic ({0} tokens)", &[&set_tokens])
+                } else {
+                    trf("Image detail: {0} tokens", &[&set_tokens])
+                };
+
                 v_flex()
                     .w_full()
                     .p(px(16.0))
@@ -976,6 +984,7 @@ impl Render for BenchView {
                     .border_t_1()
                     .border_color(t.card_stroke_default)
                     .child(body_strong(tr("Inference")).text_color(t.text_primary))
+                    .child(caption(image_detail_line).text_color(t.text_secondary))
                     .child(v_flex().w_full().gap(px(4.0)).children(inf_rows))
                     .child(body_strong(tr("Capture and search")).text_color(t.text_primary))
                     .child(v_flex().w_full().gap(px(2.0)).children(cap_lines))

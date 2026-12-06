@@ -224,6 +224,8 @@ pub struct TimelineView {
     items_rev: u64,
     /// Older pages of the day are still loading.
     loading_more: bool,
+    /// A7: a page 2+ load failed; keep what arrived and show an error instead of the 50,000 cap.
+    load_more_failed: bool,
     /// Captures of the period (hour or day) before the filters, for "x of y".
     period_total: usize,
     /// App and website ComboBox choices: counting every capture each frame made scrolling a
@@ -282,6 +284,7 @@ impl TimelineView {
             grid_cols: 3,
             items_rev: 0,
             loading_more: false,
+            load_more_failed: false,
             period_total: 0,
             facet_cache: Default::default(),
             truncated: false,
@@ -326,12 +329,13 @@ impl TimelineView {
     pub fn drop_data(&mut self, cx: &mut Context<Self>) {
         self.close_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
-        self.card_menu = None;
-        self.cal_open = false;
+        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
         self.day_seq = self.day_seq.wrapping_add(1);
         self.detail_seq = self.detail_seq.wrapping_add(1);
         self.busy = false;
         self.loading_more = false;
+        self.load_more_failed = false;
+        self.truncated = false;
         self.all_items = Vec::new();
         self.items_rev = self.items_rev.wrapping_add(1);
         self.visible = Vec::new();
@@ -413,11 +417,10 @@ impl TimelineView {
         self.day = day;
         self.cal_year = day.year();
         self.cal_month = day.month();
-        self.cal_open = false;
+        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
         self.selected_hour = None;
         self.selected_id = None;
         self.detail.clear();
-        self.card_menu = None;
         self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
         self.scroll_velocity.reset();
         self.load_day(cx);
@@ -445,6 +448,8 @@ impl TimelineView {
         self.locked = false;
         self.busy = true;
         self.loading_more = false;
+        self.load_more_failed = false;
+        self.truncated = false;
 
         // 0.4.5 part 2: page after page, newest first, until the day is complete (or
         // MAX_DAY_ITEMS); each page shows as it arrives.
@@ -527,6 +532,7 @@ impl TimelineView {
                     && next_to.is_some_and(|t| t < page_to);
                 self.truncated = full && !more;
                 self.loading_more = more;
+                self.load_more_failed = false;
                 self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
                 if first {
                     self.apply_hour_filter(cx);
@@ -538,8 +544,8 @@ impl TimelineView {
             Err(err) => {
                 self.loading_more = false;
                 if !first {
-                    // Keep what arrived; the count says it is not the whole day.
-                    self.truncated = true;
+                    // A7: keep what arrived, but report the load failure rather than the 50,000 cap.
+                    self.load_more_failed = true;
                     return None;
                 }
                 if err.kind == AgentErrorKind::Locked {
@@ -1305,19 +1311,16 @@ impl TimelineView {
             } else {
                 tr("Nothing captured in this period.").to_string()
             }
-        } else if self.truncated && self.selected_hour.is_none() {
-            trf(
-                "{0} captures (the newest 50,000 of the day)",
-                &[&format_int_commas(count as i64)],
-            )
-        } else if let Some(h) = self.selected_hour {
-            trf(
-                "{0} captures · {1}",
-                &[&format_int_commas(count as i64), &format_hour_label(h)],
-            )
         } else {
             let today = self.agent.now().with_timezone(&Local).date_naive();
-            day_count_text(count, self.day == today)
+            day_summary_text(
+                count,
+                self.day == today,
+                self.selected_hour,
+                self.truncated,
+                self.load_more_failed,
+                self.loading_more,
+            )
         }
     }
 
@@ -1647,6 +1650,13 @@ impl TimelineView {
             return;
         }
 
+        if self.filter_open.is_some() && key == "escape" {
+            self.filter_open = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
         if key == "escape" && self.selected_id.is_some() {
             self.clear_selection(cx);
             cx.stop_propagation();
@@ -1834,6 +1844,7 @@ impl Render for TimelineView {
                     this.cal_year = this.day.year();
                     this.cal_month = this.day.month();
                     this.card_menu = None;
+                    this.filter_open = None;
                     cx.notify();
                 })),
             )
@@ -1861,7 +1872,7 @@ impl Render for TimelineView {
                     .w(px(20.0))
                     .h(px(20.0))
                     .flex_shrink_0()
-                    .when(self.busy, |d| {
+                    .when(self.busy || self.loading_more, |d| {
                         d.child(
                             crate::fluent::controls::FluentProgressRing::new("timeline-busy")
                                 .size(20.0),
@@ -2359,6 +2370,59 @@ fn day_count_text(count: usize, is_today: bool) -> String {
     }
 }
 
+/// A4: close calendar, filter dropdown and card menu together on day change, leave or lock.
+fn clear_timeline_popups(
+    cal_open: &mut bool,
+    filter_open: &mut Option<FilterBox>,
+    card_menu: &mut Option<CardMenuState>,
+) {
+    *cal_open = false;
+    *filter_open = None;
+    *card_menu = None;
+}
+
+/// A7: toolbar count text distinguishing a failed page 2+ load from the 50,000 cap and in-progress paging.
+fn day_summary_text(
+    count: usize,
+    is_today: bool,
+    selected_hour: Option<u32>,
+    truncated: bool,
+    load_more_failed: bool,
+    loading_more: bool,
+) -> String {
+    if load_more_failed {
+        let base = match selected_hour {
+            Some(h) => trf(
+                "{0} captures · {1}",
+                &[&format_int_commas(count as i64), &format_hour_label(h)],
+            ),
+            None => day_count_text(count, is_today),
+        };
+        return trf(
+            "{0}. Could not load more of this day. Try again.",
+            &[&base],
+        );
+    }
+    if truncated && selected_hour.is_none() {
+        trf(
+            "{0} captures (the newest 50,000 of the day)",
+            &[&format_int_commas(count as i64)],
+        )
+    } else if let Some(h) = selected_hour {
+        trf(
+            "{0} captures · {1}",
+            &[&format_int_commas(count as i64), &format_hour_label(h)],
+        )
+    } else if loading_more {
+        trf(
+            "{0} captures (loading more...)",
+            &[&format_int_commas(count as i64)],
+        )
+    } else {
+        day_count_text(count, is_today)
+    }
+}
+
 /// Title and text of the Delete dialog for `count` captures of `scope`.
 fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, String) {
     match scope {
@@ -2388,8 +2452,10 @@ mod tests {
     #[test]
     fn append_page_drops_captures_repeated_at_the_page_boundary() {
         let agent = MockAgent::new(MockOptions::default());
+        // Any mock capture serves as a template; early in the local day "today" may have none yet.
         let today = agent.now().with_timezone(&Local).date_naive();
-        let (from, to) = local_day_utc_bounds(today);
+        let (_, to) = local_day_utc_bounds(today);
+        let from = to - chrono::Duration::days(7);
         let meta = agent.timeline(from, to, 1).unwrap().remove(0);
         let now = agent.now();
         let mk = |id: &str, secs: i64| {
@@ -2413,6 +2479,35 @@ mod tests {
     fn day_count_says_it_counts_one_day() {
         assert_eq!("113 captures today", day_count_text(113, true));
         assert_eq!("1 capture this day", day_count_text(1, false));
+    }
+
+    #[test]
+    fn day_summary_separates_load_more_error_from_cap_and_loading() {
+        let failed = day_summary_text(5_000, false, None, false, true, false);
+        assert!(failed.contains("Could not load more of this day. Try again."), "{failed}");
+        assert!(!failed.contains("50,000"), "{failed}");
+
+        let capped = day_summary_text(50_000, false, None, true, false, false);
+        assert!(capped.contains("50,000"), "{capped}");
+
+        let loading = day_summary_text(5_000, true, None, false, false, true);
+        assert!(loading.contains("loading more"), "{loading}");
+    }
+
+    #[test]
+    fn clear_timeline_popups_resets_filter_calendar_and_menu() {
+        let mut cal_open = true;
+        let mut filter_open = Some(FilterBox::App);
+        let mut card_menu = Some(CardMenuState {
+            item_idx: 0,
+            anchor: point(px(10.0), px(20.0)),
+            highlighted: 0,
+            keyboard: false,
+        });
+        clear_timeline_popups(&mut cal_open, &mut filter_open, &mut card_menu);
+        assert!(!cal_open);
+        assert_eq!(filter_open, None);
+        assert!(card_menu.is_none());
     }
 
     #[test]

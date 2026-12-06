@@ -37,12 +37,15 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, RecoveryStatus, format_int_commas,
-    friendly_error_text,
-    provider_display_name,
+    AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, RecoveryStatus,
+    format_int_commas, friendly_error_text, provider_display_name,
 };
 use crate::theme;
 use crate::views::models_page::ModelsView;
+use crate::views::presence::{
+    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    decide_presence_start, render_presence_password_dialog,
+};
 use crate::views::settings_schema::{
     SETTINGS_NAV_GROUPS, SETTINGS_NAV_SECTIONS, SettingDescriptor, SettingKind, SettingsEditor,
     adapter_choices, descriptors_in_group, find_descriptor, format_collapsed, format_num,
@@ -90,6 +93,8 @@ enum SettingsDialog {
     PasswordRemove { error: Option<String> },
     /// `SecretCards.PromptPassphraseAsync`: Save hit PassphraseNeeded; verify, then save again.
     PassphrasePrompt { error: Option<String> },
+    /// Save lowered privacy protection and needs the unlock password to confirm presence.
+    PresencePrompt { error: Option<String> },
     /// Hello fix 2: the TPM can no longer unwrap the key; protect the in-RAM key with a passphrase.
     PassphraseRescue { error: Option<String> },
     /// Hello fix 3: the new recovery code, shown once.
@@ -149,6 +154,9 @@ pub struct SettingsShellView {
     gpu_adapters: Vec<String>,
     /// Inline inference bench result (`BenchCard`).
     bench_result: Option<Result<BenchResult, String>>,
+    /// A3: reindex start/stop request state in Settings > Search and index.
+    reindex_busy: bool,
+    reindex_error: Option<String>,
 
     /// Security password status + modal inputs.
     pw_status: PasswordStatus,
@@ -250,6 +258,8 @@ impl SettingsShellView {
             on_unlock: None,
             gpu_adapters,
             bench_result: None,
+            reindex_busy: false,
+            reindex_error: None,
             pw_status,
             pw_current_input,
             passphrase_input,
@@ -389,6 +399,7 @@ impl SettingsShellView {
         } else if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
         } else if crate::views::settings_schema::page_of_group(&self.active_group).is_none() {
+            self.rebase_on(self.agent.settings(), window, cx);
             self.ensure_group_inputs(window, cx);
         }
         cx.notify();
@@ -783,6 +794,15 @@ impl SettingsShellView {
     }
 
     fn save_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_changes_inner(true, window, cx);
+    }
+
+    fn save_changes_inner(
+        &mut self,
+        allow_presence_retry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.agent_busy {
             return;
         }
@@ -817,10 +837,21 @@ impl SettingsShellView {
 
         let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme
             || self.editor.original.ui.catppuccin_accent != self.editor.working.ui.catppuccin_accent;
+        let ocr_download_needed =
+            ocr_download_needed_after_save(&self.editor.original, &self.editor.working);
         let working = self.editor.working.clone();
         self.run_agent_call(
             move |agent| agent.apply_settings(working),
-            move |this, res, window, cx| this.finish_save(res, theme_changed, window, cx),
+            move |this, res, window, cx| {
+                this.finish_save(
+                    res,
+                    theme_changed,
+                    ocr_download_needed,
+                    allow_presence_retry,
+                    window,
+                    cx,
+                )
+            },
             window,
             cx,
         );
@@ -830,6 +861,8 @@ impl SettingsShellView {
         &mut self,
         res: Result<crate::mock::Settings, crate::mock::AgentError>,
         theme_changed: bool,
+        ocr_download_needed: bool,
+        allow_presence_retry: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -844,13 +877,64 @@ impl SettingsShellView {
                     theme::apply_theme_setting(&new_theme.theme, &new_theme.catppuccin_accent, cx);
                 }
                 crate::i18n::apply_language_setting(&new_theme.language, cx);
+                if ocr_download_needed {
+                    self.models_view
+                        .update(cx, |v, cx| v.execute_download("ocr", cx));
+                }
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, tr("Settings saved.").to_string()));
+            }
+            Err(err) if allow_presence_retry && AgentErrors::is_presence_required(&err.message) => {
+                match decide_presence_start(self.agent.as_ref()) {
+                    PresenceStart::NeedsPassword => {
+                        self.passphrase_input.update(cx, |i, cx| {
+                            i.set_value(String::new(), window, cx);
+                            i.set_placeholder(tr("Unlock password"), window, cx);
+                            i.focus(window, cx);
+                        });
+                        self.dialog = Some(SettingsDialog::PresencePrompt { error: None });
+                    }
+                    PresenceStart::RunHello => {
+                        self.run_agent_call(
+                            move |agent| agent.confirm_presence(None),
+                            |this, confirm_res, window, cx| {
+                                match classify_hello_presence(
+                                    confirm_res,
+                                    this.agent.password_status().set,
+                                ) {
+                                    HelloPresenceOutcome::Confirmed => {
+                                        this.save_changes_inner(false, window, cx);
+                                    }
+                                    HelloPresenceOutcome::FallbackToPassword => {
+                                        this.passphrase_input.update(cx, |i, cx| {
+                                            i.set_value(String::new(), window, cx);
+                                            i.set_placeholder(tr("Unlock password"), window, cx);
+                                            i.focus(window, cx);
+                                        });
+                                        this.dialog =
+                                            Some(SettingsDialog::PresencePrompt { error: None });
+                                    }
+                                    HelloPresenceOutcome::Cancelled => {
+                                        this.save_bar = Some((
+                                            InfoBarSeverity::Warning,
+                                            tr(PRESENCE_CANCEL_TEXT).to_string(),
+                                        ));
+                                    }
+                                }
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }
             }
             Err(err) if is_passphrase_needed(&err.message) => {
                 // SettingsSaveFlow.SaveWithPassphraseAsync: ask, verify, then the same Save again.
                 self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
-                self.passphrase_input.update(cx, |i, cx| i.focus(window, cx));
+                self.passphrase_input.update(cx, |i, cx| {
+                    i.set_placeholder(tr("Passphrase"), window, cx);
+                    i.focus(window, cx);
+                });
             }
             Err(err) => {
                 self.save_locked = is_store_locked(&err);
@@ -1040,19 +1124,43 @@ impl SettingsShellView {
                 }
             }
             SettingKind::Choice | SettingKind::IntChoice => {
-                let cur_val = if d.kind == SettingKind::IntChoice {
-                    get_int(&self.editor.working, d.key).to_string()
+                let (cur_label, fit_choices): (String, Vec<SharedString>) = if d.key == "ocr.engine"
+                {
+                    let cur_label = ocr_engine_shown_label(&self.editor.working).to_string();
+                    let choices = OcrEngineChoice::ALL
+                        .iter()
+                        .map(|c| SharedString::new_static(c.label(&self.editor.working)))
+                        .collect();
+                    (cur_label, choices)
                 } else {
-                    get_string(&self.editor.working, d.key)
+                    let cur_val = if d.kind == SettingKind::IntChoice {
+                        get_int(&self.editor.working, d.key).to_string()
+                    } else {
+                        get_string(&self.editor.working, d.key)
+                    };
+                    let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
+                    let cur_label = d
+                        .choices
+                        .iter()
+                        .find(|c| c.value == cur_val)
+                        .map(|c| choice_label(d.key, c))
+                        .unwrap_or(cur_val.as_str())
+                        .to_string();
+                    let choices = d
+                        .choices
+                        .iter()
+                        .filter(|c| {
+                            choice_offered(
+                                d.key,
+                                c.value,
+                                &cur_val,
+                                self.pw_status.hello_available,
+                            )
+                        })
+                        .map(|c| SharedString::new_static(choice_label(d.key, c)))
+                        .collect();
+                    (cur_label, choices)
                 };
-                let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
-                let cur_label = d
-                    .choices
-                    .iter()
-                    .find(|c| c.value == cur_val)
-                    .map(|c| choice_label(d.key, c))
-                    .unwrap_or(cur_val.as_str())
-                    .to_string();
                 let is_open = self.open_dropdown == Some(d.key);
                 let key = d.key;
 
@@ -1062,20 +1170,7 @@ impl SettingsShellView {
                         FluentDropdownButton::new(key_id("set-combo", key), cur_label)
                             .min_w(px(160.0))
                             // V17: fixed to the widest choice, not the current value.
-                            .fit_choices(
-                                d.choices
-                                    .iter()
-                                    .filter(|c| {
-                                        choice_offered(
-                                            key,
-                                            c.value,
-                                            &cur_val,
-                                            self.pw_status.hello_available,
-                                        )
-                                    })
-                                    .map(|c| SharedString::new_static(choice_label(key, c)))
-                                    .collect(),
-                            )
+                            .fit_choices(fit_choices)
                             .disabled(!enabled)
                             .open(is_open)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1363,27 +1458,48 @@ impl SettingsShellView {
             "settings-reindex",
             st.reindex.as_ref(),
             true,
-            false,
+            self.reindex_busy,
+            self.reindex_error.as_deref(),
             Some(Rc::new(move |_window, cx| {
                 let _ = entity_start.update(cx, |this, cx| {
+                    if this.reindex_busy {
+                        return;
+                    }
+                    this.reindex_busy = true;
+                    this.reindex_error = None;
+                    cx.notify();
                     let agent = this.agent.clone();
                     cx.spawn(async move |weak, cx| {
-                        let _ = cx
+                        let res = cx
                             .background_spawn(async move { agent.reindex_start() })
                             .await;
-                        let _ = weak.update(cx, |_, cx| cx.notify());
+                        let _ = weak.update(cx, |this, cx| {
+                            this.reindex_busy = false;
+                            this.reindex_error = res.err().map(|e| e.message);
+                            cx.notify();
+                        });
                     })
                     .detach();
                 });
             })),
             Rc::new(move |_window, cx| {
                 let _ = entity_stop.update(cx, |this, cx| {
+                    if this.reindex_busy {
+                        return;
+                    }
+                    this.reindex_busy = true;
+                    this.reindex_error = None;
+                    cx.notify();
                     let agent = this.agent.clone();
                     cx.spawn(async move |weak, cx| {
-                        let _ = cx
+                        let res = cx
                             .background_spawn(async move { agent.reindex_stop() })
                             .await;
-                        let _ = weak.update(cx, |_, cx| cx.notify());
+                        let _ = weak.update(cx, |this, cx| {
+                            this.reindex_busy = false;
+                            this.reindex_error = res.err().map(|e| e.message);
+                            cx.notify();
+                        });
                     })
                     .detach();
                 });
@@ -1708,6 +1824,21 @@ impl SettingsShellView {
                     .position(|v| v.eq_ignore_ascii_case(&cur))
                     .unwrap_or(0);
                 (labels, vals, idx, 260.0)
+            } else if key == "ocr.engine" {
+                let cur = OcrEngineChoice::from_settings(&self.editor.working);
+                let labels: Vec<SharedString> = OcrEngineChoice::ALL
+                    .iter()
+                    .map(|c| SharedString::new_static(c.label(&self.editor.working)))
+                    .collect();
+                let vals: Vec<String> = OcrEngineChoice::ALL
+                    .iter()
+                    .map(|c| c.value().to_string())
+                    .collect();
+                let idx = OcrEngineChoice::ALL
+                    .iter()
+                    .position(|c| *c == cur)
+                    .unwrap_or(0);
+                (labels, vals, idx, 180.0)
             } else {
                 let cur = if d.kind == SettingKind::IntChoice {
                     get_int(&self.editor.working, key).to_string()
@@ -1720,8 +1851,10 @@ impl SettingsShellView {
                     .iter()
                     .filter(|c| choice_offered(key, c.value, &cur, self.pw_status.hello_available))
                     .collect();
-                let labels: Vec<SharedString> =
-                    offered.iter().map(|c| choice_label(key, c).into()).collect();
+                let labels: Vec<SharedString> = offered
+                    .iter()
+                    .map(|c| choice_label(key, c).into())
+                    .collect();
                 let vals: Vec<String> = offered.iter().map(|c| c.value.to_string()).collect();
                 let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);
                 (labels, vals, idx, 180.0)
@@ -1741,7 +1874,15 @@ impl SettingsShellView {
             move |idx, _window, cx| {
                 if let Some(val) = values.get(idx).cloned() {
                     let _ = weak.update(cx, |this, cx| {
-                        this.editor.set_choice(key, val);
+                        if key == "ocr.engine" {
+                            if let Some(pick) = OcrEngineChoice::from_value(&val) {
+                                let (engine, model) =
+                                    map_ocr_engine_pick(pick, &this.editor.working.ocr.model);
+                                this.editor.set_ocr_engine(engine, model);
+                            }
+                        } else {
+                            this.editor.set_choice(key, val);
+                        }
                         this.open_dropdown = None;
                         cx.notify();
                     });
@@ -2046,6 +2187,54 @@ impl SettingsShellView {
                     }),
                 ))
             }
+            SettingsDialog::PresencePrompt { error } => Some(render_presence_password_dialog(
+                "settings-presence-dlg",
+                "settings-presence-box",
+                &self.passphrase_input,
+                error.clone(),
+                t,
+                cx.listener(|this, _, window, cx| {
+                    let pass = this.passphrase_input.read(cx).value().to_string();
+                    if pass.is_empty() || this.agent_busy {
+                        return;
+                    }
+                    this.passphrase_input.update(cx, |i, cx| {
+                        i.set_value(String::new(), window, cx);
+                    });
+                    this.run_agent_call(
+                        move |agent| agent.confirm_presence(Some(&pass)),
+                        |this, res, window, cx| match res {
+                            Ok(()) => {
+                                this.dialog = None;
+                                this.save_changes_inner(false, window, cx);
+                            }
+                            Err(err) => {
+                                this.dialog = Some(SettingsDialog::PresencePrompt {
+                                    error: Some(friendly_error_text(
+                                        err.kind,
+                                        Some(&err.message),
+                                    )),
+                                });
+                            }
+                        },
+                        window,
+                        cx,
+                    );
+                }),
+                cx.listener(|this, _, window, cx| {
+                    this.passphrase_input.update(cx, |i, cx| {
+                        i.set_value(String::new(), window, cx);
+                    });
+                    this.dialog = None;
+                    this.save_bar = Some((
+                        InfoBarSeverity::Warning,
+                        tr(PRESENCE_CANCEL_TEXT).to_string(),
+                    ));
+                    cx.notify();
+                }),
+                window,
+                cx,
+            )),
             SettingsDialog::PassphraseRescue { error } => {
                 let body_el = v_flex()
                     .min_w(px(320.0))
@@ -3048,6 +3237,98 @@ fn action_card_header(title_text: &'static str, description: &'static str, t: &F
         .child(caption(tr(description)).text_color(t.text_secondary))
 }
 
+/// UI-level entry for Settings > Text recognition > Engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OcrEngineChoice {
+    BetterRecall,
+    PaddleOcr,
+    Windows,
+}
+
+impl OcrEngineChoice {
+    const ALL: [Self; 3] = [Self::BetterRecall, Self::PaddleOcr, Self::Windows];
+
+    const fn value(self) -> &'static str {
+        match self {
+            Self::BetterRecall => "onnx",
+            Self::PaddleOcr => "paddleocr",
+            Self::Windows => "windows",
+        }
+    }
+
+    fn from_value(v: &str) -> Option<Self> {
+        match v {
+            "onnx" => Some(Self::BetterRecall),
+            "paddleocr" => Some(Self::PaddleOcr),
+            "windows" => Some(Self::Windows),
+            _ => None,
+        }
+    }
+
+    fn from_settings(s: &crate::mock::Settings) -> Self {
+        if s.ocr.engine.eq_ignore_ascii_case("windows") {
+            Self::Windows
+        } else if s.ocr.model == "original" {
+            Self::PaddleOcr
+        } else {
+            Self::BetterRecall
+        }
+    }
+
+    fn label(self, s: &crate::mock::Settings) -> &'static str {
+        match self {
+            Self::BetterRecall => betterrecall_ocr_label(s),
+            Self::PaddleOcr => tr("PaddleOCR"),
+            Self::Windows => tr("Windows"),
+        }
+    }
+}
+
+fn betterrecall_ocr_label(s: &crate::mock::Settings) -> &'static str {
+    let lite = crate::views::edition::edition(s) == br_contracts::edition::Edition::Lite;
+    let effective = if s.ocr.model == "original" {
+        "auto"
+    } else {
+        s.ocr.model.as_str()
+    };
+    crate::views::models_page::ocr_model_name(br_contracts::ocr_models::OcrModel::resolve(
+        effective, lite,
+    ))
+}
+
+fn ocr_engine_shown_label(s: &crate::mock::Settings) -> &'static str {
+    OcrEngineChoice::from_settings(s).label(s)
+}
+
+/// Pure mapping from a picked Engine dropdown entry to `(ocr.engine, optional ocr.model)`.
+/// `None` keeps the user's current `ocr.model`.
+fn map_ocr_engine_pick(
+    pick: OcrEngineChoice,
+    current_model: &str,
+) -> (&'static str, Option<&'static str>) {
+    match pick {
+        OcrEngineChoice::PaddleOcr => ("onnx", Some("original")),
+        OcrEngineChoice::BetterRecall => {
+            if current_model == "original" {
+                ("onnx", Some("auto"))
+            } else {
+                ("onnx", None)
+            }
+        }
+        OcrEngineChoice::Windows => ("windows", None),
+    }
+}
+
+fn ocr_download_needed_after_save(
+    original: &crate::mock::Settings,
+    working: &crate::mock::Settings,
+) -> bool {
+    working.ocr.engine.eq_ignore_ascii_case("onnx")
+        && (original.ocr.model != working.ocr.model
+            || (working.ocr.model == "original"
+                && !original.ocr.engine.eq_ignore_ascii_case("onnx")))
+}
+
 /// A choice's label as shown. Language names stay in their own language; only "Same as
 /// Windows" is translated.
 fn choice_label(key: &str, c: &crate::views::settings_schema::SettingChoice) -> &'static str {
@@ -3280,5 +3561,162 @@ mod password_text_tests {
     fn no_hello_way_out_without_hello() {
         assert!(password_dialog_text(true).contains("Windows Hello"));
         assert!(!password_dialog_text(false).contains("Windows Hello"));
+    }
+
+    #[test]
+    fn ocr_engine_shown_label_follows_engine_model_and_edition() {
+        use super::{OcrEngineChoice, ocr_engine_shown_label};
+        use crate::mock::Settings;
+
+        let mut s = Settings::default();
+        s.ocr.engine = "windows".to_string();
+        s.ocr.model = "auto".to_string();
+        assert_eq!(ocr_engine_shown_label(&s), "Windows");
+
+        s.ocr.engine = "onnx".to_string();
+        s.inference.edition = "full".to_string();
+        s.ocr.model = "auto".to_string();
+        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR");
+
+        s.inference.edition = "lite".to_string();
+        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR Lite");
+
+        s.inference.edition = "full".to_string();
+        s.ocr.model = "medium".to_string();
+        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR");
+
+        s.ocr.model = "lite".to_string();
+        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR Lite");
+
+        s.ocr.model = "original".to_string();
+        assert_eq!(ocr_engine_shown_label(&s), "PaddleOCR");
+        // BetterRecall dropdown entry still resolves for the current edition while on PaddleOCR.
+        assert_eq!(OcrEngineChoice::BetterRecall.label(&s), "BetterRecall OCR");
+        s.inference.edition = "lite".to_string();
+        assert_eq!(ocr_engine_shown_label(&s), "PaddleOCR");
+        assert_eq!(OcrEngineChoice::BetterRecall.label(&s), "BetterRecall OCR Lite");
+    }
+
+    #[test]
+    fn ocr_engine_pick_maps_to_engine_and_optional_model() {
+        use super::{OcrEngineChoice, map_ocr_engine_pick};
+
+        assert_eq!(
+            map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, "auto"),
+            ("onnx", Some("original"))
+        );
+        assert_eq!(
+            map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, "medium"),
+            ("onnx", Some("original"))
+        );
+        assert_eq!(
+            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "original"),
+            ("onnx", Some("auto"))
+        );
+        assert_eq!(
+            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "medium"),
+            ("onnx", None)
+        );
+        assert_eq!(
+            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "lite"),
+            ("onnx", None)
+        );
+        assert_eq!(
+            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, "auto"),
+            ("onnx", None)
+        );
+        assert_eq!(
+            map_ocr_engine_pick(OcrEngineChoice::Windows, "original"),
+            ("windows", None)
+        );
+        assert_eq!(
+            map_ocr_engine_pick(OcrEngineChoice::Windows, "medium"),
+            ("windows", None)
+        );
+    }
+
+    #[test]
+    fn ocr_engine_editor_and_mock_agent_apply_both_keys_and_download() {
+        use super::{OcrEngineChoice, map_ocr_engine_pick, ocr_download_needed_after_save};
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        use crate::views::settings_schema::SettingsEditor;
+
+        let agent = MockAgent::new(MockOptions::default());
+        let mut ed = SettingsEditor::new(agent.settings());
+        ed.original.ocr.engine = "onnx".to_string();
+        ed.original.ocr.model = "auto".to_string();
+        ed.working = ed.original.clone();
+
+        // Pick PaddleOCR: marks ocr.engine dirty even though only ocr.model changed.
+        let (eng, model) = map_ocr_engine_pick(OcrEngineChoice::PaddleOcr, &ed.working.ocr.model);
+        ed.set_ocr_engine(eng, model);
+        assert_eq!(ed.changed_keys(), vec!["ocr.engine"]);
+        assert_eq!(ed.working.ocr.engine, "onnx");
+        assert_eq!(ed.working.ocr.model, "original");
+        assert!(ocr_download_needed_after_save(&ed.original, &ed.working));
+
+        // Refresh preserves pending ocr.model edit.
+        let pending = ed.refresh(agent.settings());
+        assert_eq!(pending, vec!["ocr.engine"]);
+        assert_eq!(ed.working.ocr.model, "original");
+
+        // Save applies both keys in one update and download marks ocr complete.
+        let saved = agent.apply_settings(ed.working.clone()).unwrap();
+        assert_eq!(saved.ocr.engine, "onnx");
+        assert_eq!(saved.ocr.model, "original");
+        let list = agent.models_download("ocr").unwrap();
+        let ocr = list.components.iter().find(|c| c.id == "ocr").unwrap();
+        assert_eq!(ocr.state, "complete");
+        assert_eq!(ocr.title, "Text recognition (PaddleOCR (PP-OCRv6 small, original))");
+
+        // Switch from PaddleOCR to BetterRecall OCR -> sets auto and needs download.
+        ed.load(saved);
+        let (eng, model) =
+            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, &ed.working.ocr.model);
+        ed.set_ocr_engine(eng, model);
+        assert_eq!(ed.working.ocr.engine, "onnx");
+        assert_eq!(ed.working.ocr.model, "auto");
+        assert!(ocr_download_needed_after_save(&ed.original, &ed.working));
+
+        // Switch from Windows + medium to BetterRecall OCR -> keeps medium, no download trigger.
+        ed.original.ocr.engine = "windows".to_string();
+        ed.original.ocr.model = "medium".to_string();
+        ed.working = ed.original.clone();
+        let (eng, model) =
+            map_ocr_engine_pick(OcrEngineChoice::BetterRecall, &ed.working.ocr.model);
+        ed.set_ocr_engine(eng, model);
+        assert_eq!(ed.working.ocr.engine, "onnx");
+        assert_eq!(ed.working.ocr.model, "medium");
+        assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));
+    }
+
+    #[test]
+    fn save_retries_after_confirm_presence_and_cancel_keeps_dirty() {
+        use crate::mock::{AgentApi, AgentErrors, MockAgent, MockOptions};
+        use crate::views::presence::run_with_presence_retry;
+        use crate::views::settings_schema::SettingsEditor;
+        let agent = MockAgent::new(MockOptions::default());
+        let mut ed = SettingsEditor::new(agent.settings());
+        ed.working.security.exclude_own_windows = false;
+        assert!(!ed.changed_keys().is_empty());
+
+        // Cancel path: confirm fails -> returns Err(cancelled=true) and editor stays dirty.
+        let cancel_res = run_with_presence_retry(
+            || agent.apply_settings(ed.working.clone()),
+            || Err(crate::mock::AgentError::server(AgentErrors::UNLOCK_CANCELLED)),
+        );
+        assert!(matches!(cancel_res, Err((_, true))));
+        assert!(!ed.changed_keys().is_empty());
+        assert!(agent.settings().security.exclude_own_windows);
+
+        // Retry path: confirm_presence succeeds -> apply_settings retried once and succeeds.
+        let saved = run_with_presence_retry(
+            || agent.apply_settings(ed.working.clone()),
+            || agent.confirm_presence(None),
+        )
+        .unwrap();
+        assert!(!saved.security.exclude_own_windows);
+        ed.load(saved);
+        assert!(ed.changed_keys().is_empty());
     }
 }

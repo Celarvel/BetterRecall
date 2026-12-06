@@ -1,17 +1,62 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) BetterRecall contributors
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use br_contracts::OcrLine;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::System::UserProfile::GlobalizationPreferences;
+use windows::Win32::System::Com::{CO_MTA_USAGE_COOKIE, CoIncrementMTAUsage};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::HSTRING;
 
+use crate::hosting::Log;
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
 use crate::protocol::WorkerError;
+
+struct MtaCookie(#[allow(dead_code)] CO_MTA_USAGE_COOKIE);
+
+// SAFETY: CO_MTA_USAGE_COOKIE is an opaque process-wide handle never dereferenced or decremented.
+unsafe impl Send for MtaCookie {}
+unsafe impl Sync for MtaCookie {}
+
+static MTA_COOKIE: OnceLock<Option<MtaCookie>> = OnceLock::new();
+static MTA_INIT_CALLED: AtomicBool = AtomicBool::new(false);
+static PROFILE_LANGUAGES: OnceLock<Result<Vec<String>, String>> = OnceLock::new();
+
+/// Keeps the process-wide COM/WinRT MTA alive for the worker's entire lifetime so cached
+/// activation factories are not invalidated when short-lived threads exit.
+/// Logs one info line on failure and continues (`ensure_winrt_mta` stays as a second guard).
+pub fn keep_process_mta_alive() -> bool {
+    MTA_INIT_CALLED.store(true, Ordering::Release);
+    MTA_COOKIE
+        .get_or_init(|| match unsafe { CoIncrementMTAUsage() } {
+            Ok(cookie) => Some(MtaCookie(cookie)),
+            Err(e) => {
+                Log::info(&format!(
+                    "winrt: CoIncrementMTAUsage failed ({e}); continuing"
+                ));
+                None
+            }
+        })
+        .is_some()
+}
+
+/// True once [`keep_process_mta_alive`] has run in this process.
+pub fn process_mta_init_called() -> bool {
+    MTA_INIT_CALLED.load(Ordering::Acquire)
+}
+
+/// Initialises the process-wide MTA and resolves + caches Windows user profile languages once on
+/// the main worker thread before any model work or background preload thread starts.
+pub fn init_winrt_for_worker() {
+    keep_process_mta_alive();
+    let _ = user_profile_languages();
+}
 
 fn ensure_winrt_mta() {
     thread_local! {
@@ -20,8 +65,7 @@ fn ensure_winrt_mta() {
     INIT.with(|_| {});
 }
 
-/// Returns the Windows user profile language tags (best effort for `ocr.languages = auto`).
-pub fn user_profile_languages() -> Result<Vec<String>, String> {
+fn query_user_profile_languages() -> Result<Vec<String>, String> {
     ensure_winrt_mta();
     let langs = GlobalizationPreferences::Languages().map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -29,6 +73,15 @@ pub fn user_profile_languages() -> Result<Vec<String>, String> {
         out.push(s.to_string_lossy());
     }
     Ok(out)
+}
+
+/// Returns the cached Windows user profile language tags (best effort for `ocr.languages = auto`).
+/// Resolved once per process via [`init_winrt_for_worker`] (or on first call) so preload and
+/// request threads never touch `GlobalizationPreferences` directly.
+pub fn user_profile_languages() -> Result<Vec<String>, String> {
+    PROFILE_LANGUAGES
+        .get_or_init(query_user_profile_languages)
+        .clone()
 }
 
 /// `ocr.engine = windows`: `Windows.Media.Ocr`, built into Windows and offline.

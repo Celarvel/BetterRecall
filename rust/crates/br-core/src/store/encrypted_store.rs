@@ -567,15 +567,36 @@ impl EncryptedStore {
         };
         let w = st.w()?;
         let sw = Instant::now();
-        let mut stmt = w.prepare(
-            "SELECT v.rid, v.dim, v.bin, c.ts, c.kind, c.app_lc, c.site
-             FROM vectors v JOIN captures c ON c.rid = v.rid
-             WHERE c.state = 1 AND v.model_id = $m AND v.revision = $r",
-        )?;
-        stmt.bind_all(&[
-            ("$m", Value::Text(&space.model_id)),
-            ("$r", Value::Text(&space.revision)),
-        ])?;
+        let compat_tr = space
+            .text_revision
+            .as_deref()
+            .filter(|s| !s.is_empty());
+        let mut stmt = if let Some(tr) = compat_tr {
+            let mut s = w.prepare(
+                "SELECT v.rid, v.dim, v.bin, c.ts, c.kind, c.app_lc, c.site
+                 FROM vectors v JOIN captures c ON c.rid = v.rid
+                 WHERE c.state = 1
+                   AND ((v.model_id = $m AND v.revision = $r) OR (v.revision = $tr AND v.dim = $d))",
+            )?;
+            s.bind_all(&[
+                ("$m", Value::Text(&space.model_id)),
+                ("$r", Value::Text(&space.revision)),
+                ("$tr", Value::Text(tr)),
+                ("$d", Value::Int(space.dim)),
+            ])?;
+            s
+        } else {
+            let mut s = w.prepare(
+                "SELECT v.rid, v.dim, v.bin, c.ts, c.kind, c.app_lc, c.site
+                 FROM vectors v JOIN captures c ON c.rid = v.rid
+                 WHERE c.state = 1 AND v.model_id = $m AND v.revision = $r",
+            )?;
+            s.bind_all(&[
+                ("$m", Value::Text(&space.model_id)),
+                ("$r", Value::Text(&space.revision)),
+            ])?;
+            s
+        };
         let mut n = 0usize;
         let mut words = Vec::new();
         while stmt.step()? {
@@ -624,10 +645,12 @@ impl EncryptedStore {
             if info.dim > old_space.dim {
                 Self::queue_short_vectors(st.w()?, info)?;
             }
-            if info.dim != old_space.dim {
+            if info.dim != old_space.dim || info.text_revision != old_space.text_revision {
                 write_space(st.w()?, info)?;
                 st.space = Some(info.clone());
-                Log::info(&format!("embedding dim {} -> {}", old_space.dim, info.dim));
+                if info.dim != old_space.dim {
+                    Log::info(&format!("embedding dim {} -> {}", old_space.dim, info.dim));
+                }
             }
             if info.dim < old_space.dim {
                 let _rl = self.rl.lock().expect("rl");
@@ -655,11 +678,48 @@ impl EncryptedStore {
             }
         }
 
+        let text_compat = old.as_ref().is_some_and(|o| info.shares_text_tower(o));
         let now = Utc::now().timestamp_millis();
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
             write_space(w, info)?;
+            if text_compat
+                && let Some(ref old_space) = old
+            {
+                let tr = info.text_revision.as_deref().unwrap_or("");
+                if info.text_only {
+                    // Text-only embedder (Lite) with unchanged text tower: every stored vector is
+                    // already in the same text space, so promote all rows and requeue nothing.
+                    w.execute(
+                        "UPDATE vectors SET model_id=$m, revision=$r
+                         WHERE (model_id=$om AND revision=$or) OR revision=$tr",
+                        &[
+                            ("$m", Value::Text(&info.model_id)),
+                            ("$r", Value::Text(&info.revision)),
+                            ("$om", Value::Text(&old_space.model_id)),
+                            ("$or", Value::Text(&old_space.revision)),
+                            ("$tr", Value::Text(tr)),
+                        ],
+                    )?;
+                } else {
+                    // Unchanged text tower: keep TEXT vectors (audio captures and captures without
+                    // a keyframe); leave IMAGE vectors at their old revision so only image rows
+                    // are counted as stale and offered for re-embedding.
+                    w.execute(
+                        "UPDATE vectors SET model_id=$m, revision=$r
+                         WHERE ((model_id=$om AND revision=$or) OR revision=$tr)
+                           AND rid IN (SELECT rid FROM captures WHERE kind = 1 OR has_keyframe = 0)",
+                        &[
+                            ("$m", Value::Text(&info.model_id)),
+                            ("$r", Value::Text(&info.revision)),
+                            ("$om", Value::Text(&old_space.model_id)),
+                            ("$or", Value::Text(&old_space.revision)),
+                            ("$tr", Value::Text(tr)),
+                        ],
+                    )?;
+                }
+            }
             w.execute(
                 "INSERT OR IGNORE INTO jobs(rid, created)
                  SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
@@ -671,7 +731,15 @@ impl EncryptedStore {
             tx.commit()?;
         }
         st.space = Some(info.clone());
-        Log::info("embedding model changed, space updated; old-space rows await reindex");
+        if text_compat {
+            if info.text_only {
+                Log::info("embedding model changed with identical text tower (Lite); existing vectors kept");
+            } else {
+                Log::info("embedding model changed with identical text tower; text vectors kept, image vectors await reindex");
+            }
+        } else {
+            Log::info("embedding model changed, space updated; old-space rows await reindex");
+        }
         let _rl = self.rl.lock().expect("rl");
         self.load_index_locked(&st)?;
         Ok(())
@@ -3306,20 +3374,30 @@ fn read_space(w: &Connection) -> Result<Option<EmbeddingInfo>, StoreError> {
         return Ok(None);
     };
     let parts: Vec<&str> = s.split('\n').collect();
-    if parts.len() == 3
+    if (parts.len() == 3 || parts.len() == 4)
         && let Ok(dim) = parts[2].parse::<i32>()
     {
+        let text_revision = parts
+            .get(3)
+            .copied()
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
         return Ok(Some(EmbeddingInfo {
             model_id: parts[0].to_string(),
             revision: parts[1].to_string(),
             dim,
+            text_revision,
+            text_only: false,
         }));
     }
     Ok(None)
 }
 
 fn write_space(w: &Connection, info: &EmbeddingInfo) -> Result<(), StoreError> {
-    let v = format!("{}\n{}\n{}", info.model_id, info.revision, info.dim);
+    let v = match info.text_revision.as_deref().filter(|s| !s.is_empty()) {
+        Some(tr) => format!("{}\n{}\n{}\n{tr}", info.model_id, info.revision, info.dim),
+        None => format!("{}\n{}\n{}", info.model_id, info.revision, info.dim),
+    };
     w.execute(
         "INSERT INTO meta(k, v) VALUES('space', $v) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
         &[("$v", Value::Text(&v))],

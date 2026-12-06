@@ -312,6 +312,10 @@ impl DataPaths {
         home.join("keys").join("ai-key.bin")
     }
 
+    pub fn settings_guard_file(home: &Path) -> PathBuf {
+        home.join("keys").join("settings-guard.json")
+    }
+
     pub fn models_dir(home: &Path, s: &Settings) -> PathBuf {
         if s.inference.model_dir.trim().is_empty() {
             home.join("models")
@@ -322,6 +326,23 @@ impl DataPaths {
 
     pub fn compiled_cache(home: &Path) -> PathBuf {
         home.join("cache").join("compiled")
+    }
+
+    /// Writable per-user working directory (`<home>\cache\run`) kept outside the install folder
+    /// so GPU/driver dump files never land in the signed install tree.
+    pub fn run_dir(home: &Path) -> PathBuf {
+        home.join("cache").join("run")
+    }
+
+    /// Creates [`Self::run_dir`] on demand and returns it, falling back to `std::env::temp_dir()`
+    /// if the folder cannot be created.
+    pub fn ensure_run_dir(home: &Path) -> PathBuf {
+        let dir = Self::run_dir(home);
+        if std::fs::create_dir_all(&dir).is_ok() {
+            dir
+        } else {
+            env::temp_dir()
+        }
     }
 
     pub fn device_cache(home: &Path) -> PathBuf {
@@ -364,8 +385,17 @@ impl DataPaths {
         home.join("logs")
     }
 
+    pub fn privacy_log_file(home: &Path) -> PathBuf {
+        Self::logs_dir(home).join("privacy.log")
+    }
+
     pub fn agent_pid_file(home: &Path) -> PathBuf {
         home.join("agent.pid")
+    }
+
+    /// Taint marker created when Developer Mode is turned on; removed only when all data is deleted.
+    pub fn developer_mode_used_file(home: &Path) -> PathBuf {
+        home.join("developer-mode-used")
     }
 
     pub fn mcp_relay(home: &Path) -> PathBuf {

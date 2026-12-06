@@ -190,6 +190,32 @@ pub struct EmbeddingInfo {
     pub model_id: String,
     pub revision: String,
     pub dim: i32,
+    /// Optional identity of the text tower (manifest `textRevision`): when equal to the previous
+    /// space's text identity, existing text vectors stay valid and only image vectors re-embed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_revision: Option<String>,
+    /// True when the active embedder is text-only (Lite) or embeds screens by text rather than
+    /// images: with a matching `text_revision`, no vectors need re-embedding.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_only: bool,
+}
+
+impl EmbeddingInfo {
+    /// Identity of the text tower: `text_revision` when set and non-empty, else `revision`.
+    pub fn text_identity(&self) -> &str {
+        self.text_revision
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.revision)
+    }
+
+    /// True when `self` declares a `text_revision` that matches `old`'s text tower identity.
+    pub fn shares_text_tower(&self, old: &Self) -> bool {
+        self.text_revision
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .is_some_and(|tr| tr == old.text_identity())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +421,9 @@ pub struct AgentStatus {
     pub pause_detail: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub wrong_account: bool,
+    /// True while `<home>\developer-mode-used` exists (Developer Mode was used on this PC).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub developer_mode_used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reindex: Option<ReindexStatus>,
     /// 0.4.5: BetterRecall is giving the GPU to these programs (`governance.gpuYield`).
@@ -793,7 +822,7 @@ pub struct MonitorInfo {
     pub adapter: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareInfo {
     pub cpu: String,
@@ -1175,6 +1204,9 @@ pub struct WorkerHello {
     /// Absent when OCR models are missing or ONNX OCR is not active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_model: Option<String>,
+    /// Optional text-tower identity (`manifest.textRevision`) when only the vision tower changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_revision: Option<String>,
 }
 
 /// Entity found by the NER model in an OCR line: UTF-16 Start and Length in the line text.

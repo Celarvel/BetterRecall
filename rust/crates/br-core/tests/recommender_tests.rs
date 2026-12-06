@@ -550,7 +550,9 @@ fn failed_max_hz_row_blocks_only_its_fps_and_above_s4_11() {
 
 #[test]
 fn this_pc_profile() {
-    let r = run(&this_pc(), None);
+    let mut s = Settings::default();
+    s.inference.image_tokens = 140;
+    let r = run(&this_pc(), Some(&s));
     assert!(!r.contains_key("inference.device"));
     assert_eq!(r["inference.imageTokens"].value, "280");
     assert_eq!(r["inference.imageTokens"].current, "140");
@@ -627,6 +629,7 @@ fn multi_gpu_auto_pick_sets_adapter_auto_and_tokens_follow_the_chosen_adapter() 
         ]);
     }
     let mut s = Settings::default();
+    s.inference.image_tokens = 140;
     s.inference.gpu_adapter = "RTX 3050".to_string();
     let r = run(&rep, Some(&s));
     assert_eq!(r["inference.device"].value, "\"gpu\"");
@@ -655,7 +658,9 @@ fn multi_gpu_auto_pick_sets_adapter_auto_and_tokens_follow_the_chosen_adapter() 
 
 #[test]
 fn nvidia_desktop_without_npu() {
-    let r = run(&nvidia_desktop(), None);
+    let mut s = Settings::default();
+    s.inference.image_tokens = 140;
+    let r = run(&nvidia_desktop(), Some(&s));
     assert!(!r.contains_key("inference.device"));
     assert_eq!(r["inference.imageTokens"].value, "280");
     assert_eq!(r["replay.encoderAdapter"].value, "\"NVIDIA GeForce RTX 4070\"");
@@ -680,6 +685,7 @@ fn nvidia_desktop_high_refresh_with_headroom() {
 #[test]
 fn amd_laptop_battery_low_ram() {
     let mut s = Settings::default();
+    s.inference.image_tokens = 140;
     s.retention.days = 90;
     s.governance.pause_on_battery = false;
     let r = run(&amd_laptop(), Some(&s));
@@ -704,7 +710,9 @@ fn amd_laptop_battery_low_ram() {
 
 #[test]
 fn old_intel_without_av1() {
-    let r = run(&old_intel(), None);
+    let mut s = Settings::default();
+    s.inference.image_tokens = 140;
+    let r = run(&old_intel(), Some(&s));
     assert!(!r.contains_key("inference.device"));
     assert_eq!(r["inference.imageTokens"].value, "70");
     assert_eq!(r["capture.intervalMs"].value, "3000");
@@ -792,8 +800,10 @@ fn every_reason_code_is_covered_by_a_profile() {
     let mut laptop = Settings::default();
     laptop.retention.days = 90;
     laptop.governance.pause_on_battery = false;
+    let mut explicit_tokens = Settings::default();
+    explicit_tokens.inference.image_tokens = 140;
     let cases = vec![
-        (this_pc(), Settings::default()),
+        (this_pc(), explicit_tokens),
         (nvidia_desktop(), Settings::default()),
         (amd_laptop(), laptop),
         (old_intel(), Settings::default()),
@@ -910,4 +920,52 @@ fn more_conservative_user_settings_are_not_worsened_s4_14() {
     }
     let r_slow = run(&slow_rep, Some(&slow_s));
     assert!(!r_slow.contains_key("capture.intervalMs"));
+}
+
+#[test]
+fn resolve_image_tokens_handles_auto_bench_devices_and_explicit_budgets() {
+    let auto = Settings::default();
+    assert_eq!(auto.inference.image_tokens, 0);
+
+    // No benchmark -> 140 fallback.
+    assert_eq!(Recommender::resolve_image_tokens(&auto, None), 140);
+
+    // Bench rows within duty limit at 280 -> 280.
+    assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&this_pc())), 280);
+
+    // Only 70 fast enough (or even 70 too slow) -> 70.
+    assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&old_intel())), 70);
+    let mut only70 = this_pc();
+    if let Some(ref mut inf) = only70.inference {
+        inf.tokens = Some(vec![
+            tok("NPU", 280, 2000.0),
+            tok("NPU", 140, 1500.0),
+            tok("NPU", 70, 500.0),
+        ]);
+    }
+    assert_eq!(Recommender::resolve_image_tokens(&auto, Some(&only70)), 70);
+
+    // Rows for another device are ignored -> 140 fallback.
+    let mut gpu_setting = auto.clone();
+    gpu_setting.inference.device = "gpu".to_string();
+    assert_eq!(Recommender::resolve_image_tokens(&gpu_setting, Some(&only70)), 140);
+
+    // Explicit budgets stay unchanged regardless of benchmark.
+    let mut fixed = auto.clone();
+    fixed.inference.image_tokens = 140;
+    assert_eq!(Recommender::resolve_image_tokens(&fixed, Some(&this_pc())), 140);
+    fixed.inference.image_tokens = 70;
+    assert_eq!(Recommender::resolve_image_tokens(&fixed, None), 70);
+}
+
+#[test]
+fn automatic_image_tokens_emits_no_tokens_recommendation() {
+    let auto = Settings::default();
+    assert_eq!(auto.inference.image_tokens, 0);
+    assert!(!run(&this_pc(), Some(&auto)).contains_key("inference.imageTokens"));
+    assert!(!run(&nvidia_desktop(), Some(&auto)).contains_key("inference.imageTokens"));
+    // On a slow PC, Automatic still omits inference.imageTokens but keeps capture.intervalMs.
+    let slow = run(&old_intel(), Some(&auto));
+    assert!(!slow.contains_key("inference.imageTokens"));
+    assert_eq!(slow["capture.intervalMs"].value, "3000");
 }

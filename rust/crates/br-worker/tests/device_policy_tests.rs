@@ -19,6 +19,7 @@ use br_worker::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use br_worker::inference::gpu_selection::GpuSelection;
 use br_worker::inference::nsfw_plan::NsfwDevicePlan;
 use br_worker::inference::onnx::OnnxBackend;
+use br_worker::inference::openvino::OpenVinoBackend;
 use br_worker::inference::{DeviceInfo, DeviceKind, IInferenceBackend};
 use br_worker::models::image_pipeline::RgbImage;
 use br_worker::models::manifest::{ClassifierSpec, DetectorSpec, ModelManifest};
@@ -365,6 +366,7 @@ fn outcome(
         compile_ms: 0.0,
         text_device: text_dev.cloned(),
         compile_cached: false,
+        precision: None,
     }
 }
 
@@ -588,6 +590,7 @@ fn roundtrip_and_invalidation() {
             ep: "OpenVINO".to_string(),
             model: "embeddinggemma-2".to_string(),
             text_device_id: None,
+            precision: None,
         }),
         bench: Some(BenchResult {
             chosen: "NPU".to_string(),
@@ -609,6 +612,7 @@ fn roundtrip_and_invalidation() {
             chosen_adapter: None,
         }),
         written_utc: "2026-01-01T00:00:00Z".to_string(),
+        fp16_cpu_ref: None,
     };
     DeviceCache::write(&path, &file).expect("write device cache");
     let back = DeviceCache::read(&path, &key).expect("read cache back");
@@ -1270,4 +1274,133 @@ fn cpu_topology_probe_reads_this_pc() {
     assert!(t.logical >= 1);
     assert!(t.efficiency < t.logical);
     assert!(t.background_threads() >= 2);
+}
+
+#[test]
+fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
+    use br_worker::inference::device_selection::PrecisionCandidate;
+
+    assert!(DevicePolicy::accept_precision(0.95, false));
+    assert!(!DevicePolicy::accept_precision(0.949, false));
+    assert!(!DevicePolicy::accept_precision(0.99, true));
+
+    // Both pass: auto picks the faster one (int8 at 25 ms < fp16 at 40 ms).
+    let both_pass = vec![
+        PrecisionCandidate {
+            precision: "fp16".into(),
+            ok: true,
+            total_ms: 40.0,
+            cosine: 1.0,
+            error: None,
+        },
+        PrecisionCandidate {
+            precision: "int8".into(),
+            ok: true,
+            total_ms: 25.0,
+            cosine: 0.985,
+            error: None,
+        },
+    ];
+    let (chosen, fell_back) = DevicePolicy::choose_precision("auto", &both_pass).unwrap();
+    assert_eq!("int8", chosen.precision);
+    assert!(!fell_back);
+
+    // Faster int8 fails self-test: auto picks passing fp16.
+    let int8_bad = vec![
+        PrecisionCandidate {
+            precision: "fp16".into(),
+            ok: true,
+            total_ms: 40.0,
+            cosine: 1.0,
+            error: None,
+        },
+        PrecisionCandidate {
+            precision: "int8".into(),
+            ok: false,
+            total_ms: 15.0,
+            cosine: 0.91,
+            error: Some("cosine 0.9100 below 0.95".into()),
+        },
+    ];
+    let (chosen, fell_back) = DevicePolicy::choose_precision("auto", &int8_bad).unwrap();
+    assert_eq!("fp16", chosen.precision);
+    assert!(!fell_back);
+}
+
+#[test]
+fn precision_resolve_forced_falls_back_when_failing() {
+    use br_worker::inference::device_selection::PrecisionCandidate;
+
+    let cands = vec![
+        PrecisionCandidate {
+            precision: "int8".into(),
+            ok: false,
+            total_ms: 0.0,
+            cosine: f64::NAN,
+            error: Some("output contains NaN".into()),
+        },
+        PrecisionCandidate {
+            precision: "fp16".into(),
+            ok: true,
+            total_ms: 35.0,
+            cosine: 0.999,
+            error: None,
+        },
+    ];
+    let (chosen, fell_back) = DevicePolicy::choose_precision("int8", &cands).unwrap();
+    assert_eq!("fp16", chosen.precision);
+    assert!(fell_back);
+
+    // Forced fp16 passes -> no fallback.
+    let (chosen, fell_back) = DevicePolicy::choose_precision("fp16", &cands).unwrap();
+    assert_eq!("fp16", chosen.precision);
+    assert!(!fell_back);
+}
+
+#[test]
+fn openvino_onnx_path_uses_null_weights_and_per_budget_compile_cache_markers() {
+    use br_worker::inference::compile_cache::CompileCache;
+    use br_worker::models::embedder::Embedder;
+    use br_worker::models::manifest::VisionGraph;
+    use std::collections::HashMap;
+
+    let tmp = ScopedDir::new("ov-onnx-cache");
+    let onnx = tmp.path().join("vision.fp16.onnx");
+    let xml = tmp.path().join("vision_140.xml");
+    let bin = tmp.path().join("vision_140.bin");
+    fs::write(&onnx, b"onnx").unwrap();
+    fs::write(&xml, b"xml").unwrap();
+    fs::write(&bin, b"bin").unwrap();
+
+    // OpenVINO reads `.onnx` directly with a null weights pointer, and `.xml` with its `.bin`.
+    assert_eq!(None, OpenVinoBackend::weights_path_for(&onnx));
+    assert_eq!(Some(bin), OpenVinoBackend::weights_path_for(&xml));
+
+    // One `vision.onnx` reshapes to each budget's `maxPatches` and gets a distinct cache marker.
+    let cache = tmp.path().join("compiled");
+    let mut markers = HashSet::new();
+    for (tokens, max_patches) in [(70, 630), (140, 1260), (280, 2520)] {
+        let vg = VisionGraph {
+            tokens,
+            file: "vision.onnx".to_string(),
+            input: "pixel_values".to_string(),
+            positions_input: Some("position_ids".to_string()),
+            pool_input: Some("pool_weights".to_string()),
+            patch_size: 16,
+            pool: 3,
+            max_patches,
+            ..VisionGraph::default()
+        };
+        let shapes = Embedder::vision_shapes(&vg).expect("static shapes for onnx vision");
+        assert_eq!(shapes.get("pixel_values"), Some(&vec![1, max_patches as i64, 768]));
+        assert_eq!(shapes.get("position_ids"), Some(&vec![1, max_patches as i64, 2]));
+        assert_eq!(
+            shapes.get("pool_weights"),
+            Some(&vec![1, tokens as i64, max_patches as i64])
+        );
+        let map: HashMap<String, Vec<i64>> = shapes.into_iter().collect();
+        let m = CompileCache::marker(&cache, &onnx, "NPU", Some(&map));
+        assert!(markers.insert(m), "budget {tokens} must have a distinct marker");
+    }
+    assert_eq!(3, markers.len());
 }

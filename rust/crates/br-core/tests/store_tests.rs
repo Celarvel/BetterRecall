@@ -679,6 +679,8 @@ fn embedding_space_dim_truncation_and_model_change() {
             model_id: "siglip2".to_string(),
             revision: "r1".to_string(),
             dim: 768,
+            text_revision: None,
+            text_only: false,
         })
         .expect("new model");
     // 0.4.5: old-space rows are not auto-queued on space change; they wait for user reindex.
@@ -1592,6 +1594,8 @@ fn ensure_embedding_space_is_atomic_with_job_requeue_s3_7() {
         model_id: "new-model".to_string(),
         revision: "r2".to_string(),
         dim: 768,
+        text_revision: None,
+        text_only: false,
     };
     assert!(t.store().ensure_embedding_space(&new_info).is_err());
     let cur = t.store().space().expect("space still set");
@@ -1669,7 +1673,13 @@ fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
     assert!(rows.iter().any(|r| r.id == id), "shown in the timeline");
     assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
 
-    let full = EmbeddingInfo { model_id: "full".to_string(), revision: "r1".to_string(), dim: 768 };
+    let full = EmbeddingInfo {
+        model_id: "full".to_string(),
+        revision: "r1".to_string(),
+        dim: 768,
+        text_revision: None,
+        text_only: false,
+    };
     t.store().ensure_embedding_space(&full).expect("new space");
     let jobs = t.store().take_pending_embeddings(10).expect("take");
     assert!(jobs.iter().any(|j| j.id == id), "re-queued for the image model");
@@ -1867,6 +1877,8 @@ fn ensure_embedding_space_new_revision_defers_old_space_but_queues_vectorless() 
         model_id: vec_info().model_id,
         revision: "rev-2".to_string(),
         dim: 768,
+        text_revision: None,
+        text_only: false,
     };
     t.store()
         .ensure_embedding_space(&next_rev)
@@ -1882,4 +1894,146 @@ fn ensure_embedding_space_new_revision_defers_old_space_but_queues_vectorless() 
     assert!(queued >= 1);
     let jobs2 = t.store().take_pending_embeddings(10).expect("take2");
     assert!(jobs2.iter().any(|j| j.id == embedded));
+}
+
+#[test]
+fn reembed_text_revision_equal_requeues_only_image_rows_and_keeps_them_searchable() {
+    let t = TempStore::new();
+    let old_space = EmbeddingInfo {
+        model_id: "google/embeddinggemma-2".to_string(),
+        revision: "f9972ac22e696a105c482202646979e33e4b5a1e".to_string(),
+        dim: 768,
+        text_revision: None,
+        text_only: false,
+    };
+    t.store()
+        .ensure_embedding_space(&old_space)
+        .expect("old space");
+
+    let t0 = Utc::now() - ChronoDuration::minutes(20);
+    let img_vec = vec_seeded(11);
+    let img_id = t
+        .store()
+        .add_screen_capture(&screen(t0, "code.exe", "editor screen", true))
+        .expect("screen");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&img_id, &img_vec, &old_space)
+        .expect("set img");
+
+    let txt_vec = vec_seeded(22);
+    let audio_id = t
+        .store()
+        .add_audio_capture(&audio(t0 + ChronoDuration::seconds(5), "quarterly budget", "teams.exe"))
+        .expect("audio");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&audio_id, &txt_vec, &old_space)
+        .expect("set audio");
+
+    // Upgrade to BetterRecall Embedding 1.0 whose textRevision matches the old revision.
+    let new_space = EmbeddingInfo {
+        model_id: "Celarvel/BetterRecall-Embedding-1.0".to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: false,
+    };
+    t.store()
+        .ensure_embedding_space(&new_space)
+        .expect("new space");
+
+    // Only the image row is stale; the text (audio) row was promoted.
+    assert_eq!(1, t.store().count_stale_vectors().expect("stale"));
+
+    // Old image vector stays searchable during re-embed before replacement!
+    let hits = find(t.store(), "unrelated", &img_vec, SearchMode::Vector, 50, 1 << 20);
+    assert!(
+        hits.results.iter().any(|h| h.id == img_id),
+        "old image vector must stay searchable until replaced"
+    );
+
+    // Queueing stale vectors queues ONLY the image row, not the audio (text) row.
+    let queued = t.store().queue_stale_vectors().expect("queue stale");
+    assert_eq!(1, queued);
+    let jobs = t.store().take_pending_embeddings(10).expect("take");
+    assert_eq!(vec![img_id], jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn reembed_text_revision_different_requeues_all_rows() {
+    let t = TempStore::new();
+    let old_space = EmbeddingInfo {
+        model_id: "google/embeddinggemma-2".to_string(),
+        revision: "old-rev".to_string(),
+        dim: 768,
+        text_revision: None,
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&old_space).expect("old");
+
+    let t0 = Utc::now() - ChronoDuration::minutes(20);
+    let img_id = t
+        .store()
+        .add_screen_capture(&screen(t0, "code.exe", "screen", true))
+        .expect("screen");
+    let audio_id = t
+        .store()
+        .add_audio_capture(&audio(t0 + ChronoDuration::seconds(5), "spoken text", "teams.exe"))
+        .expect("audio");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&img_id, &vec_seeded(1), &old_space)
+        .expect("set img");
+    t.store()
+        .set_embedding(&audio_id, &vec_seeded(2), &old_space)
+        .expect("set audio");
+
+    let new_space = EmbeddingInfo {
+        model_id: "other/model".to_string(),
+        revision: "new-rev".to_string(),
+        dim: 768,
+        text_revision: Some("different-text-rev".to_string()),
+        text_only: false,
+    };
+    t.store().ensure_embedding_space(&new_space).expect("new");
+
+    assert_eq!(2, t.store().count_stale_vectors().expect("stale"));
+    let queued = t.store().queue_stale_vectors().expect("queue");
+    assert_eq!(2, queued);
+}
+
+#[test]
+fn reembed_lite_text_only_with_matching_text_revision_requeues_nothing() {
+    let t = TempStore::new();
+    let old_space = EmbeddingInfo {
+        model_id: "google/embeddinggemma-2".to_string(),
+        revision: "f9972ac22e696a105c482202646979e33e4b5a1e".to_string(),
+        dim: 768,
+        text_revision: None,
+        text_only: true,
+    };
+    t.store().ensure_embedding_space(&old_space).expect("old");
+
+    let t0 = Utc::now() - ChronoDuration::minutes(20);
+    let scr_id = t
+        .store()
+        .add_screen_capture(&screen(t0, "code.exe", "screen in lite", true))
+        .expect("screen");
+    let _ = t.store().take_pending_embeddings(10).expect("take");
+    t.store()
+        .set_embedding(&scr_id, &vec_seeded(7), &old_space)
+        .expect("set");
+
+    let lite_new = EmbeddingInfo {
+        model_id: "Celarvel/BetterRecall-Embedding-1.0".to_string(),
+        revision: "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3".to_string(),
+        dim: 768,
+        text_revision: Some("f9972ac22e696a105c482202646979e33e4b5a1e".to_string()),
+        text_only: true,
+    };
+    t.store().ensure_embedding_space(&lite_new).expect("lite");
+
+    assert_eq!(0, t.store().count_stale_vectors().expect("stale"));
+    assert_eq!(0, t.store().queue_stale_vectors().expect("queue"));
 }

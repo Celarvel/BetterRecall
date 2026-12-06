@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use br_contracts::{BenchDevice, BenchResult, InstallLayout};
+use br_contracts::{BenchDevice, BenchResult, DataPaths, InstallLayout};
 
 /// Keyframes per second of the default workload: one monitor, `capture.intervalMs` 2000
 /// (`Recommender::expected_keyframes_per_second`).
@@ -155,13 +155,17 @@ pub fn run_bench(
     serde_json::from_str(&raw).map_err(|e| format!("parsing the result: {e}"))
 }
 
+/// Writable per-user working directory for Setup's worker benchmark, outside the install tree so
+/// GPU compiler dump files (e.g. Intel `kernel.errors.txt`) never land in the signed folder.
+pub(crate) fn bench_work_dir(home: &Path) -> PathBuf {
+    DataPaths::ensure_run_dir(home)
+}
+
 fn spawn(worker: &Path, out: &Path, home: &Path) -> Result<Child, String> {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(worker);
-    // Sweep 9 F3 (recheck): run from the worker's own folder, never Setup's download folder.
-    if let Some(dir) = worker.parent() {
-        cmd.current_dir(dir);
-    }
+    // Run from a per-user writable folder outside both Setup's download folder and the install tree.
+    cmd.current_dir(bench_work_dir(home));
     cmd.arg("--bench-once")
         .arg(out)
         .arg("--home")
@@ -300,5 +304,37 @@ mod tests {
         assert!(!npu_rejects_embedder(&pass));
         let gpu = bench("GPU", vec![row("GPU", "embeddinggemma-2", 0.0, false)]);
         assert!(!npu_rejects_embedder(&gpu));
+    }
+
+    #[test]
+    fn bench_work_dir_is_outside_install_and_worker_folders() {
+        let root = std::env::var_os("BR_TEST_TMP").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-speed-cwd-{}", std::process::id()));
+        let install_dir = root.join("install");
+        let worker_dir = install_dir.join("worker");
+        let home = root.join("home");
+
+        let dir = bench_work_dir(&home);
+        assert!(dir.is_dir(), "work dir must be created: {}", dir.display());
+        assert!(
+            !dir.starts_with(&install_dir),
+            "work dir {} must not be inside install dir {}",
+            dir.display(),
+            install_dir.display()
+        );
+        assert!(
+            !dir.starts_with(&worker_dir),
+            "work dir {} must not be inside worker dir {}",
+            dir.display(),
+            worker_dir.display()
+        );
+        assert!(
+            dir.starts_with(&home),
+            "work dir {} should live under home {}",
+            dir.display(),
+            home.display()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

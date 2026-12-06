@@ -285,6 +285,12 @@ pub fn run_main() -> i32 {
     if args.action == Action::Modify
         && let Some(v1) = br_integrity::embedded_trust_root()
     {
+        for path in br_integrity::remove_known_driver_dumps(&ctx.install_dir) {
+            log_line(
+                &ctx.home,
+                &format!("modify: removed known driver dump {}", path.display()),
+            );
+        }
         let check = br_integrity::load_startup_trust_with_root(
             &v1,
             &ctx.home,

@@ -371,6 +371,13 @@ pub fn remove_old_models(
             }
             continue;
         };
+        // 0.4.5 part3: a component whose files are replaced by a new model (EmbeddingGemma 2 IR
+        // -> BetterRecall Embedding 1.0 ONNX) keeps its old graphs until the new manifest.json is
+        // in. The download writes manifest.json last, so until then the old manifest is the one
+        // the worker loads, and deleting the files it names would leave the PC without a model.
+        if old_manifest_in_use(&entry.path(), comp) {
+            continue;
+        }
         let keep: BTreeSet<String> = comp
             .files
             .iter()
@@ -379,6 +386,18 @@ pub fn remove_old_models(
         sweep_dir(&entry.path(), "", &keep, &name, dry_run, &mut removed)?;
     }
     Ok(removed)
+}
+
+/// True when `dir` holds a `manifest.json` that is not the catalog's (an earlier model of this
+/// component, still in use until the new one finishes downloading).
+fn old_manifest_in_use(dir: &Path, comp: &Component) -> bool {
+    let Some(want) = comp.files.iter().find(|f| f.path == "manifest.json") else {
+        return false;
+    };
+    let path = dir.join("manifest.json");
+    path.is_file()
+        && !crate::download::file_matches_catalog(&path, want.size, &want.sha256, &|| false)
+            .unwrap_or(false)
 }
 
 fn sweep_dir(

@@ -7,8 +7,8 @@
 use std::collections::HashSet;
 
 use br_contracts::{
-    BenchDevice, BenchReport, EncoderBench, HardwareInfo, Recommendation, ReplaySettings, Settings,
-    to_json_string,
+    BenchDevice, BenchReport, EncoderBench, HardwareInfo, IMAGE_TOKEN_FALLBACK, Recommendation,
+    ReplaySettings, Settings, TokenBench, to_json_string,
 };
 
 pub struct Recommender;
@@ -96,6 +96,72 @@ impl Recommender {
             );
         }
         list
+    }
+
+    /// Resolves `inference.imageTokens`: an explicit budget (`70`, `140`, `280`) stays as-is;
+    /// `0` (Automatic) picks the largest budget within [`Self::DUTY_LIMIT`] from `report`'s token
+    /// rows for the device image embedding runs on (else `70`), or `140` when there is no
+    /// benchmark or no usable rows for that device. Pure.
+    pub fn resolve_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {
+        if matches!(settings.inference.image_tokens, 70 | 140 | 280) {
+            return settings.inference.image_tokens;
+        }
+        let Some(r) = report else {
+            return IMAGE_TOKEN_FALLBACK;
+        };
+        let Some(ref inf) = r.inference else {
+            return IMAGE_TOKEN_FALLBACK;
+        };
+        let Some(ref tok_rows) = inf.tokens else {
+            return IMAGE_TOKEN_FALLBACK;
+        };
+        let dev_setting = settings.inference.device.trim();
+        let device = if dev_setting.is_empty() || is_ci(dev_setting, "auto") {
+            inf.chosen.as_str()
+        } else {
+            dev_setting
+        };
+        if device.trim().is_empty() || is_ci(device, "none") {
+            return IMAGE_TOKEN_FALLBACK;
+        }
+        if is_ci(device, "gpu") {
+            let want = settings.inference.gpu_adapter.trim();
+            if !want.is_empty()
+                && !is_ci(want, "auto")
+                && let Some(ref ca) = inf.chosen_adapter
+                && !contains_ci(ca, want)
+            {
+                return IMAGE_TOKEN_FALLBACK;
+            }
+        }
+        let monitors = Self::captured_monitors(&r.hardware, settings);
+        let kps = Self::expected_keyframes_per_second(monitors, settings.capture.interval_ms);
+        Self::pick_image_tokens(tok_rows, device, kps)
+    }
+
+    /// Picks the largest budget (`280`, `140`, `70`) within [`Self::DUTY_LIMIT`] from `tok_rows`
+    /// for `device` (else `70`), or `140` when `tok_rows` has no usable rows for `device`. Pure.
+    pub fn pick_image_tokens(tok_rows: &[TokenBench], device: &str, kps: f64) -> i32 {
+        let rows: Vec<&TokenBench> = tok_rows
+            .iter()
+            .filter(|t| {
+                is_ci(&t.device, device)
+                    && t.image_ms.is_finite()
+                    && t.image_ms > 0.0
+                    && matches!(t.image_tokens, 70 | 140 | 280)
+            })
+            .collect();
+        if rows.is_empty() {
+            return IMAGE_TOKEN_FALLBACK;
+        }
+        for &t in &Self::TOKEN_CHOICES {
+            if let Some(tb) = rows.iter().find(|x| x.image_tokens == t)
+                && Self::duty(tb.image_ms, kps) <= Self::DUTY_LIMIT
+            {
+                return t;
+            }
+        }
+        70
     }
 
     /// Keyframes per second the embedder must absorb: `monitors * 0.3 / (intervalMs / 1000.0)`.
@@ -386,14 +452,16 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
         if let Some(tb) = tokens.iter().find(|x| x.image_tokens == t) {
             let duty = Recommender::duty(tb.image_ms, kps);
             if duty <= Recommender::DUTY_LIMIT {
-                add_int(
-                    list,
-                    "inference.imageTokens",
-                    t,
-                    s.inference.image_tokens,
-                    Recommender::R_TOKENS,
-                    &[t.to_string(), fmt_ms(tb.image_ms), fmt_num(kps), fmt_pct(duty)],
-                );
+                if s.inference.image_tokens != 0 {
+                    add_int(
+                        list,
+                        "inference.imageTokens",
+                        t,
+                        s.inference.image_tokens,
+                        Recommender::R_TOKENS,
+                        &[t.to_string(), fmt_ms(tb.image_ms), fmt_num(kps), fmt_pct(duty)],
+                    );
+                }
                 return;
             }
         }
@@ -412,19 +480,21 @@ fn inference_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>
     let Some(t70) = t70 else {
         return;
     };
-    add_int(
-        list,
-        "inference.imageTokens",
-        70,
-        s.inference.image_tokens,
-        Recommender::R_TOKENS,
-        &[
-            "70".to_string(),
-            fmt_ms(t70.image_ms),
-            fmt_num(kps),
-            fmt_pct(Recommender::duty(t70.image_ms, kps)),
-        ],
-    );
+    if s.inference.image_tokens != 0 {
+        add_int(
+            list,
+            "inference.imageTokens",
+            70,
+            s.inference.image_tokens,
+            Recommender::R_TOKENS,
+            &[
+                "70".to_string(),
+                fmt_ms(t70.image_ms),
+                fmt_num(kps),
+                fmt_pct(Recommender::duty(t70.image_ms, kps)),
+            ],
+        );
+    }
     let interval = Recommender::INTERVAL_CHOICES
         .iter()
         .copied()

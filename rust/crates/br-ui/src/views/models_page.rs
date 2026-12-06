@@ -32,9 +32,23 @@ use crate::views::settings_schema::{
 };
 use crate::views::templates::TransferRate;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
-use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
+use br_contracts::embedding_models::{COMPONENT_FULL, COMPONENT_LITE, EMBEDDING_PRECISIONS};
+use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS, OcrModel};
 
 const COMBO_POPUP_GAP: f32 = 4.0;
+
+pub(crate) fn ocr_model_name(model: OcrModel) -> &'static str {
+    match model {
+        OcrModel::Medium => tr("BetterRecall OCR"),
+        OcrModel::Lite => tr("BetterRecall OCR Lite"),
+        OcrModel::Original => tr("PaddleOCR (PP-OCRv6 small, original)"),
+    }
+}
+
+pub(crate) fn resolved_ocr_model_name(s: &crate::mock::Settings) -> &'static str {
+    let lite = crate::views::edition::edition(s) == Edition::Lite;
+    ocr_model_name(OcrModel::resolve(&s.ocr.model, lite))
+}
 
 fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value {
@@ -43,15 +57,15 @@ fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
             tr("BetterRecall OCR on the full edition, BetterRecall OCR Lite on Lite."),
         )),
         "medium" => Some((
-            tr("BetterRecall OCR"),
+            ocr_model_name(OcrModel::Medium),
             tr("Larger and slower than Lite. Slightly better on unusual fonts and on photos of text."),
         )),
         "lite" => Some((
-            tr("BetterRecall OCR Lite"),
+            ocr_model_name(OcrModel::Lite),
             tr("Faster. A little less accurate on unusual fonts and on photos of text."),
         )),
         "original" => Some((
-            tr("PP-OCRv6 small (original)"),
+            ocr_model_name(OcrModel::Original),
             tr("Does not read Vietnamese accents. Better on photos of Chinese and Japanese text."),
         )),
         _ => None,
@@ -74,7 +88,7 @@ fn ocr_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
         )),
         "int8" => Some((
             tr("int8"),
-            tr("Fastest on the processor, smallest download. About 0.5 to 1.5 points less accurate on screen text, up to 2.6 on photos. Processor only."),
+            tr("Fastest on the processor, smallest download. About 0.5 to 1.7 points less accurate on screen text, up to 4.9 on photos. Processor only."),
         )),
         _ => None,
     }
@@ -82,6 +96,26 @@ fn ocr_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
 
 fn ocr_precision_enabled(model: &str) -> bool {
     model != "original"
+}
+
+fn embedding_precision_choice(value: &str) -> Option<&'static str> {
+    match value {
+        "auto" => Some(tr("Automatic")),
+        "fp16" => Some(tr("FP16")),
+        "int8" => Some(tr("INT8")),
+        _ => None,
+    }
+}
+
+pub(crate) fn embedding_precision_banner() -> (&'static str, &'static str) {
+    (
+        tr("INT8 or FP16?"),
+        tr("These are two builds of the same model. Both pass the same accuracy tests, so neither one is \"better quality\". BetterRecall picks the one that runs fastest on your hardware: INT8 is usually faster on NPUs and processors, FP16 on graphics cards."),
+    )
+}
+
+fn embedding_download_target(lite: bool) -> &'static str {
+    if lite { COMPONENT_LITE } else { COMPONENT_FULL }
 }
 
 /// 0.4.3: the Uninstall confirmation (component id, title, size, what it does).
@@ -99,11 +133,54 @@ struct DownloadConfirm {
     target_label: String,
 }
 
+/// A2: serializes OCR model/quantization picks so rapid changes never race `settings set`
+/// against `models download ocr`; the download starts only after the final queued pick is saved.
+#[derive(Debug, Default)]
+struct OcrPickQueue {
+    saving: bool,
+    pending: Option<(&'static str, &'static str)>,
+}
+
+impl OcrPickQueue {
+    fn enqueue(
+        &mut self,
+        key: &'static str,
+        value: &'static str,
+    ) -> Option<(&'static str, &'static str)> {
+        if self.saving {
+            self.pending = Some((key, value));
+            None
+        } else {
+            self.saving = true;
+            Some((key, value))
+        }
+    }
+
+    fn finish_one(&mut self, ok: bool) -> Option<(&'static str, &'static str)> {
+        if !ok {
+            self.saving = false;
+            self.pending = None;
+            return None;
+        }
+        if let Some(next) = self.pending.take() {
+            Some(next)
+        } else {
+            self.saving = false;
+            None
+        }
+    }
+
+    fn is_saving(&self) -> bool {
+        self.saving
+    }
+}
+
 pub struct ModelsView {
     agent: Arc<dyn AgentApi>,
     list: ModelsList,
     busy: bool,
     downloading: bool,
+    ocr_picks: OcrPickQueue,
     /// Last progress line of the running download, and the smoothed speed (`ModelsDownloadService`).
     progress: Option<br_contracts::ModelsProgress>,
     bytes_per_second: f64,
@@ -166,6 +243,7 @@ impl ModelsView {
             list,
             busy: false,
             downloading: false,
+            ocr_picks: OcrPickQueue::default(),
             progress: None,
             bytes_per_second: 0.0,
             download_cancel: None,
@@ -275,18 +353,30 @@ impl ModelsView {
 
     fn select_ocr_setting(&mut self, key: &'static str, value: &'static str, cx: &mut Context<Self>) {
         self.open_dropdown = None;
-        let ocr = self.agent.settings().ocr;
+        if self.busy || self.downloading || self.list.downloading || self.load_failed {
+            cx.notify();
+            return;
+        }
+        let s = self.agent.settings();
         let current = match key {
-            "ocr.model" => ocr.model.as_str(),
-            "ocr.precision" => ocr.precision.as_str(),
+            "ocr.model" => s.ocr.model.as_str(),
+            "ocr.precision" => s.ocr.precision.as_str(),
+            "inference.embeddingPrecision" => s.inference.embedding_precision.as_str(),
             _ => "",
         };
-        if current == value {
+        if current == value && !self.ocr_picks.is_saving() {
             cx.notify();
             return;
         }
         self.ocr_error = None;
         self.ocr_error_locked = false;
+        if let Some((k, v)) = self.ocr_picks.enqueue(key, value) {
+            self.save_ocr_pick(k, v, cx);
+        }
+        cx.notify();
+    }
+
+    fn save_ocr_pick(&mut self, key: &'static str, value: &'static str, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         let val = value.to_string();
         cx.spawn(async move |weak, cx| {
@@ -295,8 +385,20 @@ impl ModelsView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
-                    Ok(_) => this.execute_download("ocr", cx),
+                    Ok(_) => {
+                        if let Some((next_k, next_v)) = this.ocr_picks.finish_one(true) {
+                            this.save_ocr_pick(next_k, next_v, cx);
+                        } else {
+                            let target = if key == "inference.embeddingPrecision" {
+                                embedding_download_target(this.edition() == Edition::Lite)
+                            } else {
+                                "ocr"
+                            };
+                            this.execute_download(target, cx);
+                        }
+                    }
                     Err(e) => {
+                        this.ocr_picks.finish_one(false);
                         this.ocr_error = Some(e.message);
                         this.ocr_error_locked = this.agent.status().locked;
                     }
@@ -305,7 +407,6 @@ impl ModelsView {
             });
         })
         .detach();
-        cx.notify();
     }
 
     fn combo_bounds_probe(&self, key: &'static str) -> impl IntoElement {
@@ -318,6 +419,96 @@ impl ModelsView {
         )
         .absolute()
         .inset_0()
+    }
+
+    fn render_embedding_card(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.agent.settings();
+        let lite = self.edition() == Edition::Lite;
+        let prec_val = s.inference.embedding_precision.as_str();
+        let prec_label = embedding_precision_choice(prec_val).unwrap_or_else(|| tr("Automatic"));
+        let prec_choices: Vec<SharedString> = EMBEDDING_PRECISIONS
+            .iter()
+            .filter_map(|v| embedding_precision_choice(v).map(SharedString::new_static))
+            .collect();
+        let comp_id = embedding_download_target(lite);
+        let model_title = self
+            .list
+            .components
+            .iter()
+            .find(|c| c.id == comp_id)
+            .map(|c| c.title.clone())
+            .unwrap_or_else(|| {
+                if lite {
+                    tr("BetterRecall Embedding 1.0 Lite").to_string()
+                } else {
+                    tr("BetterRecall Embedding 1.0").to_string()
+                }
+            });
+        let (banner_title, banner_body) = embedding_precision_banner();
+
+        fluent_card(t)
+            .py(px(12.0))
+            .px(px(16.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(12.0))
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(body_strong(model_title).text_color(t.text_primary))
+                                    .child(
+                                        caption(tr("Embedding precision"))
+                                            .text_color(t.text_secondary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        FluentDropdownButton::new(
+                                            "models-embedding-precision",
+                                            prec_label,
+                                        )
+                                        .min_w(px(160.0))
+                                        .fit_choices(prec_choices)
+                                        .disabled(is_busy)
+                                        .open(
+                                            self.open_dropdown
+                                                == Some("inference.embeddingPrecision"),
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_dropdown = if this.open_dropdown
+                                                == Some("inference.embeddingPrecision")
+                                            {
+                                                None
+                                            } else {
+                                                Some("inference.embeddingPrecision")
+                                            };
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(self.combo_bounds_probe("inference.embeddingPrecision")),
+                            ),
+                    )
+                    .child(
+                        FluentInfoBar::new(
+                            "models-embedding-precision-info",
+                            InfoBarSeverity::Informational,
+                            banner_title,
+                            banner_body,
+                        )
+                        .closable(false),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_ocr_card(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -469,8 +660,12 @@ impl ModelsView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let key = self.open_dropdown?;
-        let ocr = self.agent.settings().ocr;
-        if is_busy || !ocr.enabled {
+        if is_busy {
+            return None;
+        }
+        let s = self.agent.settings();
+        let ocr = &s.ocr;
+        if (key == "ocr.model" || key == "ocr.precision") && !ocr.enabled {
             return None;
         }
         if key == "ocr.precision" && !ocr_precision_enabled(&ocr.model) {
@@ -503,6 +698,19 @@ impl ModelsView {
                         .position(|v| *v == ocr.precision.as_str())
                         .unwrap_or(0);
                     (&OCR_PRECISIONS, items, idx)
+                }
+                "inference.embeddingPrecision" => {
+                    let items = EMBEDDING_PRECISIONS
+                        .iter()
+                        .filter_map(|v| {
+                            embedding_precision_choice(v).map(SharedString::new_static)
+                        })
+                        .collect();
+                    let idx = EMBEDDING_PRECISIONS
+                        .iter()
+                        .position(|v| *v == s.inference.embedding_precision.as_str())
+                        .unwrap_or(0);
+                    (&EMBEDDING_PRECISIONS, items, idx)
                 }
                 _ => return None,
             };
@@ -641,7 +849,7 @@ impl ModelsView {
         cx.notify();
     }
 
-    fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
+    pub(crate) fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
         self.confirm_dialog = None;
         self.result_banner = None;
         if self.agent.is_live() {
@@ -840,7 +1048,11 @@ impl Render for ModelsView {
             self.ocr_error = None;
             self.ocr_error_locked = false;
         }
-        let is_busy = self.busy || self.downloading || self.list.downloading || self.load_failed;
+        let is_busy = self.busy
+            || self.downloading
+            || self.list.downloading
+            || self.load_failed
+            || self.ocr_picks.is_saving();
         // WinUI `RenderList`: a set with nothing left to download stays disabled (S8-12).
         let can_minimal = !is_busy && self.list.minimal_bytes > 0;
         let can_full = !is_busy && self.list.full_bytes > 0;
@@ -848,6 +1060,7 @@ impl Render for ModelsView {
         let can_lite = !is_busy && self.list.lite_bytes > 0;
         let progress = self.progress_text();
         let edition_card = self.render_edition_card(&t, is_busy, cx);
+        let embedding_card = self.render_embedding_card(&t, is_busy, cx);
         let ocr_card = self.render_ocr_card(&t, is_busy, cx);
 
         let actions_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
@@ -1203,6 +1416,7 @@ impl Render for ModelsView {
                                 )
                             })
                             .child(edition_card)
+                            .child(embedding_card)
                             .child(ocr_card)
                             .child(actions_card)
                             .child(v_flex().w_full().gap(px(8.0)).children(component_cards))
@@ -1371,7 +1585,7 @@ mod edition_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{ocr_model_choice, ocr_precision_choice, ocr_precision_enabled};
+    use super::{OcrPickQueue, ocr_model_choice, ocr_precision_choice, ocr_precision_enabled};
     use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
 
     #[test]
@@ -1420,5 +1634,95 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ocr_pick_queue_serializes_concurrent_picks_before_download() {
+        let mut q = OcrPickQueue::default();
+        assert!(!q.is_saving());
+        assert_eq!(q.enqueue("ocr.model", "v5"), Some(("ocr.model", "v5")));
+        assert!(q.is_saving());
+        // A second pick while saving is queued, not started concurrently.
+        assert_eq!(q.enqueue("ocr.precision", "int8"), None);
+        assert!(q.is_saving());
+        // A third pick replaces the pending one.
+        assert_eq!(q.enqueue("ocr.precision", "fp16"), None);
+        // First save finishes -> runs queued pick instead of downloading yet.
+        assert_eq!(q.finish_one(true), Some(("ocr.precision", "fp16")));
+        assert!(q.is_saving());
+        // Second save finishes -> queue drained, ready to download.
+        assert_eq!(q.finish_one(true), None);
+        assert!(!q.is_saving());
+    }
+
+    #[test]
+    fn ocr_pick_queue_clears_pending_on_error() {
+        let mut q = OcrPickQueue::default();
+        assert_eq!(q.enqueue("ocr.model", "v5"), Some(("ocr.model", "v5")));
+        assert_eq!(q.enqueue("ocr.precision", "int8"), None);
+        assert_eq!(q.finish_one(false), None);
+        assert!(!q.is_saving());
+    }
+
+    #[test]
+    fn embedding_precision_picker_maps_to_setting_and_banner_is_shown() {
+        use super::{embedding_precision_banner, embedding_precision_choice};
+        use crate::mock::{AgentApi, MockAgent};
+        use br_contracts::embedding_models::EMBEDDING_PRECISIONS;
+
+        for v in EMBEDDING_PRECISIONS {
+            let label = embedding_precision_choice(v)
+                .unwrap_or_else(|| panic!("missing embedding precision choice for {v}"));
+            assert!(!label.is_empty());
+        }
+        assert_eq!(Some("Automatic"), embedding_precision_choice("auto"));
+        assert_eq!(Some("FP16"), embedding_precision_choice("fp16"));
+        assert_eq!(Some("INT8"), embedding_precision_choice("int8"));
+
+        let agent = MockAgent::new(crate::mock::MockOptions::default());
+        assert_eq!("auto", agent.settings().inference.embedding_precision);
+        agent
+            .set_string_setting("inference.embeddingPrecision", "int8".to_string())
+            .expect("save int8");
+        assert_eq!("int8", agent.settings().inference.embedding_precision);
+        agent
+            .set_string_setting("inference.embeddingPrecision", "fp16".to_string())
+            .expect("save fp16");
+        assert_eq!("fp16", agent.settings().inference.embedding_precision);
+
+        let (title, body) = embedding_precision_banner();
+        assert_eq!("INT8 or FP16?", title);
+        assert!(body.contains("same accuracy tests"));
+        assert!(body.contains("INT8 is usually faster on NPUs and processors"));
+    }
+
+    #[test]
+    fn embedding_display_names_use_betterrecall_1_0_and_keep_gemma_only_for_old_id() {
+        use crate::mock::{AgentApi, MockAgent};
+        use br_contracts::embedding_models::{
+            MODEL_ID_BETTERRECALL_1_0, MODEL_ID_STOCK_GEMMA2, display_name,
+        };
+
+        assert_eq!(
+            "BetterRecall Embedding 1.0",
+            display_name(MODEL_ID_BETTERRECALL_1_0, false)
+        );
+        assert_eq!(
+            "BetterRecall Embedding 1.0 Lite",
+            display_name(MODEL_ID_BETTERRECALL_1_0, true)
+        );
+        assert_eq!("EmbeddingGemma 2", display_name(MODEL_ID_STOCK_GEMMA2, false));
+        assert_eq!(
+            "EmbeddingGemma 2 Lite",
+            display_name(MODEL_ID_STOCK_GEMMA2, true)
+        );
+
+        let agent = MockAgent::new(crate::mock::MockOptions::default());
+        let list = agent.models_list();
+        assert!(
+            list.components
+                .iter()
+                .any(|c| c.title == "BetterRecall Embedding 1.0")
+        );
     }
 }

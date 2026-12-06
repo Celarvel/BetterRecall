@@ -25,6 +25,23 @@ use crate::engine::EngineFactory;
 use crate::hosting::{Log, ProcessHardening, WorkerSettings};
 use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 
+/// Executes `init_mta` strictly before `first_model_step`.
+pub fn run_with_mta_init<T>(
+    init_mta: impl FnOnce(),
+    first_model_step: impl FnOnce() -> T,
+) -> T {
+    init_mta();
+    first_model_step()
+}
+
+/// Initialises the process-wide WinRT MTA and profile-language cache, then runs `build_engine`.
+pub fn start_engine_with_mta<T>(build_engine: impl FnOnce() -> T) -> T {
+    run_with_mta_init(
+        crate::models::ocr::windows_ocr::init_winrt_for_worker,
+        build_engine,
+    )
+}
+
 /// Entry point for `BetterRecall.Worker.exe`.
 ///
 /// Exit codes:
@@ -43,6 +60,7 @@ pub fn run() -> i32 {
         return 2;
     };
     let home = parsed.home.clone();
+    let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
 
     // Logging first, so a settings.json parse warning is written; then again at the configured level.
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
@@ -73,13 +91,17 @@ pub fn run() -> i32 {
         "file"
     };
     let fake_pascal = if settings.fake { "True" } else { "False" };
+    let tokens_str = br_contracts::format_image_tokens(
+        if settings.image_tokens_auto { 0 } else { settings.image_tokens },
+        settings.image_tokens,
+    );
     Log::info(&format!(
         "start settings={settings_src} modelDir={} fake={fake_pascal} device={} gpuAdapter={} dim={} tokens={} nsfwDevice={}",
         settings.model_dir.display(),
         settings.device,
         settings.gpu_adapter,
         settings.dim,
-        settings.image_tokens,
+        tokens_str,
         settings.nsfw_device,
     ));
     Log::info(&crate::hosting::CpuTopology::current().log_line());
@@ -113,7 +135,7 @@ pub fn run() -> i32 {
         return 4;
     }
 
-    let engine = EngineFactory::create(&settings, &home);
+    let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
     let settings_ref = settings.clone();
     let handler = RequestHandler::new(engine.as_ref(), move || settings_ref.clone());
     let exit = WorkerLoop::run(
@@ -157,6 +179,7 @@ fn bench_once(args: &[String]) -> i32 {
     let Some((out, home)) = parse_bench_once(args) else {
         return 2;
     };
+    let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
     Log::init(Some(DataPaths::logs_dir(&home)), "info");
     let settings = WorkerSettings::load(&home);
     // Sweep 9 F3 (recheck): Setup's speed check runs this worker too; it gets the same DLL
@@ -164,14 +187,17 @@ fn bench_once(args: &[String]) -> i32 {
     // 0.4.5: the same throttling as a running worker, so the device choice uses the speeds
     // the worker really gets (benched unthrottled, the iGPU looked 4x faster than it ran).
     ProcessHardening::apply(settings.memory_isolation, settings.eco_qos);
+    let tokens_str = br_contracts::format_image_tokens(
+        if settings.image_tokens_auto { 0 } else { settings.image_tokens },
+        settings.image_tokens,
+    );
     Log::info(&format!(
-        "bench-once modelDir={} device={} tokens={}",
+        "bench-once modelDir={} device={} tokens={tokens_str}",
         settings.model_dir.display(),
         settings.device,
-        settings.image_tokens
     ));
     crate::hosting::CpuTopology::apply_setting(settings.cpu_threads, &home);
-    let engine = EngineFactory::create(&settings, &home);
+    let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
     let result = match engine.bench() {
         Ok(r) => r,
         Err(e) => {

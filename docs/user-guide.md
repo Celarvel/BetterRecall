@@ -9,7 +9,7 @@ For BetterRecall 0.4.3 on Windows 11 (BetterRecall Lite also on Windows 10 2004 
 3. Choose how to get the models: all of them now, the minimum set, or later from Settings > Models. Downloads resume where they stopped.
 4. BetterRecall starts after install and every time you sign in; turn that off in Task Manager > Startup apps. Its icon sits in the notification area.
 
-On first start BetterRecall asks for consent before it captures anything, then runs a short benchmark to pick settings for your PC.
+On first start BetterRecall asks for consent before it captures anything, then runs a short benchmark to pick settings for your PC. In Settings > Inference, Image detail defaults to Automatic so it follows the benchmark's pick for this PC (or you can choose 70, 140 or 280 tokens).
 
 ## BetterRecall Lite
 
@@ -20,6 +20,8 @@ Lite leaves out instant replay and the Replays page, mic and PC sound transcript
 To switch, open Settings > Models and choose Switch to Full or Switch to Lite. Your history, keys and settings stay either way. Switching to Lite deletes the full models only once all the Lite ones are in, so a switch made offline or cancelled keeps them; switching to Full downloads the full models, and screens Lite stored without text get searchable by look after the switch. The full edition needs Windows 11. Settings > Models also lists each model on its own: Download fetches it, Uninstall deletes an installed or partly downloaded one (what it does stops working until you download it again; your history stays).
 
 Text recognition (OCR) has its own card in Settings > Models. Model: BetterRecall OCR (default on the full edition), BetterRecall OCR Lite (faster, a little less accurate; default on Lite), or the original PP-OCRv6 small (no Vietnamese accents, better on photos of Chinese and Japanese text). Quantization: Automatic, Full (fp32), Half (fp16) or int8. Smaller and int8 models read faster but make a few more mistakes. Only the chosen file is downloaded; the one it replaces is removed once it is in.
+
+Search uses BetterRecall Embedding 1.0 (BetterRecall Embedding 1.0 Lite on Lite). Its card in Settings > Models lets you pick the precision: Automatic (default), FP16 or INT8. Both builds pass the same accuracy tests; Automatic picks whichever runs fastest on your hardware (INT8 is usually faster on NPUs and processors, FP16 on graphics cards). Switching precision downloads the chosen build and removes the other once it is in, without re-embedding your history.
 
 On a PC without a TPM both editions run, but BetterRecall says there is no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. Set a passphrase in Settings > Security to close that gap.
 
@@ -50,6 +52,7 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 - **Delete:** the Danger zone page deletes a time range, one app or everything. A result's menu in search deletes that capture, or everything from its app or website.
 - **OS Integrity:** an optional check (Settings > Security > OS Integrity, off by default) that looks for common Windows backdoors and weak settings when BetterRecall starts. It only reports: each finding says what you can do yourself, and you can Ignore it or Ignore all. BetterRecall never changes Windows settings and never asks for admin rights for it. A finding it could not read is shown as "not checked".
 - **Cloud AI:** off by default. BetterRecall makes no network connections of its own except the ones you start: update checks (automatic checks are off by default) and model downloads.
+- **Privacy changes need you:** lowering privacy protection (turning off exclusions, redaction, NSFW filtering, unlock or own-window hiding, enabling audio, IPC, MCP, Cloud AI, or raising `log.level`) and first-run consent require a fresh Windows Hello check or your unlock password within the last 60 seconds. BetterRecall keeps a signed copy of those settings in `keys\settings-guard.json` and restores any out-of-app edits that lower privacy the next time the data key is loaded, writing a toast, an audit entry, and a hash-chained line in `logs\privacy.log` (always recorded regardless of `log.level`). The honest limit: this raises the cost and leaves a visible trail for programs running as your Windows user, but it cannot make same-user tampering impossible on its own — isolating secrets from same-user code is planned for 1.0 with a VBS enclave.
 
 ## MCP (AI tools on your PC)
 
@@ -67,6 +70,28 @@ The CLI lives at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd` and is n
 ## Updates and uninstall
 
 Settings > Update checks GitHub Releases and installs a signed update when you click Install. Uninstall from Windows Settings > Apps > BetterRecall; the uninstaller asks whether to keep your history.
+
+## Developer Mode
+
+Developer Mode (Settings > About > Developer Mode) is for testing BetterRecall without downloading models or clicking through security prompts. Turning it on takes three steps in order:
+1. Confirm the warning dialog after its 10-second countdown.
+2. Confirm it is you with Windows Hello or your unlock password.
+3. Approve the Windows administrator (UAC) prompt showing **Windows PowerShell** from **Microsoft Windows** (this creates a machine-level flag under `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode` so another program under your user account cannot enable Developer Mode silently).
+
+Developer Mode is active only when both the setting and the machine-level flag are present. If you decline the UAC prompt, Developer Mode stays off. Turning it off removes the machine-level flag and takes effect at once without a UAC prompt.
+
+What Developer Mode relaxes while it is on:
+- **Unlock:** the unlock password and Windows Hello are not required (your stored `security.requireUnlock` setting is kept).
+- **Privacy prompts and guard:** confirmation prompts for privacy changes are skipped, and the settings guard does not restore privacy settings changed outside the app.
+- **Install integrity:** damaged or changed program files are logged to `integrity.log` (`dev mode: not enforced`) and raise a red banner instead of stopping startup or refusing connections. A revoked release signing key is never relaxed and still stops.
+- **Fake inference:** AI models are replaced with deterministic test vectors, so search results are meaningless.
+
+Banners and taint:
+- **Red banner (every page):** shown while Developer Mode is on ("Developer Mode is on. Security, privacy and integrity are not guaranteed."). If a program file fails its integrity check while Developer Mode is on, a second red banner reports "Program files are damaged or changed (Developer Mode: not enforced)".
+- **Yellow banner (every page):** turning Developer Mode on writes `<home>\developer-mode-used`. Even after you turn Developer Mode off, every page shows a yellow banner ("Developer Mode was used on this PC. Security, privacy and integrity are not guaranteed until you delete all data and reinstall.").
+
+Returning to a guaranteed state:
+Delete all BetterRecall data (Settings > Danger zone, or uninstall with data removal) and reinstall BetterRecall from an official signed release.
 
 ## Problems
 

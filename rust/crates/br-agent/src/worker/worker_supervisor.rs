@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use br_contracts::{PipeNames, WorkerHello, WorkerRequest, WorkerResponse};
+use br_contracts::{DataPaths, PipeNames, WorkerHello, WorkerRequest, WorkerResponse};
 use br_core::{CancelSource, CancelToken, PipeStream, win32 as core_win32};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -161,10 +161,9 @@ impl WorkerLauncher for ProcessWorkerLauncher {
         });
 
         let mut cmd = Command::new(&self.worker_exe);
-        cmd.args(&args).creation_flags(CREATE_NO_WINDOW.0);
-        if let Some(dir) = self.worker_exe.parent() {
-            cmd.current_dir(dir);
-        }
+        cmd.args(&args)
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .current_dir(worker_work_dir(home));
         if settings_bytes.is_some() {
             cmd.stdin(Stdio::piped());
         } else {
@@ -341,6 +340,8 @@ struct SupervisorInner {
     integrity_failed: AtomicBool,
     /// Sweep 10 L10: while > 0 no worker starts (model cleanup holds the models folder).
     holds: AtomicI32,
+    /// Serializes `shutdown()` so callers waiting for GPU release wait until the worker exits.
+    shutdown_gate: Mutex<()>,
 }
 
 /// Owns the worker process: private pipe (DACL current user only, NETWORK denied), launch with
@@ -395,6 +396,7 @@ impl WorkerSupervisor {
             timer_cv: Condvar::new(),
             integrity_failed: AtomicBool::new(false),
             holds: AtomicI32::new(0),
+            shutdown_gate: Mutex::new(()),
         });
 
         let sup = Arc::new(Self {
@@ -896,6 +898,56 @@ impl WorkerSupervisor {
         self.check_idle();
     }
 
+    /// Stops any running or starting worker promptly so the next request starts a fresh one
+    /// with updated settings (e.g. `gpu-yield` freeing VRAM without waiting for a backlog to
+    /// drain or the 5 s idle tick). Also waits for any in-flight `shutdown()` to finish.
+    pub fn restart_now(self: &Arc<Self>, why: &str) {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        *self
+            .inner
+            .restart_for
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        let active = {
+            let st = self
+                .inner
+                .start_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            st.in_flight.is_some() || st.conn.as_ref().is_some_and(|c| !c.is_closed())
+        };
+        if active {
+            AgentLog::info(&format!("worker restart: {why} changed (immediate)"));
+            let _hold = self.hold_stopped();
+        } else {
+            let _sd = self
+                .inner
+                .shutdown_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Schedules [`Self::restart_now`] on a background thread (marks `restart_for` first so a
+    /// concurrent synchronous `restart_now` knows a restart is pending).
+    pub fn request_restart_now(self: &Arc<Self>, why: &str) {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        *self
+            .inner
+            .restart_for
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+        let sup = self.clone();
+        let why_owned = why.to_string();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.WorkerRestart".to_string())
+            .spawn(move || sup.restart_now(&why_owned));
+    }
+
     pub fn check_now(self: &Arc<Self>) {
         self.check_idle();
     }
@@ -1094,6 +1146,11 @@ impl WorkerSupervisor {
     }
 
     pub fn shutdown(&self) {
+        let _sd = self
+            .inner
+            .shutdown_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (c, pid) = {
             let mut st = self
                 .inner
@@ -1345,5 +1402,51 @@ pub struct WorkerHold<'a> {
 impl Drop for WorkerHold<'_> {
     fn drop(&mut self) {
         self.inner.holds.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Writable per-user working directory for the worker process, outside the install tree so
+/// GPU compiler dump files (e.g. Intel `kernel.errors.txt`) never land in the signed folder.
+pub fn worker_work_dir(home: &Path) -> PathBuf {
+    DataPaths::ensure_run_dir(home)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_work_dir_is_outside_install_and_worker_folders() {
+        let base = std::env::var_os("BR_TEST_TMP")
+            .filter(|v| !v.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let root = base.join(format!("worker-cwd-{}", std::process::id()));
+        let install_dir = root.join("install");
+        let worker_dir = install_dir.join("worker");
+        let home = root.join("home");
+
+        let dir = worker_work_dir(&home);
+        assert!(dir.is_dir(), "work dir must be created: {}", dir.display());
+        assert!(
+            !dir.starts_with(&install_dir),
+            "work dir {} must not be inside install dir {}",
+            dir.display(),
+            install_dir.display()
+        );
+        assert!(
+            !dir.starts_with(&worker_dir),
+            "work dir {} must not be inside worker dir {}",
+            dir.display(),
+            worker_dir.display()
+        );
+        assert!(
+            dir.starts_with(&home),
+            "work dir {} should live under home {}",
+            dir.display(),
+            home.display()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

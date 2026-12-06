@@ -108,8 +108,14 @@ impl RedactionOptions {
             || self.addresses
     }
 
+    /// True when the NER model is required (names or addresses redaction is on).
     pub const fn entities(self) -> bool {
         self.names || self.addresses
+    }
+
+    /// True when the worker should be asked for NER entities (any text category is on).
+    pub const fn ner_wanted(self) -> bool {
+        self.any_text()
     }
 }
 
@@ -224,19 +230,12 @@ impl Redactor {
                 }
             }
 
-            if o.entities()
+            // Model entity spans are a union with the regex detectors above (merged below).
+            if o.ner_wanted()
                 && let Some(ref ents) = l.entities
             {
                 let chars: Vec<char> = t.chars().collect();
                 for e in ents {
-                    let keep_ent = if e.label == "person" {
-                        o.names
-                    } else {
-                        (e.label == "address" || e.label == "location") && o.addresses
-                    };
-                    if !keep_ent {
-                        continue;
-                    }
                     // A1: worker sends start/length in UTF-16 units; convert to char indices
                     let u16_start = e.start.max(0) as usize;
                     let u16_end = (e.start.saturating_add(e.length)).max(0) as usize;
@@ -251,7 +250,7 @@ impl Redactor {
                         en -= 1;
                     }
                     if en > s {
-                        spans[i].push((s, en));
+                        spans[i].extend(entity_spans(t, &c2b, s, en, &e.label, o));
                     }
                 }
             }
@@ -605,10 +604,13 @@ impl Redactor {
     /// Every non-overlapping valid card (whole digit groups, left to right, longest first) in a
     /// separator-grouped digit run of any length (S2-6).
     pub fn card_spans(candidate: &str) -> Vec<(usize, usize)> {
-        if is_card(candidate) {
-            return vec![(0, candidate.chars().count())];
-        }
         let chars: Vec<char> = candidate.chars().collect();
+        if chars.first().is_some_and(char::is_ascii_digit)
+            && chars.last().is_some_and(char::is_ascii_digit)
+            && is_card(candidate)
+        {
+            return vec![(0, chars.len())];
+        }
         let mut groups: Vec<(usize, usize)> = Vec::new();
         let mut i = 0;
         while i < chars.len() {
@@ -709,6 +711,79 @@ impl Redactor {
             }
         }
         out
+    }
+}
+
+fn entity_spans(
+    line: &str,
+    c2b: &[usize],
+    s: usize,
+    e: usize,
+    label: &str,
+    o: RedactionOptions,
+) -> Vec<(usize, usize)> {
+    let char_len = c2b.len().saturating_sub(1);
+    let a = s.min(char_len);
+    let b = e.clamp(a, char_len);
+    if b <= a {
+        return Vec::new();
+    }
+    let Some(&start_b) = c2b.get(a) else {
+        return Vec::new();
+    };
+    let Some(&end_b) = c2b.get(b) else {
+        return Vec::new();
+    };
+    let span = &line[start_b..end_b];
+    match label {
+        "person" if o.names => vec![(a, b)],
+        "address" | "location" if o.addresses => vec![(a, b)],
+        "password" if o.passwords => vec![(a, b)],
+        "card" if o.cards => Redactor::card_spans(span)
+            .into_iter()
+            .map(|(off, len)| (a + off, a + off + len))
+            .collect(),
+        "iban" if o.ids => {
+            let lead = span.chars().take_while(|c| c.is_whitespace()).count();
+            let trimmed = span.trim_start();
+            Redactor::iban_span(trimmed)
+                .map(|len| vec![(a + lead, a + lead + len)])
+                .unwrap_or_default()
+        }
+        "id" if o.ids => {
+            if count_digits(span) >= 4 {
+                vec![(a, b)]
+            } else {
+                Vec::new()
+            }
+        }
+        "birthDate" if o.birth_dates => Redactor::dates(span, 0)
+            .into_iter()
+            .map(|(ds, de)| (a + ds, a + de))
+            .collect(),
+        "email" if o.emails => {
+            if span.contains(['@', '＠']) {
+                vec![(a, b)]
+            } else {
+                Vec::new()
+            }
+        }
+        "phone" if o.phones => {
+            if !(9..=15).contains(&count_digits(span)) {
+                return Vec::new();
+            }
+            let pre_b = c2b.get(a.saturating_sub(3)).copied().unwrap_or(0);
+            let prefix = line[pre_b..start_b].trim_end();
+            let is_order_number = ["#", "№", "N°", "n°", "Nº"]
+                .iter()
+                .any(|p| prefix.ends_with(p));
+            if is_order_number {
+                Vec::new()
+            } else {
+                vec![(a, b)]
+            }
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -883,4 +958,39 @@ fn patterns() -> &'static Patterns {
             only_punct: r(r"^\p{P}*$"),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_entity_gate_drops_order_number_prefixes() {
+        let mut phones = RedactionOptions::NONE;
+        phones.phones = true;
+
+        for line in [
+            "#0912345678",
+            "Order # 0912345678",
+            "№0912345678",
+            "N° 0912345678",
+            "n°0912345678",
+            "Nº 0912345678",
+        ] {
+            let c2b = char_byte_map(line);
+            let start = line.chars().count() - 10;
+            let end = line.chars().count();
+            assert!(
+                entity_spans(line, &c2b, start, end, "phone", phones).is_empty(),
+                "expected order number dropped for: {line}"
+            );
+        }
+
+        let plain = "0912 345 678";
+        let c2b = char_byte_map(plain);
+        assert_eq!(
+            vec![(0, plain.chars().count())],
+            entity_spans(plain, &c2b, 0, plain.chars().count(), "phone", phones)
+        );
+    }
 }

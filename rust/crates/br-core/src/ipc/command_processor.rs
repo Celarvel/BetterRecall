@@ -394,6 +394,7 @@ pub struct CommandProcessor {
     mcp_gate: Arc<McpGate>,
     connect_audit: AuditThrottle,
     last_unlock: Mutex<DateTime<Utc>>,
+    last_presence: Mutex<DateTime<Utc>>,
     last_no_hello_purge: Mutex<DateTime<Utc>>,
     last_no_hello_purge_pw: Mutex<DateTime<Utc>>,
     now: Mutex<ClockFn>,
@@ -470,6 +471,9 @@ impl CommandProcessor {
     pub const ERR_UNLOCK_CANCELLED: &'static str = "Unlock cancelled.";
     pub const ERR_WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
     pub const ERR_UNLOCK_REQUIRED: &'static str = "Unlock required.";
+    pub const ERR_PRESENCE_REQUIRED: &'static str = "Presence confirmation required.";
+    pub const PRESENCE_HELLO_MESSAGE: &'static str =
+        "Confirm it is you to lower BetterRecall's privacy protection";
     pub const USAGE_PASSWORD: &'static str = "Usage: password | password set <json> | password clear <json> | password setup <json> | password reset <json>";
     pub const ERR_PASSWORD_ALREADY_SET: &'static str =
         "An unlock password is already set. Use Forgot password to reset it.";
@@ -564,8 +568,9 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 27] = [
+    const UI_ONLY_VERBS: [&'static str; 28] = [
         "unlock",
+        "confirm-presence",
         "hello-owner",
         "logs-export",
         "presence",
@@ -619,6 +624,14 @@ impl CommandProcessor {
 
     pub fn err_too_many(seconds: i32) -> String {
         format!("{}{seconds} s.", Self::ERR_TOO_MANY_PREFIX)
+    }
+
+    pub fn err_presence_required(keys: &[&str]) -> String {
+        if keys.is_empty() {
+            Self::ERR_PRESENCE_REQUIRED.to_string()
+        } else {
+            format!("{} ({})", Self::ERR_PRESENCE_REQUIRED, keys.join(", "))
+        }
     }
 
     pub fn new(deps: CommandDeps) -> Self {
@@ -731,6 +744,7 @@ impl CommandProcessor {
             // B4: monotonic clock so backward wall-clock steps do not suppress connect audits.
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
             last_unlock: Mutex::new(DateTime::<Utc>::MIN_UTC),
+            last_presence: Mutex::new(DateTime::<Utc>::MIN_UTC),
             last_no_hello_purge: Mutex::new(DateTime::<Utc>::MIN_UTC),
             last_no_hello_purge_pw: Mutex::new(DateTime::<Utc>::MIN_UTC),
             now: Mutex::new(Arc::new(Utc::now)),
@@ -1481,13 +1495,8 @@ impl CommandProcessor {
                 },
                 _ => Reply::err(Self::USAGE_HELLO_OWNER),
             },
-            "consent" => {
-                if self.d.settings.load_error().is_some() {
-                    return Reply::err(SettingsStore::ERR_UNREADABLE);
-                }
-                self.d.agent.consent();
-                Reply::ok("null".to_string())
-            }
+            "confirm-presence" => self.confirm_presence_verb(s, raw_rest(line), ct),
+            "consent" => self.consent_verb(s),
             "panic" => {
                 self.d.agent.panic();
                 self.mcp_gate.clear_temporary();
@@ -1611,7 +1620,7 @@ impl CommandProcessor {
     }
 
     fn no_unlock_path(&self) -> bool {
-        self.settings().security.require_unlock
+        br_contracts::developer::effective_require_unlock(&self.settings())
             && self.hello_missing()
             && (!self.uses_password() || !self.d.password.as_ref().is_some_and(|p| p.is_set()))
     }
@@ -2916,7 +2925,7 @@ impl CommandProcessor {
             if hello_res.is_unavailable() {
                 keys.set_hello_unavailable();
             }
-            if (self.settings().security.require_unlock
+            if (br_contracts::developer::effective_require_unlock(&self.settings())
                 || key_needs
                 || (rest.is_empty() && !keys.key_loaded()))
                 && (self.hello_missing() || hello_res.is_unavailable())
@@ -3087,7 +3096,7 @@ impl CommandProcessor {
                     }
                 } else if clear {
                     return Reply::err(Self::ERR_NO_PASSWORD);
-                } else if self.settings().security.require_unlock
+                } else if br_contracts::developer::effective_require_unlock(&self.settings())
                     && !self.d.agent.is_unlocked()
                     && (self.d.keys.hello_available() || !self.d.keys.hello_checked())
                 {
@@ -3453,6 +3462,9 @@ impl CommandProcessor {
         if args[1] == "key-protection-dpapi" {
             self.d.keys.dismiss_dpapi_fallback_notice();
             self.d.agent.on_warnings_changed();
+        } else if args[1] == "privacy-restored" {
+            self.d.agent.dismiss_privacy_restored_notice();
+            self.d.agent.on_warnings_changed();
         }
         Reply::ok("null".to_string())
     }
@@ -3788,24 +3800,104 @@ impl CommandProcessor {
         false
     }
 
-    /// `Some("ai" | "mcp")` when the patch turns a Bypass Permissions key from off to on.
-    /// Bypass switches this patch turns on (sweep 10 L3: both, when a patch turns both on).
-    fn bypass_turned_on(&self, root: &Value) -> Vec<&'static str> {
-        let cur = self.settings();
-        let wants = |group: &str| {
-            root.get(group)
-                .and_then(|g| g.get("bypassPermissions"))
-                .and_then(Value::as_bool)
-                == Some(true)
-        };
-        let mut on = Vec::new();
-        if wants("ai") && !cur.ai.bypass_permissions {
-            on.push("ai");
+    /// True when Developer Mode is active, or when an unlock or `confirm-presence` succeeded
+    /// within the last 60 s.
+    fn fresh_presence(&self) -> bool {
+        if br_contracts::developer::active(&self.settings()) {
+            return true;
         }
-        if wants("mcp") && !cur.mcp.bypass_permissions {
-            on.push("mcp");
+        let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
+        let last_p = *self.last_presence.lock().unwrap_or_else(|e| e.into_inner());
+        let latest = last_u.max(last_p);
+        latest != DateTime::<Utc>::MIN_UTC
+            && self.now().signed_duration_since(latest) <= ChronoDuration::seconds(60)
+    }
+
+    fn confirm_presence_verb(
+        &self,
+        s: &ClientSession,
+        rest: &str,
+        ct: &CancelToken,
+    ) -> Reply {
+        if s.kind != PipeKind::Ui {
+            return Reply::err("Unknown command 'confirm-presence'.");
         }
-        on
+        if !rest.is_empty() {
+            let Some(pw) = self.d.password.as_deref() else {
+                return Reply::err(Self::ERR_NO_PASSWORD);
+            };
+            match pw.verify(Some(rest)) {
+                PasswordCheck::NotSet => return Reply::err(Self::ERR_NO_PASSWORD),
+                PasswordCheck::Throttled => {
+                    return Reply::err(&Self::err_too_many(pw.retry_after_seconds().max(1)));
+                }
+                PasswordCheck::Wrong => {
+                    self.audit(s, "confirm-presence password", 0, "");
+                    let wait = pw.retry_after_seconds();
+                    return if wait > 0 {
+                        Reply::err(&Self::err_too_many(wait))
+                    } else {
+                        Reply::err(Self::ERR_WRONG_PASSWORD)
+                    };
+                }
+                PasswordCheck::Ok => {
+                    *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+                    self.audit(s, "confirm-presence password", 1, "");
+                    return Reply::ok("null".to_string());
+                }
+            }
+        }
+
+        if self.d.keys.hello_available() || !self.d.keys.hello_checked() {
+            let res = self
+                .d
+                .agent
+                .verify_user_message(Self::PRESENCE_HELLO_MESSAGE, ct);
+            if res.is_verified() {
+                *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+                self.audit(s, "confirm-presence hello", 1, "");
+                return Reply::ok("null".to_string());
+            }
+            if res.is_unavailable() {
+                self.d.keys.set_hello_unavailable();
+            } else {
+                self.audit(s, "confirm-presence hello", 0, "");
+                return Reply::err(hello_result_error(res));
+            }
+        }
+
+        if self.password_is_set() {
+            return Reply::err(Self::ERR_HELLO_MISSING);
+        }
+        if self.d.agent.is_unlocked() && !self.key_needs_passphrase() {
+            *self.last_presence.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
+            Log::info(
+                "confirm-presence: no Hello or password on this PC; accepted from unlocked UI pipe",
+            );
+            self.audit(s, "confirm-presence (no method)", 1, "");
+            return Reply::ok("null".to_string());
+        }
+        Reply::err(Self::ERR_LOCKED)
+    }
+
+    fn consent_verb(&self, s: &ClientSession) -> Reply {
+        if self.d.settings.load_error().is_some() {
+            return Reply::err(SettingsStore::ERR_UNREADABLE);
+        }
+        if !self.fresh_presence() {
+            if self.d.keys.hello_available() || self.password_is_set() {
+                return Reply::err(Self::ERR_PRESENCE_REQUIRED);
+            }
+            Log::info("consent without presence: no Hello or password on this PC");
+        }
+        self.d.agent.consent();
+        self.audit(s, "settings privacy consent", 1, "");
+        if let Some(ref home) = self.d.home
+            && let Err(e) = crate::privacy_log::append(home, self.now(), "consent", &[])
+        {
+            Log::warn_err("privacy.log append failed", &e.to_string());
+        }
+        Reply::ok("null".to_string())
     }
 
     fn key_protection_error(&self, root: &Value) -> Option<&'static str> {
@@ -3885,21 +3977,79 @@ impl CommandProcessor {
                 if let Some(key_err) = self.key_protection_error(&root) {
                     return Reply::err(key_err);
                 }
-                // 0.4.2 item 7.2: turning Bypass Permissions on needs an unlock in the last 60 s.
-                let bypass_on = self.bypass_turned_on(&root);
-                if !bypass_on.is_empty() {
-                    let last_u = *self.last_unlock.lock().unwrap_or_else(|e| e.into_inner());
-                    if self.now().signed_duration_since(last_u) > ChronoDuration::seconds(60) {
-                        return Reply::err(Self::ERR_UNLOCK_REQUIRED);
-                    }
+                let (current, merged) = match self.d.settings.preview_update(&root) {
+                    Ok(pair) => pair,
+                    Err(err) => return Reply::err(&err),
+                };
+                let weakened = br_contracts::weakened_keys(&current, &merged);
+                if !weakened.is_empty() && !self.fresh_presence() {
+                    return Reply::err(&Self::err_presence_required(&weakened));
                 }
+                let old_dev_active = br_contracts::developer::active(&current);
                 if let Some(err) = self.d.settings.try_update(&root) {
                     return Reply::err(&err);
                 }
-                for which in bypass_on {
-                    self.audit(session, &format!("{which} bypassPermissions on"), 1, "");
-                }
                 let s = self.settings();
+                if !weakened.is_empty() {
+                    let keys_str = weakened.join(", ");
+                    self.audit(
+                        session,
+                        &format!("settings privacy {keys_str}"),
+                        weakened.len() as i32,
+                        "",
+                    );
+                    if !current.ai.bypass_permissions && s.ai.bypass_permissions {
+                        self.audit(session, "ai bypassPermissions on", 1, "");
+                    }
+                    if !current.mcp.bypass_permissions && s.mcp.bypass_permissions {
+                        self.audit(session, "mcp bypassPermissions on", 1, "");
+                    }
+                    if let Some(ref home) = self.d.home {
+                        let db = (self.d.store)();
+                        if let Err(e) = crate::privacy_log::append(
+                            home,
+                            self.now(),
+                            "settings_weakened",
+                            &weakened,
+                        ) {
+                            Log::warn_err("privacy.log append failed", &e.to_string());
+                        }
+                        if let Err(e) = crate::settings_guard::SettingsGuard::write(
+                            home,
+                            &self.d.keys,
+                            db.as_deref(),
+                            &s,
+                        ) {
+                            Log::warn_err("settings-guard write failed", &e);
+                        }
+                    }
+                    self.d.agent.notify_privacy(
+                        "BetterRecall privacy changed",
+                        &format!("Privacy protection was lowered: {keys_str}"),
+                    );
+                } else if let Some(ref home) = self.d.home {
+                    let db = (self.d.store)();
+                    crate::settings_guard::SettingsGuard::update_if_valid(
+                        home,
+                        &self.d.keys,
+                        db.as_deref(),
+                        &s,
+                    );
+                }
+                let new_dev_active = br_contracts::developer::active(&s);
+                if new_dev_active != old_dev_active {
+                    let event = if new_dev_active {
+                        "developer mode on"
+                    } else {
+                        "developer mode off"
+                    };
+                    self.audit(session, event, 1, "");
+                    if let Some(ref home) = self.d.home
+                        && let Err(e) = crate::privacy_log::append(home, self.now(), event, &[])
+                    {
+                        Log::warn_err("privacy.log append failed", &e.to_string());
+                    }
+                }
                 if !s.privacy.search_history
                     && let Some(st) = (self.d.store)()
                     && let Err(e) = st.delete_history(None)
@@ -4597,7 +4747,7 @@ fn unlock_needs_parts(
     if uses_pw {
         return if pw_set { "password" } else { "hello" };
     }
-    if s.security.require_unlock
+    if br_contracts::developer::effective_require_unlock(s)
         && hello_missing
         && pw_set
         && keys.protection() != KeyVault::MODE_PASSPHRASE
@@ -4620,7 +4770,7 @@ fn unlock_needs_parts(
             return "newpassphrase";
         }
     }
-    if s.security.require_unlock && hello_missing && pw_set {
+    if br_contracts::developer::effective_require_unlock(s) && hello_missing && pw_set {
         return "password";
     }
     "hello"

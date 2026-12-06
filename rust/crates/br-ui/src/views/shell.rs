@@ -154,10 +154,14 @@ pub struct MainShell {
     whats_new_checked: bool,
     /// 0.4.4: the donation prompt is open, and its "Don't show this again" box.
     donate_open: bool,
+    dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
     donate_hide: bool,
     donate_focus: DonateFocus,
     /// The prompt was checked once this session (it opens by itself at most once).
     donate_checked: bool,
+    /// A1: auto-prompt waited for Unlock / Recovery / Reset to finish.
+    donate_deferred: bool,
+    donate_after_onboarding: bool,
     /// `--mock-no-shell`: links are logged, not opened.
     no_shell: bool,
     /// Keeps the window's focus path inside Root, so Tab / Shift+Tab reach the first tab stop.
@@ -320,6 +324,7 @@ impl MainShell {
                         this.explicit_unlock_overlay = false;
                         this.reload_active_data_page(window, cx);
                         (this.on_settings_changed)(window, cx);
+                        this.maybe_show_deferred_donate(window, cx);
                         cx.notify();
                     });
                 }),
@@ -340,8 +345,24 @@ impl MainShell {
         let mcp_view =
             cx.new(|cx| McpView::new(mcp_agent, mcp_home.as_deref(), show_tips, window, cx));
         let no_shell = args.mock_no_shell;
+        let dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag> = if no_shell {
+            Arc::new(crate::platform::dev_mode::MemoryDevModeMachineFlag::new(false))
+        } else {
+            Arc::new(crate::platform::dev_mode::WindowsDevModeMachineFlag)
+        };
         let about_agent = agent.clone();
-        let about_view = cx.new(|_| AboutView::new(no_shell, about_agent));
+        let about_on_settings = on_settings_changed_shell.clone();
+        let about_flag = dev_machine_flag.clone();
+        let about_view = cx.new(|cx| {
+            AboutView::new(
+                no_shell,
+                about_agent,
+                about_flag,
+                about_on_settings,
+                window,
+                cx,
+            )
+        });
         let diagnostics_view =
             cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
         let help_view = cx.new(|_| HelpView::new(no_shell));
@@ -486,9 +507,12 @@ impl MainShell {
             onboarding_view,
             whats_new_checked: false,
             donate_open: false,
+            dev_machine_flag,
             donate_hide: false,
             donate_focus: DonateFocus::new(cx),
             donate_checked: false,
+            donate_deferred: false,
+            donate_after_onboarding: false,
             no_shell,
             focus_handle,
             nav_toggle_focus,
@@ -597,6 +621,7 @@ impl MainShell {
         } else {
             self.explicit_unlock_overlay = false;
             self.reload_active_data_page(window, cx);
+            self.maybe_show_deferred_donate(window, cx);
         }
         cx.notify();
     }
@@ -771,6 +796,13 @@ impl MainShell {
         }
     }
 
+    fn is_show_unlock(&self, locked: bool) -> bool {
+        !self.show_intro_wizard
+            && locked
+            && (self.explicit_unlock_overlay
+                || (is_data_page(self.active_page) && !self.danger_wipe_mode))
+    }
+
     /// 0.4.4: opens the donation prompt by itself once after onboarding and once after each
     /// update, unless "Don't show this again" is ticked. `after_onboarding`: onboarding (or
     /// "What's new") just ended, so its marker may not be in the settings yet.
@@ -784,6 +816,20 @@ impl MainShell {
         if !crate::views::donate::should_auto_show(s.ui.donate_hidden, &s.ui.donate_shown, onboarded, current) {
             return;
         }
+        let locked = self.agent.status().locked;
+        let show_unlock = self.is_show_unlock(locked);
+        if !donate_prompt_allowed(
+            self.show_intro_wizard,
+            locked,
+            show_unlock,
+            self.recovery_open,
+            self.reset_confirm_open,
+        ) {
+            self.donate_deferred = true;
+            self.donate_after_onboarding |= after_onboarding;
+            return;
+        }
+        self.donate_deferred = false;
         self.donate_checked = true;
         let agent = self.agent.clone();
         cx.background_spawn(async move {
@@ -793,13 +839,21 @@ impl MainShell {
         self.open_donate(true, window, cx);
     }
 
+    fn maybe_show_deferred_donate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.donate_deferred {
+            let after = self.donate_after_onboarding;
+            self.maybe_show_donate(after, window, cx);
+        }
+    }
+
     /// Opens the donation prompt with focus on Close. `auto`: it opened by itself.
     pub fn open_donate(&mut self, auto: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_intro_wizard {
+        if self.show_intro_wizard || self.recovery_open || self.reset_confirm_open {
             return;
         }
         if !auto {
             self.donate_checked = true;
+            self.donate_deferred = false;
         }
         self.donate_hide = self.agent.settings().ui.donate_hidden;
         self.donate_open = true;
@@ -1324,10 +1378,7 @@ impl Render for MainShell {
 
         // MainWindow.xaml.cs UpdateLock: show UnlockPanel over data pages while locked
         // (except danger:wipe), or whenever Unlock was explicitly clicked from Home/StatusBar.
-        let show_unlock = !self.show_intro_wizard
-            && st.locked
-            && (self.explicit_unlock_overlay
-                || (is_data_page(self.active_page) && !self.danger_wipe_mode));
+        let show_unlock = self.is_show_unlock(st.locked);
 
         let page_body: gpui::AnyElement = if self.show_intro_wizard {
             self.onboarding_view.clone().into_any_element()
@@ -1510,6 +1561,13 @@ impl Render for MainShell {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
                                 .detach();
+                        } else if code.starts_with("privacy-restored:")
+                            || code == "privacy-tampered"
+                            || code.starts_with("privacy-tampered:")
+                        {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move { agent.notice_dismiss("privacy-restored") })
+                                .detach();
                         }
                         this.closed_warnings.push((code.clone(), std::time::Instant::now()));
                         cx.notify();
@@ -1611,7 +1669,7 @@ impl Render for MainShell {
                                     .await;
                                 let _ = weak.update(cx, |this, cx| {
                                     if let Err(e) = res {
-                                        this.home_error = Some(e.message);
+                                        this.action_bar = Some((InfoBarSeverity::Error, e.message));
                                     }
                                     cx.notify();
                                 });
@@ -1699,12 +1757,47 @@ impl Render for MainShell {
                     ),
                 )
             });
-        let donate = self.donate_open && !self.show_intro_wizard;
+        let donate = self.donate_open
+            && !self.show_intro_wizard
+            && !show_unlock
+            && !self.recovery_open
+            && !self.reset_confirm_open;
+        let dev_banner = dev_mode_banner_state(
+            br_contracts::developer::active_with(
+                self.agent.settings().developer.mode,
+                self.dev_machine_flag.is_present(),
+            ),
+            st.developer_mode_used,
+        );
         let content_host = v_flex()
             .id("content-host")
             .size_full()
             .min_w_0()
             .min_h_0()
+            .when(dev_banner != DevModeBanner::None, |d| {
+                let bar = match dev_banner {
+                    DevModeBanner::Active => FluentInfoBar::new(
+                        "main-dev-mode-bar",
+                        InfoBarSeverity::Error,
+                        "",
+                        tr("Developer Mode is on. Security, privacy and integrity are not guaranteed."),
+                    ),
+                    DevModeBanner::Tainted => FluentInfoBar::new(
+                        "main-dev-mode-used-bar",
+                        InfoBarSeverity::Warning,
+                        "",
+                        tr("Developer Mode was used on this PC. Security, privacy and integrity are not guaranteed until you delete all data and reinstall."),
+                    ),
+                    DevModeBanner::None => unreachable!(),
+                };
+                d.child(
+                    div()
+                        .pt(px(9.0))
+                        .px(px(24.0))
+                        .flex_shrink_0()
+                        .child(bar.closable(false).available_width(bar_avail_w)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -1821,8 +1914,9 @@ impl Render for MainShell {
                                                 .child(
                                                     FluentButton::new("reset-cancel-btn")
                                                         .label(tr("Cancel"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_click(cx.listener(|this, _, window, cx| {
                                                             this.reset_confirm_open = false;
+                                                            this.maybe_show_deferred_donate(window, cx);
                                                             cx.notify();
                                                         })),
                                                 )
@@ -1830,8 +1924,9 @@ impl Render for MainShell {
                                                     FluentButton::new("reset-confirm-btn")
                                                         .accent()
                                                         .label(tr("Reset"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_click(cx.listener(|this, _, window, cx| {
                                                             this.reset_confirm_open = false;
+                                                            this.maybe_show_deferred_donate(window, cx);
                                                             let agent = this.agent.clone();
                                                             cx.spawn(async move |weak, cx| {
                                                                 let res = cx
@@ -1913,6 +2008,7 @@ impl MainShell {
                                                 i.set_value(String::new(), window, cx)
                                             });
                                             this.recovery_open = false;
+                                            this.maybe_show_deferred_donate(window, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -1947,6 +2043,7 @@ impl MainShell {
                                                                 InfoBarSeverity::Success,
                                                                 tr("Your history is open again.").to_string(),
                                                             ));
+                                                            this.maybe_show_deferred_donate(window, cx);
                                                         }
                                                         Err(e) => {
                                                             this.recovery_error = Some(e.message);
@@ -2054,6 +2151,25 @@ fn update_closed_warnings(
     closed.retain(|(_, seen)| now.saturating_duration_since(*seen) < CLOSED_WARNING_GRACE);
 }
 
+/// Top InfoBar state for Developer Mode (red while on, yellow once used until all data is deleted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DevModeBanner {
+    None,
+    Active,
+    Tainted,
+}
+
+/// Pure state derivation for the Developer Mode top InfoBar.
+pub fn dev_mode_banner_state(dev_mode_on: bool, developer_mode_used: bool) -> DevModeBanner {
+    if dev_mode_on {
+        DevModeBanner::Active
+    } else if developer_mode_used {
+        DevModeBanner::Tainted
+    } else {
+        DevModeBanner::None
+    }
+}
+
 pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
@@ -2081,6 +2197,12 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
             "files-damaged" => (
                 tr("BetterRecall's files were changed or are damaged").to_string(),
                 tr("A program file failed its integrity check, so that part of BetterRecall will not start. Reinstall BetterRecall to repair it.").to_string(),
+                true,
+                false,
+            ),
+            "files-damaged-dev-mode" => (
+                tr("Program files are damaged or changed (Developer Mode: not enforced)").to_string(),
+                tr("A program file failed its integrity check, but Developer Mode did not stop it. Reinstall BetterRecall to restore integrity.").to_string(),
                 true,
                 false,
             ),
@@ -2138,6 +2260,36 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "privacy-tampered" => (
+                tr("Privacy record changed outside BetterRecall").to_string(),
+                tr("BetterRecall's privacy record was changed outside the app.").to_string(),
+                true,
+                false,
+            ),
+            other if other.starts_with("privacy-tampered:") => {
+                let keys = other.strip_prefix("privacy-tampered:").unwrap_or_default();
+                (
+                    tr("Privacy record changed outside BetterRecall").to_string(),
+                    trf(
+                        "BetterRecall's privacy record was changed outside the app. Restored: {0}",
+                        &[&keys],
+                    ),
+                    true,
+                    false,
+                )
+            }
+            other if other.starts_with("privacy-restored:") => {
+                let keys = other.strip_prefix("privacy-restored:").unwrap_or_default();
+                (
+                    tr("Privacy settings were restored").to_string(),
+                    trf(
+                        "Privacy settings were changed outside BetterRecall and were restored: {0}",
+                        &[&keys],
+                    ),
+                    true,
+                    false,
+                )
+            }
             other => (
                 tr("BetterRecall reported a problem").to_string(),
                 trf("Warning code: {0}. The log has details.", &[&other]),
@@ -2148,6 +2300,17 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
         out.push(WarningBanner { code: c.to_string(), title, message, error, can_reset });
     }
     out
+}
+
+/// A1: whether the automatic donation prompt may open now without covering Unlock or shell dialogs.
+fn donate_prompt_allowed(
+    show_intro_wizard: bool,
+    locked: bool,
+    show_unlock: bool,
+    recovery_open: bool,
+    reset_confirm_open: bool,
+) -> bool {
+    !show_intro_wizard && !locked && !show_unlock && !recovery_open && !reset_confirm_open
 }
 
 #[cfg(test)]
@@ -2250,5 +2413,81 @@ mod warning_banner_tests {
         assert!(b[1].error && b[1].can_reset);
         assert!(b[1].message.contains("settings.json"));
         assert_eq!(b[2].message, "Warning code: new-thing. The log has details.");
+    }
+
+    #[test]
+    fn donate_prompt_waits_for_unlock_and_shell_dialogs() {
+        assert!(donate_prompt_allowed(false, false, false, false, false));
+        assert!(!donate_prompt_allowed(true, false, false, false, false));
+        assert!(!donate_prompt_allowed(false, true, false, false, false));
+        assert!(!donate_prompt_allowed(false, false, true, false, false));
+        assert!(!donate_prompt_allowed(false, false, false, true, false));
+        assert!(!donate_prompt_allowed(false, false, false, false, true));
+    }
+
+    #[test]
+    fn dev_mode_banners_follow_active_and_tainted_mock_state() {
+        use crate::mock::{MockAgent, MockOptions};
+
+        let agent = MockAgent::new(MockOptions::default());
+        assert_eq!(
+            dev_mode_banner_state(
+                agent.settings().developer.mode,
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::None
+        );
+
+        // Turning developer.mode on requires fresh presence.
+        assert!(agent.set_bool_setting("developer.mode", true).is_err());
+        agent.confirm_presence(None).unwrap();
+        agent.set_bool_setting("developer.mode", true).unwrap();
+        assert!(agent.settings().developer.mode);
+        assert!(agent.status().developer_mode_used);
+        // Without the machine flag, Developer Mode is not active (red banner not shown).
+        assert_eq!(
+            dev_mode_banner_state(
+                br_contracts::developer::active_with(agent.settings().developer.mode, false),
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::Tainted
+        );
+        // With both setting and machine flag, red banner is shown.
+        assert_eq!(
+            dev_mode_banner_state(
+                br_contracts::developer::active_with(agent.settings().developer.mode, true),
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::Active
+        );
+
+        agent.set_bool_setting("developer.mode", false).unwrap();
+        assert!(!agent.settings().developer.mode);
+        assert!(agent.status().developer_mode_used);
+        assert_eq!(
+            dev_mode_banner_state(
+                agent.settings().developer.mode,
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::Tainted
+        );
+
+        agent.purge_all(None, true).unwrap();
+        assert!(!agent.status().developer_mode_used);
+        assert_eq!(
+            dev_mode_banner_state(
+                agent.settings().developer.mode,
+                agent.status().developer_mode_used
+            ),
+            DevModeBanner::None
+        );
+
+        let b = warning_banners(&["files-damaged-dev-mode".to_string()]);
+        assert_eq!(b.len(), 1);
+        assert!(b[0].error);
+        assert_eq!(
+            b[0].title,
+            "Program files are damaged or changed (Developer Mode: not enforced)"
+        );
     }
 }

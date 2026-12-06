@@ -226,7 +226,9 @@ fn embeds_drops_nsfw_and_text_under_governance() {
         Some(EmbeddingInfo {
             model_id: "fake-model".to_string(),
             revision: "r1".to_string(),
-            dim: 4
+            dim: 4,
+            text_revision: None,
+            text_only: false,
         }),
         g.space
     );
@@ -389,6 +391,8 @@ fn embedding_space_is_ensured_on_a_new_store_after_purge_all() {
         model_id: "fake-model".to_string(),
         revision: "r1".to_string(),
         dim: 4,
+        text_revision: None,
+        text_only: false,
     });
     assert_eq!(expected, first.inner.lock().unwrap().space);
 
@@ -427,7 +431,9 @@ fn hello_before_the_store_opens_is_applied_once_it_opens() {
         Some(EmbeddingInfo {
             model_id: "fake-model".to_string(),
             revision: "r1".to_string(),
-            dim: 4
+            dim: 4,
+            text_revision: None,
+            text_only: false,
         }),
         store.inner.lock().unwrap().space
     );

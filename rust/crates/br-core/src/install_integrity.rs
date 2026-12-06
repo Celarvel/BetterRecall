@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 pub use br_integrity::{
-    CheckOutcome, INTEGRITY_EXIT_CODE, INTEGRITY_IO_EXIT_CODE, IntegrityError, ProgramKind,
-    Purpose, SignedBy, TrustRoot, VerifiedTrust, check_install, embedded_trust_root,
-    enforce_or_exit, exit_code_for, failure_message, failure_message_for, show_failure_dialog,
+    CheckOutcome, EnforceAction, INTEGRITY_EXIT_CODE, INTEGRITY_IO_EXIT_CODE, IntegrityError,
+    ProgramKind, Purpose, SignedBy, TrustRoot, VerifiedTrust, check_install, embedded_trust_root,
+    enforce_decision, enforce_or_exit, exit_code_for, failure_message, failure_message_for,
+    is_release_build, log_failure_dev_mode, show_failure_dialog, startup_dev_mode_bypassed,
     startup_key_revoked, startup_signed_by,
 };
 
@@ -22,6 +23,19 @@ use crate::log::Log;
 /// Last failure logged by [`verify_install_file`], so a client that keeps reconnecting writes
 /// one `integrity.log` line per distinct problem, not one per attempt.
 static LAST_LOGGED: Mutex<Option<String>> = Mutex::new(None);
+static DEV_MODE_BYPASSED: AtomicBool = AtomicBool::new(false);
+
+/// True when an install integrity failure (at startup or on a UI/MCP pipe connection) was logged
+/// but not enforced because Developer Mode was on.
+pub fn dev_mode_bypassed() -> bool {
+    DEV_MODE_BYPASSED.load(Ordering::Acquire) || br_integrity::startup_dev_mode_bypassed()
+}
+
+/// Pure decision helper for [`verify_install_file`]: when Developer Mode is on and the error is
+/// not a revoked signing key, the failure is not enforced.
+pub fn allow_on_failure_in_dev_mode(err: &IntegrityError, dev_mode: bool) -> bool {
+    dev_mode && !err.is_revoked_key()
+}
 
 /// Sweep 9 F1/O2: true when `rel` (for example `ui\BetterRecall.UI.exe`) inside `install_dir`
 /// still has the size and SHA-256 the signed `integrity.json` lists. Always true in a dev or test
@@ -48,14 +62,30 @@ pub fn verify_install_file(install_dir: &Path, rel: &str) -> bool {
     match res {
         Ok(()) => true,
         Err(e) => {
+            let home = br_contracts::DataPaths::home();
+            let dev_mode = br_contracts::developer::read_mode_from_home(&home)
+                && br_contracts::developer::machine_flag_present();
+            let bypass = allow_on_failure_in_dev_mode(&e, dev_mode);
             let line = e.to_string();
             let mut last = LAST_LOGGED.lock().unwrap_or_else(|p| p.into_inner());
-            if last.as_deref() != Some(line.as_str()) {
-                Log::warn(&format!("install file refused: {rel}: {line}"));
-                br_integrity::log_failure(install_dir, ProgramKind::Headless, &e);
-                *last = Some(line);
+            if bypass {
+                DEV_MODE_BYPASSED.store(true, Ordering::Release);
+                if last.as_deref() != Some(line.as_str()) {
+                    Log::warn(&format!(
+                        "install file check failed (dev mode: not enforced): {rel}: {line}"
+                    ));
+                    br_integrity::log_failure_dev_mode(install_dir, ProgramKind::Headless, &e);
+                    *last = Some(line);
+                }
+                true
+            } else {
+                if last.as_deref() != Some(line.as_str()) {
+                    Log::warn(&format!("install file refused: {rel}: {line}"));
+                    br_integrity::log_failure(install_dir, ProgramKind::Headless, &e);
+                    *last = Some(line);
+                }
+                false
             }
-            false
         }
     }
 }
@@ -387,5 +417,30 @@ mod tests {
         assert!(run().is_ok());
         assert_eq!(5, runs.get());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dev_mode_allows_changed_exe_but_not_revoked_key() {
+        let changed = IntegrityError::Changed(r"ui\BetterRecall.UI.exe".to_string());
+        assert!(!allow_on_failure_in_dev_mode(
+            &changed,
+            br_contracts::developer::active_with(false, false)
+        ));
+        assert!(!allow_on_failure_in_dev_mode(
+            &changed,
+            br_contracts::developer::active_with(true, false)
+        ));
+        assert!(!allow_on_failure_in_dev_mode(
+            &changed,
+            br_contracts::developer::active_with(false, true)
+        ));
+        assert!(allow_on_failure_in_dev_mode(
+            &changed,
+            br_contracts::developer::active_with(true, true)
+        ));
+
+        let revoked = IntegrityError::BadSignature(br_trust::TrustError::RevokedKey.to_string());
+        assert!(!allow_on_failure_in_dev_mode(&revoked, false));
+        assert!(!allow_on_failure_in_dev_mode(&revoked, true));
     }
 }

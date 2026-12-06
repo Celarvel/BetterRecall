@@ -19,6 +19,14 @@ pub struct ModelManifest {
     pub name: String,
     pub id: String,
     pub revision: String,
+    /// Optional identity of the text tower when only the vision tower changed (e.g. stock
+    /// EmbeddingGemma 2 revision for BetterRecall Embedding 1.0). When it equals the store's
+    /// previous text identity, existing text vectors stay valid and only image vectors re-embed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_revision: Option<String>,
+    /// Precisions shipped for logical ONNX graphs (`["fp16", "int8"]`): `<stem>.<p>.onnx`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub precisions: Vec<String>,
     /// Build of the same checkpoint, e.g. `text-int8-mixed` for the Lite text tower. Not part of the embedding
     /// space key: that stays (`id`, `revision`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,6 +85,90 @@ impl ModelManifest {
             return twin.as_str();
         }
         file
+    }
+
+    /// Precisions listed in the manifest (`["fp16", "int8"]` for multi-precision ONNX manifests;
+    /// empty for older single-precision / OpenVINO IR manifests).
+    pub fn precisions(&self) -> &[String] {
+        &self.precisions
+    }
+
+    pub fn has_precisions(&self) -> bool {
+        !self.precisions.is_empty()
+    }
+
+    /// Identity of the text tower: `text_revision` when set and non-empty, else `revision`.
+    pub fn text_identity(&self) -> &str {
+        self.text_revision
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.revision)
+    }
+
+    /// Resolves a logical graph `file` (e.g. `"text.onnx"`) for `precision` (e.g. `"fp16"` ->
+    /// `"text.fp16.onnx"`) when this manifest ships precisions; otherwise falls back to
+    /// [`Self::file_for`].
+    pub fn file_for_precision(
+        &self,
+        file: &str,
+        precision: Option<&str>,
+        onnx_runtime: bool,
+    ) -> String {
+        if self.has_precisions() {
+            // No precision given (a caller outside the bench, an old device cache): use the first
+            // build on disk, so a precision manifest never resolves to a logical name that has no file.
+            let p = match precision.filter(|p| !p.is_empty()) {
+                Some(p) => p.to_string(),
+                None => self
+                    .available_precisions()
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| self.precisions.first().cloned().unwrap_or_default()),
+            };
+            if !p.is_empty() {
+                return br_contracts::embedding_models::precision_file(file, &p);
+            }
+        }
+        self.file_for(file, onnx_runtime).to_string()
+    }
+
+    /// True when every graph file this manifest needs for `precision` is listed and present on
+    /// disk (not pruned by `selection.json`).
+    pub fn precision_present(&self, precision: &str) -> bool {
+        if !self.precisions.iter().any(|p| p == precision) {
+            return false;
+        }
+        let mut logicals: Vec<&str> = Vec::new();
+        for t in &self.text {
+            if !t.file.is_empty() && !logicals.contains(&t.file.as_str()) {
+                logicals.push(&t.file);
+            }
+        }
+        for v in &self.vision {
+            if !v.file.is_empty() && !logicals.contains(&v.file.as_str()) {
+                logicals.push(&v.file);
+            }
+            if let Some(ref f) = v.fusion
+                && !f.file.is_empty()
+                && !logicals.contains(&f.file.as_str())
+            {
+                logicals.push(&f.file);
+            }
+        }
+        !logicals.is_empty()
+            && logicals.into_iter().all(|logical| {
+                let real = br_contracts::embedding_models::precision_file(logical, precision);
+                self.has_file(&real)
+            })
+    }
+
+    /// Precisions listed in the manifest whose graph files are present on disk.
+    pub fn available_precisions(&self) -> Vec<String> {
+        self.precisions
+            .iter()
+            .filter(|p| self.precision_present(p))
+            .cloned()
+            .collect()
     }
 
     pub fn try_load(dir: &Path) -> Result<Option<Self>, io::Error> {
@@ -152,6 +244,12 @@ impl ModelManifest {
     /// not offer to read older captures again but a model change does.
     /// Returns `None` when the detector or primary recogniser files are missing.
     pub fn ocr_model_id(&self, model: &str) -> Option<String> {
+        self.ocr_model_id_with(model, true)
+    }
+
+    /// [`Self::ocr_model_id`], skipping `replaces_main` entries when `allow_replaces_main` is
+    /// false (after a `replaces_main` recogniser failed to load and the worker fell back to `main`).
+    pub fn ocr_model_id_with(&self, model: &str, allow_replaces_main: bool) -> Option<String> {
         let spec = self.ocr.as_ref()?;
         if spec.det.file.is_empty() || self.is_absent(&spec.det.file) {
             return None;
@@ -165,12 +263,15 @@ impl ModelManifest {
                 && !self.is_absent(&r.file)
                 && !self.is_absent(&r.dict)
         };
-        let primary = spec
-            .rec
-            .iter()
-            .filter(|r| r.model.is_empty() || r.model == model)
-            .find(|r| r.replaces_main && present(r))
-            .or_else(|| spec.rec.first().filter(|r| present(r)))?;
+        let primary = if allow_replaces_main {
+            spec.rec
+                .iter()
+                .filter(|r| r.model.is_empty() || r.model == model)
+                .find(|r| r.replaces_main && present(r))
+                .or_else(|| spec.rec.first().filter(|r| present(r)))?
+        } else {
+            spec.rec.first().filter(|r| present(r))?
+        };
         let sha = self
             .files
             .iter()
@@ -544,6 +645,8 @@ impl Default for OcrRecSpec {
 #[serde(rename_all = "camelCase", default)]
 pub struct NerSpec {
     pub file: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cpu_file: String,
     pub tokenizer: String,
     pub input_ids: String,
     pub attention_mask: String,
@@ -557,6 +660,7 @@ impl Default for NerSpec {
     fn default() -> Self {
         Self {
             file: "model.onnx".to_string(),
+            cpu_file: String::new(),
             tokenizer: "tokenizer.json".to_string(),
             input_ids: "input_ids".to_string(),
             attention_mask: "attention_mask".to_string(),
@@ -565,5 +669,87 @@ impl Default for NerSpec {
             labels: Vec::new(),
             entities: HashMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "br-manifest-test-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn new_onnx_precision_manifest_parses_and_resolves_files() {
+        let json = r#"{
+            "name": "embeddinggemma-2",
+            "id": "Celarvel/BetterRecall-Embedding-1.0",
+            "revision": "1b1bd175ea6bde4a4140be6404cb4b4af9122aa3",
+            "textRevision": "f9972ac22e696a105c482202646979e33e4b5a1e",
+            "precisions": ["fp16", "int8"],
+            "dim": 768,
+            "text": [{"file": "text.onnx", "seq": 64, "inputsEmbeds": "inputs_embeds", "attentionMask": "attention_mask", "output": "embedding"}],
+            "vision": [{"tokens": 140, "file": "vision.onnx", "positionsInput": "position_ids", "poolInput": "pool_weights", "patchSize": 16, "pool": 3, "maxPatches": 1260, "fusion": {"file": "text.onnx", "inputsEmbeds": "inputs_embeds", "attentionMaskInput": "attention_mask", "prefixIds": [2, 255999], "suffixIds": [258882, 1], "output": "embedding"}}],
+            "files": [
+                {"file": "text.fp16.onnx", "size": 4, "sha256": "a"},
+                {"file": "text.int8.onnx", "size": 4, "sha256": "b"},
+                {"file": "vision.fp16.onnx", "size": 4, "sha256": "c"},
+                {"file": "vision.int8.onnx", "size": 4, "sha256": "d"}
+            ]
+        }"#;
+        let dir = temp_dir("new-onnx");
+        fs::write(dir.join("manifest.json"), json).unwrap();
+        // Pruned precision: only int8 files on disk, fp16 files absent.
+        fs::write(dir.join("text.int8.onnx"), b"1234").unwrap();
+        fs::write(dir.join("vision.int8.onnx"), b"1234").unwrap();
+
+        let mut m = ModelManifest::try_load(&dir).unwrap().unwrap();
+        m.absent = m.absent_files().unwrap();
+
+        assert!(m.has_precisions());
+        assert_eq!(m.precisions(), &["fp16", "int8"]);
+        assert_eq!(m.text_identity(), "f9972ac22e696a105c482202646979e33e4b5a1e");
+        assert_eq!(m.file_for_precision("text.onnx", Some("fp16"), false), "text.fp16.onnx");
+        assert_eq!(m.file_for_precision("vision.onnx", Some("int8"), true), "vision.int8.onnx");
+        assert!(m.precision_present("int8"));
+        assert!(!m.precision_present("fp16"));
+        assert_eq!(m.available_precisions(), vec!["int8".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_ir_manifest_still_parses_and_loads() {
+        let json = r#"{
+            "name": "embeddinggemma-2",
+            "id": "google/embeddinggemma-2",
+            "revision": "f9972ac22e696a105c482202646979e33e4b5a1e",
+            "dim": 768,
+            "text": [{"file": "text.xml", "seq": 64}],
+            "vision": [{"tokens": 140, "file": "vision_140.xml", "maxPatches": 1260}],
+            "onnx": {"text.xml": "text.onnx", "vision_140.xml": "vision.onnx"},
+            "files": [
+                {"file": "text.xml", "size": 3, "sha256": "a"},
+                {"file": "text.bin", "size": 3, "sha256": "b"}
+            ]
+        }"#;
+        let dir = temp_dir("old-ir");
+        fs::write(dir.join("manifest.json"), json).unwrap();
+        fs::write(dir.join("text.xml"), b"xml").unwrap();
+        fs::write(dir.join("text.bin"), b"bin").unwrap();
+
+        let m = ModelManifest::try_load(&dir).unwrap().unwrap();
+        assert!(!m.has_precisions());
+        assert_eq!(m.text_identity(), "f9972ac22e696a105c482202646979e33e4b5a1e");
+        assert_eq!(m.file_for_precision("text.xml", None, false), "text.xml");
+        assert_eq!(m.file_for_precision("text.xml", None, true), "text.onnx");
+        assert!(m.files_present().is_ok());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

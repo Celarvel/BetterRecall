@@ -239,6 +239,7 @@ struct RunnerState {
     embed_queued: bool,
     rate: RateTracker,
     ocr_model: Option<String>,
+    hello_seen: bool,
     image_embedding: bool,
     offers_dirty: bool,
     last_offer_refresh_ms: i64,
@@ -261,6 +262,7 @@ impl RunnerState {
             embed_queued: false,
             rate: RateTracker::default(),
             ocr_model: None,
+            hello_seen: false,
             image_embedding: true,
             offers_dirty: true,
             last_offer_refresh_ms: i64::MIN / 2,
@@ -424,6 +426,7 @@ impl ReindexRunner {
         {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             st.ocr_model = h.ocr_model.clone();
+            st.hello_seen = true;
             st.image_embedding = h.image_embedding != Some(false);
             st.offers_dirty = true;
         }
@@ -634,14 +637,19 @@ impl ReindexRunner {
         let s = (self.inner.settings)();
 
         // Detect store switch and check persisted active flag once per store open.
-        let (should_check_persisted, active, ocr_model) = {
+        let (should_check_persisted, active, ocr_model, hello_seen) = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.last_store_id != Some(store_id) {
                 st.last_store_id = Some(store_id);
                 st.checked_persisted = false;
                 st.offers_dirty = true;
             }
-            (!st.checked_persisted, st.active, st.ocr_model.clone())
+            (
+                !st.checked_persisted,
+                st.active,
+                st.ocr_model.clone(),
+                st.hello_seen,
+            )
         };
 
         if should_check_persisted {
@@ -652,6 +660,9 @@ impl ReindexRunner {
                 .as_deref()
                 == Some("1");
             if persisted && !active {
+                if s.ocr.enabled && !hello_seen && ocr_model.is_none() {
+                    return Duration::from_secs(5);
+                }
                 let stale_ocr = if s.ocr.enabled
                     && let Some(ref cur) = ocr_model
                 {
@@ -815,7 +826,7 @@ impl ReindexRunner {
             st.state = Some("running");
         }
 
-        let requeue_embedding = !image_embedding;
+        let requeue_embedding = !embeds_screen_images(s, image_embedding);
         let red = RedactionOptions::from_privacy(&s.privacy);
         let idle = inputs.user_idle_ms >= Governance::IDLE_DRAIN_MS;
 
@@ -865,10 +876,22 @@ impl ReindexRunner {
                 }
             };
 
-            let ocr_res = reader.read(&bgra, w, h, w * 4, red.entities(), ct);
+            let ocr_res = reader.read(&bgra, w, h, w * 4, red.ner_wanted(), ct);
             bgra.zeroize();
             match ocr_res {
                 Ok(res) => {
+                    if res.engine != "onnx" {
+                        AgentLog::debug(&format!(
+                            "reindex ocr got non-onnx engine ({}); backing off",
+                            res.engine
+                        ));
+                        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.state = Some("waiting");
+                        st.rate.pause();
+                        drop(st);
+                        (self.inner.on_progress)();
+                        return Self::TRANSIENT_BACKOFF;
+                    }
                     let redacted = Redactor::apply(&res.lines, &[], red, &row.title);
                     if let Err(e) =
                         store.replace_capture_text(row.rid, &redacted.text, cur, requeue_embedding)

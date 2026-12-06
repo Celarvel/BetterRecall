@@ -552,6 +552,7 @@ where
             &probe_hardware_profile(),
             &ctx.home,
             edition == Edition::Lite,
+            Some(cat),
         );
         remaining_model_bytes(&models_dir, cat, *set, &planned)
     });
@@ -678,7 +679,11 @@ where
     };
 
     // 0.4.3: which model files belong on this PC, for this download and every later one.
-    write_model_selection(&ctx.home, edition == Edition::Lite);
+    let sel_cat = model_plan
+        .as_ref()
+        .map(|(cat, _)| cat)
+        .or(opts.catalog.as_ref());
+    write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
 
     // C1: model download runs after the new agent was started, with SETUP_MUTEX released.
     let models = if let Some((ref cat, set)) = model_plan {
@@ -810,6 +815,12 @@ fn uninstall_with_progress_inner(
     }
 
     if let Some(v1) = resolve_trust_root(opts.trust_root.as_ref()) {
+        for path in br_integrity::remove_known_driver_dumps(&ctx.install_dir) {
+            log_line(
+                &ctx.home,
+                &format!("uninstall: removed known driver dump {}", path.display()),
+            );
+        }
         let check = br_integrity::load_startup_trust_with_root(
             &v1,
             &ctx.home,
@@ -922,6 +933,11 @@ fn uninstall_with_progress_inner(
     // Sweep 9 C4 (fixer G2): drop AI client entries that point at the relay just removed.
     // Test and dev-root runs use a fake client profile (`Ctx::mcp_client_env`).
     shims::remove_client_entries(ctx);
+
+    // Remove the machine-level Developer Mode registry flag if present (ignoring any error).
+    if ctx.reg_prefix.is_empty() {
+        let _ = br_contracts::developer::delete_machine_flag();
+    }
 
     // 0.4.3: what Windows recorded about the executables (display names, compatibility
     // assistant, app-switch counters, tray icon state).
@@ -1078,6 +1094,12 @@ fn modify_with_progress_inner(
 
     let mut verified_install_trust: Option<br_integrity::VerifiedTrust> = None;
     if let Some(v1) = resolve_trust_root(opts.trust_root.as_ref()) {
+        for path in br_integrity::remove_known_driver_dumps(&ctx.install_dir) {
+            log_line(
+                &ctx.home,
+                &format!("modify: removed known driver dump {}", path.display()),
+            );
+        }
         let check = br_integrity::load_startup_trust_with_root(
             &v1,
             &ctx.home,
@@ -1307,7 +1329,7 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
     // the release, where any other start exits at once.
     Command::new(&agent)
         .arg(InstallLayout::FROM_SETUP_FLAG)
-        .current_dir(&ctx.install_dir)
+        .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home))
         .spawn()
         .map_err(|e| InstallError::io(format!("starting {}", agent.display()), e))?;
     Ok(())
@@ -1321,10 +1343,8 @@ fn start_ui(ctx: &Ctx) {
         return;
     }
     let mut cmd = Command::new(&ui);
-    cmd.args(["--page", "home"]);
-    if let Some(dir) = ui.parent() {
-        cmd.current_dir(dir);
-    }
+    cmd.args(["--page", "home"])
+        .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home));
     if let Err(e) = cmd.spawn() {
         log_line(&ctx.home, &format!("reopening the UI failed: {e}"));
     }
@@ -1540,6 +1560,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         // Sweep 12 Ec2: stored MCP "Always" approvals must not outlive "Delete my data".
         home.join("mcp-approvals.json"),
         home.join("mcp-approvals.json.tmp"),
+        DataPaths::developer_mode_used_file(home),
     ];
     for file in files {
         remove_file_if_exists(&file)?;
@@ -1653,16 +1674,25 @@ fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> 
 /// the worker can pick here, and SigLIP 2 left out unless an Intel NPU may need it. Exclusions
 /// the agent made after a benchmark stay. On an NPU PC an installed SigLIP 2 stays too (the
 /// agent removes it after a benchmark that does not choose it); a fresh one waits for stage 2.
-fn write_model_selection(home: &Path, lite: bool) {
+fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
     let models_dir = resolve_models_dir(home);
     let profile = probe_hardware_profile();
     let had_file = br_fetch::Selection::path(&models_dir).is_file();
     let siglip = br_fetch::selection::SIGLIP;
     let siglip_present = models_dir.join(siglip).join("manifest.json").is_file();
+    let owned_cat;
+    let cat = match catalog {
+        Some(c) => Some(c),
+        None => {
+            owned_cat = Catalog::embedded().ok();
+            owned_cat.as_ref()
+        }
+    };
     // Sweep 13 N12: under the selection lock (the agent Setup just started may write it too).
     match br_fetch::Selection::update(&models_dir, |sel| {
         apply_hardware_selection(sel, &profile, had_file, siglip_present);
         apply_ocr_selection(sel, &models_dir, home, &profile, lite);
+        apply_ner_selection(sel, &models_dir, home, cat);
     }) {
         Ok(sel) => log_line(
             home,
@@ -1740,6 +1770,43 @@ pub(crate) fn apply_ocr_selection(
     sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
 }
 
+/// Of the NER model variants, only the one for this PC's NER device setting (from a kept
+/// `settings.json`, else the defaults -> CPU `model.int8.onnx`) is downloaded. A file counts as
+/// on disk only when its size matches the catalog entry for `ner/<file>` (so an older stock
+/// `model.onnx` on an upgrade does not cause a CPU PC to keep and re-download the new one).
+pub(crate) fn apply_ner_selection(
+    sel: &mut br_fetch::Selection,
+    models_dir: &Path,
+    home: &Path,
+    catalog: Option<&Catalog>,
+) {
+    let value: Option<serde_json::Value> = std::fs::read_to_string(DataPaths::settings_file(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&br_contracts::strip_jsonc(&raw)).ok());
+    let get = |section: &str, key: &str| -> String {
+        value
+            .as_ref()
+            .and_then(|v| v.get(section)?.get(key)?.as_str().map(str::to_string))
+            .unwrap_or_else(|| "auto".to_string())
+    };
+    let on_cpu =
+        br_contracts::ner_models::runs_on_cpu(&get("ocr", "device"), &get("inference", "device"));
+    let dir = models_dir.join("ner");
+    let comp = catalog.and_then(|c| c.component("ner"));
+    let keep = br_contracts::ner_models::keep_files(on_cpu, |f| {
+        let Some(expected) = comp
+            .and_then(|c| c.files.iter().find(|cf| cf.path == f))
+            .map(|cf| cf.size)
+        else {
+            return false;
+        };
+        std::fs::metadata(dir.join(f))
+            .map(|m| m.is_file() && m.len() == expected)
+            .unwrap_or(false)
+    });
+    sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
+}
+
 /// Sweep 13 N11: the selection [`write_model_selection`] will write, without writing it, so
 /// size labels and the free-space check count what this PC really downloads.
 pub(crate) fn planned_selection(
@@ -1747,6 +1814,7 @@ pub(crate) fn planned_selection(
     profile: &br_fetch::HardwareProfile,
     home: &Path,
     lite: bool,
+    catalog: Option<&Catalog>,
 ) -> br_fetch::Selection {
     let had_file = br_fetch::Selection::path(models_dir).is_file();
     let siglip_present = models_dir
@@ -1756,6 +1824,7 @@ pub(crate) fn planned_selection(
     let mut sel = br_fetch::Selection::load(models_dir);
     apply_hardware_selection(&mut sel, profile, had_file, siglip_present);
     apply_ocr_selection(&mut sel, models_dir, home, profile, lite);
+    apply_ner_selection(&mut sel, models_dir, home, catalog);
     sel
 }
 
@@ -1815,23 +1884,23 @@ fn fetch_siglip_after_stage2(home: &Path, catalog: &Catalog, progress: &dyn Prog
     }
 }
 
-/// `inference.imageTokens` from `settings.json`, or the default.
+/// `inference.imageTokens` from `settings.json`, or the concrete fallback (`140`) for Automatic/missing.
 fn configured_image_tokens(home: &Path) -> i32 {
     fs::read_to_string(DataPaths::settings_file(home))
         .map(|raw| image_tokens_from_settings(&raw))
-        .unwrap_or_else(|_| Settings::default().inference.image_tokens)
+        .unwrap_or(br_contracts::IMAGE_TOKEN_FALLBACK)
 }
 
 /// Token budgets the worker accepts (`WorkerSettings::TOKEN_BUDGETS`).
-const IMAGE_TOKEN_BUDGETS: [i32; 3] = [70, 140, 280];
+const IMAGE_TOKEN_BUDGETS: [i32; 3] = br_contracts::IMAGE_TOKEN_BUDGETS;
 
 /// Sweep 9 C5: reads `inference.imageTokens` the way the worker's `--bench-once` does (one key
 /// of the wrong type elsewhere in the file keeps every other key), so stage 2 judges the
-/// measured run with the token budget it really used. Unknown or invalid values give 140.
+/// measured run with the token budget it really used. Automatic (0), unknown or invalid values give 140.
 pub fn image_tokens_from_settings(raw: &str) -> i32 {
-    let default = Settings::default().inference.image_tokens;
+    let fallback = br_contracts::IMAGE_TOKEN_FALLBACK;
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(raw)) else {
-        return default;
+        return fallback;
     };
     value
         .get("inference")
@@ -1839,7 +1908,7 @@ pub fn image_tokens_from_settings(raw: &str) -> i32 {
         .and_then(serde_json::Value::as_i64)
         .and_then(|t| i32::try_from(t).ok())
         .filter(|t| IMAGE_TOKEN_BUDGETS.contains(t))
-        .unwrap_or(default)
+        .unwrap_or(fallback)
 }
 
 fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
@@ -2274,6 +2343,7 @@ mod tests {
         let raw = r#"{"capture": {"intervalMs": "2000"}, "inference": {"imageTokens": 280}}"#;
         assert_eq!(image_tokens_from_settings(raw), 280);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 70}}"#), 70);
+        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 0}}"#), 140);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 99}}"#), 140);
         assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": "x"}}"#), 140);
         assert_eq!(image_tokens_from_settings("not json"), 140);

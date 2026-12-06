@@ -53,6 +53,7 @@ fn unknown_tool_names_are_refused() {
     let (ok, _, err) = f.call(&mut ui, r#"settings set {"mcp":{"tools":{"bogus":true}}}"#);
     assert!(!ok);
     assert!(err.unwrap().contains("mcp.tools"));
+    assert!(f.call(&mut ui, "confirm-presence").0);
     let (ok, _, _) = f.call(
         &mut ui,
         r#"settings set {"mcp":{"tools":{"get_images":true}}}"#,
@@ -66,16 +67,16 @@ fn bypass_on_needs_a_fresh_unlock_and_off_needs_nothing() {
     let f = PortFixture::new();
     let mut ui = PortFixture::ui();
     f.agent.unlocked.store(true, Ordering::Release);
-    for line in [
-        r#"settings set {"ai":{"bypassPermissions":true}}"#,
-        r#"settings set {"mcp":{"bypassPermissions":true}}"#,
+    for (line, key) in [
+        (r#"settings set {"ai":{"bypassPermissions":true}}"#, "ai.bypassPermissions"),
+        (r#"settings set {"mcp":{"bypassPermissions":true}}"#, "mcp.bypassPermissions"),
     ] {
         let (ok, _, err) = f.call(&mut ui, line);
         assert!(!ok, "{line}");
-        assert_eq!(
-            CommandProcessor::ERR_UNLOCK_REQUIRED,
-            err.unwrap(),
-            "{line}"
+        let msg = err.unwrap();
+        assert!(
+            msg.starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED) && msg.contains(key),
+            "{line}: got {msg}"
         );
     }
     let s = f.current_settings();

@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use br_contracts::{CoreHostOptions, DataPaths, PurgeNotice, PurgeScope, full_path};
+use br_contracts::{BenchReport, CoreHostOptions, DataPaths, PurgeNotice, PurgeScope, full_path};
 use chrono::{DateTime, Utc};
 
 use crate::ai::{ApiKeyStore, CloudDescriber, DescribeRedactor, PassThroughRedactor};
@@ -148,6 +148,21 @@ impl CoreHost {
 
     pub fn blobs(&self) -> &Arc<BlobCipher> {
         &self.blobs
+    }
+
+    /// Reads the last saved encrypted benchmark report (`cache\bench.json`) when the key is loaded.
+    pub fn load_bench_report(&self) -> Option<BenchReport> {
+        if !self.vault.key_loaded() {
+            return None;
+        }
+        let path = DataPaths::bench_report(&self.options.home);
+        if !path.exists() {
+            return None;
+        }
+        let mut r = self.blobs.open_read(&path).ok()?;
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut r, &mut buf).ok()?;
+        serde_json::from_slice(&buf).ok()
     }
 
     pub fn store(&self) -> Option<Arc<EncryptedStore>> {
@@ -497,6 +512,14 @@ impl CoreHost {
         self.on_store_purged(&notice);
 
         EncryptedStore::delete_files(&self.options.home);
+        // Developer Mode taint marker is cleared only on full data deletion (Danger zone delete-all
+        // or uninstall with data removal).
+        let taint = DataPaths::developer_mode_used_file(&self.options.home);
+        if taint.exists()
+            && let Err(e) = fs::remove_file(&taint)
+        {
+            Log::error_err("developer-mode-used delete failed", &e.to_string());
+        }
         // S4-3: destroy_key always drops the key from RAM and the TPM; a file it could not
         // shred is logged there and refused on every later load until it is gone.
         let _ = self.vault.destroy_key();

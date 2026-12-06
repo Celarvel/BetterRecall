@@ -6,7 +6,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, Styled as _, Window, div, px,
+    AnyElement, App, IntoElement, ParentElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -98,11 +99,13 @@ pub fn reindex_progress_line(rx: &ReindexStatus) -> String {
 }
 
 /// Shared card rendered on Home (when active) and in Settings > Search and index (always).
+#[allow(clippy::too_many_arguments)]
 pub fn render_reindex_card(
     id_prefix: &'static str,
     status: Option<&ReindexStatus>,
     in_settings: bool,
     busy: bool,
+    error: Option<&str>,
     on_start: Option<ActionFn>,
     on_stop: ActionFn,
     t: &FluentTheme,
@@ -152,7 +155,10 @@ pub fn render_reindex_card(
                                     .justify_between()
                                     .child(caption(progress_line).text_color(t.text_secondary))
                                     .child(caption(state_line).text_color(t.text_secondary)),
-                            ),
+                            )
+                            .when_some(error, |col, err| {
+                                col.child(caption(err.to_string()).text_color(t.system_critical))
+                            }),
                     )
                     .child(
                         div().flex_shrink_0().child(
@@ -193,7 +199,10 @@ pub fn render_reindex_card(
                         .min_w_0()
                         .gap(px(2.0))
                         .child(body(tr("Update older captures")).text_color(t.text_primary))
-                        .child(caption(desc).text_color(t.text_secondary)),
+                        .child(caption(desc).text_color(t.text_secondary))
+                        .when_some(error, |col, err| {
+                            col.child(caption(err.to_string()).text_color(t.system_critical))
+                        }),
                 )
                 .child(
                     div().flex_shrink_0().child(

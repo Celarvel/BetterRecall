@@ -925,11 +925,11 @@ mod tests {
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Full, Some(&cat), None),
-            "Full (about 6.7 GB)"
+            "Full (about 5.5 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Minimal, Some(&cat), None),
-            "Minimal (about 3.6 GB)"
+            "Minimal (about 2.4 GB)"
         );
         assert_eq!(
             strings::model_mode_radio_label(ModelMode::Later, Some(&cat), None),
@@ -943,13 +943,13 @@ mod tests {
         };
         let mut planned = br_fetch::Selection::default();
         crate::install::apply_hardware_selection(&mut planned, &intel, false, false);
-        // 0.4.5-beta.part2: no settings yet, full edition, CPU only: BetterRecall OCR int8, and the
-        // original until it is on disk; the other recogniser files are not downloaded.
+        // 0.4.5-beta.part2: no settings yet, full edition, CPU only: BetterRecall OCR int8; the
+        // other recogniser files are not downloaded, nor the original on a fresh install (sweep 14 B4).
         let none = std::path::Path::new("K:/__br_no_such_dir__");
         crate::install::apply_ocr_selection(&mut planned, none, none, &intel, false);
         let ocr_out = planned.exclude_files.get("ocr").cloned().unwrap_or_default();
         assert!(ocr_out.contains("rec-br.onnx") && ocr_out.contains("rec-br-lite.int8.onnx"));
-        assert!(!ocr_out.contains("rec-br.int8.onnx") && !ocr_out.contains("rec-main.onnx"));
+        assert!(!ocr_out.contains("rec-br.int8.onnx") && ocr_out.contains("rec-main.onnx"));
         let full = crate::install::set_download_bytes(&cat, br_fetch::ModelSet::Full, Some(&planned));
         assert!(
             (2_500_000_000..3_600_000_000).contains(&full),
@@ -1037,6 +1037,98 @@ mod tests {
             r"Your data is still in C:\dev\home and your models in D:\models.",
             keep_custom.detail
         );
+    }
+
+    #[test]
+    fn planned_ocr_selection_fresh_install_profiles_and_editions() {
+        use std::collections::BTreeSet;
+
+        let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        let set = |items: &[&str]| -> BTreeSet<String> {
+            items.iter().map(|s| (*s).to_string()).collect()
+        };
+
+        // (a) Fresh install, no settings, Intel iGPU only (like HD 630, no NPU), Full edition:
+        // keeps rec-br.onnx + dict-vi.txt, excludes all other variants and the original.
+        let igpu = br_fetch::HardwareProfile {
+            intel_cpu: true,
+            intel_gpu: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            vec!["rec-br.onnx", "dict-vi.txt"],
+            br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, true)
+        );
+        let planned_igpu = crate::install::planned_selection(none, &igpu, none, false, Some(&cat));
+        let ex_igpu = planned_igpu.exclude_files.get("ocr").cloned().unwrap_or_default();
+        assert_eq!(
+            ex_igpu,
+            set(&[
+                "rec-br.fp16.onnx",
+                "rec-br.int8.onnx",
+                "rec-br-lite.onnx",
+                "rec-br-lite.fp16.onnx",
+                "rec-br-lite.int8.onnx",
+                "rec-main.onnx",
+                "dict-main.txt",
+            ])
+        );
+        assert!(!ex_igpu.contains("rec-br.onnx") && !ex_igpu.contains("dict-vi.txt"));
+
+        // (b) Fresh install, no settings, CPU only, Full edition:
+        // keeps rec-br.int8.onnx + dict-vi.txt, excludes all other variants and the original.
+        let cpu = br_fetch::HardwareProfile::default();
+        assert_eq!(
+            vec!["rec-br.int8.onnx", "dict-vi.txt"],
+            br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, false)
+        );
+        let planned_cpu = crate::install::planned_selection(none, &cpu, none, false, Some(&cat));
+        let ex_cpu = planned_cpu.exclude_files.get("ocr").cloned().unwrap_or_default();
+        assert_eq!(
+            ex_cpu,
+            set(&[
+                "rec-br.onnx",
+                "rec-br.fp16.onnx",
+                "rec-br-lite.onnx",
+                "rec-br-lite.fp16.onnx",
+                "rec-br-lite.int8.onnx",
+                "rec-main.onnx",
+                "dict-main.txt",
+            ])
+        );
+        assert!(!ex_cpu.contains("rec-br.int8.onnx") && !ex_cpu.contains("dict-vi.txt"));
+
+        // Lite edition (both iGPU and CPU only): keeps rec-br-lite.int8.onnx + dict-vi.txt.
+        for profile in [&igpu, &cpu] {
+            assert_eq!(
+                vec!["rec-br-lite.int8.onnx", "dict-vi.txt"],
+                br_contracts::ocr_models::wanted_files(
+                    "auto",
+                    "auto",
+                    "auto",
+                    true,
+                    profile.intel_npu,
+                    profile.intel_gpu,
+                )
+            );
+            let planned_lite =
+                crate::install::planned_selection(none, profile, none, true, Some(&cat));
+            let ex_lite = planned_lite.exclude_files.get("ocr").cloned().unwrap_or_default();
+            assert_eq!(
+                ex_lite,
+                set(&[
+                    "rec-br.onnx",
+                    "rec-br.fp16.onnx",
+                    "rec-br.int8.onnx",
+                    "rec-br-lite.onnx",
+                    "rec-br-lite.fp16.onnx",
+                    "rec-main.onnx",
+                    "dict-main.txt",
+                ])
+            );
+            assert!(!ex_lite.contains("rec-br-lite.int8.onnx") && !ex_lite.contains("dict-vi.txt"));
+        }
     }
 
     #[test]
@@ -1161,5 +1253,88 @@ mod tests {
             "BetterRecall Lite 0.4.2 is installed.",
             strings::finish_installed_as(Edition::Lite.product_name(), "0.4.2")
         );
+    }
+
+    #[test]
+    fn ner_selection_follows_device_setting() {
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        let cat = br_fetch::Catalog {
+            repo: "Celarvel/BetterRecall-models".to_string(),
+            revision: "0".repeat(40),
+            base_url: "https://huggingface.co/Celarvel/BetterRecall-models/resolve/test".to_string(),
+            components: vec![br_fetch::Component {
+                id: "ner".to_string(),
+                sets: vec!["full".to_string(), "minimal".to_string()],
+                bytes: 20,
+                files: vec![
+                    br_fetch::CatalogFile {
+                        path: "model.onnx".to_string(),
+                        size: 12,
+                        sha256: "a".repeat(64),
+                        backend: None,
+                    },
+                    br_fetch::CatalogFile {
+                        path: "model.int8.onnx".to_string(),
+                        size: 8,
+                        sha256: "b".repeat(64),
+                        backend: None,
+                    },
+                ],
+            }],
+        };
+
+        // Fresh install without settings: CPU -> keeps model.int8.onnx, excludes model.onnx.
+        let mut sel = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel, none, none, Some(&cat));
+        let ner_out = sel.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(ner_out.contains("model.onnx"));
+        assert!(!ner_out.contains("model.int8.onnx"));
+
+        // With kept settings selecting iGPU: keeps model.onnx, excludes model.int8.onnx.
+        let tmp = std::env::temp_dir().join(format!("br-inst-ner-sel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            br_contracts::DataPaths::settings_file(&tmp),
+            r#"{"ocr":{"device":"igpu"},"inference":{"device":"auto"}}"#,
+        )
+        .unwrap();
+        let mut sel_gpu = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel_gpu, none, &tmp, Some(&cat));
+        let gpu_out = sel_gpu.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(gpu_out.contains("model.int8.onnx"));
+        assert!(!gpu_out.contains("model.onnx"));
+
+        // If inference.device pins CPU, NER stays on CPU even with ocr.device = igpu.
+        std::fs::write(
+            br_contracts::DataPaths::settings_file(&tmp),
+            r#"{"ocr":{"device":"igpu"},"inference":{"device":"cpu"}}"#,
+        )
+        .unwrap();
+        let mut sel_cpu = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel_cpu, none, &tmp, Some(&cat));
+        let cpu_out = sel_cpu.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(cpu_out.contains("model.onnx"));
+        assert!(!cpu_out.contains("model.int8.onnx"));
+
+        // Upgrade with old-size stock model.onnx on disk + CPU: keep ONLY model.int8.onnx.
+        let models = tmp.join("models");
+        std::fs::create_dir_all(models.join("ner")).unwrap();
+        std::fs::write(models.join("ner").join("model.onnx"), b"old-stock-wrong-size").unwrap();
+        let mut sel_old = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel_old, &models, &tmp, Some(&cat));
+        let old_out = sel_old.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(old_out.contains("model.onnx"));
+        assert!(!old_out.contains("model.int8.onnx"));
+
+        // Current catalog-size model.onnx on disk + CPU (wanted int8 missing): keep both.
+        std::fs::write(models.join("ner").join("model.onnx"), b"exact12bytes").unwrap();
+        let mut sel_cur = br_fetch::Selection::default();
+        crate::install::apply_ner_selection(&mut sel_cur, &models, &tmp, Some(&cat));
+        let cur_out = sel_cur.exclude_files.get("ner").cloned().unwrap_or_default();
+        assert!(!cur_out.contains("model.onnx"));
+        assert!(!cur_out.contains("model.int8.onnx"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

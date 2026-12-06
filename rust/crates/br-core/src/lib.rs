@@ -15,7 +15,9 @@ pub mod ipc;
 pub mod log;
 pub mod log_export;
 pub mod native_dll;
+pub mod privacy_log;
 pub mod recommender;
+pub mod settings_guard;
 pub mod settings_store;
 pub mod sqlite;
 pub mod store;
@@ -49,7 +51,9 @@ pub use ipc::{
     StoreGetterFn, StreamProducer, Subscription,
 };
 pub use log::{Log, LogLevel, LogSink};
+pub use privacy_log::{PrivacyLogError, append as append_privacy_log, verify_chain as verify_privacy_log_chain};
 pub use recommender::{EncoderProbe, Recommender};
+pub use settings_guard::{GUARD_KEY_LABEL, GUARD_META_KEY, GuardCheckOutcome, SettingsGuard};
 pub use settings_store::SettingsStore;
 pub use sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 pub use store::{

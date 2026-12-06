@@ -140,6 +140,8 @@ pub fn vec_info() -> EmbeddingInfo {
         model_id: "fake-gemma".to_string(),
         revision: "r1".to_string(),
         dim: 768,
+        text_revision: None,
+        text_only: false,
     }
 }
 

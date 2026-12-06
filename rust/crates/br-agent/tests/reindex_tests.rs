@@ -268,6 +268,7 @@ fn sample_hello(ocr_model: Option<&str>, image_embedding: Option<bool>) -> Worke
         ocr_device: Some("onnx CPU".into()),
         image_embedding,
         ocr_model: ocr_model.map(String::from),
+        text_revision: None,
     }
 }
 
@@ -403,4 +404,178 @@ fn stop_reindex_clears_meta_and_returns_remaining_as_offer() {
     assert!(!stopped.active);
     assert_eq!(5, stopped.offer_embed);
     assert_eq!(None, store.get_meta(META_REINDEX_ACTIVE).unwrap());
+}
+
+#[test]
+fn persisted_reindex_waits_for_hello_before_deciding_ocr_phase() {
+    let mut fs = FakeStoreState::default();
+    fs.ocr_rows.push((
+        StaleOcrRow {
+            rid: 1,
+            id: "s_1".into(),
+            title: "Doc".into(),
+            app: "code.exe".into(),
+        },
+        None,
+    ));
+    fs.meta.insert(META_REINDEX_ACTIVE.to_string(), "1".to_string());
+    let store = FakeReindexStore::new(fs);
+    let s_for_r = store.clone();
+    let runner = ReindexRunner::new(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(Settings::default),
+        Some(Arc::new(FakeReader {
+            text: "fresh".into(),
+        })),
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    let ct = CancelToken::none();
+
+    // Before worker hello arrives, step() must NOT clear META_REINDEX_ACTIVE or finish.
+    let wait = runner.step(&ct);
+    assert_eq!(Duration::from_secs(5), wait);
+    assert_eq!(
+        Some("1".to_string()),
+        store.get_meta(META_REINDEX_ACTIVE).unwrap()
+    );
+    assert_eq!(None, runner.status());
+
+    // Once hello arrives with ocrModel, the next step resumes the OCR phase.
+    runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), None));
+    let _ = runner.step(&ct);
+    let st = runner.status().expect("resumed status");
+    assert!(st.active);
+    assert_eq!(Some("ocr".to_string()), st.phase);
+}
+
+#[test]
+fn reindex_ocr_backs_off_on_windows_ocr_stand_in() {
+    struct WindowsReader;
+    impl KeyframeReader for WindowsReader {
+        fn read(
+            &self,
+            _bgra: &[u8],
+            _width: i32,
+            _height: i32,
+            _stride: i32,
+            _entities: bool,
+            _ct: &CancelToken,
+        ) -> Result<OcrResult, WorkerError> {
+            Ok(OcrResult {
+                lines: vec![OcrLine {
+                    text: "windows fallback text".into(),
+                    x: 0,
+                    y: 0,
+                    w: 100,
+                    h: 20,
+                    confidence: 0.9,
+                    cuts: Vec::new(),
+                    entities: None,
+                }],
+                engine: "windows".to_string(),
+                ms: 3.0,
+                entities_missing: false,
+            })
+        }
+    }
+
+    let mut fs = FakeStoreState::default();
+    fs.ocr_rows.push((
+        StaleOcrRow {
+            rid: 1,
+            id: "s_1".into(),
+            title: "Doc".into(),
+            app: "code.exe".into(),
+        },
+        None,
+    ));
+    fs.keyframes.insert(
+        "s_1".into(),
+        ThumbData {
+            id: "s_1".into(),
+            mime: "image/webp".into(),
+            width: 4,
+            height: 4,
+            bytes: vec![1, 2, 3, 4],
+        },
+    );
+    let store = FakeReindexStore::new(fs);
+    let s_for_r = store.clone();
+    let runner = ReindexRunner::new(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(Settings::default),
+        Some(Arc::new(WindowsReader)),
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), None));
+    let _ = runner.start_reindex().expect("start");
+
+    let wait = runner.step(&CancelToken::none());
+    assert_eq!(ReindexRunner::TRANSIENT_BACKOFF, wait);
+    let st = store.st.lock().unwrap();
+    assert!(st.replaced.is_empty(), "must not store windows OCR output as ONNX");
+    assert!(st.marked.is_empty(), "must not stamp ocr_rev on stand-in");
+}
+
+#[test]
+fn reindex_ocr_on_lite_requeues_embeddings() {
+    let mut fs = FakeStoreState::default();
+    fs.ocr_rows.push((
+        StaleOcrRow {
+            rid: 1,
+            id: "s_1".into(),
+            title: "Doc".into(),
+            app: "code.exe".into(),
+        },
+        None,
+    ));
+    fs.keyframes.insert(
+        "s_1".into(),
+        ThumbData {
+            id: "s_1".into(),
+            mime: "image/webp".into(),
+            width: 4,
+            height: 4,
+            bytes: vec![1, 2, 3, 4],
+        },
+    );
+    let store = FakeReindexStore::new(fs);
+    let queue_signals = Arc::new(AtomicUsize::new(0));
+    let s_for_r = store.clone();
+    let q_sig = queue_signals.clone();
+    let runner = ReindexRunner::new(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(|| {
+            let mut s = Settings::default();
+            s.inference.edition = "lite".into();
+            s
+        }),
+        Some(Arc::new(FakeReader {
+            text: "lite ocr text".into(),
+        })),
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(move || {
+            q_sig.fetch_add(1, Ordering::AcqRel);
+        }),
+        Arc::new(|| {}),
+    );
+    // Worker hello on Lite sends image_embedding: None (which becomes st.image_embedding = true).
+    runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), None));
+    let _ = runner.start_reindex().expect("start");
+    let _ = runner.step(&CancelToken::none());
+
+    let st = store.st.lock().unwrap();
+    assert_eq!(1, st.replaced.len());
+    assert!(st.replaced[0].3, "Lite re-OCR must requeue text embeddings");
+    assert!(queue_signals.load(Ordering::Acquire) >= 1);
 }

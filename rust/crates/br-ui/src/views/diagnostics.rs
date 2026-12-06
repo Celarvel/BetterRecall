@@ -47,7 +47,6 @@ impl DiagnosticsView {
         if self.exporting_logs {
             return;
         }
-        let ui_text = self.diagnostics_text(cx);
         let agent = self.agent.clone();
         let name = format!(
             "betterrecall-logs-{}.tar.gz",
@@ -76,6 +75,14 @@ impl DiagnosticsView {
                     this.exporting_logs = false;
                     cx.notify();
                 });
+                return;
+            };
+            if agent.is_live() {
+                let refresh_agent = agent.clone();
+                cx.background_spawn(async move { refresh_agent.refresh_status() })
+                    .await;
+            }
+            let Ok(ui_text) = weak.update(cx, |this, cx| this.diagnostics_text(cx)) else {
                 return;
             };
             let shown = path

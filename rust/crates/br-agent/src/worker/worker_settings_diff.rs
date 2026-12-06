@@ -3,7 +3,8 @@
 
 //! Worker-side settings diff and partial JSON extraction (`WorkerSettingsDiff.cs`).
 
-use br_contracts::Settings;
+use br_contracts::{BenchReport, Settings};
+use br_core::Recommender;
 use serde_json::{Map, Value};
 
 pub struct WorkerSettingsDiff;
@@ -17,6 +18,7 @@ impl WorkerSettingsDiff {
         "inference.imageTokens",
         "inference.idleExitS",
         "inference.fake",
+        "developer.mode",
         "inference.laptopMode",
         "inference.cpuThreads",
         "index.dim",
@@ -36,16 +38,46 @@ impl WorkerSettingsDiff {
         "ocr.precision",
         // 0.4.5-beta.part2: `ocr.model` `auto` follows the edition.
         "inference.edition",
+        "inference.embeddingPrecision",
     ];
+
+    /// Returns a copy of `s` with Automatic (`0`) `inference.imageTokens` resolved to a concrete
+    /// budget (`70`, `140` or `280`) from `bench`.
+    pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
+        let mut out = s.clone();
+        out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench);
+        out
+    }
 
     /// The first worker-side key that differs, or `None` when the running worker is still current.
     pub fn changed(a: &Settings, b: &Settings) -> Option<&'static str> {
-        Self::KEY_NAMES.iter().find(|&&key| get_key(a, key) != get_key(b, key)).copied().map(|v| v as _)
+        Self::changed_with_bench(a, b, None)
+    }
+
+    /// Like [`Self::changed`], resolving Automatic (`0`) `inference.imageTokens` against `bench`.
+    pub fn changed_with_bench(
+        a: &Settings,
+        b: &Settings,
+        bench: Option<&BenchReport>,
+    ) -> Option<&'static str> {
+        let ra = Self::resolved(a, bench);
+        let rb = Self::resolved(b, bench);
+        Self::KEY_NAMES
+            .iter()
+            .find(|&&key| get_key(&ra, key) != get_key(&rb, key))
+            .copied()
+            .map(|v| v as _)
     }
 
     /// The worker keys of `s` as a partial `settings.json` object for `--settings-stdin`.
     pub fn json(s: &Settings) -> String {
-        let full = serde_json::to_value(s).unwrap_or(Value::Object(Map::new()));
+        Self::json_with_bench(s, None)
+    }
+
+    /// Like [`Self::json`], resolving Automatic (`0`) `inference.imageTokens` against `bench`.
+    pub fn json_with_bench(s: &Settings, bench: Option<&BenchReport>) -> String {
+        let resolved = Self::resolved(s, bench);
+        let full = serde_json::to_value(&resolved).unwrap_or(Value::Object(Map::new()));
         let mut out = Map::new();
         for &key in Self::KEY_NAMES {
             let Some((section, name)) = key.split_once('.') else {
@@ -73,6 +105,7 @@ fn get_key(s: &Settings, key: &str) -> String {
         "inference.imageTokens" => s.inference.image_tokens.to_string(),
         "inference.idleExitS" => s.inference.idle_exit_s.to_string(),
         "inference.fake" => s.inference.fake.to_string(),
+        "developer.mode" => s.developer.mode.to_string(),
         "inference.laptopMode" => s.inference.laptop_mode.clone(),
         "inference.cpuThreads" => s.inference.cpu_threads.to_string(),
         "index.dim" => s.index.dim.to_string(),
@@ -91,6 +124,7 @@ fn get_key(s: &Settings, key: &str) -> String {
         "ocr.model" => s.ocr.model.clone(),
         "ocr.precision" => s.ocr.precision.clone(),
         "inference.edition" => s.inference.edition.clone(),
+        "inference.embeddingPrecision" => s.inference.embedding_precision.clone(),
         _ => String::new(),
     }
 }

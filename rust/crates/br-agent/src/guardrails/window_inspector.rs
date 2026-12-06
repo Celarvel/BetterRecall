@@ -42,6 +42,9 @@ pub struct GuardSnapshot {
     pub secrets: Option<Vec<Rect>>,
     pub fg_epoch: i64,
     pub is_closed_sentinel: bool,
+    /// 0.4.5: true when this snapshot was taken while UI Automation probes (browser badge and
+    /// password fields) were paused; capture must not use it after resume.
+    pub probes_off: bool,
 }
 
 impl GuardSnapshot {
@@ -58,6 +61,7 @@ impl GuardSnapshot {
             secrets: None,
             fg_epoch: 0,
             is_closed_sentinel: true,
+            probes_off: false,
         }
     }
 

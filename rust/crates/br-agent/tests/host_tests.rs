@@ -847,6 +847,8 @@ fn retention_waits_for_a_readable_settings_file_and_runs_after_reset() {
                 model_id: "fake-gemma".to_string(),
                 revision: "r1".to_string(),
                 dim: 768,
+                text_revision: None,
+                text_only: false,
             },
         )
         .unwrap();
@@ -965,6 +967,8 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
                 model_id: "fake".to_string(),
                 revision: "r1".to_string(),
                 dim: 4,
+                text_revision: None,
+                text_only: false,
             },
         )
         .unwrap();
