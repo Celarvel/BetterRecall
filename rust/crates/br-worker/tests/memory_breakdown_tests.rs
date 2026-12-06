@@ -454,6 +454,13 @@ fn run_pass(
         }
     }
 
+    // BR_MEM_IDLE_S=N (warm pass): stay idle N s so the worker's idle trim can run.
+    let idle_s: u64 = std::env::var("BR_MEM_IDLE_S").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if phase == "warm" && idle_s > 0 {
+        std::thread::sleep(Duration::from_secs(idle_s));
+        record_step(rows, last_private, &format!("{phase}/idle_{idle_s}s"));
+    }
+
     drop(engine);
     record_step(rows, last_private, &format!("{phase}/after_drop"));
 }
