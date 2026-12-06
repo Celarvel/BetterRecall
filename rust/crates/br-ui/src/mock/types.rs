@@ -1190,6 +1190,8 @@ pub struct InferenceSettings {
     pub cpu_threads: i32,
     /// 0.4.5 part3 `inference.embeddingPrecision`: `auto`, `fp16` or `int8`.
     pub embedding_precision: String,
+    /// 0.4.5-beta.part3 hotfix1 `inference.nerPrecision`: `auto`, `full` or `int8`.
+    pub ner_precision: String,
 }
 
 impl Default for InferenceSettings {
@@ -1205,6 +1207,7 @@ impl Default for InferenceSettings {
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
             embedding_precision: "auto".to_string(),
+            ner_precision: "auto".to_string(),
         }
     }
 }
@@ -1404,6 +1407,8 @@ pub struct UiSettings {
     pub donate_hidden: bool,
     /// 0.4.5: collapsed Settings sections, comma-separated section ids.
     pub settings_collapsed: String,
+    /// 0.4.5-beta.part3 hotfix1: closed notices, comma-separated notice ids.
+    pub notices_hidden: String,
 }
 
 impl Default for UiSettings {
@@ -1418,6 +1423,7 @@ impl Default for UiSettings {
             donate_shown: String::new(),
             donate_hidden: false,
             settings_collapsed: String::new(),
+            notices_hidden: String::new(),
         }
     }
 }

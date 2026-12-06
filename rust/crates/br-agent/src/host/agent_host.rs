@@ -1849,6 +1849,7 @@ impl AgentHost {
             || old.inference.device != s.inference.device
             || old.inference.edition != s.inference.edition
             || old.inference.embedding_precision != s.inference.embedding_precision
+            || old.inference.ner_precision != s.inference.ner_precision
         {
             let me = self.clone();
             let _ = thread::Builder::new()
@@ -3595,7 +3596,11 @@ impl AgentHost {
         catalog: &br_fetch::Catalog,
         s: &Settings,
     ) -> Vec<&'static str> {
-        let on_cpu = br_contracts::ner_models::runs_on_cpu(&s.ocr.device, &s.inference.device);
+        let on_cpu = br_contracts::ner_models::uses_cpu_file(
+            &s.ocr.device,
+            &s.inference.device,
+            &s.inference.ner_precision,
+        );
         let dir = models_dir.join("ner");
         let comp = catalog.component("ner");
         br_contracts::ner_models::keep_files(on_cpu, |f| {

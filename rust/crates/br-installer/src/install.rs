@@ -1789,8 +1789,11 @@ pub(crate) fn apply_ner_selection(
             .and_then(|v| v.get(section)?.get(key)?.as_str().map(str::to_string))
             .unwrap_or_else(|| "auto".to_string())
     };
-    let on_cpu =
-        br_contracts::ner_models::runs_on_cpu(&get("ocr", "device"), &get("inference", "device"));
+    let on_cpu = br_contracts::ner_models::uses_cpu_file(
+        &get("ocr", "device"),
+        &get("inference", "device"),
+        &get("inference", "nerPrecision"),
+    );
     let dir = models_dir.join("ner");
     let comp = catalog.and_then(|c| c.component("ner"));
     let keep = br_contracts::ner_models::keep_files(on_cpu, |f| {

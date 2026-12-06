@@ -22,6 +22,7 @@ use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentInfoBar, FluentProgressBar, FluentProgressRing,
     InfoBarSeverity, fluent_card, render_content_dialog, render_dropdown_popup,
 };
+use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
@@ -33,6 +34,7 @@ use crate::views::settings_schema::{
 use crate::views::templates::TransferRate;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
 use br_contracts::embedding_models::{COMPONENT_FULL, COMPONENT_LITE, EMBEDDING_PRECISIONS};
+use br_contracts::ner_models::NER_PRECISIONS;
 use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS, OcrModel};
 
 const COMBO_POPUP_GAP: f32 = 4.0;
@@ -112,6 +114,37 @@ pub(crate) fn embedding_precision_banner() -> (&'static str, &'static str) {
         tr("INT8 or FP16?"),
         tr("These are two builds of the same model. Both pass the same accuracy tests, so neither one is \"better quality\". BetterRecall picks the one that runs fastest on your hardware. INT8 runs on the processor; FP16 also runs on Intel NPUs and graphics."),
     )
+}
+
+/// 0.4.5-beta.part3 hotfix1: `ui.noticesHidden` id of the INT8 or FP16 notice.
+const NOTICE_EMB_PRECISION: &str = "embPrecision";
+/// Choice sections inside model cards.
+const CHOICES_OCR: &str = "ocr";
+const CHOICES_EMBEDDING: &str = "embedding";
+const CHOICES_NER: &str = "ner";
+
+/// True when `id` is in `ui.noticesHidden` (comma-separated ids).
+fn notice_is_hidden(hidden: &str, id: &str) -> bool {
+    hidden.split(',').any(|x| x.trim() == id)
+}
+
+/// `inference.nerPrecision` choice label and caption.
+fn ner_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
+    match value {
+        "auto" => Some((
+            tr("Automatic"),
+            tr("INT8 on the processor, Full on graphics."),
+        )),
+        "full" => Some((
+            tr("Full"),
+            tr("The full model, on the processor or on graphics."),
+        )),
+        "int8" => Some((
+            tr("INT8"),
+            tr("Smaller and faster with the same accuracy in our tests. Processor only."),
+        )),
+        _ => None,
+    }
 }
 
 fn embedding_download_target(lite: bool) -> &'static str {
@@ -198,6 +231,10 @@ pub struct ModelsView {
     ocr_error: Option<String>,
     ocr_error_locked: bool,
     open_dropdown: Option<&'static str>,
+    /// 0.4.5-beta.part3 hotfix1: model cards whose choices are unfolded (folded by default).
+    choices_open: Vec<&'static str>,
+    /// 0.4.5-beta.part3 hotfix1: the INT8 or FP16 notice was closed in this session.
+    notice_closed: bool,
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     focus_handle: FocusHandle,
 }
@@ -257,6 +294,8 @@ impl ModelsView {
             ocr_error: None,
             ocr_error_locked: false,
             open_dropdown: None,
+            choices_open: Vec::new(),
+            notice_closed: false,
             combo_bounds: Rc::new(RefCell::new(HashMap::new())),
             focus_handle: cx.focus_handle().tab_stop(true),
         }
@@ -362,6 +401,7 @@ impl ModelsView {
             "ocr.model" => s.ocr.model.as_str(),
             "ocr.precision" => s.ocr.precision.as_str(),
             "inference.embeddingPrecision" => s.inference.embedding_precision.as_str(),
+            "inference.nerPrecision" => s.inference.ner_precision.as_str(),
             _ => "",
         };
         if current == value && !self.ocr_picks.is_saving() {
@@ -391,6 +431,8 @@ impl ModelsView {
                         } else {
                             let target = if key == "inference.embeddingPrecision" {
                                 embedding_download_target(this.edition() == Edition::Lite)
+                            } else if key == "inference.nerPrecision" {
+                                "ner"
                             } else {
                                 "ocr"
                             };
@@ -421,97 +463,210 @@ impl ModelsView {
         .inset_0()
     }
 
-    fn render_embedding_card(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// 0.4.5-beta.part3 hotfix1: the embedding precision choice, shown inside the embedding
+    /// model's card (collapsible) with the INT8 or FP16 notice, which can be closed for good.
+    fn render_embedding_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let s = self.agent.settings();
-        let lite = self.edition() == Edition::Lite;
         let prec_val = s.inference.embedding_precision.as_str();
         let prec_label = embedding_precision_choice(prec_val).unwrap_or_else(|| tr("Automatic"));
         let prec_choices: Vec<SharedString> = EMBEDDING_PRECISIONS
             .iter()
             .filter_map(|v| embedding_precision_choice(v).map(SharedString::new_static))
             .collect();
-        let comp_id = embedding_download_target(lite);
-        let model_title = self
-            .list
-            .components
-            .iter()
-            .find(|c| c.id == comp_id)
-            .map(|c| c.title.clone())
-            .unwrap_or_else(|| {
-                if lite {
-                    tr("BetterRecall Embedding 1.0 Lite").to_string()
-                } else {
-                    tr("BetterRecall Embedding 1.0").to_string()
-                }
-            });
         let (banner_title, banner_body) = embedding_precision_banner();
+        let notice_hidden = self.notice_closed || notice_is_hidden(&s.ui.notices_hidden, NOTICE_EMB_PRECISION);
 
-        fluent_card(t)
-            .py(px(12.0))
-            .px(px(16.0))
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
             .child(
-                v_flex()
+                h_flex()
                     .w_full()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(body(tr("Build to run")).text_color(t.text_primary).flex_1().min_w_0())
                     .child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(12.0))
-                            .items_center()
+                        div()
+                            .relative()
                             .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .child(body_strong(model_title).text_color(t.text_primary))
-                                    .child(
-                                        caption(tr("Embedding precision"))
-                                            .text_color(t.text_secondary),
-                                    ),
+                                FluentDropdownButton::new("models-embedding-precision", prec_label)
+                                    .min_w(px(160.0))
+                                    .fit_choices(prec_choices)
+                                    .disabled(is_busy)
+                                    .open(self.open_dropdown == Some("inference.embeddingPrecision"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_dropdown = if this.open_dropdown
+                                            == Some("inference.embeddingPrecision")
+                                        {
+                                            None
+                                        } else {
+                                            Some("inference.embeddingPrecision")
+                                        };
+                                        cx.notify();
+                                    })),
                             )
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(
-                                        FluentDropdownButton::new(
-                                            "models-embedding-precision",
-                                            prec_label,
-                                        )
-                                        .min_w(px(160.0))
-                                        .fit_choices(prec_choices)
-                                        .disabled(is_busy)
-                                        .open(
-                                            self.open_dropdown
-                                                == Some("inference.embeddingPrecision"),
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_dropdown = if this.open_dropdown
-                                                == Some("inference.embeddingPrecision")
-                                            {
-                                                None
-                                            } else {
-                                                Some("inference.embeddingPrecision")
-                                            };
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .child(self.combo_bounds_probe("inference.embeddingPrecision")),
-                            ),
-                    )
-                    .child(
-                        FluentInfoBar::new(
-                            "models-embedding-precision-info",
-                            InfoBarSeverity::Informational,
-                            banner_title,
-                            banner_body,
-                        )
-                        .closable(false),
+                            .child(self.combo_bounds_probe("inference.embeddingPrecision")),
                     ),
             )
+            .when(!notice_hidden, |col| {
+                col.child(
+                    FluentInfoBar::new(
+                        "models-embedding-precision-info",
+                        InfoBarSeverity::Informational,
+                        banner_title,
+                        banner_body,
+                    )
+                    .closable(true)
+                    .on_close(cx.listener(|this, _, _, cx| this.close_notice(NOTICE_EMB_PRECISION, cx))),
+                )
+            })
             .into_any_element()
     }
 
-    fn render_ocr_card(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// 0.4.5-beta.part3 hotfix1: closes a notice for good (`ui.noticesHidden`).
+    fn close_notice(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.notice_closed = true;
+        cx.notify();
+        let current = self.agent.settings().ui.notices_hidden;
+        if notice_is_hidden(&current, id) {
+            return;
+        }
+        let mut value = current.trim().to_string();
+        if !value.is_empty() {
+            value.push(',');
+        }
+        value.push_str(id);
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            let _ = agent.set_string_setting("ui.noticesHidden", value);
+        })
+        .detach();
+    }
+
+    /// 0.4.5-beta.part3 hotfix1: the NER model precision choice, inside the NER card.
+    fn render_ner_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.agent.settings();
+        let (label, caption_text) = ner_precision_choice(s.inference.ner_precision.as_str())
+            .unwrap_or_else(|| ner_precision_choice("auto").unwrap());
+        let choices: Vec<SharedString> = NER_PRECISIONS
+            .iter()
+            .filter_map(|v| ner_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
+            .collect();
+        v_flex()
+            .w_full()
+            .gap(px(4.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(body(tr("Build to run")).text_color(t.text_primary).flex_1().min_w_0())
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                FluentDropdownButton::new("models-ner-precision", label)
+                                    .min_w(px(160.0))
+                                    .fit_choices(choices)
+                                    .disabled(is_busy)
+                                    .open(self.open_dropdown == Some("inference.nerPrecision"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_dropdown = if this.open_dropdown
+                                            == Some("inference.nerPrecision")
+                                        {
+                                            None
+                                        } else {
+                                            Some("inference.nerPrecision")
+                                        };
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(self.combo_bounds_probe("inference.nerPrecision")),
+                    ),
+            )
+            .child(caption(caption_text).text_color(t.text_secondary))
+            .into_any_element()
+    }
+
+    /// 0.4.5-beta.part3 hotfix1: one line saying what is chosen, shown while the choices are folded.
+    fn choices_summary(&self, id: &str) -> String {
+        let s = self.agent.settings();
+        match id {
+            CHOICES_OCR => {
+                let (m, _) = ocr_model_choice(&s.ocr.model)
+                    .unwrap_or_else(|| ocr_model_choice("auto").unwrap());
+                let p = if ocr_precision_enabled(&s.ocr.model) {
+                    ocr_precision_choice(&s.ocr.precision)
+                        .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
+                        .0
+                } else {
+                    tr("Full (fp32)")
+                };
+                format!("{m}  ·  {p}")
+            }
+            CHOICES_EMBEDDING => embedding_precision_choice(&s.inference.embedding_precision)
+                .unwrap_or_else(|| tr("Automatic"))
+                .to_string(),
+            CHOICES_NER => ner_precision_choice(&s.inference.ner_precision)
+                .unwrap_or_else(|| ner_precision_choice("auto").unwrap())
+                .0
+                .to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// 0.4.5-beta.part3 hotfix1: the folding "choices" part at the bottom of a model card,
+    /// collapsed by default.
+    fn render_choices_expander(
+        &self,
+        t: &FluentTheme,
+        id: &'static str,
+        label: &'static str,
+        body_el: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.choices_open.contains(&id);
+        let summary = self.choices_summary(id);
+        v_flex()
+            .w_full()
+            .mt(px(10.0))
+            .pt(px(10.0))
+            .border_t_1()
+            .border_color(t.card_stroke_default)
+            .gap(px(10.0))
+            .child(
+                h_flex()
+                    .id(SharedString::new_static(match id {
+                        CHOICES_OCR => "models-choices-ocr",
+                        CHOICES_NER => "models-choices-ner",
+                        _ => "models-choices-embedding",
+                    }))
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_dropdown = None;
+                        if let Some(pos) = this.choices_open.iter().position(|x| *x == id) {
+                            this.choices_open.remove(pos);
+                        } else {
+                            this.choices_open.push(id);
+                        }
+                        cx.notify();
+                    }))
+                    .child(body(label).text_color(t.text_primary).flex_1().min_w_0())
+                    .when(!open, |row| row.child(caption(summary).text_color(t.text_secondary)))
+                    .child(
+                        glyph_icon(if open { CHEVRON_UP } else { CHEVRON_DOWN }, 12.0)
+                            .text_color(t.text_primary),
+                    ),
+            )
+            .when(open, |col| col.child(body_el))
+            .into_any_element()
+    }
+
+    /// 0.4.5-beta.part3 hotfix1: the OCR model and quantization choices, inside the OCR card.
+    fn render_ocr_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let ocr = self.agent.settings().ocr;
         let model_val = ocr.model.as_str();
         let precision_val = ocr.precision.as_str();
@@ -539,116 +694,81 @@ impl ModelsView {
             .filter_map(|v| ocr_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
             .collect();
 
-        fluent_card(t)
-            .py(px(12.0))
-            .px(px(16.0))
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .child(
+                caption(tr("Smaller and int8 models read faster but make a few more mistakes."))
+                    .text_color(t.text_secondary),
+            )
             .child(
                 v_flex()
                     .w_full()
-                    .gap(px(10.0))
+                    .gap(px(4.0))
                     .child(
-                        v_flex()
+                        h_flex()
                             .w_full()
-                            .gap(px(2.0))
+                            .gap(px(12.0))
+                            .items_center()
+                            .child(body(tr("Model")).text_color(t.text_primary).flex_1().min_w_0())
                             .child(
-                                body_strong(tr("Text recognition (OCR)"))
-                                    .text_color(t.text_primary),
-                            )
-                            .child(
-                                caption(tr(
-                                    "Smaller and int8 models read faster but make a few more mistakes.",
-                                ))
-                                .text_color(t.text_secondary),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(px(4.0))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap(px(12.0))
-                                    .items_center()
+                                div()
+                                    .relative()
                                     .child(
-                                        body(tr("Model"))
-                                            .text_color(t.text_primary)
-                                            .flex_1()
-                                            .min_w_0(),
-                                    )
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .child(
-                                                FluentDropdownButton::new(
-                                                    "models-ocr-model",
-                                                    model_label,
-                                                )
-                                                .min_w(px(160.0))
-                                                .fit_choices(model_choices)
-                                                .disabled(model_disabled)
-                                                .open(self.open_dropdown == Some("ocr.model"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.open_dropdown =
-                                                        if this.open_dropdown == Some("ocr.model") {
-                                                            None
-                                                        } else {
-                                                            Some("ocr.model")
-                                                        };
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .child(self.combo_bounds_probe("ocr.model")),
-                                    ),
-                            )
-                            .child(caption(model_caption).text_color(t.text_secondary)),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(px(4.0))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap(px(12.0))
-                                    .items_center()
-                                    .child(
-                                        body(tr("Quantization"))
-                                            .text_color(t.text_primary)
-                                            .flex_1()
-                                            .min_w_0(),
-                                    )
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .child(
-                                                FluentDropdownButton::new(
-                                                    "models-ocr-precision",
-                                                    precision_label,
-                                                )
-                                                .min_w(px(160.0))
-                                                .fit_choices(precision_choices)
-                                                .disabled(precision_disabled)
-                                                .open(self.open_dropdown == Some("ocr.precision"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.open_dropdown = if this.open_dropdown
-                                                        == Some("ocr.precision")
-                                                    {
+                                        FluentDropdownButton::new("models-ocr-model", model_label)
+                                            .min_w(px(160.0))
+                                            .fit_choices(model_choices)
+                                            .disabled(model_disabled)
+                                            .open(self.open_dropdown == Some("ocr.model"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_dropdown =
+                                                    if this.open_dropdown == Some("ocr.model") {
                                                         None
                                                     } else {
-                                                        Some("ocr.precision")
+                                                        Some("ocr.model")
                                                     };
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .child(self.combo_bounds_probe("ocr.precision")),
-                                    ),
-                            )
-                            .child(caption(precision_caption).text_color(t.text_secondary)),
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(self.combo_bounds_probe("ocr.model")),
+                            ),
                     )
-                    .when_some(self.ocr_error.clone(), |d, e| {
-                        d.child(caption(e).text_color(t.system_critical))
-                    }),
+                    .child(caption(model_caption).text_color(t.text_secondary)),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(12.0))
+                            .items_center()
+                            .child(body(tr("Quantization")).text_color(t.text_primary).flex_1().min_w_0())
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        FluentDropdownButton::new("models-ocr-precision", precision_label)
+                                            .min_w(px(160.0))
+                                            .fit_choices(precision_choices)
+                                            .disabled(precision_disabled)
+                                            .open(self.open_dropdown == Some("ocr.precision"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_dropdown = if this.open_dropdown
+                                                    == Some("ocr.precision")
+                                                {
+                                                    None
+                                                } else {
+                                                    Some("ocr.precision")
+                                                };
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(self.combo_bounds_probe("ocr.precision")),
+                            ),
+                    )
+                    .child(caption(precision_caption).text_color(t.text_secondary)),
             )
             .into_any_element()
     }
@@ -711,6 +831,17 @@ impl ModelsView {
                         .position(|v| *v == s.inference.embedding_precision.as_str())
                         .unwrap_or(0);
                     (&EMBEDDING_PRECISIONS, items, idx)
+                }
+                "inference.nerPrecision" => {
+                    let items = NER_PRECISIONS
+                        .iter()
+                        .filter_map(|v| ner_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
+                        .collect();
+                    let idx = NER_PRECISIONS
+                        .iter()
+                        .position(|v| *v == s.inference.ner_precision.as_str())
+                        .unwrap_or(0);
+                    (&NER_PRECISIONS, items, idx)
                 }
                 _ => return None,
             };
@@ -1060,8 +1191,6 @@ impl Render for ModelsView {
         let can_lite = !is_busy && self.list.lite_bytes > 0;
         let progress = self.progress_text();
         let edition_card = self.render_edition_card(&t, is_busy, cx);
-        let embedding_card = self.render_embedding_card(&t, is_busy, cx);
-        let ocr_card = self.render_ocr_card(&t, is_busy, cx);
 
         let actions_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
             v_flex()
@@ -1218,6 +1347,19 @@ impl Render for ModelsView {
                 let show_dl = c.state != "complete" && !out_of_edition;
                 // 0.4.3: an installed or partly downloaded model can be uninstalled.
                 let show_rm = c.state == "complete" || c.state == "partial";
+                // 0.4.5-beta.part3 hotfix1: a model's choices sit in its own card, folded.
+                let choices = if c.id == "ocr" {
+                    Some((CHOICES_OCR, tr("Model and quantization"), self.render_ocr_choices(&t, is_busy, cx)))
+                } else if c.id == "ner" {
+                    Some((CHOICES_NER, tr("Quantization"), self.render_ner_choices(&t, is_busy, cx)))
+                } else if c.id == embedding_download_target(lite) || c.id == "embedder" {
+                    Some((CHOICES_EMBEDDING, tr("Precision"), self.render_embedding_choices(&t, is_busy, cx)))
+                } else {
+                    None
+                };
+                let choices = choices
+                    .map(|(id, label, body_el)| self.render_choices_expander(&t, id, label, body_el, cx));
+                let ocr_error = if c.id == "ocr" { self.ocr_error.clone() } else { None };
                 let cid = c.id.clone();
                 let ctitle = c.title.clone();
                 let remove = RemoveConfirm {
@@ -1274,6 +1416,10 @@ impl Render for ModelsView {
                                 )
                             }),
                     )
+                    .when_some(ocr_error, |d, e| {
+                        d.child(caption(e).text_color(t.system_critical).mt(px(6.0)))
+                    })
+                    .when_some(choices, |d, el| d.child(el))
                     .into_any_element()
             })
             .collect();
@@ -1419,8 +1565,6 @@ impl Render for ModelsView {
                             // banners, before the edition and model choices.
                             .child(actions_card)
                             .child(edition_card)
-                            .child(embedding_card)
-                            .child(ocr_card)
                             .child(v_flex().w_full().gap(px(8.0)).children(component_cards))
                             .child(folder_card),
                     ),

@@ -251,6 +251,10 @@ pub struct UiSettings {
     /// ids); empty = all open.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub settings_collapsed: String,
+    /// 0.4.5-beta.part3 hotfix1: notices the user closed (comma-separated notice ids, for
+    /// example `embPrecision`); empty = all shown.
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub notices_hidden: String,
 }
 
 impl Default for UiSettings {
@@ -265,6 +269,7 @@ impl Default for UiSettings {
             donate_shown: String::new(),
             donate_hidden: false,
             settings_collapsed: String::new(),
+            notices_hidden: String::new(),
         }
     }
 }
@@ -596,6 +601,10 @@ pub struct InferenceSettings {
     /// (fastest passing precision on this device), `fp16`, or `int8`.
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub embedding_precision: String,
+    /// 0.4.5-beta.part3 hotfix1: NER model precision (`crate::ner_models::NER_PRECISIONS`):
+    /// `auto` (INT8 on the CPU, Full on an iGPU/GPU), `full`, or `int8` (runs on the CPU).
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub ner_precision: String,
 }
 
 impl Default for InferenceSettings {
@@ -611,6 +620,7 @@ impl Default for InferenceSettings {
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
             embedding_precision: "auto".to_string(),
+            ner_precision: "auto".to_string(),
         }
     }
 }
@@ -1071,7 +1081,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 88] = [
+    let rules: [(&'static str, bool); 90] = [
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1172,6 +1182,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             crate::embedding_models::EMBEDDING_PRECISIONS
                 .contains(&s.inference.embedding_precision.as_str()),
         ),
+        (
+            "inference.nerPrecision",
+            crate::ner_models::NER_PRECISIONS.contains(&s.inference.ner_precision.as_str()),
+        ),
         ("governance.deferCpuPercent", range_i32(s.governance.defer_cpu_percent, 10, 100)),
         ("governance.deferGpuPercent", range_i32(s.governance.defer_gpu_percent, 10, 100)),
         (
@@ -1231,6 +1245,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "ui.settingsCollapsed",
             s.ui.settings_collapsed.len() <= 256
                 && s.ui.settings_collapsed.bytes().all(|b| b.is_ascii_alphabetic() || b == b','),
+        ),
+        (
+            "ui.noticesHidden",
+            s.ui.notices_hidden.len() <= 256
+                && s.ui.notices_hidden.bytes().all(|b| b.is_ascii_alphanumeric() || b == b','),
         ),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),

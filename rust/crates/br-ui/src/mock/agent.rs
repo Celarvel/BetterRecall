@@ -1217,6 +1217,7 @@ impl AgentApi for MockAgent {
             "ui.onboarded" => s.ui.onboarded = value,
             "ui.donateShown" => s.ui.donate_shown = value,
             "ui.settingsCollapsed" => s.ui.settings_collapsed = value,
+            "ui.noticesHidden" => s.ui.notices_hidden = value,
             "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
                 s.inference.edition = value
             }
@@ -1233,6 +1234,11 @@ impl AgentApi for MockAgent {
                     .contains(&value.as_str()) =>
             {
                 s.inference.embedding_precision = value
+            }
+            "inference.nerPrecision"
+                if br_contracts::ner_models::NER_PRECISIONS.contains(&value.as_str()) =>
+            {
+                s.inference.ner_precision = value
             }
             "hotkeys.search" => s.hotkeys.search = value,
             "hotkeys.pause" => s.hotkeys.pause = value,
