@@ -127,7 +127,7 @@ def main():
         im = keyframe(Image.open(p).convert("RGB"))
         e, cv = g.detect(im); te, tc = g.detect_tiled(im)
         rows.append(dict(file=p.name, group="safe_screen", variant="screen", cls=g.classify(im), det_exp=e, det_cov=cv, t_exp=te, t_cov=tc))
-    for grp in ("explicit", "suggestive", "safe_people", "drawn_explicit", "drawn_safe"):
+    for grp in ("explicit", "suggestive", "safe_people", "drawn_explicit", "drawn_suggestive", "drawn_safe"):
         if not (root / "commons" / grp).is_dir(): continue
         for i, p in enumerate(sorted(q for q in (root / "commons" / grp).iterdir() if q.suffix.lower() in (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".gif"))):
             try:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) BetterRecall contributors
-# Fetch training images from Wikimedia Commons (section 7.1 of docs\v0.4.5-model-finetune.md, section 18):
+# Fetch training images from Wikimedia Commons (section 7.1 of docs\model-finetune-version1.md, section 18):
 # searches each root category's whole tree (deepcat), keeps CC0/PD/CC BY/CC BY-SA files (NC and ND skipped),
 # drops anything whose title or categories hint at minors, naturism or families, skips titles already
 # in the eval manifest, and records licence and attribution per file. Resumable: files already in

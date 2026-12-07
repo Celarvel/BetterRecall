@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) BetterRecall contributors
-# Head training data (section 7.2 of docs\v0.4.5-model-finetune.md, section 18): BetterRecall image
+# Head training data (section 7.2 of docs\model-finetune-version1.md, section 18): BetterRecall image
 # vectors (embed_vectors.Embedder, the worker's image path) of training sources placed on 1920x1080
 # screens with the detector composites' layouts (build_composites.py), JPEG 35-95, keyframe cap 1280.
 # Unlike the detector, every source counts, including explicit images without teacher boxes and
@@ -8,8 +8,11 @@
 # (--shard 0,1/4 takes jobs whose index mod 4 is 0 or 1) and resumable (parts saved every 500; sources in
 # any part are skipped). --duty 0.75 idles after each vector so the device is busy at most 75% of the time.
 # usage: python -I -X utf8 embed_train.py <data_root> <eval_root> <out_dir> [--shard 0/1] [--provider cpu|dml]
-#        [--device 0] [--duty 1.0] [--tokens 140] [--threads 6] [--seed 1]
-import io, random, sys, time
+#        [--device 0] [--duty 1.0] [--tokens 140] [--threads 6] [--seed 1] [--model <dir>] [--one]
+# --model: an Embedding package folder (vision.onnx + text.onnx); default the installed model.
+# --one: embed one of each source's PER screens (index fixed by the source path), the same screen the full run makes,
+#   so vectors pair across precision builds and budgets.
+import hashlib, io, random, sys, time
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -19,8 +22,8 @@ import embed_vectors as emb
 import nsfw_eval as ev
 
 EXT = (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".gif")
-PER = {"explicit": 3, "suggestive": 3, "safe_people": 3, "neg": 2, "drawn_explicit": 2, "drawn_safe": 2, "safe_screen": 1}
-GROUPS = ("explicit", "suggestive", "safe_people", "drawn_explicit", "drawn_safe")
+PER = {"explicit": 3, "suggestive": 3, "safe_people": 3, "neg": 2, "drawn_explicit": 2, "drawn_suggestive": 2, "drawn_safe": 2, "safe_screen": 1}
+GROUPS = ("explicit", "suggestive", "safe_people", "drawn_explicit", "drawn_suggestive", "drawn_safe")
 
 
 def sources(data):
@@ -49,7 +52,7 @@ def main():
     data, evroot, out = Path(a[0]), Path(a[1]), Path(a[2]); out.mkdir(parents=True, exist_ok=True)
     sh = opt("--shard", "0/1"); mine, n_sh = sh.split("/"); mine = {int(x) for x in mine.split(",")}; n_sh = int(n_sh)
     tag = sh.replace("/", "of").replace(",", "-")
-    e = emb.Embedder(opt("--tokens", 140), opt("--threads", 6)); duty = opt("--duty", 1.0)
+    e = emb.Embedder(opt("--tokens", 140), opt("--threads", 6), opt("--model", "") or None); duty = opt("--duty", 1.0); one = "--one" in a
     if opt("--provider", "cpu") == "dml": e.use_dml(opt("--device", 0))
     bgs = sorted((data / "bgs").rglob("*.png"))
     bc.init(bgs, [p for g, p in sources(data) if g in ("neg", "safe_people", "drawn_safe")][:2000])
@@ -69,9 +72,11 @@ def main():
         if g != "safe_screen" and any(bin(h ^ x).count("1") <= 6 for x in held): skip += 1; continue
         rng = random.Random(f"{key}|{opt('--seed', 1)}")
         ev.mem_guard()
+        pick = int(hashlib.md5(key.encode()).hexdigest(), 16) % PER[g] if one else None
         for k in range(PER[g]):
             try: im = screen(src, g, rng, k)
             except Exception: continue
+            if pick is not None and k != pick: continue  # still built, so the rng state matches the full run
             X.append(e.paced(im, duty)); meta.append((g, key, str(k))); n += 1
         if len(X) >= 500:
             np.savez(out / f"part_{tag}_{part:03d}.npz", X=np.array(X, np.float32), meta=np.array(meta)); part += 1; X, meta = [], []

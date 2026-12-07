@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) BetterRecall contributors
 # Fetch extra training photos through the Openverse API (mostly Flickr), section 7.1 of
-# docs\v0.4.5-model-finetune.md (section 18). Keeps CC0/PDM/CC BY/CC BY-SA photographs only (NC and ND
+# docs\model-finetune-version1.md (section 18). Keeps CC0/PDM/CC BY/CC BY-SA photographs only (NC and ND
 # skipped), skips Wikimedia results (Commons is fetched by fetch_train_commons.py), drops anything whose
 # title or tags hint at minors, naturism or families (same filter as the Commons fetcher), and records
 # licence and attribution per file. Anonymous API: 100 requests/min, 1000/day, page_size 20, 240 results

@@ -3,6 +3,7 @@
 # Option (c) prototype, step 1: BetterRecall image vectors (installed EmbeddingGemma 2 ONNX twins),
 # mirroring br-worker embedder.rs embed_image + image_pipeline.rs to_patches, for the eval set.
 # usage: python -I -X utf8 embed_vectors.py <eval_root> <out.npz> [--tokens 140] [--provider cpu|dml] [--device 0] [--duty 1.0]
+#        [--model <dir>] [--threads 6] [--drawn-every 1]   (--drawn-every 2: every second drawn file)   (--model: an Embedding package folder with vision.onnx + text.onnx; default the installed model)
 # Drawn groups (1,400+ files each) get 3 variants (alone, browser_half, chat_thumb) to save time.
 import json, os, sys, time
 from pathlib import Path
@@ -17,7 +18,8 @@ VARIANTS = ("alone", "browser_half", "browser_quarter", "chat_thumb", "video_ful
 
 
 class Embedder:
-    def __init__(self, tokens, threads=6):
+    def __init__(self, tokens, threads=6, model=None):
+        self.M = M = Path(model) if model else globals()["M"]; self.threads = threads
         man = json.loads((M / "manifest.json").read_text())
         self.v = next(v for v in man["vision"] if v["tokens"] == tokens)
         self.f = self.v["fusion"]; e = man["embeddings"]
@@ -30,11 +32,11 @@ class Embedder:
     def use_dml(self, device=0):
         # DirectML on one adapter (DXGI order: on this PC 0 = RTX 3050, 1 = RX 6600)
         P = [("DmlExecutionProvider", {"device_id": device}), "CPUExecutionProvider"]
-        self.vis = ort.InferenceSession(str(M / "vision.onnx"), ort.SessionOptions(), providers=P)
-        self.txt = ort.InferenceSession(str(M / "text.onnx"), ort.SessionOptions(), providers=P)
+        self.vis = ort.InferenceSession(str(self.M / "vision.onnx"), ort.SessionOptions(), providers=P)
+        self.txt = ort.InferenceSession(str(self.M / "text.onnx"), ort.SessionOptions(), providers=P)
 
     def gather(self, ids):
-        return (self.table[np.array(ids)].astype(np.uint32) << 16).view(np.float32) * self.scale
+        return (self.table[np.array(ids, np.int64)].astype(np.uint32) << 16).view(np.float32) * self.scale
 
     def patches(self, img):
         v = self.v; p, m, pool = v["patchSize"], v["maxPatches"], v["pool"]
@@ -74,15 +76,16 @@ def main():
     root, out = Path(sys.argv[1]), sys.argv[2]
     tokens = int(sys.argv[sys.argv.index("--tokens") + 1]) if "--tokens" in sys.argv else 140
     a = sys.argv; opt = lambda k, d: type(d)(a[a.index(k) + 1]) if k in a else d
-    e = Embedder(tokens); X, meta = [], []; duty = opt("--duty", 1.0)
+    e = Embedder(tokens, opt("--threads", 6), opt("--model", "") or None); X, meta = [], []; duty = opt("--duty", 1.0)
     if opt("--provider", "cpu") == "dml": e.use_dml(opt("--device", 0))
     bgs = sorted((root / "screens").glob("web_*.png")); t0 = time.time()
     for p in bgs + sorted((root / "screens").glob("app_*.png")):
         X.append(e.paced(ev.keyframe(Image.open(p).convert("RGB")), duty)); meta.append(("safe_screen", p.name, "screen"))
-    for grp in ("explicit", "suggestive", "safe_people", "drawn_explicit", "drawn_safe"):
+    for grp in ("explicit", "suggestive", "safe_people", "drawn_explicit", "drawn_suggestive", "drawn_safe"):
         if not (root / "commons" / grp).is_dir(): continue
         files = sorted(q for q in (root / "commons" / grp).iterdir() if q.suffix.lower() in (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".gif"))
         for i, p in enumerate(files):
+            if grp.startswith("drawn") and i % opt("--drawn-every", 1): continue
             try: img = Image.open(p).convert("RGB")
             except Exception: continue
             ev.mem_guard()
