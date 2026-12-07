@@ -207,4 +207,6 @@ Signed installer `BetterRecall-Setup-0.4.4-beta.exe` (release key `b1bb9014`, 14
 
 - Result: 2 of 72 engines flag it, 0 suspicious, 64 undetected (1 timeout, 1 failure, 5 type-unsupported).
 - Flagged by Antiy-AVL (`Trojan/Win32.Etset`) and Gridinsoft (`Trojan.Heur!.02016023`), both generic heuristic names. VirusTotal's bundled-files list puts both detections on `jxl_threads.dll` (2 of 69, SHA-256 `287821924042cf45922a1cffb0c4798bc84de2ed8ccc01dcf9ceb99fed8714d6`): libjxl 0.12.0's thread runner, built with vcpkg on 2026-11-12 (`native/codecs.LICENSE.txt`), 136,704 bytes and not Authenticode-signed. The same file (git blob `08cc28bc`) has shipped since 0.4.2-Prerelease (`a7031c5`); the other bundled files are clean. No major engine (Microsoft, Kaspersky, BitDefender, ESET, Avast/AVG, Sophos, Symantec, Trend Micro, McAfee, CrowdStrike, SentinelOne, Malwarebytes, Google) flags it, so the release rule in `docs/release-procedure.md` allows the release once both detections are reported to the vendors as false positives.
-- False-positive reports to Antiy and Gridinsoft: sent by the user (2026-12-03), no reply yet.
+- False-positive reports to Antiy and Gridinsoft: sent by the user (2026-12-03).
+  - Gridinsoft replied on 2026-12-03: a false alarm, already corrected; the fix reaches VirusTotal within a few of their updates (hours to days).
+  - Antiy-AVL: could not be contacted; the detection stays reported here.
