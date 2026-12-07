@@ -61,6 +61,7 @@ Status is "fixed" unless an entry says otherwise.
 
   Developer Mode is active only when the setting and the machine flag both exist, so a program running as you cannot turn it on by editing `settings.json`.
 - While it is active:
+  - the unlock password and Windows Hello unlock are not required (the stored `security.requireUnlock` stays as it is)
   - presence counts as fresh
   - the settings guard is not enforced
   - the install check warns instead of stopping
