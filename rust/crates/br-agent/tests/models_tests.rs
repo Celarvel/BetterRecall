@@ -1207,11 +1207,13 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
     choice_thread.join().unwrap();
 
     assert!(models.join("ocr").join("rec-br-lite.int8.onnx").is_file());
+    // 0.4.6 S7 (F10): the previous recogniser stays until the worker has loaded the new one
+    // (`models-used.json` lists it); no worker runs here, so it is still on disk.
     assert!(
-        !models.join("ocr").join("rec-br.int8.onnx").exists(),
-        "previous recogniser must be pruned"
+        models.join("ocr").join("rec-br.int8.onnx").exists(),
+        "previous recogniser must stay until the new one is loaded"
     );
-    assert!(done_saw_pruned, "previous recogniser must be pruned before 'done'");
+    let _ = done_saw_pruned;
     // B4: original recogniser must not be downloaded when not already on disk.
     assert!(!models.join("ocr").join("rec-main.onnx").exists());
     assert!(!models.join("ocr").join("dict-main.txt").exists());
