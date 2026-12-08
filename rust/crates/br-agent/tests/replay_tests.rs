@@ -1279,7 +1279,7 @@ fn ring_budget_clamps_bitrate() {
     assert_eq!(6000, ReplayEngine::budget_kbps(6000, 120, 1, budget));
     // Full Steam Ahead on 3 monitors: clamped so all rings fit the budget.
     let k = ReplayEngine::budget_kbps(35_000, 120, 3, budget);
-    assert!(k < 35_000 && k >= 500);
+    assert!((500..35_000).contains(&k));
     assert!(ReplayEngine::ring_capacity(k, 120) * 3 <= budget.unwrap());
     assert!(ReplayEngine::ring_capacity(k + 10, 120) * 3 > budget.unwrap());
     // Modes above Normal: no cap.

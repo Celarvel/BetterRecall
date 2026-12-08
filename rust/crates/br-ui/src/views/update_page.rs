@@ -161,14 +161,13 @@ impl UpdateView {
             t,
             cx.listener(|this, _, _, cx| {
                 let url = installed_notes_url();
-                if notes_url_allowed(&url) {
-                    if let Err(e) = crate::links::open_url(&url, false) {
+                if notes_url_allowed(&url)
+                    && let Err(e) = crate::links::open_url(&url, false) {
                         this.result_banner = Some((
                             InfoBarSeverity::Error,
                             trf("Could not open the changelog: {0}", &[&e]),
                         ));
                     }
-                }
                 this.notes_dialog = None;
                 cx.notify();
             }),

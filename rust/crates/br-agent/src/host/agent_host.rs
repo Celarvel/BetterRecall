@@ -3842,7 +3842,7 @@ impl AgentHost {
         let loaded = used.components.get("ocr");
         let model = br_contracts::ocr_models::OcrModel::resolve(&s.ocr.model, lite);
         br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| {
-            let rec_wanted = wanted.iter().any(|w| *w == f) && f != model.dict();
+            let rec_wanted = wanted.contains(&f) && f != model.dict();
             dir.join(f).is_file()
                 && (!rec_wanted || loaded.is_some_and(|l| l.is_empty() || l.contains(f)))
         })

@@ -95,6 +95,7 @@ impl ProcMem {
     }
 
     /// Field-wise sum, used to add up several UI processes.
+    #[allow(clippy::should_implement_trait)]
     pub fn add(self, o: ProcMem) -> Self {
         Self {
             ws_mb: self.ws_mb + o.ws_mb,

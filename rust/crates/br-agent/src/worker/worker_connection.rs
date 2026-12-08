@@ -1155,8 +1155,8 @@ mod tests {
             h.join().unwrap();
         }
         assert!(!gate.state().held);
-        let v = order.lock().unwrap().clone();
-        v
+        
+        order.lock().unwrap().clone()
     }
 
     #[test]

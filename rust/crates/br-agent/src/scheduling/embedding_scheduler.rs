@@ -678,13 +678,12 @@ impl EmbeddingScheduler {
                     Some(0)
                 };
                 // 0.4.6 P2: stale jobs hold off while a keyframe waits for the worker.
-                if let Some(i) = next {
-                    if !q.queue[i].fresh && self.inner.worker.keyframe_waiting() {
+                if let Some(i) = next
+                    && !q.queue[i].fresh && self.inner.worker.keyframe_waiting() {
                         drop(q);
                         self.set_decision("keyframe-first");
                         return Self::KEYFRAME_FIRST_RETRY;
                     }
-                }
                 let Some(j) = next.and_then(|i| q.queue.remove(i)) else {
                     if hold_images && !q.queue.is_empty() {
                         drop(q);
