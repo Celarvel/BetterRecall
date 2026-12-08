@@ -272,6 +272,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 audio: AudioState {
                     system: false,
                     mic: true,
+                    ..Default::default()
                 },
                 queue: QueueState { pending: 3 },
                 device: "NPU".into(),

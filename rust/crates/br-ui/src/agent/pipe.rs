@@ -374,10 +374,7 @@ impl Default for CachedState {
                 pause_reason: None,
                 locked: false,
                 unlocked_until: None,
-                audio: ui::AudioState {
-                    system: false,
-                    mic: false,
-                },
+                audio: ui::AudioState::default(),
                 queue: ui::QueueState { pending: 0 },
                 device: String::new(),
                 store: ui::StoreStats {

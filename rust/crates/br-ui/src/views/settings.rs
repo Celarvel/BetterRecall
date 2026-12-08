@@ -2554,6 +2554,21 @@ impl SettingsShellView {
             );
         }
 
+        // 0.4.6 A5 (F8): audio is on but Windows has no device to record from.
+        if group == "audio" && self.agent.status().audio.no_device() {
+            cards.push(
+                FluentInfoBar::new(
+                    "settings-audio-no-device",
+                    InfoBarSeverity::Informational,
+                    tr("No audio device."),
+                    tr("Transcription starts when Windows has an output device (system audio) or a microphone."),
+                )
+                .closable(false)
+                .available_width(settings_bar_w)
+                .into_any_element(),
+            );
+        }
+
         if group == "security" {
             cards.push(
                 FluentInfoBar::new(

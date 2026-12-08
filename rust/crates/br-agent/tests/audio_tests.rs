@@ -1592,3 +1592,157 @@ fn replay_audio_gate_skips_only_near_silence() {
     assert!(!AudioReplayEncoder::is_near_silent_16(&loud_bytes));
     assert!(AudioReplayEncoder::is_near_silent_16(&[]));
 }
+
+// 0.4.6 A5 (F8): "not found" from GetDefaultAudioEndpoint is the fixed no-device text.
+#[test]
+fn not_found_maps_to_no_audio_device() {
+    use br_agent::audio::{NO_AUDIO_DEVICE, map_endpoint_error};
+    use windows::core::HRESULT;
+    assert_eq!(NO_AUDIO_DEVICE, map_endpoint_error(HRESULT(0x8007_0490_u32 as i32)));
+    let other = map_endpoint_error(HRESULT(0x8000_4005_u32 as i32));
+    assert_ne!(NO_AUDIO_DEVICE, other);
+    assert!(other.starts_with("GetDefaultAudioEndpoint: "), "{other}");
+}
+
+// 0.4.6 A5 (F8): one line when the flag turns on, one when it clears, none while it stays.
+#[test]
+fn mic_no_device_error_is_logged_once() {
+    use br_agent::audio::audio_devices::{DeviceSource, device_log_due};
+    let mut flag = false;
+    let mut lines = Vec::new();
+    for now in [true, true, true, false, false, true] {
+        if let Some(l) = device_log_due(DeviceSource::Mic, flag, now) {
+            lines.push(l);
+        }
+        flag = now;
+    }
+    assert_eq!(
+        vec![
+            "microphone: no recording device; transcription waits for one",
+            "microphone: recording device back",
+            "microphone: no recording device; transcription waits for one",
+        ],
+        lines
+    );
+    assert_eq!(
+        Some("system audio: no active output device, nothing to record"),
+        device_log_due(DeviceSource::System, false, true)
+    );
+    assert_eq!(None, device_log_due(DeviceSource::System, true, true));
+}
+
+// 0.4.6 A5 (F8): raw poll value to state; unavailable is never read as "no device".
+#[test]
+fn render_device_count_decoding() {
+    use br_agent::audio::audio_devices::{NOT_POLLED, RenderDevices, UNAVAILABLE};
+    assert_eq!(RenderDevices::Unknown, RenderDevices::from_raw(NOT_POLLED));
+    assert_eq!(RenderDevices::Unavailable, RenderDevices::from_raw(UNAVAILABLE));
+    assert_eq!(RenderDevices::Count(0), RenderDevices::from_raw(0));
+    assert_eq!(Some(2), RenderDevices::from_raw(2).count());
+    assert_eq!(None, RenderDevices::from_raw(UNAVAILABLE).count());
+    assert_eq!(None, RenderDevices::from_raw(NOT_POLLED).count());
+}
+
+// 0.4.6 A2: filler detection is pure and normalises case and punctuation.
+#[test]
+fn is_filler_normalises_punctuation_and_case() {
+    assert_eq!("thank you", Transcriber::normalize_transcript("  Thank   you. "));
+    assert_eq!("", Transcriber::normalize_transcript("\u{266A} ... \u{266A}"));
+    for t in ["You", "Thank you.", "What?", "(Music)", "[Music]", "OK!", "\u{266A}\u{266A}", "..."] {
+        assert!(Transcriber::is_filler(t, 1_800, 1_800), "{t:?} should be filler");
+    }
+    assert!(Transcriber::is_filler(
+        "Subtitles by the Amara.org community",
+        3_000,
+        i64::MAX
+    ));
+    assert!(!Transcriber::is_filler("Thank you, see you tomorrow.", 1_800, 1_800));
+    assert!(!Transcriber::is_filler("hello", 1_800, 1_800));
+}
+
+// 0.4.6 A2: "Thank you." in 12 s of speech is real speech and is kept.
+#[test]
+fn filler_words_inside_long_speech_are_kept() {
+    assert!(!Transcriber::is_filler("Thank you.", 12_000, 9_000));
+    // Long clip but little VAD speech still counts as short.
+    assert!(Transcriber::is_filler("Thank you.", 12_000, 1_500));
+    // Short clip with plenty of speech still counts as short.
+    assert!(Transcriber::is_filler("Thank you.", 4_000, 9_000));
+}
+
+// 0.4.6 A2: the duration rule (wired with the A1 batch flow).
+#[test]
+fn segment_under_1_5_s_is_too_short_to_send() {
+    assert!(Transcriber::too_short_to_send(0));
+    assert!(Transcriber::too_short_to_send(1_499));
+    assert!(!Transcriber::too_short_to_send(1_500));
+    assert!(!Transcriber::too_short_to_send(30_000));
+}
+
+// 0.4.6 A2: a filler transcript on a short clip is neither held nor stored.
+#[test]
+fn filler_on_short_clip_is_dropped() {
+    let store = FakeStore::new();
+    let transcribes = Arc::new(AtomicI32::new(0));
+    let tr_c = transcribes.clone();
+    let backend = FakeBackend::new(move |_, _, _, _| {
+        let n = tr_c.fetch_add(1, Ordering::AcqRel);
+        Ok(TranscribeResult {
+            speech: true,
+            text: (if n == 0 { "Thank you." } else { "hello there" }).to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 3,
+        })
+    });
+    let mut spk = Speaker::new();
+    let src = TranscriptSource::new(
+        "system",
+        Some(spk.hub.clone()),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "notepad".to_string(),
+            epoch: 0,
+        }),
+    )
+    .unwrap();
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(400)),
+            Duration::from_millis(300),
+            300,
+        ),
+    );
+    let cts = CancelSource::new();
+    let tr_bg = tr.clone();
+    let src_bg = src.clone();
+    let tok = cts.token();
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+
+    spk.play(true, 1000);
+    spk.play(false, 800);
+    assert!(until(|| tr.filler() == 1, Duration::from_secs(5)));
+    spk.play(true, 1000);
+    spk.play(false, 800);
+    assert!(until(
+        || !store.inner.lock().unwrap().audio.is_empty(),
+        Duration::from_secs(5)
+    ));
+    cts.cancel();
+    handle.join().unwrap();
+
+    let audio = &store.inner.lock().unwrap().audio;
+    assert_eq!(1, audio.len());
+    assert_eq!("hello there", audio.values().next().unwrap().text);
+    assert_eq!(1, tr.filler());
+    assert_eq!(2, transcribes.load(Ordering::Acquire));
+}

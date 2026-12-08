@@ -262,6 +262,8 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         audio: ui::AudioState {
             system: s.audio.system,
             mic: s.audio.mic,
+            no_output_device: s.audio.no_output_device,
+            no_mic_device: s.audio.no_mic_device,
         },
         queue: ui::QueueState {
             pending: s.queue.pending,

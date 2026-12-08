@@ -361,6 +361,7 @@ impl FakeAgent {
                 audio: AudioState {
                     system: false,
                     mic: false,
+                    ..Default::default()
                 },
                 queue: QueueState { pending: 0 },
                 device: "CPU".to_string(),

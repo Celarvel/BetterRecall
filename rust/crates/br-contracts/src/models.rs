@@ -371,6 +371,12 @@ pub struct StoreStats {
 pub struct AudioState {
     pub system: bool,
     pub mic: bool,
+    /// 0.4.6 A5 (F8): system audio is on in settings but Windows has no active output device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_output_device: bool,
+    /// 0.4.6 A5 (F8): the microphone is on in settings but Windows has no recording device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_mic_device: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

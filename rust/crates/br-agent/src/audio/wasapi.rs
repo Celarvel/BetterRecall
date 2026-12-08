@@ -418,12 +418,31 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
     }
 }
 
+/// 0.4.6 A5 (F8): fixed error text when Windows has no recording device. `sync_audio_sources`
+/// compares against it to log once and report `AudioState.no_mic_device`.
+pub const NO_AUDIO_DEVICE: &str = "No audio device.";
+
+/// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`: `GetDefaultAudioEndpoint` when no endpoint exists.
+const E_NOTFOUND_HR: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+
+/// A5: message for a failed `GetDefaultAudioEndpoint`; "not found" maps to [`NO_AUDIO_DEVICE`].
+pub fn map_endpoint_error(hr: HRESULT) -> String {
+    if hr == E_NOTFOUND_HR {
+        NO_AUDIO_DEVICE.to_string()
+    } else {
+        format!(
+            "GetDefaultAudioEndpoint: {}",
+            windows::core::Error::from_hresult(hr)
+        )
+    }
+}
+
 fn activate_default_mic() -> Result<IAudioClient, String> {
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .map_err(|e| format!("CoCreateInstance MMDeviceEnumerator: {e}"))?;
     let device = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
-        .map_err(|e| format!("GetDefaultAudioEndpoint: {e}"))?;
+        .map_err(|e| map_endpoint_error(e.code()))?;
     unsafe { device.Activate::<IAudioClient>(CLSCTX_ALL, None) }
         .map_err(|e| format!("IMMDevice.Activate: {e}"))
 }
