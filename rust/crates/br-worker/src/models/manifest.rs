@@ -72,6 +72,13 @@ impl ModelManifest {
         self.vision.is_empty()
     }
 
+    /// 0.4.6 S8: this manifest with its vision graphs dropped (the full embedder in Lite). The
+    /// text tower and its revision stay, so the embedding space is the text space.
+    pub fn text_only(mut self) -> Self {
+        self.vision.clear();
+        self
+    }
+
     pub fn path_of(&self, file: &str) -> PathBuf {
         self.dir.join(file)
     }

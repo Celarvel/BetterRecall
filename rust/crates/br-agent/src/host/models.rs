@@ -311,6 +311,33 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     }
 }
 
+/// 0.4.6 S8: true when the PC holds the other edition's models but not the whole set of
+/// `edition` (a switch made outside the app: settings.json, or Setup with models skipped), so
+/// [`stale_components`] waits and nothing would ever be pruned. The agent then downloads the
+/// edition's set in the background. A PC that never had the other edition's models (a fresh
+/// install with models skipped) is left alone.
+pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Edition) -> bool {
+    let state: HashMap<String, ComponentState> =
+        installed_state(models_dir, catalog).into_iter().collect();
+    let complete = |id: &str| state.get(id) == Some(&ComponentState::Complete);
+    let present = |id: &str| state.get(id).is_some_and(|s| *s != ComponentState::Missing);
+    let full_embedder = "embeddinggemma-2";
+    match edition {
+        Edition::Lite => {
+            let in_lite = |c: &&br_fetch::Component| c.sets.iter().any(|s| s == ModelSet::Lite.as_str());
+            let incomplete = !catalog.components.iter().filter(in_lite).all(|c| complete(&c.id));
+            let full_only_present =
+                catalog.components.iter().filter(|c| !in_lite(c)).any(|c| present(&c.id));
+            incomplete && full_only_present
+        }
+        Edition::Full => {
+            catalog.component(full_embedder).is_some()
+                && !complete(full_embedder)
+                && present(LITE_EMBEDDER)
+        }
+    }
+}
+
 struct DownloadFlagGuard<'a> {
     flag: &'a AtomicBool,
 }

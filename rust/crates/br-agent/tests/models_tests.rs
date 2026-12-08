@@ -659,6 +659,52 @@ fn edition_switch_keeps_one_embedder_until_the_other_is_complete() {
 }
 
 #[test]
+fn edition_switch_in_settings_file_queues_lite_download() {
+    use br_agent::host::models::{edition_set_pending, stale_components};
+    use br_contracts::Edition;
+    let dir = TempDir::new("edition-pending");
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let comp = |id: &str, sets: &[&str]| Component {
+        id: id.to_string(),
+        sets: sets.iter().map(|s| s.to_string()).collect(),
+        bytes: 1,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![
+            comp("embeddinggemma-2", &["full", "minimal"]),
+            comp("ocr", &["full", "minimal", "lite"]),
+            comp("nsfw-classifier", &["full"]),
+            comp("embeddinggemma-2-lite", &["lite"]),
+        ],
+    );
+    let models = dir.path().join("models");
+    let install = |id: &str| {
+        fs::create_dir_all(models.join(id)).unwrap();
+        fs::write(models.join(id).join("manifest.json"), m(id)).unwrap();
+    };
+    // A fresh install with models skipped: nothing of either edition, nothing fetched.
+    assert!(!edition_set_pending(&models, &catalog, Edition::Lite));
+    install("embeddinggemma-2");
+    install("ocr");
+    install("nsfw-classifier");
+    // settings.json says Lite, the Full set is on disk: the Lite set is fetched.
+    assert!(edition_set_pending(&models, &catalog, Edition::Lite));
+    assert!(!edition_set_pending(&models, &catalog, Edition::Full));
+    // Once the Lite set is complete, the Full-only components are pruned.
+    install("embeddinggemma-2-lite");
+    assert!(!edition_set_pending(&models, &catalog, Edition::Lite));
+    assert_eq!(
+        vec!["embeddinggemma-2".to_string(), "nsfw-classifier".to_string()],
+        stale_components(&models, &catalog, Edition::Lite)
+    );
+    // Back to Full with only the Lite embedder: the Full embedder is fetched.
+    fs::remove_dir_all(models.join("embeddinggemma-2")).unwrap();
+    assert!(edition_set_pending(&models, &catalog, Edition::Full));
+}
+
+#[test]
 fn setup_edition_becomes_the_setting_and_junk_is_ignored() {
     let dir = TempDir::new("setup-edition");
     let host = make_test_host(&dir);
