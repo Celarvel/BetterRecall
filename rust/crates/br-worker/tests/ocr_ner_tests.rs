@@ -576,6 +576,136 @@ fn rec_bucket_picks_smallest_fitting_width_up_to_3200() {
 }
 
 #[test]
+fn det_canvas_landscape_1920x1080() {
+    // 0.4.6 M5: same as det_size at 1920, so 1080p gets no padding.
+    assert_eq!(((1920, 1088), (1920, 1088)), OcrMath::det_canvas(1920, 1080));
+    assert_eq!((1920, 1088), OcrMath::det_size(1920, 1080, 1920));
+}
+
+#[test]
+fn det_canvas_2560x1440() {
+    // Scale 0.75: 1920x1080, rounded to 1920x1088.
+    assert_eq!(((1920, 1088), (1920, 1088)), OcrMath::det_canvas(2560, 1440));
+}
+
+#[test]
+fn det_canvas_portrait() {
+    assert_eq!(((1088, 1920), (1088, 1920)), OcrMath::det_canvas(1080, 1920));
+}
+
+#[test]
+fn det_canvas_small_screen_not_upscaled() {
+    assert_eq!(((1920, 1088), (1376, 768)), OcrMath::det_canvas(1366, 768));
+    // Tiny image: at least 32 per side.
+    assert_eq!(((1920, 1088), (32, 32)), OcrMath::det_canvas(5, 5));
+    // Ultra-wide: never wider than the canvas.
+    let ((cw, ch), (dw, dh)) = OcrMath::det_canvas(5120, 1440);
+    assert!(dw <= cw && dh <= ch && dw % 32 == 0 && dh % 32 == 0);
+}
+
+#[test]
+fn crop_map_copies_top_left() {
+    // 4x3 canvas, values = index; top-left 2x2.
+    let prob: Vec<f32> = (0..12).map(|v| v as f32).collect();
+    assert_eq!(vec![0.0, 1.0, 4.0, 5.0], OcrMath::crop_map(&prob, 4, 2, 2));
+    assert_eq!(prob, OcrMath::crop_map(&prob, 4, 4, 3));
+}
+
+#[test]
+fn bgr_tensor_padded_pads_with_zero() {
+    let img = RgbImage {
+        width: 2,
+        height: 1,
+        rgb: vec![10, 20, 30, 40, 50, 60],
+    };
+    let mean = [0.5f32, 0.5, 0.5];
+    let std = [0.5f32, 0.5, 0.5];
+    let t = OcrMath::bgr_tensor_padded(&img, 4, 2, &mean, &std).unwrap();
+    assert_eq!(3 * 4 * 2, t.len());
+    let plain = OcrMath::bgr_tensor(&img, &mean, &std).unwrap();
+    for c in 0..3 {
+        // Image row top-left, same values as the unpadded tensor.
+        assert_eq!(plain[c * 2], t[c * 8]);
+        assert_eq!(plain[c * 2 + 1], t[c * 8 + 1]);
+        // Rest of row 0 and all of row 1 padded with 0.0.
+        assert!(t[c * 8 + 2..c * 8 + 8].iter().all(|&v| v == 0.0), "channel {c}");
+    }
+    // Image larger than the canvas is refused.
+    assert!(OcrMath::bgr_tensor_padded(&img, 1, 1, &mean, &std).is_err());
+}
+
+#[test]
+fn gpu_detector_compiles_one_canvas_shape_for_two_screen_sizes() {
+    // 0.4.6 M5: 1920x1080 and 2560x1440 on a fake GPU share the 1920x1088 detector shape.
+    let dir = ScopedDir::new("m5-canvas");
+    install_mock_ocr(dir.path(), vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let manifest = ModelCatalog::load(dir.path(), ModelCatalog::OCR).unwrap();
+    let rec_spec = manifest.ocr.as_ref().unwrap().rec.clone();
+    let gpu = common::dev_igpu();
+    let det_loads = Arc::new(AtomicUsize::new(0));
+    let det_shapes: Arc<std::sync::Mutex<Vec<Vec<i64>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (loads, shapes) = (Arc::clone(&det_loads), Arc::clone(&det_shapes));
+    let backend: Arc<dyn IInferenceBackend> = Arc::new(MockBackend {
+        name: "Mock",
+        is_ov: true,
+        devices: vec![gpu.clone()],
+        loader: Box::new(move |model_path, device, _| {
+            let file_name = model_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let d = device.clone();
+            if file_name == "det.onnx" {
+                loads.fetch_add(1, Ordering::SeqCst);
+                let shapes = Arc::clone(&shapes);
+                Ok(Box::new(FnSession {
+                    device: d,
+                    inputs: vec![spec("x", TensorType::Float32, &[1, 3, -1, -1])],
+                    outputs: vec![spec("out", TensorType::Float32, &[1, 1, -1, -1])],
+                    handler: Box::new(move |inputs| {
+                        shapes.lock().unwrap().push(inputs[0].shape.clone());
+                        let h = inputs[0].shape[2] as usize;
+                        let w = inputs[0].shape[3] as usize;
+                        let mut map = HashMap::new();
+                        map.insert(
+                            "out".into(),
+                            HostTensor::f("out", vec![0.0f32; h * w], &[1, 1, h as i64, w as i64]),
+                        );
+                        Ok(map)
+                    }),
+                }))
+            } else {
+                Ok(Box::new(FnSession {
+                    device: d,
+                    inputs: vec![spec("x", TensorType::Float32, &[-1, 3, 48, -1])],
+                    outputs: vec![spec("out", TensorType::Float32, &[-1, 2, 26])],
+                    handler: Box::new(move |inputs| {
+                        let n = inputs[0].shape[0] as usize;
+                        let mut map = HashMap::new();
+                        map.insert(
+                            "out".into(),
+                            HostTensor::f("out", vec![0.0f32; n * 2 * 26], &[n as i64, 2, 26]),
+                        );
+                        Ok(map)
+                    }),
+                }))
+            }
+        }),
+    });
+    let mut ocr = PaddleOcr::new(backend, gpu, &manifest, &rec_spec, None, None).unwrap();
+    for (w, h) in [(1920, 1080), (2560, 1440)] {
+        let lines = ocr
+            .read(&RgbImage {
+                width: w,
+                height: h,
+                rgb: vec![255; (w * h * 3) as usize],
+            })
+            .unwrap();
+        assert!(lines.is_empty());
+    }
+    assert_eq!(1, det_loads.load(Ordering::SeqCst), "one detector shape compiled");
+    let seen = det_shapes.lock().unwrap().clone();
+    assert_eq!(vec![vec![1i64, 3, 1088, 1920], vec![1i64, 3, 1088, 1920]], seen);
+}
+
+#[test]
 fn rec_bucket_in_accel() {
     // 0.4.6 M5b: 3 widths on GPU/NPU, equal to the 3 live recogniser shapes.
     assert_eq!(OcrMath::REC_BUCKETS_ACCEL.len(), 3);

@@ -72,6 +72,81 @@ impl OcrMath {
         (dw, dh)
     }
 
+    /// 0.4.6 M5: detector canvases on GPU/NPU. Every screen fits one of two fixed shapes, so the
+    /// two live detector shapes never recompile.
+    pub const DET_CANVAS_LANDSCAPE: (i32, i32) = (1920, 1088);
+    pub const DET_CANVAS_PORTRAIT: (i32, i32) = (1088, 1920);
+
+    /// Canvas, scaled size inside it (top-left), for an image. Scale = min(cw/w, ch/h, 1.0); each side
+    /// rounded to the nearest multiple of 32 as `det_size` does, at least 32, at most the canvas side.
+    /// Portrait canvas when `h > w`.
+    pub fn det_canvas(w: i32, h: i32) -> ((i32, i32), (i32, i32)) {
+        let (cw, ch) = if h > w {
+            Self::DET_CANVAS_PORTRAIT
+        } else {
+            Self::DET_CANVAS_LANDSCAPE
+        };
+        let w = w.max(1);
+        let h = h.max(1);
+        let s = (cw as f64 / w as f64).min(ch as f64 / h as f64).min(1.0);
+        let dw = ((w as f64 * s / 32.0).round() as i32 * 32).clamp(32, cw);
+        let dh = ((h as f64 * s / 32.0).round() as i32 * 32).clamp(32, ch);
+        ((cw, ch), (dw, dh))
+    }
+
+    /// [`Self::bgr_tensor`] placed top-left in a `[1,3,canvas_h,canvas_w]` tensor; the rest is 0.0
+    /// (after normalisation 0 equals the mean colour, as PaddleOCR pads).
+    pub fn bgr_tensor_padded(
+        img: &RgbImage,
+        canvas_w: i32,
+        canvas_h: i32,
+        mean: &[f32],
+        std: &[f32],
+    ) -> Result<Vec<f32>, WorkerError> {
+        if mean.len() < 3 || std.len() < 3 {
+            return Err(WorkerError::Internal(
+                "ocr detector manifest needs 3-element mean and std".into(),
+            ));
+        }
+        if img.width > canvas_w || img.height > canvas_h || canvas_w <= 0 || canvas_h <= 0 {
+            return Err(WorkerError::Internal("ocr detector image larger than its canvas".into()));
+        }
+        let cw = canvas_w as usize;
+        let plane = cw * canvas_h as usize;
+        let iw = img.width as usize;
+        let ih = img.height as usize;
+        let mut t = vec![0.0f32; 3 * plane];
+        for c in 0..3 {
+            let src = 2 - c; // channel 0 = B
+            let scale = 1.0f32 / 255.0 / std[c];
+            let bias = -mean[c] / std[c];
+            for y in 0..ih {
+                let row = c * plane + y * cw;
+                for x in 0..iw {
+                    t[row + x] = (img.rgb[(y * iw + x) * 3 + src] as f32) * scale + bias;
+                }
+            }
+        }
+        Ok(t)
+    }
+
+    /// Top-left `dw x dh` of a `canvas_w`-wide probability map, row by row (missing values read 0).
+    pub fn crop_map(prob: &[f32], canvas_w: i32, dw: i32, dh: i32) -> Vec<f32> {
+        let cw = canvas_w.max(0) as usize;
+        let dwu = dw.max(0).min(canvas_w.max(0)) as usize;
+        let dhu = dh.max(0) as usize;
+        let mut out = vec![0.0f32; dw.max(0) as usize * dhu];
+        for y in 0..dhu {
+            let start = y * cw;
+            let Some(src) = prob.get(start..start + dwu) else {
+                break;
+            };
+            let dst = y * dw.max(0) as usize;
+            out[dst..dst + dwu].copy_from_slice(src);
+        }
+        out
+    }
+
     /// `[1,3,H,W]` BGR tensor, `(x/255 - mean[c]) / std[c]`, `mean` and `std` in BGR order.
     pub fn bgr_tensor(img: &RgbImage, mean: &[f32], std: &[f32]) -> Result<Vec<f32>, WorkerError> {
         if mean.len() < 3 || std.len() < 3 {

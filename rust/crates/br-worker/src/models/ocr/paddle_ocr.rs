@@ -392,11 +392,23 @@ impl PaddleOcr {
     fn read_with(&mut self, img: &RgbImage, retry: bool) -> Result<Vec<OcrLine>, WorkerError> {
         self.unload_idle(Self::IDLE_UNLOAD);
         // E2: zeroize detector resize, input tensor, text-line crops and retry crops on drop.
-        let (dw, dh) = OcrMath::det_size(img.width, img.height, self.det.max_side);
+        // 0.4.6 M5: on GPU/NPU the scaled image sits top-left in one of two fixed canvases, so every
+        // screen size runs on the same 2 compiled detector shapes. CPU keeps dynamic shapes.
+        let (canvas, (dw, dh)) = if self.per_shape {
+            let (c, sz) = OcrMath::det_canvas(img.width, img.height);
+            (Some(c), sz)
+        } else {
+            (None, OcrMath::det_size(img.width, img.height, self.det.max_side))
+        };
+        let (tw, th) = canvas.unwrap_or((dw, dh));
         let sized = crate::ZeroOnDrop::new(ImagePipeline::resize(img, dw, dh, "bilinear"));
-        let mut tensor =
-            crate::ZeroOnDrop::new(OcrMath::bgr_tensor(&sized, &self.det.mean, &self.det.std)?);
-        let det_shape = [1, 3, dh as i64, dw as i64];
+        let mut tensor = crate::ZeroOnDrop::new(match canvas {
+            Some((cw, ch)) => {
+                OcrMath::bgr_tensor_padded(&sized, cw, ch, &self.det.mean, &self.det.std)?
+            }
+            None => OcrMath::bgr_tensor(&sized, &self.det.mean, &self.det.std)?,
+        });
+        let det_shape = [1, 3, th as i64, tw as i64];
         let det_session = self.det_graph.session(&det_shape)?;
         let det_inputs = crate::ZeroOnDrop::new([HostTensor::f(
             self.det.input.clone(),
@@ -409,7 +421,7 @@ impl PaddleOcr {
             .next()
             .and_then(|t| t.floats.as_deref())
             .ok_or_else(|| WorkerError::DeviceFailed("ocr detector output missing".into()))?;
-        let map_len = (dw * dh) as usize;
+        let map_len = (tw * th) as usize;
         if prob.len() < map_len {
             return Err(WorkerError::DeviceFailed(
                 "ocr detector output too small".into(),
@@ -422,8 +434,14 @@ impl PaddleOcr {
                 self.device.label()
             )));
         }
+        // 0.4.6 M5: the image part of a canvas map, contiguous `dw x dh` (E2: zeroized on drop).
+        let sub = canvas.map(|_| crate::ZeroOnDrop::new(OcrMath::crop_map(prob, tw, dw, dh)));
+        let map: &[f32] = match &sub {
+            Some(v) => v.as_slice(),
+            None => prob,
+        };
         let boxes = OcrMath::boxes(
-            prob,
+            map,
             dw,
             dh,
             img.width,
