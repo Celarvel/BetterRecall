@@ -234,9 +234,6 @@ pub struct AgentThumbnailer {
 impl AgentThumbnailer {
     pub fn new(store: BlobStoreProvider, settings: SettingsProvider) -> Self {
         let cap_mb = settings().keyframes.thumb_cache_mb.max(0) as usize;
-        Self {
-            store,
-            settings,
         let cache = Arc::new(ByteLruCache::new(cap_mb * 1024 * 1024));
         spawn_idle_clear(Arc::downgrade(&cache));
         Self {

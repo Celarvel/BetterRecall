@@ -133,6 +133,7 @@ pub struct MemoryReport {
     pub agent: ProcMem,
     pub worker: Option<ProcMem>,
     pub ui: Option<ProcMem>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::json::utc_timestamp::opt")]
     pub sampled_utc: Option<DateTime<Utc>>,
 }
 

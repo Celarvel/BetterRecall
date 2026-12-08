@@ -343,12 +343,12 @@ pub fn sample(
         }
         None => 0.0,
     };
-    let mut mem = MEMORYSTATUSEX {
+    let mut sys_mem = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
-    let load = if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok() {
-        mem.dwMemoryLoad
+    let load = if unsafe { GlobalMemoryStatusEx(&mut sys_mem) }.is_ok() {
+        sys_mem.dwMemoryLoad
     } else {
         0
     };
