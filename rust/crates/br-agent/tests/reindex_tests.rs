@@ -667,3 +667,100 @@ fn reindex_blocked_and_pauses_while_fake_inference_is_active() {
     let _ = runner.step(&CancelToken::none());
     assert_eq!(1, store.st.lock().unwrap().replaced.len());
 }
+
+// 0.4.6 P2: reindex OCR is backlog work: it waits while a keyframe waits for the worker and
+// reads in the Backlog lane.
+#[test]
+fn reindex_ocr_pauses_while_keyframe_waits() {
+    use br_agent::worker::WorkerLane;
+    use std::sync::atomic::AtomicBool;
+
+    struct LaneReader {
+        waiting: Arc<AtomicBool>,
+        lanes: Arc<Mutex<Vec<WorkerLane>>>,
+    }
+    impl KeyframeReader for LaneReader {
+        fn read(
+            &self,
+            bgra: &[u8],
+            width: i32,
+            height: i32,
+            stride: i32,
+            entities: bool,
+            ct: &CancelToken,
+        ) -> Result<OcrResult, WorkerError> {
+            self.read_in(bgra, width, height, stride, entities, WorkerLane::Normal, ct)
+        }
+
+        fn read_in(
+            &self,
+            bgra: &[u8],
+            width: i32,
+            height: i32,
+            stride: i32,
+            entities: bool,
+            lane: WorkerLane,
+            ct: &CancelToken,
+        ) -> Result<OcrResult, WorkerError> {
+            self.lanes.lock().unwrap().push(lane);
+            FakeReader {
+                text: "hello world".into(),
+            }
+            .read(bgra, width, height, stride, entities, ct)
+        }
+
+        fn keyframe_waiting(&self) -> bool {
+            self.waiting.load(Ordering::Acquire)
+        }
+    }
+
+    let mut fs = FakeStoreState::default();
+    fs.ocr_rows.push((
+        StaleOcrRow {
+            rid: 1,
+            id: "s_1".into(),
+            title: "Doc".into(),
+            app: "code.exe".into(),
+        },
+        None,
+    ));
+    fs.keyframes.insert(
+        "s_1".into(),
+        ThumbData {
+            id: "s_1".into(),
+            mime: "image/webp".into(),
+            width: 4,
+            height: 4,
+            bytes: vec![1, 2, 3, 4],
+        },
+    );
+    let store = FakeReindexStore::new(fs);
+    let s_for_r = store.clone();
+    let waiting = Arc::new(AtomicBool::new(true));
+    let lanes = Arc::new(Mutex::new(Vec::new()));
+    let runner = ReindexRunner::new(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(Settings::default),
+        Some(Arc::new(LaneReader {
+            waiting: waiting.clone(),
+            lanes: lanes.clone(),
+        })),
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), None));
+    let _ = runner.start_reindex().expect("start");
+
+    let wait = runner.step(&CancelToken::none());
+    assert_eq!(ReindexRunner::KEYFRAME_FIRST_RETRY, wait);
+    assert!(lanes.lock().unwrap().is_empty(), "no OCR while a keyframe waits");
+    assert!(store.st.lock().unwrap().replaced.is_empty());
+
+    waiting.store(false, Ordering::Release);
+    let _ = runner.step(&CancelToken::none());
+    assert_eq!(vec![WorkerLane::Backlog], *lanes.lock().unwrap());
+    assert_eq!(1, store.st.lock().unwrap().replaced.len());
+}

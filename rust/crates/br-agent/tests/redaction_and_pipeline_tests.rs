@@ -3850,3 +3850,22 @@ fn transcription_waits_for_screen_reads() {
     cs.cancel();
     assert!(!gate.wait_for_reads(Duration::from_secs(10), &cs.token()), "cancelled");
 }
+
+// 0.4.6 P2 (V-Q12): a sample or mask read of a screen unchecked for over 30 s goes in the
+// Keyframe lane; otherwise samples use the Sample lane.
+#[test]
+fn sample_lane_promotes_screen_unchecked_over_30_s() {
+    use br_agent::capture::keyframe_pipeline::{UNCHECKED_PROMOTE_MS, sample_lane};
+    use br_agent::worker::WorkerLane;
+    let now = 100_000;
+    assert_eq!(WorkerLane::Sample, sample_lane(None, now));
+    assert_eq!(WorkerLane::Sample, sample_lane(Some(now - 5_000), now));
+    assert_eq!(
+        WorkerLane::Sample,
+        sample_lane(Some(now - UNCHECKED_PROMOTE_MS), now)
+    );
+    assert_eq!(
+        WorkerLane::Keyframe,
+        sample_lane(Some(now - UNCHECKED_PROMOTE_MS - 1), now)
+    );
+}

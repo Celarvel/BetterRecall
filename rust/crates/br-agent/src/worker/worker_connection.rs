@@ -111,11 +111,46 @@ impl WorkerStream for PipeWorkerStream {
     }
 }
 
+/// 0.4.6 P2: priority lane of a worker request. The write gate grants waiters in this order
+/// (lower first), with fairness caps (see [`WriteGate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WorkerLane {
+    /// Search query text embeds (the old `urgent`).
+    Query = 0,
+    /// Keyframe OCR and embeds of fresh (pending) captures.
+    Keyframe = 1,
+    /// Replay sample OCR and mask-only reads.
+    Sample = 2,
+    /// Transcribe, bench, NSFW gate, describe redactor OCR.
+    Normal = 3,
+    /// Embeds of stale jobs, reindex OCR. Runs only when nothing else waits.
+    Backlog = 4,
+}
+
+impl WorkerLane {
+    pub const COUNT: usize = 5;
+    pub const ALL: [WorkerLane; 5] = [
+        WorkerLane::Query,
+        WorkerLane::Keyframe,
+        WorkerLane::Sample,
+        WorkerLane::Normal,
+        WorkerLane::Backlog,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteGateState {
     pub held: bool,
+    /// Waiters in the Query lane.
     pub urgent: usize,
+    /// Waiters in every other lane.
     pub normal: usize,
+    /// 0.4.6 P2: waiters per lane, indexed by [`WorkerLane::index`].
+    pub waiting: [usize; WorkerLane::COUNT],
 }
 
 #[derive(Debug, Clone)]
@@ -224,8 +259,10 @@ impl WriteDone {
     }
 }
 
-/// Two-lane write lock (`WriteGate`): waiting urgent writers go before normal writers,
-/// with fairness cap [`Self::MAX_URGENT_RUN`] so overlapping queries cannot starve background work.
+/// Priority write lock (`WriteGate`, 0.4.6 P2): waiters leave in [`WorkerLane`] order. Fairness:
+/// at most [`Self::MAX_URGENT_RUN`] Query grants in a row while another lane waits, and at most
+/// [`Self::MAX_ABOVE_NORMAL_RUN`] Keyframe/Sample grants in a row while a Normal waiter exists.
+/// Backlog has no cap: it runs only when nothing else waits.
 struct WriteGate {
     state: Mutex<WriteGateInner>,
     next_waiter_id: AtomicUsize,
@@ -235,8 +272,51 @@ struct WriteGateInner {
     held: bool,
     closed: bool,
     urgent_run: usize,
-    urgent: VecDeque<Arc<GateWaiter>>,
-    normal: VecDeque<Arc<GateWaiter>>,
+    above_normal_run: usize,
+    lanes: [VecDeque<Arc<GateWaiter>>; WorkerLane::COUNT],
+}
+
+impl WriteGateInner {
+    fn others_waiting(&self, lane: WorkerLane) -> bool {
+        self.lanes
+            .iter()
+            .enumerate()
+            .any(|(i, q)| i != lane.index() && !q.is_empty())
+    }
+
+    fn pick(&mut self) -> Option<Arc<GateWaiter>> {
+        let q = WorkerLane::Query.index();
+        let n = WorkerLane::Normal.index();
+        let others = self.others_waiting(WorkerLane::Query);
+        if !self.lanes[q].is_empty() && (!others || self.urgent_run < WriteGate::MAX_URGENT_RUN) {
+            self.urgent_run = if others { self.urgent_run + 1 } else { 0 };
+            return self.lanes[q].pop_front();
+        }
+        self.urgent_run = 0;
+        let normal_waiting = !self.lanes[n].is_empty();
+        let normal_due = normal_waiting && self.above_normal_run >= WriteGate::MAX_ABOVE_NORMAL_RUN;
+        if !normal_due {
+            for lane in [WorkerLane::Keyframe, WorkerLane::Sample] {
+                let i = lane.index();
+                if self.lanes[i].is_empty() {
+                    continue;
+                }
+                self.above_normal_run = if normal_waiting {
+                    self.above_normal_run + 1
+                } else {
+                    0
+                };
+                return self.lanes[i].pop_front();
+            }
+        }
+        self.above_normal_run = 0;
+        for lane in [WorkerLane::Normal, WorkerLane::Backlog] {
+            if let Some(w) = self.lanes[lane.index()].pop_front() {
+                return Some(w);
+            }
+        }
+        None
+    }
 }
 
 struct GateWaiter {
@@ -265,6 +345,8 @@ impl GateWaiter {
 
 impl WriteGate {
     pub const MAX_URGENT_RUN: usize = 8;
+    /// 0.4.6 P2: Keyframe/Sample grants in a row before a waiting Normal request gets a turn.
+    pub const MAX_ABOVE_NORMAL_RUN: usize = 4;
 
     fn new() -> Self {
         Self {
@@ -272,8 +354,8 @@ impl WriteGate {
                 held: false,
                 closed: false,
                 urgent_run: 0,
-                urgent: VecDeque::new(),
-                normal: VecDeque::new(),
+                above_normal_run: 0,
+                lanes: Default::default(),
             }),
             next_waiter_id: AtomicUsize::new(1),
         }
@@ -281,14 +363,20 @@ impl WriteGate {
 
     fn state(&self) -> WriteGateState {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut waiting = [0usize; WorkerLane::COUNT];
+        for (i, q) in s.lanes.iter().enumerate() {
+            waiting[i] = q.len();
+        }
+        let urgent = waiting[WorkerLane::Query.index()];
         WriteGateState {
             held: s.held,
-            urgent: s.urgent.len(),
-            normal: s.normal.len(),
+            urgent,
+            normal: waiting.iter().sum::<usize>() - urgent,
+            waiting,
         }
     }
 
-    fn enter(&self, urgent: bool, ct: &CancelToken) -> Result<(), WorkerError> {
+    fn enter(&self, lane: WorkerLane, ct: &CancelToken) -> Result<(), WorkerError> {
         let waiter = {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if s.closed {
@@ -302,11 +390,7 @@ impl WriteGate {
                 return Ok(());
             }
             let w = GateWaiter::new(self.next_waiter_id.fetch_add(1, Ordering::Relaxed));
-            if urgent {
-                s.urgent.push_back(w.clone());
-            } else {
-                s.normal.push_back(w.clone());
-            }
+            s.lanes[lane.index()].push_back(w.clone());
             w
         };
 
@@ -324,9 +408,9 @@ impl WriteGate {
             if ct.is_cancelled() {
                 drop(g);
                 let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let lane = if urgent { &mut s.urgent } else { &mut s.normal };
-                if let Some(pos) = lane.iter().position(|x| x.id == waiter.id) {
-                    lane.remove(pos);
+                let q = &mut s.lanes[lane.index()];
+                if let Some(pos) = q.iter().position(|x| x.id == waiter.id) {
+                    q.remove(pos);
                     return Err(WorkerError::Cancelled);
                 }
                 // Already granted or failed concurrently; re-check outcome.
@@ -353,25 +437,12 @@ impl WriteGate {
         // grant; resolving after the unlock let it miss both and leave `held` set forever.
         // Lock order is state -> outcome; `enter` never holds outcome while locking state.
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let next = {
-            let pick_urgent =
-                !s.urgent.is_empty() && (s.normal.is_empty() || s.urgent_run < Self::MAX_URGENT_RUN);
-            if pick_urgent {
-                s.urgent_run = if !s.normal.is_empty() {
-                    s.urgent_run + 1
-                } else {
-                    0
-                };
-                s.urgent.pop_front()
-            } else if !s.normal.is_empty() {
-                s.urgent_run = 0;
-                s.normal.pop_front()
-            } else {
-                s.held = false;
-                s.urgent_run = 0;
-                None
-            }
-        };
+        let next = s.pick();
+        if next.is_none() {
+            s.held = false;
+            s.urgent_run = 0;
+            s.above_normal_run = 0;
+        }
         if let Some(w) = next {
             w.resolve(Ok(()));
         }
@@ -381,9 +452,10 @@ impl WriteGate {
     fn close(&self) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.closed = true;
-        let mut all = Vec::with_capacity(s.urgent.len() + s.normal.len());
-        all.extend(s.urgent.drain(..));
-        all.extend(s.normal.drain(..));
+        let mut all = Vec::new();
+        for q in s.lanes.iter_mut() {
+            all.extend(q.drain(..));
+        }
         // S2-1: resolve under `state`, as in `exit`.
         for w in all {
             w.resolve(Err(WorkerError::Transport(NOT_SENT_MESSAGE.to_string())));
@@ -700,12 +772,29 @@ impl WorkerConnection {
         Some((o.op, since_start.min(self.no_reply_ms())))
     }
 
+    /// `urgent` maps to [`WorkerLane::Query`], else [`WorkerLane::Normal`]; see [`Self::send_in`].
     pub fn send(
+        &self,
+        request: WorkerRequest,
+        payload: &[u8],
+        ct: &CancelToken,
+        urgent: bool,
+    ) -> Result<WorkerReply, WorkerError> {
+        let lane = if urgent {
+            WorkerLane::Query
+        } else {
+            WorkerLane::Normal
+        };
+        self.send_in(request, payload, ct, lane)
+    }
+
+    /// 0.4.6 P2: sends `request` through the write gate in `lane`.
+    pub fn send_in(
         &self,
         mut request: WorkerRequest,
         payload: &[u8],
         ct: &CancelToken,
-        urgent: bool,
+        lane: WorkerLane,
     ) -> Result<WorkerReply, WorkerError> {
         if self.is_closed() {
             return Err(WorkerError::Transport(NOT_SENT_MESSAGE.to_string()));
@@ -724,7 +813,7 @@ impl WorkerConnection {
             self.inner.long_ops.fetch_add(1, Ordering::AcqRel);
         }
 
-        let res = self.send_core(id, &slot, &request, payload, ct, urgent);
+        let res = self.send_core(id, &slot, &request, payload, ct, lane);
 
         self.inner
             .started
@@ -744,7 +833,7 @@ impl WorkerConnection {
         req: &WorkerRequest,
         payload: &[u8],
         ct: &CancelToken,
-        urgent: bool,
+        lane: WorkerLane,
     ) -> Result<WorkerReply, WorkerError> {
         let header = to_json_string(req)
             .map_err(|e| WorkerError::Transport(format!("Serialize worker request failed: {e}")))?
@@ -760,7 +849,7 @@ impl WorkerConnection {
             return Err(WorkerError::Transport("Request too large.".to_string()));
         }
 
-        if let Err(e) = self.inner.write_gate.enter(urgent, ct) {
+        if let Err(e) = self.inner.write_gate.enter(lane, ct) {
             self.inner
                 .pending
                 .lock()
@@ -1034,5 +1123,96 @@ mod tests {
             done: WriteDone::new(),
         };
         drop(job);
+    }
+
+    fn wait_until(mut f: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !f() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting");
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Holds the gate, queues one waiter per entry of `lanes` (in that order), releases the gate
+    /// and returns the order in which the waiters were granted.
+    fn grant_order(lanes: &[WorkerLane]) -> Vec<WorkerLane> {
+        let gate = Arc::new(WriteGate::new());
+        gate.enter(WorkerLane::Normal, &CancelToken::none()).unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut handles = Vec::new();
+        for (k, &lane) in lanes.iter().enumerate() {
+            let g = gate.clone();
+            let o = order.clone();
+            handles.push(thread::spawn(move || {
+                g.enter(lane, &CancelToken::none()).unwrap();
+                o.lock().unwrap().push(lane);
+                g.exit();
+            }));
+            wait_until(|| gate.state().waiting.iter().sum::<usize>() == k + 1);
+        }
+        gate.exit();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(!gate.state().held);
+        let v = order.lock().unwrap().clone();
+        v
+    }
+
+    #[test]
+    fn gate_grants_lanes_in_priority_order() {
+        use WorkerLane::*;
+        let order = grant_order(&[Backlog, Normal, Sample, Keyframe, Query]);
+        assert_eq!(vec![Query, Keyframe, Sample, Normal, Backlog], order);
+    }
+
+    #[test]
+    fn normal_lane_gets_one_turn_after_four_keyframe_or_sample_grants() {
+        use WorkerLane::*;
+        let order = grant_order(&[Normal, Keyframe, Sample, Keyframe, Sample, Keyframe, Keyframe]);
+        assert_eq!(
+            vec![Keyframe, Keyframe, Keyframe, Keyframe, Normal, Sample, Sample],
+            order
+        );
+    }
+
+    #[test]
+    fn query_fairness_cap_unchanged() {
+        use WorkerLane::*;
+        let mut lanes = vec![Normal];
+        lanes.extend(std::iter::repeat_n(Query, 10));
+        let order = grant_order(&lanes);
+        let mut want = vec![Query; WriteGate::MAX_URGENT_RUN];
+        want.push(Normal);
+        want.extend([Query, Query]);
+        assert_eq!(want, order);
+    }
+
+    #[test]
+    fn backlog_runs_only_when_nothing_else_waits() {
+        use WorkerLane::*;
+        let order = grant_order(&[Backlog, Backlog, Normal, Normal, Normal, Normal, Normal, Normal]);
+        assert_eq!(&[Backlog, Backlog], &order[6..]);
+    }
+
+    #[test]
+    fn cancelled_waiter_leaves_its_lane() {
+        for lane in WorkerLane::ALL {
+            let gate = Arc::new(WriteGate::new());
+            gate.enter(WorkerLane::Normal, &CancelToken::none()).unwrap();
+            let src = Arc::new(br_core::CancelSource::new());
+            let g = gate.clone();
+            let tok = src.token();
+            let h = thread::spawn(move || g.enter(lane, &tok));
+            wait_until(|| gate.state().waiting[lane.index()] == 1);
+            src.cancel();
+            let res = h.join().unwrap();
+            assert!(matches!(res, Err(WorkerError::Cancelled)), "{lane:?}");
+            let st = gate.state();
+            assert_eq!([0usize; WorkerLane::COUNT], st.waiting, "{lane:?}");
+            assert!(st.held);
+            gate.exit();
+            assert!(!gate.state().held);
+        }
     }
 }

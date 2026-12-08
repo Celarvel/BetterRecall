@@ -33,7 +33,7 @@ use crate::native::{current_thread_cpu_ms, tick_count64};
 use crate::privacy::{RedactionMasks, RedactionOptions, Redactor};
 use crate::seams::KeyframeSubsystem;
 use crate::util::AgentLog;
-use crate::worker::{WorkerClient, WorkerError};
+use crate::worker::{WorkerClient, WorkerError, WorkerLane};
 
 /// Reads text of a BGRA keyframe (worker's `ocr` op). Abstracted for tests (`IKeyframeReader`).
 pub trait KeyframeReader: Send + Sync {
@@ -46,6 +46,26 @@ pub trait KeyframeReader: Send + Sync {
         entities: bool,
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError>;
+
+    /// 0.4.6 P2: [`Self::read`] in a worker priority lane. Fakes ignore the lane.
+    #[allow(clippy::too_many_arguments)]
+    fn read_in(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        entities: bool,
+        _lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        self.read(bgra, width, height, stride, entities, ct)
+    }
+
+    /// 0.4.6 P2: a keyframe request is waiting for the worker; backlog work holds off.
+    fn keyframe_waiting(&self) -> bool {
+        false
+    }
 
     /// True when the reader is already warm and `ready()` will return without blocking.
     fn is_ready(&self) -> bool {
@@ -60,6 +80,19 @@ pub trait KeyframeReader: Send + Sync {
     /// 0.4.5: stable id of the primary OCR text recogniser reported in `WorkerHello.ocr_model`.
     fn ocr_model(&self) -> Option<String> {
         None
+    }
+}
+
+/// 0.4.6 P2 (V-Q12): a sample or mask read of a screen unchecked this long goes in the
+/// Keyframe lane.
+pub const UNCHECKED_PROMOTE_MS: i64 = 30_000;
+
+/// 0.4.6 P2: lane of a sample / mask-only read whose screen became unchecked at `unchecked_since`
+/// (tick ms, `None` when checked).
+pub fn sample_lane(unchecked_since: Option<i64>, now: i64) -> WorkerLane {
+    match unchecked_since {
+        Some(t) if now.saturating_sub(t) > UNCHECKED_PROMOTE_MS => WorkerLane::Keyframe,
+        _ => WorkerLane::Sample,
     }
 }
 
@@ -85,6 +118,24 @@ impl KeyframeReader for WorkerKeyframeReader {
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
         self.worker.ocr(bgra, width, height, stride, entities, ct)
+    }
+
+    fn read_in(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        entities: bool,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        self.worker
+            .ocr_in(bgra, width, height, stride, entities, lane, ct)
+    }
+
+    fn keyframe_waiting(&self) -> bool {
+        self.worker.keyframe_waiting()
     }
 
     fn is_ready(&self) -> bool {
@@ -446,6 +497,19 @@ impl PipelineInner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .untracked(monitor)
+    }
+
+    /// 0.4.6 P2: worker lane of a pipeline OCR. Keyframes use the Keyframe lane, samples and
+    /// mask-only reads the Sample lane, except the read of a screen unchecked for longer than
+    /// [`UNCHECKED_PROMOTE_MS`] (V-Q12), so replay masks cannot lag without bound.
+    fn ocr_lane(&self, keyframe: bool, monitor: i32) -> WorkerLane {
+        if keyframe {
+            return WorkerLane::Keyframe;
+        }
+        let ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        let since = ms.unchecked_at.get(&monitor).copied();
+        drop(ms);
+        sample_lane(since, tick_count64())
     }
 
     fn monitor_unchecked(&self, monitor: i32) -> bool {
@@ -1656,7 +1720,8 @@ fn read_ocr(
             });
         let tok = cs.token();
         let sw = Instant::now();
-        let read_res = reader.read(&copy, g.width, g.height, g.stride, entities, &tok);
+        let lane = inner.ocr_lane(g.request.keyframe, g.monitor);
+        let read_res = reader.read_in(&copy, g.width, g.height, g.stride, entities, lane, &tok);
         cs.cancel();
         if !matches!(read_res, Err(WorkerError::Cancelled)) {
             let loading = matches!(read_res, Err(ref e) if e.model_loading());

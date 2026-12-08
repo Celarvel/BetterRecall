@@ -17,7 +17,7 @@ use crate::native::tick_count64;
 use crate::scheduling::governance::{Governance, GovernanceInputs};
 use crate::seams::{ImageDecoder, UnavailableImageDecoder, commonly_decodable};
 use crate::util::AgentLog;
-use crate::worker::{WorkerClient, WorkerError};
+use crate::worker::{WorkerClient, WorkerError, WorkerLane};
 
 /// Minimal store surface used by [`EmbeddingScheduler`] (implemented for `EncryptedStore` and test fakes).
 pub trait EmbeddingStore: Send + Sync {
@@ -129,6 +129,8 @@ impl EmbeddingScheduler {
     /// 0.4.6 P0: jobs taken from the store per call. Small, so a new capture does not wait
     /// behind a long in-memory batch of backlog jobs.
     pub const TAKE_BATCH: usize = 8;
+    /// 0.4.6 P2: wait before the next step while a keyframe waits for the worker.
+    pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
 
     pub fn new(
         store: StoreProvider,
@@ -675,6 +677,14 @@ impl EmbeddingScheduler {
                 } else {
                     Some(0)
                 };
+                // 0.4.6 P2: stale jobs hold off while a keyframe waits for the worker.
+                if let Some(i) = next {
+                    if !q.queue[i].fresh && self.inner.worker.keyframe_waiting() {
+                        drop(q);
+                        self.set_decision("keyframe-first");
+                        return Self::KEYFRAME_FIRST_RETRY;
+                    }
+                }
                 let Some(j) = next.and_then(|i| q.queue.remove(i)) else {
                     if hold_images && !q.queue.is_empty() {
                         drop(q);
@@ -859,6 +869,15 @@ impl EmbeddingScheduler {
         true
     }
 
+    /// 0.4.6 P2: fresh (pending) captures go in the Keyframe lane, stale jobs in Backlog.
+    pub fn lane_for(job: &PendingJob) -> WorkerLane {
+        if job.fresh {
+            WorkerLane::Keyframe
+        } else {
+            WorkerLane::Backlog
+        }
+    }
+
     fn process_job(
         &self,
         store: &Arc<dyn EmbeddingStore>,
@@ -866,6 +885,7 @@ impl EmbeddingScheduler {
         s: &Settings,
         ct: &CancelToken,
     ) -> Result<(), JobErr> {
+        let lane = Self::lane_for(job);
         if self.embeds_image(job, s) {
             let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref()) else {
                 let _ = store.fail_embedding(&job.id, "no image");
@@ -884,7 +904,7 @@ impl EmbeddingScheduler {
             let r = if commonly_decodable(mime) {
                 self.inner
                     .worker
-                    .embed_image(img, mime, nsfw, s.privacy.nsfw_grid, detector, ct)
+                    .embed_image_in(img, mime, nsfw, s.privacy.nsfw_grid, detector, lane, ct)
                     .map_err(JobErr::Worker)?
             } else {
                 let (mut px, w, h) = self
@@ -892,12 +912,13 @@ impl EmbeddingScheduler {
                     .decoder
                     .decode_bgra(img, mime)
                     .map_err(JobErr::Local)?;
-                let res = self.inner.worker.embed_bgra(
+                let res = self.inner.worker.embed_bgra_in(
                     &px,
                     (w, h),
                     nsfw,
                     s.privacy.nsfw_grid,
                     detector,
+                    lane,
                     ct,
                 );
                 px.zeroize();
@@ -928,7 +949,7 @@ impl EmbeddingScheduler {
             let t = self
                 .inner
                 .worker
-                .embed_text_labelled(text, "document", ct)
+                .embed_text_in(text, "document", lane, ct)
                 .map_err(JobErr::Worker)?;
             let space =
                 self.space_for(t.vector.len() as i32, t.model.as_deref(), t.revision.as_deref())?;

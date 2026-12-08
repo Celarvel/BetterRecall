@@ -3,6 +3,7 @@
 
 //! Typed worker operations on top of [`WorkerSupervisor`] (`WorkerClient.cs`).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use br_contracts::{
 use br_core::{CancelToken, EmbedError, QueryEmbedder};
 use zeroize::Zeroize;
 
-use crate::worker::worker_connection::{WorkerError, WorkerReply};
+use crate::worker::worker_connection::{WorkerError, WorkerLane, WorkerReply};
 use crate::worker::worker_supervisor::WorkerSupervisor;
 
 #[derive(Debug, Clone)]
@@ -126,10 +127,23 @@ impl Drop for ScreenReadGuard<'_> {
     }
 }
 
+/// 0.4.6 P2: counts one call waiting or running in its lane until dropped.
+struct LaneGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl Drop for LaneGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Typed worker operations on top of [`WorkerSupervisor`]. Starts the worker on demand.
 pub struct WorkerClient {
     supervisor: Arc<WorkerSupervisor>,
     screen_reads: ScreenReadsFirst,
+    /// 0.4.6 P2: calls per [`WorkerLane`] between `call` start and reply.
+    lanes_waiting: [AtomicUsize; WorkerLane::COUNT],
 }
 
 impl WorkerClient {
@@ -137,7 +151,19 @@ impl WorkerClient {
         Self {
             supervisor,
             screen_reads: ScreenReadsFirst::new(),
+            lanes_waiting: Default::default(),
         }
+    }
+
+    /// 0.4.6 P2: calls currently waiting or running in `lane`.
+    pub fn lane_waiting(&self, lane: WorkerLane) -> usize {
+        self.lanes_waiting[lane.index()].load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 P2: a keyframe (or fresh capture) request is waiting or running. Backlog work
+    /// (stale embeds, reindex OCR) holds off while this is true.
+    pub fn keyframe_waiting(&self) -> bool {
+        self.lane_waiting(WorkerLane::Keyframe) > 0
     }
 
     pub fn supervisor(&self) -> &Arc<WorkerSupervisor> {
@@ -149,10 +175,13 @@ impl WorkerClient {
         req: WorkerRequest,
         payload: &[u8],
         ct: &CancelToken,
-        urgent: bool,
+        lane: WorkerLane,
     ) -> Result<WorkerReply, WorkerError> {
+        let counter = &self.lanes_waiting[lane.index()];
+        counter.fetch_add(1, Ordering::AcqRel);
+        let _lane = LaneGuard { counter };
         let conn = self.supervisor.ensure(ct)?;
-        let reply = conn.send(req, payload, ct, urgent)?;
+        let reply = conn.send_in(req, payload, ct, lane)?;
         if !reply.header.ok {
             return Err(WorkerError::Reply(
                 reply
@@ -180,6 +209,29 @@ impl WorkerClient {
         nsfw_detector: Option<f64>,
         ct: &CancelToken,
     ) -> Result<ImageEmbedResult, WorkerError> {
+        self.embed_image_in(
+            image,
+            mime,
+            nsfw_threshold,
+            nsfw_grid,
+            nsfw_detector,
+            WorkerLane::Normal,
+            ct,
+        )
+    }
+
+    /// 0.4.6 P2: [`Self::embed_image`] in `lane`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn embed_image_in(
+        &self,
+        image: &[u8],
+        mime: &str,
+        nsfw_threshold: Option<f64>,
+        nsfw_grid: i32,
+        nsfw_detector: Option<f64>,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<ImageEmbedResult, WorkerError> {
         let format = match mime {
             "image/webp" => "webp",
             "image/jpeg" => "jpeg",
@@ -197,7 +249,7 @@ impl WorkerClient {
             nsfw_detector,
             ..Default::default()
         };
-        let reply = self.call(req, image, ct, false)?;
+        let reply = self.call(req, image, ct, lane)?;
         Ok(image_embed_result(reply))
     }
 
@@ -208,6 +260,29 @@ impl WorkerClient {
         nsfw_threshold: Option<f64>,
         nsfw_grid: i32,
         nsfw_detector: Option<f64>,
+        ct: &CancelToken,
+    ) -> Result<ImageEmbedResult, WorkerError> {
+        self.embed_bgra_in(
+            bgra,
+            dims,
+            nsfw_threshold,
+            nsfw_grid,
+            nsfw_detector,
+            WorkerLane::Normal,
+            ct,
+        )
+    }
+
+    /// 0.4.6 P2: [`Self::embed_bgra`] in `lane`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn embed_bgra_in(
+        &self,
+        bgra: &[u8],
+        dims: (i32, i32),
+        nsfw_threshold: Option<f64>,
+        nsfw_grid: i32,
+        nsfw_detector: Option<f64>,
+        lane: WorkerLane,
         ct: &CancelToken,
     ) -> Result<ImageEmbedResult, WorkerError> {
         let (width, height) = dims;
@@ -223,7 +298,7 @@ impl WorkerClient {
             nsfw_detector,
             ..Default::default()
         };
-        let reply = self.call(req, bgra, ct, false)?;
+        let reply = self.call(req, bgra, ct, lane)?;
         Ok(image_embed_result(reply))
     }
 
@@ -242,6 +317,23 @@ impl WorkerClient {
         kind: &str,
         ct: &CancelToken,
     ) -> Result<TextEmbedResult, WorkerError> {
+        let lane = if kind == "query" {
+            WorkerLane::Query
+        } else {
+            WorkerLane::Normal
+        };
+        self.embed_text_in(text, kind, lane, ct)
+    }
+
+    /// 0.4.6 P2: [`Self::embed_text_labelled`] in `lane` (the scheduler: fresh -> Keyframe,
+    /// stale -> Backlog).
+    pub fn embed_text_in(
+        &self,
+        text: &str,
+        kind: &str,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<TextEmbedResult, WorkerError> {
         let req = WorkerRequest {
             id: 0,
             op: "embed_text".to_string(),
@@ -249,7 +341,7 @@ impl WorkerClient {
             kind: Some(kind.to_string()),
             ..Default::default()
         };
-        let reply = self.call(req, &[], ct, kind == "query")?;
+        let reply = self.call(req, &[], ct, lane)?;
         Ok(TextEmbedResult {
             vector: BinaryFrame::bytes_to_floats(&reply.payload),
             model: reply.header.model,
@@ -281,7 +373,7 @@ impl WorkerClient {
             language: Some(language.to_string()),
             ..Default::default()
         };
-        let res = self.call(req, &bytes, ct, false);
+        let res = self.call(req, &bytes, ct, WorkerLane::Normal);
         bytes.zeroize();
         let reply = res?;
         reply
@@ -299,6 +391,21 @@ impl WorkerClient {
         entities: bool,
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
+        self.ocr_in(bgra, width, height, stride, entities, WorkerLane::Normal, ct)
+    }
+
+    /// 0.4.6 P2: [`Self::ocr`] in `lane`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ocr_in(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        entities: bool,
+        lane: WorkerLane,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
         let req = WorkerRequest {
             id: 0,
             op: "ocr".to_string(),
@@ -310,7 +417,7 @@ impl WorkerClient {
             ..Default::default()
         };
         let _read = self.screen_reads.read();
-        let reply = self.call(req, bgra, ct, false)?;
+        let reply = self.call(req, bgra, ct, lane)?;
         reply
             .header
             .ocr
