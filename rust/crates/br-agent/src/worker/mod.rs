@@ -15,7 +15,7 @@ pub use worker_client::{
 };
 pub use worker_connection::{
     CRASHED_ELSEWHERE_MESSAGE, NOT_SENT_MESSAGE, PipeWorkerStream, STOPPED_MESSAGE,
-    WorkerConnection, WorkerError, WorkerReply, WorkerStream, WriteGateState,
+    WorkerConnection, WorkerError, WorkerLane, WorkerReply, WorkerStream, WriteGateState,
 };
 pub use worker_settings_diff::WorkerSettingsDiff;
 pub use worker_supervisor::{ProcessWorkerLauncher, WorkerLauncher, WorkerSupervisor};

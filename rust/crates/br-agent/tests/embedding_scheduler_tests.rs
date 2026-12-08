@@ -20,7 +20,7 @@ use br_agent::scheduling::{
     EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, UserNotificationState,
 };
 use br_agent::worker::worker_supervisor::SupervisorOptions;
-use br_agent::worker::{WorkerClient, WorkerError, WorkerSupervisor};
+use br_agent::worker::{WorkerClient, WorkerError, WorkerLane, WorkerSupervisor};
 
 use common::{
     FakeStore, FakeWorker, RealStore, busy_inputs, cancel_after, default_hello, idle_inputs,
@@ -1568,6 +1568,89 @@ fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
     assert_eq!(10.0, g.vectors[&with_text][0], "text vector (the fake encodes its length)");
     assert_eq!(0, launcher.seen_count("embed_image", None));
     drop(g);
+    sched.stop();
+    sup.dispose();
+}
+
+// 0.4.6 P2
+#[test]
+fn fresh_job_uses_keyframe_lane_and_stale_uses_backlog() {
+    let mut job = br_contracts::PendingJob {
+        id: "s1".to_string(),
+        kind: br_contracts::CaptureKind::Screen,
+        image: Some(vec![1, 2, 3]),
+        image_mime: Some("image/webp".to_string()),
+        text: None,
+        fresh: true,
+    };
+    assert_eq!(WorkerLane::Keyframe, EmbeddingScheduler::lane_for(&job));
+    job.fresh = false;
+    assert_eq!(WorkerLane::Backlog, EmbeddingScheduler::lane_for(&job));
+}
+
+// 0.4.6 P2
+#[test]
+fn scheduler_holds_stale_jobs_while_keyframe_waits() {
+    let store = FakeStore::new();
+    let stale = store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let running = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let r_cb = running.clone();
+    let g_cb = gate.clone();
+    let launcher = FakeWorker::new();
+    launcher.set_handler(move |req, _| {
+        if req.op == "ocr" {
+            r_cb.fetch_add(1, Ordering::AcqRel);
+            let (l, cv) = &*g_cb;
+            let mut g = l.lock().unwrap();
+            while !*g {
+                let (g2, _) = cv.wait_timeout(g, Duration::from_secs(10)).unwrap();
+                g = g2;
+            }
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let client = Arc::new(WorkerClient::new(sup.clone()));
+    let ct = cancel_after(Duration::from_secs(30));
+    client.prewarm(&ct.token()).unwrap();
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        client.clone(),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+
+    let c0 = client.clone();
+    let tok0 = ct.token();
+    let ocr = thread::spawn(move || {
+        let px = vec![0u8; 4 * 4 * 4];
+        c0.ocr_in(&px, 4, 4, 16, false, WorkerLane::Keyframe, &tok0)
+    });
+    assert!(until(
+        || running.load(Ordering::Acquire) >= 1,
+        Duration::from_secs(10)
+    ));
+    assert!(client.keyframe_waiting());
+
+    let wait = sched.step(&ct.token());
+    assert_eq!(EmbeddingScheduler::KEYFRAME_FIRST_RETRY, wait);
+    assert_eq!("keyframe-first", sched.last_decision());
+    assert_eq!(1, sched.queued());
+    assert!(!store.inner.lock().unwrap().vectors.contains_key(&stale));
+
+    {
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    }
+    let _ = ocr.join().unwrap();
+    assert!(!client.keyframe_waiting());
+
+    sched.step(&ct.token());
+    assert!(store.inner.lock().unwrap().vectors.contains_key(&stale));
     sched.stop();
     sup.dispose();
 }

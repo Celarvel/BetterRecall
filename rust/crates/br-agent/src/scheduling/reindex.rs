@@ -18,7 +18,7 @@ use crate::privacy::{RedactionOptions, Redactor};
 use crate::scheduling::governance::{Governance, GovernanceDecision, GovernanceInputs};
 use crate::seams::ImageDecoder;
 use crate::util::AgentLog;
-use crate::worker::WorkerError;
+use crate::worker::{WorkerError, WorkerLane};
 
 /// Store meta key persisting user acceptance across restarts.
 pub const META_REINDEX_ACTIVE: &str = "reindex_active";
@@ -333,6 +333,8 @@ impl ReindexRunner {
     pub const OFFER_REFRESH_MS: i64 = 5 * 60 * 1000;
     pub const TRANSIENT_BACKOFF: Duration = Duration::from_secs(15);
     pub const ACTIVE_PACE_DELAY: Duration = Duration::from_secs(1);
+    /// 0.4.6 P2: wait before the next OCR while a keyframe waits for the worker.
+    pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
     pub const EMBED_POLL_DELAY: Duration = Duration::from_secs(2);
 
     #[allow(clippy::too_many_arguments)]
@@ -898,6 +900,10 @@ impl ReindexRunner {
                     return Duration::ZERO;
                 }
             }
+            // 0.4.6 P2: reindex OCR is backlog work; it waits while a keyframe waits.
+            if reader.keyframe_waiting() {
+                return Self::KEYFRAME_FIRST_RETRY;
+            }
             if !reindex_allowed(&(self.inner.settings)(), br_integrity::is_release_build()) {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 if !st.fake_skip_logged {
@@ -946,7 +952,8 @@ impl ReindexRunner {
                 }
             };
 
-            let ocr_res = reader.read(&bgra, w, h, w * 4, red.ner_wanted(), ct);
+            let ocr_res =
+                reader.read_in(&bgra, w, h, w * 4, red.ner_wanted(), WorkerLane::Backlog, ct);
             bgra.zeroize();
             match ocr_res {
                 Ok(res) => {
