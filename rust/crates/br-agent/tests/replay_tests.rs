@@ -1149,9 +1149,199 @@ fn a10_late_packet_of_the_old_session_is_dropped_after_clear() {
 
 #[test]
 fn a11_locked_bytes_cover_rings_and_snapshot() {
+    // 0.4.6 N3: each ring once, plus the export scratch and the audio ring.
     let ring = ReplayEngine::ring_capacity(8000, 120);
-    assert!(ReplayEngine::locked_bytes(8000, 120, 4) >= ring * 4 * 2);
+    assert_eq!(
+        ring * 4 + (16 << 20) + (8 << 20),
+        ReplayEngine::locked_bytes(8000, 120, 4)
+    );
     assert!(ReplayEngine::locked_bytes(8000, 120, 1) > ReplayEngine::locked_bytes(8000, 30, 1));
+}
+
+#[test]
+fn start_capture_reserve_skips_ring_when_replay_off() {
+    let mut s = Settings::default();
+    s.replay.enabled = false;
+    s.audio.system = false;
+    s.audio.mic = false;
+    assert_eq!(0, ReplayEngine::reserve_bytes(&s, 3));
+    s.audio.system = true;
+    assert_eq!(br_agent::replay::replay_engine::AUDIO_RING_BYTES, ReplayEngine::reserve_bytes(&s, 3));
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 6000;
+    s.replay.seconds = 120;
+    s.replay.layout = "composited".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(6000, 120, 1), ReplayEngine::reserve_bytes(&s, 3));
+}
+
+#[test]
+fn start_capture_reserve_counts_monitors_only_per_monitor() {
+    let mut s = Settings::default();
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 2000;
+    s.replay.seconds = 60;
+    s.replay.layout = "perMonitor".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 3), ReplayEngine::reserve_bytes(&s, 3));
+    s.replay.layout = "composited".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 1), ReplayEngine::reserve_bytes(&s, 3));
+}
+
+#[test]
+fn lite_builds_no_ring_and_reserves_nothing() {
+    let mut stored = Settings::default();
+    stored.inference.edition = "lite".to_string();
+    stored.replay.enabled = true;
+    let e = br_contracts::edition::effective_settings(&stored, 26100);
+    assert!(!e.replay.enabled);
+    assert!(!e.audio.system && !e.audio.mic);
+    assert_eq!(0, ReplayEngine::reserve_bytes(&e, 4));
+}
+
+#[test]
+fn working_set_floor_follows_locked_bytes_down() {
+    use br_agent::security::MemoryIsolation;
+    let (min_hi, max_hi) = MemoryIsolation::floor_sizes(300 << 20);
+    let (min_lo, max_lo) = MemoryIsolation::floor_sizes(8 << 20);
+    assert_eq!((300 + 96) << 20, min_hi);
+    assert_eq!(min_hi + (512 << 20), max_hi);
+    assert!(min_lo < min_hi && max_lo < max_hi);
+    assert_eq!(MemoryIsolation::floor_sizes(0), MemoryIsolation::floor_sizes(-5));
+    assert_eq!(96 << 20, MemoryIsolation::floor_sizes(0).0);
+}
+
+#[test]
+fn ring_budget_clamps_bitrate() {
+    let budget = ReplayEngine::ring_budget_bytes(false);
+    assert!(budget.is_some());
+    // Defaults (6000 kbps, 120 s, one stream) fit unchanged.
+    assert_eq!(6000, ReplayEngine::budget_kbps(6000, 120, 1, budget));
+    // Full Steam Ahead on 3 monitors: clamped so all rings fit the budget.
+    let k = ReplayEngine::budget_kbps(35_000, 120, 3, budget);
+    assert!(k < 35_000 && k >= 500);
+    assert!(ReplayEngine::ring_capacity(k, 120) * 3 <= budget.unwrap());
+    assert!(ReplayEngine::ring_capacity(k + 10, 120) * 3 > budget.unwrap());
+    // Modes above Normal: no cap.
+    assert_eq!(None, ReplayEngine::ring_budget_bytes(true));
+    assert_eq!(35_000, ReplayEngine::budget_kbps(35_000, 120, 3, None));
+    // Never below the settings minimum.
+    assert_eq!(500, ReplayEngine::budget_kbps(50_000, 3600, 8, budget));
+}
+
+#[test]
+fn reserve_bytes_follow_the_ring_budget() {
+    let mut s = Settings::default();
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 35_000;
+    s.replay.seconds = 120;
+    s.replay.layout = "perMonitor".to_string();
+    let k = ReplayEngine::budget_kbps(35_000, 120, 3, ReplayEngine::ring_budget_bytes(false));
+    assert_eq!(ReplayEngine::locked_bytes(k, 120, 3), ReplayEngine::reserve_bytes(&s, 3));
+}
+
+// 0.4.6 N3: export reads the live ring one fragment at a time.
+
+fn n3_video_ring(window: Duration, capacity: usize, seconds: i64) -> PacketRing {
+    let seq = av1_seq_header_obu();
+    let ring = PacketRing::new(capacity, window, false).unwrap();
+    for i in 0..seconds * 10 {
+        let key = i % 10 == 0;
+        ring.write(&make_av1_frame(&seq, key, i as u8), 1000 * SEC + i * SEC / 10, key, 0);
+    }
+    ring
+}
+
+#[test]
+fn pinned_packets_survive_time_eviction() {
+    let seq = av1_seq_header_obu();
+    let ring = n3_video_ring(Duration::from_secs(5), 1 << 20, 10);
+    let view = br_agent::replay::RingView::new(&ring, i64::MIN);
+    let index: Vec<br_agent::replay::RingPacket> = br_agent::replay::PacketSource::packets(&view).to_vec();
+    assert!(!index.is_empty());
+    for i in 100..150i64 {
+        let key = i % 10 == 0;
+        ring.write(&make_av1_frame(&seq, key, i as u8), 1000 * SEC + i * SEC / 10, key, 0);
+    }
+    let mut out = br_agent::replay::LockedScratch::new(false);
+    assert!(ring.read_into(&index[..10], &mut out).is_ok());
+    assert_eq!(index[..10].iter().map(|p| p.length).sum::<usize>(), out.bytes().len());
+    drop(view);
+    // Unpinned: the next write evicts by time again.
+    ring.write(&make_av1_frame(&seq, true, 1), 1000 * SEC + 150 * SEC / 10, true, 0);
+    assert!(ring.read_into(&index[..10], &mut out).is_err());
+}
+
+#[test]
+fn read_into_fails_after_capacity_eviction() {
+    let ring = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
+    let big = vec![7u8; 300 * 1024];
+    for i in 0..3i64 {
+        assert!(ring.write(&big, i * SEC, true, 0));
+    }
+    let (index, _pin) = ring.index(i64::MIN);
+    assert!(!index.is_empty());
+    for i in 3..8i64 {
+        assert!(ring.write(&big, i * SEC, true, 0));
+    }
+    let mut out = br_agent::replay::LockedScratch::new(false);
+    assert_eq!(
+        Err(br_agent::replay::RingMoved),
+        ring.read_into(&index[..1], &mut out)
+    );
+}
+
+#[test]
+fn read_into_fails_after_panic_clear() {
+    let ring = n3_video_ring(Duration::ZERO, 1 << 20, 3);
+    let (index, _pin) = ring.index(i64::MIN);
+    ring.clear();
+    let mut out = br_agent::replay::LockedScratch::new(false);
+    assert!(ring.read_into(&index[..1], &mut out).is_err());
+    let seq = av1_seq_header_obu();
+    ring.write(&make_av1_frame(&seq, true, 9), 2000 * SEC, true, 0);
+    assert!(ring.read_into(&index[..1], &mut out).is_err());
+}
+
+#[test]
+fn ring_view_mux_equals_snapshot_mux() {
+    let seq = av1_seq_header_obu();
+    let ring = n3_video_ring(Duration::ZERO, 1 << 20, 3);
+    let snap = ring.snapshot(0);
+    let view = br_agent::replay::RingView::new(&ring, 0);
+    fn mux(seq: &[u8], samples: &dyn br_agent::replay::PacketSource) -> Vec<u8> {
+        let tracks = vec![MuxTrack {
+            kind: TrackKind::Video,
+            codec: "av01".to_string(),
+            video_codec: Some(VideoCodec::Av1),
+            width: 1280,
+            height: 720,
+            sample_rate: 0,
+            channels: 0,
+            config: Av1::build_av1c(seq).unwrap(),
+            default_duration_100ns: SEC / 10,
+            samples,
+            formats: None,
+            fps: 0,
+        }];
+        let mut data = Vec::new();
+        Fmp4Writer::write(&mut data, &tracks).unwrap();
+        data
+    }
+    let a = mux(&seq, &snap);
+    let b = mux(&seq, &view);
+    assert!(!a.is_empty());
+    assert_eq!(a, b);
+}
+
+#[test]
+fn scratch_is_zeroed_on_wipe() {
+    let ring = n3_video_ring(Duration::ZERO, 1 << 20, 1);
+    let (index, _pin) = ring.index(i64::MIN);
+    let mut out = br_agent::replay::LockedScratch::new(false);
+    ring.read_into(&index, &mut out).unwrap();
+    assert!(!out.all_zero_for_test());
+    out.wipe();
+    assert!(out.all_zero_for_test());
+    assert!(out.bytes().is_empty());
 }
 
 // =========================================================================

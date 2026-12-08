@@ -26,6 +26,8 @@ pub struct RingPacket {
     pub pts: i64,
     pub key: bool,
     pub format: i32,
+    /// 0.4.6 N3: write order in the ring (never reused, also not after `clear`).
+    pub seq: u64,
 }
 
 struct RingInner {
@@ -33,6 +35,28 @@ struct RingInner {
     committed: usize,
     head: usize,
     packets: VecDeque<RingPacket>,
+    next_seq: u64,
+    /// 0.4.6 N3: time eviction keeps packets with `seq >= pin_seq` while an export reads them.
+    pin_seq: Option<u64>,
+}
+
+/// 0.4.6 N3: the ring dropped packets an export still needed (capacity eviction or panic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingMoved;
+
+/// Clears the ring's export pin on drop.
+pub struct RingPin<'a> {
+    ring: &'a PacketRing,
+}
+
+impl Drop for RingPin<'_> {
+    fn drop(&mut self) {
+        self.ring
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pin_seq = None;
+    }
 }
 
 // SAFETY: `base` points to VirtualAlloc'd memory owned exclusively by `RingInner` under `Mutex`.
@@ -89,6 +113,8 @@ impl PacketRing {
                 committed: 0,
                 head: 0,
                 packets: VecDeque::new(),
+                next_seq: 0,
+                pin_seq: None,
             }),
         })
     }
@@ -106,6 +132,11 @@ impl PacketRing {
 
     pub fn lock_failed(&self) -> bool {
         self.lock_failed.load(Ordering::Acquire)
+    }
+
+    /// True when committed chunks are `VirtualLock`ed.
+    pub fn lock_memory(&self) -> bool {
+        self.lock_memory
     }
 
     pub fn count(&self) -> usize {
@@ -171,12 +202,15 @@ impl PacketRing {
             std::ptr::copy_nonoverlapping(data.as_ptr(), g.base.add(offset), data.len());
         }
         g.head = offset + data.len();
+        let seq = g.next_seq;
+        g.next_seq += 1;
         g.packets.push_back(RingPacket {
             offset,
             length: data.len(),
             pts,
             key,
             format,
+            seq,
         });
         true
     }
@@ -212,7 +246,11 @@ impl PacketRing {
             return;
         }
         let cutoff = newest_pts.saturating_sub(self.window_ticks);
-        if let Some(idx) = window_start(&g.packets, cutoff) {
+        if let Some(mut idx) = window_start(&g.packets, cutoff) {
+            // 0.4.6 N3: never drop packets an export has pinned.
+            if let (Some(pin), Some(front)) = (g.pin_seq, g.packets.front()) {
+                idx = idx.min(pin.saturating_sub(front.seq) as usize);
+            }
             g.packets.drain(..idx);
         }
     }
@@ -278,10 +316,70 @@ impl PacketRing {
                 pts: p.pts,
                 key: p.key,
                 format: p.format,
+                seq: p.seq,
             });
             pos += p.length;
         }
         snap
+    }
+
+    /// 0.4.6 N3: descriptors (no bytes) of the packets [`Self::snapshot`] would copy, and a pin
+    /// that keeps them from time eviction until it drops or [`Self::advance_pin`] moves it.
+    pub fn index(&self, from_pts: i64) -> (Vec<RingPacket>, RingPin<'_>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let list: Vec<RingPacket> = if g.base.is_null() {
+            Vec::new()
+        } else {
+            match window_start(&g.packets, from_pts) {
+                Some(start) => g.packets.iter().skip(start).copied().collect(),
+                None => Vec::new(),
+            }
+        };
+        g.pin_seq = list.first().map(|p| p.seq);
+        (list, RingPin { ring: self })
+    }
+
+    /// 0.4.6 N3: copies the bytes of `pk` (packets from [`Self::index`], in order) into `out`
+    /// under the ring lock. Fails when the ring no longer holds `pk[0]`.
+    pub fn read_into(&self, pk: &[RingPacket], out: &mut LockedScratch) -> Result<(), RingMoved> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let total: usize = pk.iter().map(|p| p.length).sum();
+        out.prepare(total);
+        let Some(first) = pk.first() else {
+            return Ok(());
+        };
+        let last = pk[pk.len() - 1];
+        let present = !g.base.is_null()
+            && g.packets.front().is_some_and(|f| f.seq <= first.seq)
+            && g.packets.back().is_some_and(|b| b.seq >= last.seq);
+        if !present {
+            return Err(RingMoved);
+        }
+        let mut pos = 0usize;
+        for p in pk {
+            if p.offset + p.length > g.committed {
+                return Err(RingMoved);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    g.base.add(p.offset),
+                    out.buf.as_mut_ptr().add(pos),
+                    p.length,
+                );
+            }
+            pos += p.length;
+        }
+        Ok(())
+    }
+
+    /// 0.4.6 N3: the export is done with packets before `seq`; time eviction may drop them.
+    pub fn advance_pin(&self, seq: u64) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pin) = g.pin_seq
+            && seq > pin
+        {
+            g.pin_seq = Some(seq);
+        }
     }
 
     /// Returns the format ID of every live packet in the ring.
@@ -390,6 +488,7 @@ impl RingSnapshot {
                 pts,
                 key,
                 format,
+                seq: snap.packets.len() as u64,
             });
             pos += data.len();
         }
@@ -426,6 +525,89 @@ impl Drop for RingSnapshot {
                 }
             }
         }
+    }
+}
+
+/// 0.4.6 N3: reusable export buffer for one fragment. `VirtualLock`ed with `lock_memory`;
+/// zeroed (and unlocked) before it grows and on drop.
+pub struct LockedScratch {
+    buf: Vec<u8>,
+    len: usize,
+    lock_memory: bool,
+    locked: bool,
+}
+
+impl LockedScratch {
+    pub fn new(lock_memory: bool) -> Self {
+        Self {
+            buf: Vec::new(),
+            len: 0,
+            lock_memory,
+            locked: false,
+        }
+    }
+
+    /// Makes room for `size` bytes; the content is undefined until written.
+    pub fn prepare(&mut self, size: usize) {
+        if size > self.buf.len() {
+            self.release();
+            let cap = size.next_power_of_two().max(1 << 20);
+            self.buf = vec![0u8; cap];
+            if self.lock_memory {
+                if unsafe { VirtualLock(self.buf.as_ptr().cast::<c_void>(), cap) }.is_ok() {
+                    self.locked = true;
+                } else {
+                    let err = unsafe { GetLastError().0 };
+                    AgentLog::warn(&format!(
+                        "replay export VirtualLock failed ({err}): the clip being saved can be paged to disk"
+                    ));
+                }
+            }
+        }
+        self.len = size;
+    }
+
+    /// The bytes of the last fragment read.
+    pub fn bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+
+    /// Writable bytes of the current fragment (after [`Self::prepare`]).
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.buf[..self.len]
+    }
+
+    /// Zeroes the buffer in place (keeps it allocated and locked).
+    pub fn wipe(&mut self) {
+        self.buf.iter_mut().for_each(|b| *b = 0);
+        self.len = 0;
+    }
+
+    /// True when every byte is zero (for tests).
+    pub fn all_zero_for_test(&self) -> bool {
+        self.buf.iter().all(|&b| b == 0)
+    }
+
+    fn release(&mut self) {
+        if !self.buf.is_empty() {
+            let len = self.buf.len();
+            let ptr = self.buf.as_ptr();
+            self.buf.zeroize();
+            if self.locked {
+                unsafe {
+                    let _ = VirtualUnlock(ptr.cast::<c_void>(), len);
+                }
+            }
+        }
+        self.buf = Vec::new();
+        self.locked = false;
+        self.len = 0;
+    }
+}
+
+impl Drop for LockedScratch {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 

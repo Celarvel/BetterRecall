@@ -1457,10 +1457,14 @@ impl AgentHost {
         let s = self.settings();
         let lock_mem = s.security.memory_isolation;
         if lock_mem {
-            let ring =
-                (s.replay.bitrate_kbps as i64) * 1000 / 8 * (s.replay.seconds as i64 + 2) * 3
-                    + 4 * 1024 * 1024;
-            MemoryIsolation::reserve_working_set(ring);
+            // 0.4.6 N3: the replay's real locked bytes (each ring once), only when replay is on;
+            // the audio ring alone when replay is off; nothing in Lite without audio.
+            let outputs = if s.replay.enabled && s.replay.layout.eq_ignore_ascii_case("perMonitor") {
+                crate::capture::gpu_devices::GpuDevices::outputs().len() as i32
+            } else {
+                1
+            };
+            MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(&s, outputs));
         }
         if let Some(guard) = self.guard() {
             // 0.4.5: no UI Automation checks of browsers and password fields while nothing is
