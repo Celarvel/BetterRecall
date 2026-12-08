@@ -271,6 +271,25 @@ pub fn page_init(page: HWND) {
     }
 }
 
+/// 0.4.6 S5: the header could stay white (about 200 x 45 around the Back arrow and title) after
+/// a header title change or a button change, which the frame redraws partly or outside
+/// `WM_PAINT`. Invalidates the whole wizard so [`frame_proc`] darkens a full repaint. No
+/// `RDW_UPDATENOW`: `apply_buttons` posts `PSM_SETWIZBUTTONS`/`PSM_SHOWWIZBUTTONS`, and the
+/// queued `WM_PAINT` only comes once those posted messages have run, so the dark pass sees the
+/// final buttons and header. Light theme: does nothing.
+pub fn repaint_frame(any_child: HWND) {
+    if !is_dark() {
+        return;
+    }
+    let root = unsafe { GetAncestor(any_child, GA_ROOT) };
+    if root.0.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = RedrawWindow(Some(root), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+}
+
 unsafe extern "system" fn subclass_frame_child(child: HWND, lparam: LPARAM) -> BOOL {
     let class = class_name(child);
     unsafe {

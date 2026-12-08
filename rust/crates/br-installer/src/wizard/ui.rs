@@ -1074,6 +1074,8 @@ fn set_finish_header(hwnd: HWND, page_count: usize, header: &str) {
             Some(LPARAM(wide.as_ptr() as isize)),
         );
     }
+    // 0.4.6 S5: the new title must go through the dark pass.
+    crate::wizard::dark::repaint_frame(hwnd);
 }
 
 fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
@@ -1141,6 +1143,9 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
     }
     // N7: end pages (Finish, Cancelled, Uninstall Complete) show Finish alone, no dead Cancel.
     set_sheet_cancel(hwnd, buttons.cancel, !buttons.finish);
+    // 0.4.6 S5: every page activation and step runs here; repaint the header and button bar
+    // dark once the posted button changes have run (never on byte ticks, to avoid flicker).
+    crate::wizard::dark::repaint_frame(hwnd);
 }
 
 /// `PSWIZB_CANCEL`: the Cancel button for `PSM_SETBUTTONTEXTW`.
