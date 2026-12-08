@@ -781,6 +781,39 @@ fn stale_mask_samples_are_not_exported_while_text_redaction_is_on() {
 }
 
 #[test]
+fn index_replay_frames_skips_samples_with_stale_masks() {
+    let now = t0() + ChronoDuration::seconds(60);
+    let sampler = ReplaySampler::with_clock(Arc::new(move || now));
+    let start = now - ChronoDuration::seconds(20);
+    let at = |sec: i64| start + ChronoDuration::seconds(sec);
+    sampler.add(Sample { masks_age_ms: Some(0), ..make_sample(at(1), 0, 1) }, 130);
+    sampler.add(Sample { masks_age_ms: Some(9_000), ..make_sample(at(2), 1, 2) }, 130);
+    sampler.add(Sample { masks_age_ms: Some(4_000), ..make_sample(at(3), 2, 3) }, 130);
+    sampler.add(make_sample(at(4), 3, 4), 130);
+
+    let mut s = Settings::default();
+    s.ocr.enabled = true;
+    s.privacy.redact_passwords = true;
+    s.replay.sample_seconds = 5;
+    let kept = AgentHost::replay_index_samples(&sampler, start, now, &s);
+    assert_eq!(
+        vec![0, 2, 3],
+        kept.iter().map(|x| x.monitor).collect::<Vec<_>>()
+    );
+
+    // No text redaction: nothing to keep fresh, every sample is indexed.
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    assert_eq!(4, AgentHost::replay_index_samples(&sampler, start, now, &s).len());
+}
+
+#[test]
 fn due_per_monitor_with_jitter_slack() {
     let now = Arc::new(Mutex::new(t0()));
     let n_cb = now.clone();

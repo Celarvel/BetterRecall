@@ -280,7 +280,7 @@ impl ReplaySampleSink for ReplaySampler {
                 bytes: sample.bytes,
                 mime: sample.mime,
                 grabbed: None,
-                masks_age_ms: None,
+                masks_age_ms: sample.masks_age_ms,
             },
             keep_seconds,
         );
