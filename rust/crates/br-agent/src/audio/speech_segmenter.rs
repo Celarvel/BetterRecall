@@ -311,15 +311,21 @@ impl SpeechSegmenter {
 
         if self.silence_run >= Self::END_SILENCE_FRAMES {
             let drop_frames = (self.silence_run - Self::PRE_ROLL_FRAMES as i32) as usize;
-            let keep = seg_len.saturating_sub(drop_frames * Self::FRAME_SAMPLES);
-            self.emit(keep.max(Self::FRAME_SAMPLES), output);
-            if let Some(mut s) = self.seg.take() {
-                Pcm::wipe(&mut s);
+            let keep = seg_len
+                .saturating_sub(drop_frames * Self::FRAME_SAMPLES)
+                .max(Self::FRAME_SAMPLES)
+                .min(seg_len);
+            // 0.4.6 A1: zero and cut the dropped silence tail first, so emit() ends the
+            // segment instead of copying the tail into a new max-size buffer just to wipe it.
+            if let Some(seg) = self.seg.as_mut() {
+                seg[keep..].fill(0.0);
+                seg.truncate(keep);
             }
+            self.emit(keep, output);
             return;
         }
 
-        let max = ((self.max_segment_s)().max(5) * Self::RATE) as usize;
+        let max = ((self.max_segment_s)().clamp(5, 30) * Self::RATE) as usize;
         if seg_len >= max {
             let cut = if self.last_quiet_frame_end > (max * 2 / 3) as isize {
                 self.last_quiet_frame_end as usize

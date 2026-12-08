@@ -331,12 +331,13 @@ fn ca_s2_emitted_and_cleared_segments_leave_no_pcm() {
     let mut out = Vec::new();
     seg.push(&sine(16000), 0, &mut out);
     assert!(seg.active());
-    seg.push(&vec![0.0f32; 16000], 10_000_000, &mut out);
+    // 0.4.6 A1: a segment ends after 2 s of silence, so feed 2.5 s.
+    seg.push(&vec![0.0f32; 40000], 10_000_000, &mut out);
     assert_eq!(1, out.len());
     assert!(!seg.active());
     // Trailing frames stay as pre-roll while idle (by design); only clear() must wipe them.
 
-    seg.push(&sine(16000), 20_000_000, &mut out);
+    seg.push(&sine(16000), 35_000_000, &mut out);
     assert!(seg.active());
     seg.clear();
     assert!(!seg.active());
@@ -369,7 +370,9 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     let e_cb = entered.clone();
     let r_cb = release.clone();
     let backend = FakeBackend::new(move |pcm, _, _, _| {
-        let pre = pcm.len() == 16000;
+        // 0.4.6 A1: clips under 1.5 s are not sent, so the pre-purge clip is 2 s (32000
+        // samples) and the post-purge one 3 s.
+        let pre = pcm.len() == 32000;
         if pre {
             *e_cb.0.lock().unwrap() = true;
             e_cb.1.notify_all();
@@ -458,9 +461,9 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     thread::sleep(Duration::from_millis(200));
 
     src.enqueue_segment(SpeechSegment {
-        samples: vec![0.2f32; 32000],
+        samples: vec![0.2f32; 48000],
         start_qpc_100ns: now_qpc(),
-        duration_ms: 2000,
+        duration_ms: 3000,
         app: String::new(),
     });
     assert!(until(
@@ -1972,4 +1975,31 @@ fn transcriber_does_not_join_across_a_10_s_gap() {
     let (lens, rows) = run_join_case(segs, 3);
     assert_eq!(vec![80_000, 80_000, 80_000], lens);
     assert!(rows.iter().all(|r| r.duration_ms == 5_000));
+}
+
+#[test]
+fn joined_buffer_is_exact_size_and_wiped() {
+    let a = SpeechSegment {
+        samples: vec![0.5f32; 1000],
+        start_qpc_100ns: 0,
+        duration_ms: 62,
+        app: String::new(),
+    };
+    let b = SpeechSegment {
+        samples: vec![-0.5f32; 700],
+        start_qpc_100ns: 1_000_000,
+        duration_ms: 43,
+        app: String::new(),
+    };
+    let mut joined = Transcriber::join_pieces(&[&a, &b]);
+    let n = 1000 + Transcriber::COALESCE_SILENCE_SAMPLES + 700;
+    assert_eq!(n, joined.len());
+    assert_eq!(n, joined.capacity(), "joined buffer must not over-allocate");
+    assert!(joined[1000..1000 + Transcriber::COALESCE_SILENCE_SAMPLES]
+        .iter()
+        .all(|&x| x == 0.0));
+    Pcm::wipe(&mut joined);
+    assert!(joined.is_empty());
+    let raw = unsafe { std::slice::from_raw_parts(joined.as_ptr(), n) };
+    assert!(raw.iter().all(|&x| x == 0.0), "joined PCM was not wiped");
 }
