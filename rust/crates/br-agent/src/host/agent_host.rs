@@ -3724,7 +3724,9 @@ impl AgentHost {
     }
 
     /// 0.4.5-beta.part2: which of the OCR choice files this PC keeps for the settings `s`.
-    fn ocr_keep(models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
+    /// 0.4.6 S7: the wanted recogniser counts as ready only once the worker loaded it
+    /// (`cache\models-used.json`); until then the previous recogniser stays on disk too.
+    fn ocr_keep(&self, models_dir: &std::path::Path, s: &Settings) -> Vec<&'static str> {
         static HW: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
         let &(intel_npu, intel_gpu) = HW.get_or_init(|| {
             let gpu = crate::host::hardware_probe::HardwareProbe::probe_gpus()
@@ -3742,7 +3744,14 @@ impl AgentHost {
             intel_gpu,
         );
         let dir = models_dir.join("ocr");
-        br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| dir.join(f).is_file())
+        let used = br_contracts::ModelFileList::load(&DataPaths::models_used(&self.opt.home));
+        let loaded = used.components.get("ocr");
+        let model = br_contracts::ocr_models::OcrModel::resolve(&s.ocr.model, lite);
+        br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| {
+            let rec_wanted = wanted.iter().any(|w| *w == f) && f != model.dict();
+            dir.join(f).is_file()
+                && (!rec_wanted || loaded.is_some_and(|l| l.is_empty() || l.contains(f)))
+        })
     }
 
     /// Which of the NER model variant files this PC keeps for the settings `s`. A file counts as
@@ -3815,7 +3824,7 @@ impl AgentHost {
     /// `models_download` via `ocr_choice_gate` so a settings change right before or during
     /// `models download` never races `ModelsDirLock` or leaves the old variant behind.
     pub fn apply_ocr_choice(&self) {
-        let _gate = self
+        let gate = self
             .ocr_choice_gate
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -3824,7 +3833,7 @@ impl AgentHost {
         };
         let s = self.core.settings().current();
         let models_dir = DataPaths::models_dir(&self.opt.home, &s);
-        let keep = Self::ocr_keep(&models_dir, &s);
+        let keep = self.ocr_keep(&models_dir, &s);
         let ner_keep = Self::ner_keep(&models_dir, &catalog, &s);
         let lite = s.inference.edition.trim() == "lite";
         let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None);
@@ -3847,7 +3856,22 @@ impl AgentHost {
             keep.join(", "),
             ner_keep.join(", ")
         ));
+        // 0.4.6 S7: the kept set still holds the previous recogniser (it reads until the new one
+        // is on disk and loaded), so tidying first deletes nothing the worker reads with.
         self.tidy_models(&models_dir, &catalog);
+        // Fetch the chosen recogniser now (not 90 s later through the worker's report); the
+        // download refreshes `selection.json` and tidies again on success.
+        let ocr_dir = models_dir.join("ocr");
+        let missing: Vec<&str> =
+            keep.iter().copied().filter(|f| !ocr_dir.join(f).is_file()).collect();
+        drop(gate);
+        if !missing.is_empty() && ocr_dir.join("manifest.json").is_file() {
+            AgentLog::info(&format!("models: fetching chosen OCR files: {}", missing.join(", ")));
+            match self.models_download("ocr", &mut |_| {}, &CancelToken::none()) {
+                Ok(()) => AgentLog::info("models: chosen OCR files fetched"),
+                Err(e) => AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}")),
+            }
+        }
     }
 
     /// 0.4.5-beta.part3.hf1: writes the NER variant this PC uses into `selection.json` when
@@ -3913,7 +3937,7 @@ impl AgentHost {
         let chosen = chosen.filter(|_| bench_saw_siglip);
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(home));
         let cur = self.core.settings().current();
-        let ocr_keep = Self::ocr_keep(models_dir, &cur);
+        let ocr_keep = self.ocr_keep(models_dir, &cur);
         let ner_keep = Self::ner_keep(models_dir, catalog, &cur);
         let lite = cur.inference.edition.trim() == "lite";
         let emb_keep = Self::embedding_keep(models_dir, catalog, &cur, lite, chosen_precision);
@@ -4844,7 +4868,7 @@ impl AgentControl for AgentHost {
                 sel.keep_only_in(
                     "ocr",
                     &br_contracts::ocr_models::choice_files(),
-                    &Self::ocr_keep(&models_dir, &live_settings),
+                    &self.ocr_keep(&models_dir, &live_settings),
                 );
                 sel.keep_only_in(
                     "ner",
@@ -4927,7 +4951,7 @@ impl AgentControl for AgentHost {
                 // B3: refresh selection.json now that the chosen recogniser is on disk, then
                 // prune the previous recogniser before reporting "done".
                 let cur = self.core.settings().current();
-                let keep = Self::ocr_keep(&models_dir, &cur);
+                let keep = self.ocr_keep(&models_dir, &cur);
                 if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
                     sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
                 }) {

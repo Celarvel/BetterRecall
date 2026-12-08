@@ -2233,7 +2233,23 @@ impl RealState {
             return Ok(());
         }
         let res = self.ensure_ocr_inner();
-        crate::memory::log_step("load_ocr");
+        // 0.4.6 S7: the agent retries about every 2 s while a recogniser is missing; log the
+        // memory step on a load only and each distinct failure once.
+        static LAST_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let mut last = LAST_ERR.lock().unwrap_or_else(|e| e.into_inner());
+        match &res {
+            Ok(()) => {
+                *last = None;
+                crate::memory::log_step("load_ocr");
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if last.as_deref() != Some(msg.as_str()) {
+                    Log::warn(&format!("ocr not loaded: {msg}"));
+                    *last = Some(msg);
+                }
+            }
+        }
         res
     }
 
