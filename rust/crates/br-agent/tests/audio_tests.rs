@@ -1592,3 +1592,53 @@ fn replay_audio_gate_skips_only_near_silence() {
     assert!(!AudioReplayEncoder::is_near_silent_16(&loud_bytes));
     assert!(AudioReplayEncoder::is_near_silent_16(&[]));
 }
+
+// 0.4.6 A5 (F8): "not found" from GetDefaultAudioEndpoint is the fixed no-device text.
+#[test]
+fn not_found_maps_to_no_audio_device() {
+    use br_agent::audio::{NO_AUDIO_DEVICE, map_endpoint_error};
+    use windows::core::HRESULT;
+    assert_eq!(NO_AUDIO_DEVICE, map_endpoint_error(HRESULT(0x8007_0490_u32 as i32)));
+    let other = map_endpoint_error(HRESULT(0x8000_4005_u32 as i32));
+    assert_ne!(NO_AUDIO_DEVICE, other);
+    assert!(other.starts_with("GetDefaultAudioEndpoint: "), "{other}");
+}
+
+// 0.4.6 A5 (F8): one line when the flag turns on, one when it clears, none while it stays.
+#[test]
+fn mic_no_device_error_is_logged_once() {
+    use br_agent::audio::audio_devices::{DeviceSource, device_log_due};
+    let mut flag = false;
+    let mut lines = Vec::new();
+    for now in [true, true, true, false, false, true] {
+        if let Some(l) = device_log_due(DeviceSource::Mic, flag, now) {
+            lines.push(l);
+        }
+        flag = now;
+    }
+    assert_eq!(
+        vec![
+            "microphone: no recording device; transcription waits for one",
+            "microphone: recording device back",
+            "microphone: no recording device; transcription waits for one",
+        ],
+        lines
+    );
+    assert_eq!(
+        Some("system audio: no active output device, nothing to record"),
+        device_log_due(DeviceSource::System, false, true)
+    );
+    assert_eq!(None, device_log_due(DeviceSource::System, true, true));
+}
+
+// 0.4.6 A5 (F8): raw poll value to state; unavailable is never read as "no device".
+#[test]
+fn render_device_count_decoding() {
+    use br_agent::audio::audio_devices::{NOT_POLLED, RenderDevices, UNAVAILABLE};
+    assert_eq!(RenderDevices::Unknown, RenderDevices::from_raw(NOT_POLLED));
+    assert_eq!(RenderDevices::Unavailable, RenderDevices::from_raw(UNAVAILABLE));
+    assert_eq!(RenderDevices::Count(0), RenderDevices::from_raw(0));
+    assert_eq!(Some(2), RenderDevices::from_raw(2).count());
+    assert_eq!(None, RenderDevices::from_raw(UNAVAILABLE).count());
+    assert_eq!(None, RenderDevices::from_raw(NOT_POLLED).count());
+}

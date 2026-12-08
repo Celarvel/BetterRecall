@@ -28,7 +28,10 @@ use windows::Win32::System::Threading::{
 use windows::core::PCWSTR;
 use zeroize::Zeroize;
 
-use crate::audio::{AudioStore, LoopbackHub, Transcriber, TranscriptSource};
+use crate::audio::audio_devices::{
+    DEVICE_LIST_UNAVAILABLE, DeviceSource, RenderDevices, device_log_due, render_devices,
+};
+use crate::audio::{AudioStore, LoopbackHub, NO_AUDIO_DEVICE, Transcriber, TranscriptSource};
 use crate::capture::{
     CaptureService, CaptureServiceOptions, ImageCodec, ImageCodecDecoder, KeyframePipeline,
     KeyframeStore, MonitorSelection, WorkerKeyframeReader,
@@ -156,6 +159,12 @@ struct AudioSourcesState {
     mic_audio: Option<Arc<TranscriptSource>>,
     system_retry: RetryBackoff,
     mic_retry: RetryBackoff,
+    /// 0.4.6 A5 (F8): system audio wanted but no active output device.
+    system_no_device: bool,
+    /// 0.4.6 A5 (F8): microphone wanted but no recording device.
+    mic_no_device: bool,
+    /// A5: "device list unavailable" already logged.
+    device_list_note_logged: bool,
 }
 
 struct AutoUpdateHandle {
@@ -428,6 +437,9 @@ impl AgentHost {
                 mic_audio: None,
                 system_retry: RetryBackoff::new(2000, 120_000),
                 mic_retry: RetryBackoff::new(2000, 120_000),
+                system_no_device: false,
+                mic_no_device: false,
+                device_list_note_logged: false,
             }),
             audio_sync: Mutex::new(()),
             save_lock: Mutex::new(()),
@@ -1557,10 +1569,12 @@ impl AgentHost {
             if !want_system {
                 to_stop.extend(st.system_audio.take());
                 st.system_retry.succeeded();
+                st.system_no_device = false;
             }
             if !want_mic {
                 to_stop.extend(st.mic_audio.take());
                 st.mic_retry.succeeded();
+                st.mic_no_device = false;
             }
             (
                 want_system && st.system_audio.is_none() && st.system_retry.due(now),
@@ -1616,10 +1630,24 @@ impl AgentHost {
                     start(&src, "BetterRecall.TranscribeMic");
                     st.mic_audio = Some(src);
                     st.mic_retry.succeeded();
+                    if let Some(msg) = device_log_due(DeviceSource::Mic, st.mic_no_device, false) {
+                        AgentLog::info(msg);
+                    }
+                    st.mic_no_device = false;
                 }
                 Err(e) => {
                     let next_s = st.mic_retry.failed(now) / 1000;
-                    AgentLog::warn_err(&format!("microphone (retry in {next_s} s)"), &e);
+                    if e == NO_AUDIO_DEVICE {
+                        // A5 (F8): log once, keep the backoff retry.
+                        if let Some(msg) =
+                            device_log_due(DeviceSource::Mic, st.mic_no_device, true)
+                        {
+                            AgentLog::info(msg);
+                        }
+                        st.mic_no_device = true;
+                    } else {
+                        AgentLog::warn_err(&format!("microphone (retry in {next_s} s)"), &e);
+                    }
                 }
             }
         }
@@ -1637,16 +1665,60 @@ impl AgentHost {
     }
 
     fn audio_state(&self) -> AudioState {
-        let (system_src, mic_src, mic_lost) = {
-            let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+        let (system_src, mic_src, mic_lost, no_output, no_mic) = {
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+            // A5 (F8): output device count from the poll thread (one atomic read here).
+            if st.system_audio.is_some() {
+                let devices = render_devices();
+                if devices == RenderDevices::Unavailable && !st.device_list_note_logged {
+                    st.device_list_note_logged = true;
+                    AgentLog::info(DEVICE_LIST_UNAVAILABLE);
+                }
+                let none = devices.count() == Some(0);
+                if let Some(msg) = device_log_due(DeviceSource::System, st.system_no_device, none)
+                {
+                    AgentLog::info(msg);
+                }
+                st.system_no_device = none;
+            } else {
+                st.system_no_device = false;
+            }
             (
                 st.system_audio.is_some(),
                 st.mic_audio.is_some(),
                 st.mic_audio.as_ref().is_some_and(|m| m.mic_lost()),
+                st.system_no_device,
+                st.mic_no_device,
             )
         };
         // Loopback state read outside the audio_sources lock.
-        Self::audio_state_of(system_src, self.loopback.running(), mic_src, mic_lost)
+        Self::audio_state_with_devices(
+            system_src,
+            self.loopback.running(),
+            mic_src,
+            mic_lost,
+            no_output,
+            no_mic,
+        )
+    }
+
+    /// 0.4.6 A5 (F8): [`Self::audio_state_of`] plus the "no audio device" flags; a source with no
+    /// device reports off.
+    pub fn audio_state_with_devices(
+        system_src: bool,
+        loopback_running: bool,
+        mic_src: bool,
+        mic_lost: bool,
+        no_output_device: bool,
+        no_mic_device: bool,
+    ) -> AudioState {
+        let base = Self::audio_state_of(system_src, loopback_running, mic_src, mic_lost);
+        AudioState {
+            system: base.system && !no_output_device,
+            mic: base.mic && !no_mic_device,
+            no_output_device,
+            no_mic_device,
+        }
     }
 
     /// A13: system audio is on only while its loopback capture runs (not while it waits to
@@ -1660,6 +1732,7 @@ impl AgentHost {
         AudioState {
             system: system_src && loopback_running,
             mic: mic_src && !mic_lost,
+            ..AudioState::default()
         }
     }
 

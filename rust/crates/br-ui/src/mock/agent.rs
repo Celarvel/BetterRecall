@@ -953,6 +953,7 @@ impl AgentApi for MockAgent {
             audio: AudioState {
                 system: st.settings.audio.system,
                 mic: st.settings.audio.mic,
+                ..AudioState::default()
             },
             queue: QueueState {
                 pending: st.pending,

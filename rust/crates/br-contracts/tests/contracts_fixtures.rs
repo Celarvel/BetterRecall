@@ -545,3 +545,27 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
     let h_present: WorkerHello = serde_json::from_str(&j_present).expect("de hello present");
     assert_eq!(hello.ocr_model, h_present.ocr_model);
 }
+
+// 0.4.6 A5 (F8): the "no audio device" flags are omitted when false and default when absent, so
+// the AgentStatus golden and older agents stay compatible.
+#[test]
+fn audio_state_no_device_flags_serde() {
+    let old: br_contracts::AudioState =
+        serde_json::from_str(r#"{"system":true,"mic":false}"#).expect("de old audio state");
+    assert!(!old.no_output_device && !old.no_mic_device);
+    assert_eq!(
+        r#"{"system":true,"mic":false}"#,
+        to_json_string(&old).expect("ser old audio state")
+    );
+
+    let st = br_contracts::AudioState {
+        no_output_device: true,
+        no_mic_device: true,
+        ..Default::default()
+    };
+    let j = to_json_string(&st).expect("ser audio state");
+    assert!(j.contains("\"noOutputDevice\":true"), "{j}");
+    assert!(j.contains("\"noMicDevice\":true"), "{j}");
+    let back: br_contracts::AudioState = serde_json::from_str(&j).expect("de audio state");
+    assert_eq!(st, back);
+}

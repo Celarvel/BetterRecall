@@ -1566,3 +1566,18 @@ fn stalled_capture_is_not_reported_as_capturing() {
         AgentHost::capture_state(false, false, true, true)
     );
 }
+
+// 0.4.6 A5 (F8): a source with no device reports off and carries its flag.
+#[test]
+fn no_output_device_reports_system_audio_off() {
+    let a = AgentHost::audio_state_with_devices(true, true, true, false, true, false);
+    assert!(!a.system && a.mic);
+    assert!(a.no_output_device && !a.no_mic_device);
+
+    let b = AgentHost::audio_state_with_devices(false, false, false, false, false, true);
+    assert!(!b.system && !b.mic);
+    assert!(!b.no_output_device && b.no_mic_device);
+
+    let c = AgentHost::audio_state_with_devices(true, true, true, false, false, false);
+    assert_eq!(c, AgentHost::audio_state_of(true, true, true, false));
+}

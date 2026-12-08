@@ -512,10 +512,22 @@ impl ResultGroup {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AudioState {
     pub system: bool,
     pub mic: bool,
+    /// 0.4.6 A5 (F8): system audio is on but Windows has no active output device.
+    pub no_output_device: bool,
+    /// 0.4.6 A5 (F8): the microphone is on but Windows has no recording device.
+    pub no_mic_device: bool,
+}
+
+impl AudioState {
+    /// A5: audio is on in settings and a source has no device (the agent sets the flags only
+    /// for wanted sources).
+    pub fn no_device(&self) -> bool {
+        self.no_output_device || self.no_mic_device
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1774,6 +1786,9 @@ pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
             (false, false) => unreachable!(),
         });
     }
+    if window_width >= 700.0 && st.audio.no_device() {
+        parts.push(tr("No audio device").to_string());
+    }
     parts.push(trf("Device: {0}", &[&device_display_text(&st.device)]));
     if st.locked {
         return parts;
@@ -1904,6 +1919,25 @@ mod tests {
         assert_eq!(parse_replay_link("r_001@-5"), Some(("r_001".to_string(), 0)));
         assert_eq!(parse_replay_link("@100"), None);
         assert_eq!(parse_replay_link("r_001"), None);
+    }
+
+    #[test]
+    fn status_detail_parts_shows_no_audio_device() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.audio = AudioState::default();
+        assert!(!status_detail_parts(&st, 2000.0).iter().any(|p| p == "No audio device"));
+        st.audio.no_output_device = true;
+        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "No audio device"));
+        st.audio = AudioState {
+            mic: false,
+            no_mic_device: true,
+            ..AudioState::default()
+        };
+        let parts = status_detail_parts(&st, 2000.0);
+        assert!(parts.iter().any(|p| p == "No audio device"));
+        assert!(!parts.iter().any(|p| p == "Microphone"));
+        assert!(!status_detail_parts(&st, 600.0).iter().any(|p| p == "No audio device"));
     }
 
     #[test]
