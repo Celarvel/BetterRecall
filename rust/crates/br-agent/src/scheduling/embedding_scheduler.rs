@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use br_contracts::{CaptureKind, EmbeddingInfo, PendingJob, Settings, WorkerHello};
+use br_contracts::{CaptureKind, EmbeddingInfo, NsfwScores, PendingJob, Settings, WorkerHello};
 use br_core::{CancelSource, CancelToken, EncryptedStore};
 use zeroize::Zeroize;
 
@@ -904,6 +904,7 @@ impl EmbeddingScheduler {
                 res.map_err(JobErr::Worker)?
             };
             if r.dropped_nsfw {
+                AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), s));
                 let _ = store.drop_capture(&job.id, "nsfw");
                 self.inner.dropped.fetch_add(1, Ordering::AcqRel);
                 return Ok(());
@@ -1003,6 +1004,31 @@ impl Drop for EmbeddingScheduler {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// 0.4.6 P5: log line for a capture the NSFW filter dropped. Numbers only: no app, title, id or
+/// text. A score the worker did not send (an older worker, or a stage that did not run) reads
+/// "not run".
+pub fn nsfw_drop_line(scores: Option<&NsfwScores>, s: &Settings) -> String {
+    fn score(v: Option<f64>) -> String {
+        v.map_or_else(|| "not run".to_string(), |x| format!("{x:.3}"))
+    }
+    let p = &s.privacy;
+    let detector = if p.nsfw_detector {
+        format!(
+            "detector {} (threshold {:.2})",
+            score(scores.and_then(|x| x.detector)),
+            p.nsfw_detector_threshold
+        )
+    } else {
+        "detector off".to_string()
+    };
+    format!(
+        "capture dropped by the NSFW filter: classifier {} (threshold {:.2}, grid {}), {detector}",
+        score(scores.and_then(|x| x.classifier)),
+        p.nsfw_threshold,
+        p.nsfw_grid
+    )
 }
 
 enum JobErr {

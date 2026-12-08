@@ -7,7 +7,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchResult, BinaryFrame, CpuThreadsBench, OcrResult, TranscribeResult, WorkerRequest,
+    BenchResult, BinaryFrame, CpuThreadsBench, NsfwScores, OcrResult, TranscribeResult,
+    WorkerRequest,
 };
 use br_core::{CancelToken, EmbedError, QueryEmbedder};
 use zeroize::Zeroize;
@@ -19,6 +20,8 @@ use crate::worker::worker_supervisor::WorkerSupervisor;
 pub struct ImageEmbedResult {
     pub vector: Option<Vec<f32>>,
     pub dropped_nsfw: bool,
+    /// 0.4.6 P5: the scores behind an NSFW drop, when the worker sent them.
+    pub nsfw_scores: Option<NsfwScores>,
     pub ms: f64,
     pub model: Option<String>,
     pub revision: Option<String>,
@@ -36,6 +39,7 @@ fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
         return ImageEmbedResult {
             vector: None,
             dropped_nsfw: true,
+            nsfw_scores: reply.header.nsfw_scores,
             ms: reply.header.ms.unwrap_or(0.0),
             model: None,
             revision: None,
@@ -44,6 +48,7 @@ fn image_embed_result(reply: WorkerReply) -> ImageEmbedResult {
     ImageEmbedResult {
         vector: Some(BinaryFrame::bytes_to_floats(&reply.payload)),
         dropped_nsfw: false,
+        nsfw_scores: None,
         ms: reply.header.ms.unwrap_or(0.0),
         model: reply.header.model,
         revision: reply.header.revision,

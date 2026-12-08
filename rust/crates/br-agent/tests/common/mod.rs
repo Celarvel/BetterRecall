@@ -457,6 +457,7 @@ pub fn resp_ok(id: i64) -> WorkerResponse {
         revision: None,
         device: None,
         cpu_threads: None,
+        nsfw_scores: None,
     }
 }
 

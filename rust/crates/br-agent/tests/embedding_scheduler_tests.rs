@@ -1438,6 +1438,50 @@ fn back_on_ac_the_held_screens_are_embedded() {
 }
 
 #[test]
+fn nsfw_drop_logs_scores_without_content() {
+    use br_agent::scheduling::embedding_scheduler::nsfw_drop_line;
+    use br_contracts::NsfwScores;
+
+    let mut s = Settings::default();
+    s.privacy.nsfw_threshold = 0.8;
+    s.privacy.nsfw_grid = 2;
+    s.privacy.nsfw_detector = true;
+    s.privacy.nsfw_detector_threshold = 0.45;
+
+    let by_classifier = nsfw_drop_line(
+        Some(&NsfwScores {
+            classifier: Some(0.91234),
+            detector: None,
+        }),
+        &s,
+    );
+    assert_eq!(
+        "capture dropped by the NSFW filter: classifier 0.912 (threshold 0.80, grid 2), \
+         detector not run (threshold 0.45)",
+        by_classifier
+    );
+
+    let by_detector = nsfw_drop_line(
+        Some(&NsfwScores {
+            classifier: Some(0.1),
+            detector: Some(0.5),
+        }),
+        &s,
+    );
+    assert!(by_detector.contains("classifier 0.100"), "{by_detector}");
+    assert!(by_detector.contains("detector 0.500 (threshold 0.45)"), "{by_detector}");
+
+    s.privacy.nsfw_detector = false;
+    let old_worker = nsfw_drop_line(None, &s);
+    assert!(old_worker.contains("classifier not run"), "{old_worker}");
+    assert!(old_worker.ends_with("detector off"), "{old_worker}");
+    // Numbers only: nothing from the capture can reach the line.
+    for line in [&by_classifier, &by_detector, &old_worker] {
+        assert!(!line.contains("s1") && !line.contains("app") && !line.contains("title"));
+    }
+}
+
+#[test]
 fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
     let store = FakeStore::new();
     let settings = Settings::default();

@@ -162,6 +162,7 @@ impl<'a> RequestHandler<'a> {
                     let mut resp = WorkerResponse::ok(r.id);
                     resp.ms = Some(ms(sw));
                     resp.dropped = Some(dropped);
+                    resp.nsfw_scores = result.nsfw_scores;
                     return Ok(WorkerReply {
                         header: self.served(resp),
                         payload: Vec::new(),

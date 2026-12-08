@@ -1380,6 +1380,25 @@ pub struct WorkerRequest {
     pub entities: Option<bool>,
 }
 
+/// 0.4.6 P5: scores behind an NSFW drop (`dropped == "nsfw"`). The classifier stops at the first
+/// tile at or above its threshold, and the detector does not run after a classifier drop.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NsfwScores {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub classifier: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub detector: Option<f64>,
+}
+
 /// Response header for the worker pipe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1416,6 +1435,9 @@ pub struct WorkerResponse {
     /// `benchThreads` (0.4.5): `None` on a hybrid CPU or when nothing could be timed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
+    /// 0.4.6 P5: set only on an NSFW drop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_scores: Option<NsfwScores>,
 }
 
 impl WorkerResponse {
@@ -1436,6 +1458,7 @@ impl WorkerResponse {
             revision: None,
             device: None,
             cpu_threads: None,
+            nsfw_scores: None,
         }
     }
 
@@ -1456,6 +1479,7 @@ impl WorkerResponse {
             revision: None,
             device: None,
             cpu_threads: None,
+            nsfw_scores: None,
         }
     }
 }

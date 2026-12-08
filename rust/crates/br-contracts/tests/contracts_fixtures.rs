@@ -15,6 +15,7 @@ use br_contracts::{
     TranscriptSegment, UpdateProgress, UpdateStatus, WhisperLanguages, WorkerHello, WorkerRequest,
     WorkerResponse, full_path, hotkey_ok, to_json_string, valid_ai_endpoint,
 };
+use br_contracts::NsfwScores;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -544,4 +545,30 @@ fn reindex_status_and_worker_hello_ocr_model_serde_roundtrip() {
     assert!(j_present.contains("\"ocrModel\":\"rec_vi.onnx@0123456789ab\""));
     let h_present: WorkerHello = serde_json::from_str(&j_present).expect("de hello present");
     assert_eq!(hello.ocr_model, h_present.ocr_model);
+}
+
+/// 0.4.6 P5: `nsfwScores` rides on an NSFW drop only; replies from an older worker still parse.
+#[test]
+fn worker_response_nsfw_scores_round_trip() {
+    let plain = WorkerResponse::ok(7);
+    let j_plain = to_json_string(&plain).expect("ser plain");
+    assert!(!j_plain.contains("nsfwScores"));
+    let back: WorkerResponse = serde_json::from_str(&j_plain).expect("de plain");
+    assert_eq!(None, back.nsfw_scores);
+
+    let old: WorkerResponse =
+        serde_json::from_str(r#"{"id":3,"ok":true,"dropped":"nsfw"}"#).expect("de old");
+    assert_eq!(Some("nsfw".to_string()), old.dropped);
+    assert_eq!(None, old.nsfw_scores);
+
+    let mut drop = WorkerResponse::ok(8);
+    drop.dropped = Some("nsfw".to_string());
+    drop.nsfw_scores = Some(NsfwScores {
+        classifier: Some(0.875),
+        detector: None,
+    });
+    let j_drop = to_json_string(&drop).expect("ser drop");
+    assert!(j_drop.contains("\"nsfwScores\":{\"classifier\":0.875}"), "{j_drop}");
+    let back: WorkerResponse = serde_json::from_str(&j_drop).expect("de drop");
+    assert_eq!(drop, back);
 }

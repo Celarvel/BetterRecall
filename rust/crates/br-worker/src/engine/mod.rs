@@ -6,7 +6,9 @@ pub mod real;
 
 use std::path::Path;
 
-use br_contracts::{BenchResult, CpuThreadsBench, OcrResult, TranscribeResult, WorkerHello};
+use br_contracts::{
+    BenchResult, CpuThreadsBench, NsfwScores, OcrResult, TranscribeResult, WorkerHello,
+};
 
 use crate::hosting::WorkerSettings;
 use crate::protocol::WorkerError;
@@ -35,6 +37,8 @@ pub struct ImageInput<'a> {
 pub struct ImageEmbedding {
     pub vector: Option<Vec<f32>>,
     pub dropped: Option<String>,
+    /// 0.4.6 P5: the scores behind an NSFW drop; `None` otherwise.
+    pub nsfw_scores: Option<NsfwScores>,
 }
 
 /// Identity of the embedder that served a request (sweep 4 A-M3).

@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchDevice, BenchResult, CpuThreadsBench, DataPaths, LaptopMode, OcrEntity, OcrLine, OcrResult, PowerState,
+    BenchDevice, BenchResult, CpuThreadsBench, DataPaths, LaptopMode, NsfwScores, OcrEntity, OcrLine, OcrResult, PowerState,
     TokenBench, TranscribeResult, WorkerHello,
 };
 use br_contracts::ocr_models::{OcrDeviceClass, OcrModel, OcrPrecision};
@@ -2977,6 +2977,8 @@ impl IWorkerEngine for RealEngine {
                 let gate = st.nsfw.as_ref().expect("nsfw gate");
                 (gate.device.clone(), gate.device_label.clone())
             };
+            // 0.4.6 P5: the scores behind a drop go back to the agent for its log.
+            let mut classifier_score: Option<f64> = None;
             if let Some(t) = nsfw_threshold {
                 let res = run_usage("nsfw_classifier", ModelCatalog::NSFW, &gate_label, || {
                     st.nsfw
@@ -2996,8 +2998,13 @@ impl IWorkerEngine for RealEngine {
                             return Ok(ImageEmbedding {
                                 vector: None,
                                 dropped: Some("nsfw".to_string()),
+                                nsfw_scores: Some(NsfwScores {
+                                    classifier: Some(score),
+                                    detector: None,
+                                }),
                             });
                         }
+                        classifier_score = Some(score);
                     }
                     Err(e) => return Err(st.record_failure("nsfw", e, &[gate_dev])),
                 }
@@ -3024,6 +3031,10 @@ impl IWorkerEngine for RealEngine {
                             return Ok(ImageEmbedding {
                                 vector: None,
                                 dropped: Some("nsfw".to_string()),
+                                nsfw_scores: Some(NsfwScores {
+                                    classifier: classifier_score,
+                                    detector: Some(score),
+                                }),
                             });
                         }
                     }
@@ -3050,6 +3061,7 @@ impl IWorkerEngine for RealEngine {
                 Ok(ImageEmbedding {
                     vector: Some(v),
                     dropped: None,
+                    nsfw_scores: None,
                 })
             }
             Err(e) => Err(st.record_failure("embedder", e, &devs)),
