@@ -30,7 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, MB_ICONERROR, MB_OK, BM_SETCHECK, BN_CLICKED, DWLP_MSGRESULT, GWL_STYLE, GetDlgItem, GetParent,
     GetWindowLongPtrW, GetWindowLongW, PostMessageW, SW_HIDE, SW_SHOW, SendMessageW,
     SetDlgItemTextW, SetWindowLongPtrW, SetWindowLongW, ShowWindow, WINDOW_LONG_PTR_INDEX, WM_APP,
-    WM_COMMAND, WM_DRAWITEM, WM_INITDIALOG, WM_NOTIFY, WM_TIMER, SetTimer, KillTimer,
+    WM_COMMAND, WM_DRAWITEM, WM_INITDIALOG, WM_NOTIFY, WM_TIMER, SetTimer, KillTimer, GA_ROOT,
+    GetAncestor,
 };
 use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::core::PCWSTR;
@@ -1001,6 +1002,16 @@ unsafe extern "system" fn finish_proc(
                     &state.ctx.home,
                     &format!("wizard: Finish button found={found}"),
                 );
+                // 0.4.6 C7c: to diagnose a miss, name the buttons that were there (once).
+                static LISTED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !found && !LISTED.swap(true, Ordering::Relaxed) {
+                    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+                    log_line(
+                        &state.ctx.home,
+                        &format!("wizard: buttons seen: {}", list_buttons(root).join(", ")),
+                    );
+                }
             }
             1
         }
@@ -1170,9 +1181,9 @@ const PSWIZB_CANCEL_BTN: usize = 0x10;
 /// Aero wizard only: show or hide wizard buttons (`wParam` shown, `lParam` affected).
 const PSM_SHOWWIZBUTTONS: u32 = 0x0400 + 138;
 
-/// The sheet's Finish button: the Win32 button labelled Finish anywhere under the sheet (the
+/// The wizard's Finish button: the Win32 button labelled Finish anywhere under `root` (the
 /// Aero wizard nests its command buttons in a child window, so `GetDlgItem(sheet, ..)` misses it).
-fn find_finish_button(sheet: HWND) -> Option<HWND> {
+fn find_finish_button(root: HWND) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, GetClassNameW, GetWindowTextW,
     };
@@ -1193,12 +1204,42 @@ fn find_finish_button(sheet: HWND) -> Option<HWND> {
     let mut found: isize = 0;
     unsafe {
         let _ = EnumChildWindows(
-            Some(sheet),
+            Some(root),
             Some(visit),
             LPARAM(&mut found as *mut isize as isize),
         );
     }
     (found != 0).then_some(HWND(found as *mut c_void))
+}
+
+/// 0.4.6 C7c: class and text of every child under `root` whose class contains "Button", for
+/// the log when [`find_finish_button`] finds nothing.
+fn list_buttons(root: HWND) -> Vec<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetClassNameW, GetWindowTextW,
+    };
+    unsafe extern "system" fn visit(child: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let mut class = [0u16; 64];
+        let n = unsafe { GetClassNameW(child, &mut class) }.max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        if class.to_ascii_lowercase().contains("button") {
+            let mut text = [0u16; 64];
+            let t = unsafe { GetWindowTextW(child, &mut text) }.max(0) as usize;
+            let label = String::from_utf16_lossy(&text[..t]);
+            let out = unsafe { &mut *(lparam.0 as *mut Vec<String>) };
+            out.push(format!("{class} {label:?}"));
+        }
+        true.into()
+    }
+    let mut out: Vec<String> = Vec::new();
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(root),
+            Some(visit),
+            LPARAM(&mut out as *mut Vec<String> as isize),
+        );
+    }
+    out
 }
 
 /// Sweep 11 U34: UI Automation did not list Finish on the Complete page. Make sure the Finish
@@ -1210,7 +1251,11 @@ fn expose_finish_button(page: HWND) -> bool {
     let Ok(sheet) = (unsafe { GetParent(page) }) else {
         return false;
     };
-    let Some(button) = find_finish_button(sheet) else {
+    // 0.4.6 C7c: in an Aero wizard the page's parent is a `CtrlNotifySink` host and the button
+    // bar sits in other hosts under the root `NativeHWNDHost` (see `dark::page_init`), so search
+    // from the root. The sheet still takes `DM_SETDEFID` and `WM_NEXTDLGCTL`.
+    let root = unsafe { GetAncestor(page, GA_ROOT) };
+    let Some(button) = find_finish_button(if root.0.is_null() { sheet } else { root }) else {
         return false;
     };
     unsafe {
