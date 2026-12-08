@@ -571,6 +571,8 @@ fn worker_response_nsfw_scores_round_trip() {
     assert!(j_drop.contains("\"nsfwScores\":{\"classifier\":0.875}"), "{j_drop}");
     let back: WorkerResponse = serde_json::from_str(&j_drop).expect("de drop");
     assert_eq!(drop, back);
+}
+
 // 0.4.6 A5 (F8): the "no audio device" flags are omitted when false and default when absent, so
 // the AgentStatus golden and older agents stay compatible.
 #[test]
