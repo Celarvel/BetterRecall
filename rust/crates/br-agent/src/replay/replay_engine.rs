@@ -110,6 +110,11 @@ struct EngineShared {
     state: Mutex<EngineState>,
 }
 
+/// 0.4.6 N3: locked export scratch for one fragment (one GOP at the highest bitrate).
+pub const EXPORT_SCRATCH: i64 = 16 << 20;
+/// Locked audio ring of the replay.
+pub const AUDIO_RING_BYTES: i64 = 8 << 20;
+
 /// Manages hardware replay pipelines and [`VideoStream`] packet rings on its own thread.
 pub struct ReplayEngine {
     shared: Arc<EngineShared>,
@@ -279,10 +284,30 @@ impl ReplayEngine {
         (kbps as i64) * 1000 / 8 * (seconds as i64 + 2) * 21 / 20
     }
 
-    /// Locked memory of the replay: every video ring, snapshot copy, and audio ring (A11). Pure.
+    /// Locked memory of the replay: every video ring once, the export scratch and the audio ring
+    /// (A11, 0.4.6 N3). Pure.
     pub const fn locked_bytes(kbps: i32, seconds: i32, streams: i32) -> i64 {
         let s = if streams > 1 { streams as i64 } else { 1 };
-        Self::ring_capacity(kbps, seconds) * s * 2 + 8 * 1024 * 1024
+        Self::ring_capacity(kbps, seconds) * s + EXPORT_SCRATCH + AUDIO_RING_BYTES
+    }
+
+    /// Working-set floor `AgentHost::start_capture` sets (0.4.6 N3): the replay's locked bytes when
+    /// replay is on (one stream per output with `perMonitor`, else one); only the audio ring when
+    /// replay is off and audio is on; else nothing. Pure.
+    pub fn reserve_bytes(s: &br_contracts::Settings, outputs: i32) -> i64 {
+        if s.replay.enabled {
+            let streams = if s.replay.layout.eq_ignore_ascii_case("perMonitor") {
+                outputs.max(1)
+            } else {
+                1
+            };
+            let kbps = s.replay.bitrate_kbps.clamp(500, 50_000);
+            Self::locked_bytes(kbps, s.replay.seconds, streams)
+        } else if s.audio.system || s.audio.mic {
+            AUDIO_RING_BYTES
+        } else {
+            0
+        }
     }
 
     /// Zeroes every ring now; the engine thread then rebuilds (fresh encoders, black canvas).
@@ -698,7 +723,7 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
     }
 
     if cfg.lock_memory {
-        MemoryIsolation::reserve_working_set(ReplayEngine::locked_bytes(
+        MemoryIsolation::set_working_set_floor(ReplayEngine::locked_bytes(
             cfg.kbps,
             cfg.seconds,
             groups.len() as i32,

@@ -147,6 +147,46 @@ impl MemoryIsolation {
             true
         }
     }
+
+    /// 0.4.6 N3: sets the working-set minimum to `locked_bytes + 96 MiB` even when that is lower
+    /// than the current minimum, so turning replay off or lowering the bitrate lowers the floor.
+    /// `locked_bytes <= 0` returns the minimum to a small floor (96 MiB). Soft limits.
+    pub fn set_working_set_floor(locked_bytes: i64) -> bool {
+        let self_proc = unsafe { GetCurrentProcess() };
+        let mut min: usize = 0;
+        let mut max: usize = 0;
+        let mut flags: u32 = 0;
+        if !unsafe { GetProcessWorkingSetSizeEx(self_proc, &mut min, &mut max, &mut flags) }
+            .as_bool()
+        {
+            return false;
+        }
+        let (want_min, want_max) = Self::floor_sizes(locked_bytes);
+        const MIN_DISABLE: u32 = 0x2;
+        const MAX_DISABLE: u32 = 0x8;
+        let ok = unsafe {
+            SetProcessWorkingSetSizeEx(
+                self_proc,
+                want_min,
+                want_max,
+                SETPROCESSWORKINGSETSIZEEX_FLAGS(MIN_DISABLE | MAX_DISABLE),
+            )
+        };
+        if ok.is_err() {
+            let err = unsafe { GetLastError().0 };
+            AgentLog::warn(&format!("SetProcessWorkingSetSizeEx failed ({err})"));
+            false
+        } else {
+            true
+        }
+    }
+
+    /// (minimum, maximum) working set for [`Self::set_working_set_floor`]. Pure.
+    pub const fn floor_sizes(locked_bytes: i64) -> (usize, usize) {
+        let locked = if locked_bytes > 0 { locked_bytes } else { 0 };
+        let min = locked + 96 * 1024 * 1024;
+        (min as usize, (min + 512 * 1024 * 1024) as usize)
+    }
 }
 
 fn set_process_dacl() -> bool {

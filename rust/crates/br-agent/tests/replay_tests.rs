@@ -1149,9 +1149,64 @@ fn a10_late_packet_of_the_old_session_is_dropped_after_clear() {
 
 #[test]
 fn a11_locked_bytes_cover_rings_and_snapshot() {
+    // 0.4.6 N3: each ring once, plus the export scratch and the audio ring.
     let ring = ReplayEngine::ring_capacity(8000, 120);
-    assert!(ReplayEngine::locked_bytes(8000, 120, 4) >= ring * 4 * 2);
+    assert_eq!(
+        ring * 4 + (16 << 20) + (8 << 20),
+        ReplayEngine::locked_bytes(8000, 120, 4)
+    );
     assert!(ReplayEngine::locked_bytes(8000, 120, 1) > ReplayEngine::locked_bytes(8000, 30, 1));
+}
+
+#[test]
+fn start_capture_reserve_skips_ring_when_replay_off() {
+    let mut s = Settings::default();
+    s.replay.enabled = false;
+    s.audio.system = false;
+    s.audio.mic = false;
+    assert_eq!(0, ReplayEngine::reserve_bytes(&s, 3));
+    s.audio.system = true;
+    assert_eq!(br_agent::replay::replay_engine::AUDIO_RING_BYTES, ReplayEngine::reserve_bytes(&s, 3));
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 6000;
+    s.replay.seconds = 120;
+    s.replay.layout = "composited".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(6000, 120, 1), ReplayEngine::reserve_bytes(&s, 3));
+}
+
+#[test]
+fn start_capture_reserve_counts_monitors_only_per_monitor() {
+    let mut s = Settings::default();
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 2000;
+    s.replay.seconds = 60;
+    s.replay.layout = "perMonitor".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 3), ReplayEngine::reserve_bytes(&s, 3));
+    s.replay.layout = "composited".to_string();
+    assert_eq!(ReplayEngine::locked_bytes(2000, 60, 1), ReplayEngine::reserve_bytes(&s, 3));
+}
+
+#[test]
+fn lite_builds_no_ring_and_reserves_nothing() {
+    let mut stored = Settings::default();
+    stored.inference.edition = "lite".to_string();
+    stored.replay.enabled = true;
+    let e = br_contracts::edition::effective_settings(&stored, 26100);
+    assert!(!e.replay.enabled);
+    assert!(!e.audio.system && !e.audio.mic);
+    assert_eq!(0, ReplayEngine::reserve_bytes(&e, 4));
+}
+
+#[test]
+fn working_set_floor_follows_locked_bytes_down() {
+    use br_agent::security::MemoryIsolation;
+    let (min_hi, max_hi) = MemoryIsolation::floor_sizes(300 << 20);
+    let (min_lo, max_lo) = MemoryIsolation::floor_sizes(8 << 20);
+    assert_eq!((300 + 96) << 20, min_hi);
+    assert_eq!(min_hi + (512 << 20), max_hi);
+    assert!(min_lo < min_hi && max_lo < max_hi);
+    assert_eq!(MemoryIsolation::floor_sizes(0), MemoryIsolation::floor_sizes(-5));
+    assert_eq!(96 << 20, MemoryIsolation::floor_sizes(0).0);
 }
 
 // =========================================================================
