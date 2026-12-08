@@ -6,9 +6,7 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use windows::Win32::System::ProcessStatus::{
-    GetProcessMemoryInfo, K32EmptyWorkingSet, PROCESS_MEMORY_COUNTERS_EX,
-};
+use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, ProcessMemoryPriority,
     SetProcessInformation,
@@ -52,42 +50,32 @@ pub fn trim_working_set(reason: &str) {
     let (before_ws, _) = process_memory_mb();
     let ok = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) }.as_bool();
     let (after_ws, priv_mb) = process_memory_mb();
+    let dev = device_memory_tail();
     if ok {
         Log::info(&format!(
-            "trim {reason}: ws {before_ws} -> {after_ws} MB, private {priv_mb} MB"
+            "trim {reason}: ws {before_ws} -> {after_ws} MB, private {priv_mb} MB, {dev}"
         ));
     } else {
         Log::warn(&format!(
-            "trim {reason} failed: ws {before_ws} -> {after_ws} MB, private {priv_mb} MB"
+            "trim {reason} failed: ws {before_ws} -> {after_ws} MB, private {priv_mb} MB, {dev}"
         ));
     }
 }
 
 /// Working set and private memory of the current process in MiB.
 pub fn process_memory_mb() -> (i64, i64) {
-    let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
-        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        ..Default::default()
-    };
-    let ok = unsafe {
-        GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            (&raw mut pmc).cast(),
-            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        )
-    };
-    if ok.is_ok() {
-        (
-            (pmc.WorkingSetSize / 1_048_576) as i64,
-            (pmc.PrivateUsage / 1_048_576) as i64,
-        )
-    } else {
-        (0, 0)
-    }
+    br_contracts::usage::sample_memory(std::process::id())
 }
 
 /// Logs one info line with current process private and working-set memory after `step`.
 pub fn log_step(step: &str) {
     let (w, p) = process_memory_mb();
-    Log::info(&format!("mem after {step}: private={p} MB ws={w} MB"));
+    let dev = device_memory_tail();
+    Log::info(&format!("mem after {step}: private={p} MB ws={w} MB {dev}"));
+}
+
+/// `gpu=<dedicated>/<shared> MB npu=<n> MB` for this process (0.4.6 N2: NPU and GPU memory sit
+/// outside the private and working-set numbers).
+fn device_memory_tail() -> String {
+    br_contracts::usage::sample_gpu_memory(std::process::id()).log_tail()
 }
