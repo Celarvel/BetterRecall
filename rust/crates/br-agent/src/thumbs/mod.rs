@@ -5,7 +5,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use br_contracts::{Settings, ThumbData};
 use br_core::{CancelToken, EncryptedStore, Thumbnailer};
@@ -31,7 +32,12 @@ struct LruInner<K> {
     map: HashMap<K, ThumbData>,
     /// Bumped by every clear, under the same lock as inserts (S1-4).
     generation: u64,
+    /// 0.4.6 N7: last `try_get` or insert; `None` until the first.
+    last_access: Option<Instant>,
 }
+
+/// 0.4.6 N7: the thumbnail cache is cleared after this long without a thumbnail request.
+pub const THUMB_IDLE_CLEAR: Duration = Duration::from_secs(600);
 
 /// Byte-bounded LRU cache. Cleared values are zeroed in place. Thread-safe.
 pub struct ByteLruCache<K> {
@@ -47,6 +53,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
                 order: VecDeque::new(),
                 map: HashMap::new(),
                 generation: 0,
+                last_access: None,
             }),
         }
     }
@@ -65,6 +72,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
 
     pub fn try_get(&self, key: &K) -> Option<ThumbData> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.last_access = Some(Instant::now());
         let val = g.map.get(key)?.clone();
         if let Some(pos) = g.order.iter().position(|k| k == key) {
             g.order.remove(pos);
@@ -95,6 +103,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
     }
 
     fn put_locked(g: &mut LruInner<K>, key: K, value: ThumbData) {
+        g.last_access = Some(Instant::now());
         let size = value.bytes.len();
         if let Some(mut old) = g.map.remove(&key) {
             if let Some(pos) = g.order.iter().position(|k| k == &key) {
@@ -120,6 +129,22 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
 
     pub fn clear(&self) {
         let _ = self.clear_for_test();
+    }
+
+    /// 0.4.6 N7: clears (zeroing) a non-empty cache that saw no request for `idle` before `now`.
+    /// Returns whether it cleared. `now` is a parameter so tests can move the clock.
+    pub fn clear_if_idle(&self, now: Instant, idle: Duration) -> bool {
+        let idle_now = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            !g.map.is_empty()
+                && g
+                    .last_access
+                    .is_some_and(|t| now.saturating_duration_since(t) >= idle)
+        };
+        if idle_now {
+            self.clear();
+        }
+        idle_now
     }
 
     /// Clears the cache, zeroizing all cached byte buffers and returning each zeroized
@@ -202,7 +227,7 @@ type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 pub struct AgentThumbnailer {
     store: BlobStoreProvider,
     settings: SettingsProvider,
-    cache: ByteLruCache<(String, i32)>,
+    cache: Arc<ByteLruCache<(String, i32)>>,
     encode_slots: Semaphore,
 }
 
@@ -212,7 +237,12 @@ impl AgentThumbnailer {
         Self {
             store,
             settings,
-            cache: ByteLruCache::new(cap_mb * 1024 * 1024),
+        let cache = Arc::new(ByteLruCache::new(cap_mb * 1024 * 1024));
+        spawn_idle_clear(Arc::downgrade(&cache));
+        Self {
+            store,
+            settings,
+            cache,
             encode_slots: Semaphore::new(2),
         }
     }
@@ -220,6 +250,23 @@ impl AgentThumbnailer {
     pub fn cache(&self) -> &ByteLruCache<(String, i32)> {
         &self.cache
     }
+}
+
+/// 0.4.6 N7: once a minute, clear the cache after [`THUMB_IDLE_CLEAR`] without a request (the UI
+/// closed or left the Timeline), so it does not hold up to `thumbCacheMb` all day. Ends with the
+/// thumbnailer.
+fn spawn_idle_clear(cache: Weak<ByteLruCache<(String, i32)>>) {
+    let _ = std::thread::Builder::new()
+        .name("thumb-idle-clear".to_string())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+                let Some(c) = cache.upgrade() else {
+                    return;
+                };
+                c.clear_if_idle(Instant::now(), THUMB_IDLE_CLEAR);
+            }
+        });
 }
 
 impl Thumbnailer for AgentThumbnailer {

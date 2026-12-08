@@ -1160,6 +1160,21 @@ fn lru_is_bounded_by_bytes_and_evicts_least_recent() {
 }
 
 #[test]
+fn cache_clears_after_idle() {
+    use std::time::{Duration, Instant};
+    let idle = br_agent::thumbs::THUMB_IDLE_CLEAR;
+    let c = ByteLruCache::<String>::new(1000);
+    assert!(!c.clear_if_idle(Instant::now() + idle * 2, idle));
+    c.put("a".to_string(), thumb_of("a", 400));
+    assert!(!c.clear_if_idle(Instant::now(), idle));
+    assert!(!c.clear_if_idle(Instant::now() + idle - Duration::from_secs(5), idle));
+    assert_eq!(1, c.count());
+    assert!(c.clear_if_idle(Instant::now() + idle + Duration::from_secs(1), idle));
+    assert_eq!(0, c.count());
+    assert_eq!(0, c.bytes());
+}
+
+#[test]
 fn put_after_a_clear_is_refused_s1_4() {
     let c = ByteLruCache::<String>::new(1000);
     let generation = c.generation();

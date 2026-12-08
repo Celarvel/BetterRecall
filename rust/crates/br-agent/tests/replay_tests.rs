@@ -1209,6 +1209,35 @@ fn working_set_floor_follows_locked_bytes_down() {
     assert_eq!(96 << 20, MemoryIsolation::floor_sizes(0).0);
 }
 
+#[test]
+fn ring_budget_clamps_bitrate() {
+    let budget = ReplayEngine::ring_budget_bytes(false);
+    assert!(budget.is_some());
+    // Defaults (6000 kbps, 120 s, one stream) fit unchanged.
+    assert_eq!(6000, ReplayEngine::budget_kbps(6000, 120, 1, budget));
+    // Full Steam Ahead on 3 monitors: clamped so all rings fit the budget.
+    let k = ReplayEngine::budget_kbps(35_000, 120, 3, budget);
+    assert!(k < 35_000 && k >= 500);
+    assert!(ReplayEngine::ring_capacity(k, 120) * 3 <= budget.unwrap());
+    assert!(ReplayEngine::ring_capacity(k + 10, 120) * 3 > budget.unwrap());
+    // Modes above Normal: no cap.
+    assert_eq!(None, ReplayEngine::ring_budget_bytes(true));
+    assert_eq!(35_000, ReplayEngine::budget_kbps(35_000, 120, 3, None));
+    // Never below the settings minimum.
+    assert_eq!(500, ReplayEngine::budget_kbps(50_000, 3600, 8, budget));
+}
+
+#[test]
+fn reserve_bytes_follow_the_ring_budget() {
+    let mut s = Settings::default();
+    s.replay.enabled = true;
+    s.replay.bitrate_kbps = 35_000;
+    s.replay.seconds = 120;
+    s.replay.layout = "perMonitor".to_string();
+    let k = ReplayEngine::budget_kbps(35_000, 120, 3, ReplayEngine::ring_budget_bytes(false));
+    assert_eq!(ReplayEngine::locked_bytes(k, 120, 3), ReplayEngine::reserve_bytes(&s, 3));
+}
+
 // 0.4.6 N3: export reads the live ring one fragment at a time.
 
 fn n3_video_ring(window: Duration, capacity: usize, seconds: i64) -> PacketRing {

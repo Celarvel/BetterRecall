@@ -114,6 +114,13 @@ struct EngineShared {
 pub const EXPORT_SCRATCH: i64 = 16 << 20;
 /// Locked audio ring of the replay.
 pub const AUDIO_RING_BYTES: i64 = 8 << 20;
+/// 0.4.6 N7 (decision N-Q4): video ring budget in modes up to Normal, inside the 400 MB Full
+/// agent budget.
+pub const RING_BUDGET_NORMAL: i64 = 256 << 20;
+/// Lowest `replay.bitrateKbps` the settings accept.
+const MIN_REPLAY_KBPS: i32 = 500;
+/// Last bitrate the N7 budget clamp logged, so it logs once per value.
+static LAST_BUDGET_LOG: AtomicI32 = AtomicI32::new(0);
 
 /// Manages hardware replay pipelines and [`VideoStream`] packet rings on its own thread.
 pub struct ReplayEngine {
@@ -291,9 +298,38 @@ impl ReplayEngine {
         Self::ring_capacity(kbps, seconds) * s + EXPORT_SCRATCH + AUDIO_RING_BYTES
     }
 
+    /// 0.4.6 N7: total bytes all video rings may use, or `None` for no cap. Rings are capped in
+    /// modes up to Normal; modes above Normal (High and up, section 9) run uncapped with their
+    /// memory notice. Hook: pass `true` once the performance-mode layer exists and the mode is
+    /// above Normal. Today's settings are the Normal case.
+    pub const fn ring_budget_bytes(mode_above_normal: bool) -> Option<i64> {
+        if mode_above_normal {
+            None
+        } else {
+            Some(RING_BUDGET_NORMAL)
+        }
+    }
+
+    /// 0.4.6 N7: bitrate lowered so `ring_capacity * streams <= budget`; unchanged when it fits or
+    /// there is no budget. Never below the settings minimum (500 kbps). Pure.
+    pub const fn budget_kbps(kbps: i32, seconds: i32, streams: i32, budget: Option<i64>) -> i32 {
+        let Some(budget) = budget else {
+            return kbps;
+        };
+        let s = if streams > 1 { streams as i64 } else { 1 };
+        if Self::ring_capacity(kbps, seconds) * s <= budget {
+            return kbps;
+        }
+        let secs = if seconds > 0 { seconds as i64 } else { 0 };
+        // Inverse of ring_capacity: kbps * 1000 / 8 * (secs + 2) * 21 / 20 <= budget / s.
+        let fit = budget / s * 20 / 21 / (secs + 2) * 8 / 1000;
+        let fit = if fit < MIN_REPLAY_KBPS as i64 { MIN_REPLAY_KBPS as i64 } else { fit };
+        if fit < kbps as i64 { fit as i32 } else { kbps }
+    }
+
     /// Working-set floor `AgentHost::start_capture` sets (0.4.6 N3): the replay's locked bytes when
-    /// replay is on (one stream per output with `perMonitor`, else one); only the audio ring when
-    /// replay is off and audio is on; else nothing. Pure.
+    /// replay is on (one stream per output with `perMonitor`, else one; bitrate after the N7
+    /// budget); only the audio ring when replay is off and audio is on; else nothing. Pure.
     pub fn reserve_bytes(s: &br_contracts::Settings, outputs: i32) -> i64 {
         if s.replay.enabled {
             let streams = if s.replay.layout.eq_ignore_ascii_case("perMonitor") {
@@ -301,7 +337,13 @@ impl ReplayEngine {
             } else {
                 1
             };
-            let kbps = s.replay.bitrate_kbps.clamp(500, 50_000);
+            let kbps = s.replay.bitrate_kbps.clamp(MIN_REPLAY_KBPS, 50_000);
+            let kbps = Self::budget_kbps(
+                kbps,
+                s.replay.seconds,
+                streams,
+                Self::ring_budget_bytes(false),
+            );
             Self::locked_bytes(kbps, s.replay.seconds, streams)
         } else if s.audio.system || s.audio.mic {
             AUDIO_RING_BYTES
@@ -648,7 +690,7 @@ fn build_failed(shared: &EngineShared, err: String) {
 }
 
 fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
-    let cfg = {
+    let mut cfg = {
         let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         st.last_build_attempt = qpc();
         match st.current_config.clone() {
@@ -720,6 +762,24 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
             .unwrap_or(60);
         let fps = ReplayRate::effective(cfg.fps, max_refresh);
         groups.push(("canvas".to_string(), outputs, fps));
+    }
+
+    // 0.4.6 N7: keep all rings inside the memory budget (modes up to Normal).
+    let streams = groups.len() as i32;
+    let kbps = ReplayEngine::budget_kbps(
+        cfg.kbps,
+        cfg.seconds,
+        streams,
+        ReplayEngine::ring_budget_bytes(false),
+    );
+    if kbps != cfg.kbps {
+        if LAST_BUDGET_LOG.swap(kbps, Ordering::AcqRel) != kbps {
+            AgentLog::info(&format!(
+                "replay bitrate limited to {kbps} kbps by the memory budget ({} kbps set, {streams} stream(s))",
+                cfg.kbps
+            ));
+        }
+        cfg.kbps = kbps;
     }
 
     if cfg.lock_memory {
