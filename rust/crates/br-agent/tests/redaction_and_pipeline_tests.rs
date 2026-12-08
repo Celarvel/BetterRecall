@@ -71,6 +71,7 @@ fn white_grab(
         bounds: Rect::new(0, 0, w * 2, h * 2),
         mask_only: false,
         bench: false,
+        foreground: false,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -107,6 +108,7 @@ fn non_forced_grab(
         bounds: Rect::new(0, 0, w, h),
         mask_only: false,
         bench: false,
+        foreground: false,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -1768,10 +1770,18 @@ fn grabs_the_full_queue_refuses_are_freed_at_once() {
         || reader.calls.load(Ordering::Acquire) == 1,
         Duration::from_secs(5)
     ));
+    // 0.4.6 P4: one waiting grab per monitor; each newer grab replaces the waiting one at once.
     for i in 1..=20u64 {
         pipe.post(white_grab(0, 64, 32, None, i, None).with_live_counter(live.clone()));
     }
-    assert_eq!(14, pipe.dropped());
+    assert_eq!(0, pipe.dropped());
+    assert_eq!(19, pipe.superseded());
+    assert_eq!(2, live.load(Ordering::Acquire));
+    // More monitors than slots: the oldest posted grabs are refused and freed at once.
+    for m in 1..=7i32 {
+        pipe.post(white_grab(m, 64, 32, None, 100 + m as u64, None).with_live_counter(live.clone()));
+    }
+    assert_eq!(2, pipe.dropped());
     assert_eq!(7, live.load(Ordering::Acquire));
     reader.release();
     pipe.stop();
@@ -2443,17 +2453,15 @@ fn m2_worker_start_and_queue_drops_mark_masks_unchecked_until_a_newer_grab_reads
         pipe.post(non_forced_grab(0, 64, 32, 20 + i, true, false, None));
     }
     pipe.post(non_forced_grab(0, 64, 32, 90, true, false, None));
-    assert!(
-        until(|| dropped.lock().unwrap().contains(&0), Duration::from_secs(5)),
-        "overflow grab did not trigger drop callback"
-    );
+    // 0.4.6 P4: each newer grab of the monitor replaces the waiting one; none is lost.
+    assert_eq!(6, pipe.superseded());
+    assert!(dropped.lock().unwrap().is_empty(), "a replaced grab is not a drop");
     reader.set_is_ready(true);
     assert!(until(
-        || reader.calls.load(Ordering::Acquire) >= reads + 7,
+        || reader.calls.load(Ordering::Acquire) >= reads + 2,
         Duration::from_secs(5)
     ));
-    // 0.4.4 hotfix2: the full queue dropped its oldest grab and kept the newest, so the
-    // queued reads check the screen (before, the refused newest grab kept it unchecked).
+    // The newest grab is read, so the screen counts as checked.
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
 
     pipe.post(non_forced_grab(0, 64, 32, 120, true, false, None));
@@ -3334,6 +3342,7 @@ fn bc2_panic_drops_pending_keyframe_requests() {
         bounds: Rect::new(0, 0, 1920, 1080),
         mask_only: false,
         bench: false,
+        foreground: false,
     }));
     assert!(out.pending_keyframe().is_some());
     cs.panic();
@@ -3534,6 +3543,7 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
 /// 0.4.4 hotfix2: a full queue drops its oldest grab. Refusing the newest kept six old grabs while
 /// every refusal raised the monitor's "unchecked since" stamp past them, so their reads never
 /// counted and the screen stayed unchecked (main PC, reads slowed down behind Whisper).
+/// 0.4.6 P4: the newest grab of the monitor replaces the waiting one, so nothing is dropped.
 #[test]
 fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     let reader = BlockedReader::new();
@@ -3556,7 +3566,8 @@ fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     for i in 1..=20u64 {
         pipe.post(white_grab(0, 64, 32, None, i, None));
     }
-    assert_eq!(14, pipe.dropped());
+    assert_eq!(0, pipe.dropped());
+    assert_eq!(19, pipe.superseded());
     assert!(pipe.monitor_unchecked(0));
     reader.release();
     assert!(
@@ -3564,6 +3575,105 @@ fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
         "the newest grabs were read, so the screen counts as checked"
     );
     pipe.stop();
+}
+
+fn blocked_pipeline(reader: &Arc<BlockedReader>) -> Arc<KeyframePipeline> {
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        Some(Duration::from_secs(300)),
+    )
+}
+
+/// 0.4.6 P4: a grab with explicit priority inputs for `KeyframePipeline::pick_next`.
+fn slot_grab(monitor: i32, keyframe: bool, sample: bool, foreground: bool, ticks: i64) -> KeyframeGrab {
+    let mut g = non_forced_grab(monitor, 8, 4, 0, keyframe, sample, None);
+    g.request.foreground = foreground;
+    g.grab_ticks = ticks;
+    g
+}
+
+/// 0.4.6 P4: while the reader is busy, a newer grab of the same monitor replaces the waiting one;
+/// the old pixels are freed at once and only the newer grab is read.
+#[test]
+fn newer_grab_of_same_monitor_replaces_waiting_one() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(1, 64, 32, None, 0, None));
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+    let old_live = Arc::new(AtomicI64::new(0));
+    let new_live = Arc::new(AtomicI64::new(0));
+    pipe.post(white_grab(0, 64, 32, None, 1, None).with_live_counter(old_live.clone()));
+    pipe.post(white_grab(0, 64, 32, None, 2, None).with_live_counter(new_live.clone()));
+    assert_eq!(1, pipe.superseded());
+    assert_eq!(0, pipe.dropped());
+    assert_eq!(0, old_live.load(Ordering::Acquire), "replaced grab is freed at once");
+    assert_eq!(1, new_live.load(Ordering::Acquire));
+    reader.release();
+    assert!(until(|| pipe.kept() == 2, Duration::from_secs(5)));
+    assert_eq!(2, reader.calls.load(Ordering::Acquire), "one read per monitor");
+    pipe.stop();
+    assert_eq!(0, new_live.load(Ordering::Acquire));
+}
+
+/// 0.4.6 P4: a sample-only grab that replaces a waiting keyframe grab keeps the keyframe flag, so
+/// the keyframe is still stored.
+#[test]
+fn replaced_sample_keeps_keyframe_flag() {
+    let reader = BlockedReader::new();
+    let pipe = blocked_pipeline(&reader);
+    pipe.post(white_grab(1, 64, 32, None, 0, None));
+    assert!(until(
+        || reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    pipe.post(non_forced_grab(0, 64, 32, 10, false, true, None));
+    assert_eq!(1, pipe.superseded());
+    reader.release();
+    assert!(
+        until(|| pipe.kept() == 2, Duration::from_secs(5)),
+        "the merged grab of monitor 0 was stored as a keyframe"
+    );
+    pipe.stop();
+}
+
+/// 0.4.6 P4: the keyframe of the monitor with the foreground window is read first, even when a
+/// background keyframe or a sample waited longer.
+#[test]
+fn foreground_keyframe_is_taken_first() {
+    let slots = vec![
+        slot_grab(0, true, false, false, 10),
+        slot_grab(2, false, true, false, 1),
+        slot_grab(1, true, false, true, 20),
+    ];
+    assert_eq!(Some(2), KeyframePipeline::pick_next(&slots));
+    assert_eq!(Some(0), KeyframePipeline::pick_next(&slots[..2]));
+    assert_eq!(None, KeyframePipeline::pick_next(&[]));
+}
+
+/// 0.4.6 P4: keyframes go before sample-only grabs; among equals the oldest grab goes first.
+#[test]
+fn keyframe_is_taken_before_sample() {
+    let slots = vec![
+        slot_grab(0, false, true, true, 1),
+        slot_grab(1, true, false, false, 9),
+        slot_grab(2, true, true, false, 5),
+    ];
+    assert_eq!(Some(2), KeyframePipeline::pick_next(&slots));
+    assert_eq!(Some(1), KeyframePipeline::pick_next(&slots[..2]));
+    let mut mask = slot_grab(3, true, false, true, 0);
+    mask.request.mask_only = true;
+    let slots = vec![mask, slot_grab(4, false, true, false, 2)];
+    assert_eq!(Some(0), KeyframePipeline::pick_next(&slots), "mask-only ranks with samples");
 }
 
 /// 0.4.4 hotfix2: the replay-text warning times the longest-unchecked screen. Before, it timed

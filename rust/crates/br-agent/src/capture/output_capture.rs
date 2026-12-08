@@ -56,6 +56,8 @@ pub struct KeyframeRequest {
     pub mask_only: bool,
     /// D4: true for benchmark probe grabs; never allowed to enter the real keyframe store path.
     pub bench: bool,
+    /// 0.4.6 P4: the foreground window is on this monitor; its keyframe is read first.
+    pub foreground: bool,
 }
 
 /// Grabbed, downscaled BGRA keyframe. Zeroes its pixel buffer on drop.
