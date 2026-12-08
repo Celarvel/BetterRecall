@@ -326,3 +326,57 @@ fn full_install_still_reports_every_component_missing() {
         engine.bench().unwrap().devices[0].model.as_deref().unwrap()
     );
 }
+
+#[test]
+fn lite_loads_lite_embedder_even_with_full_installed() {
+    let dir = ScopedDir::new("lite-edition-pick");
+    let models = dir.path().join("models");
+    install_lite(&models);
+    install_embedding_gemma(&models, None);
+    let picked = ModelCatalog::load_embedder_for(&models, true).expect("lite picked");
+    assert_eq!(ModelCatalog::EMBEDDING_GEMMA_LITE, picked.name);
+    assert!(picked.is_text_only());
+    // Full keeps the full embedder.
+    let picked = ModelCatalog::load_embedder_for(&models, false).expect("full picked");
+    assert_eq!(ModelCatalog::EMBEDDING_GEMMA, picked.name);
+    assert!(!picked.is_text_only());
+}
+
+#[test]
+fn lite_without_lite_embedder_uses_full_text_only() {
+    let dir = ScopedDir::new("lite-edition-full-only");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    let picked = ModelCatalog::load_embedder_for(&models, true).expect("full text tower");
+    assert_eq!(ModelCatalog::EMBEDDING_GEMMA, picked.name);
+    assert!(picked.vision.is_empty());
+    assert!(ModelCatalog::text_only_for(&models, true));
+    assert!(!ModelCatalog::text_only_for(&models, false));
+}
+
+#[test]
+fn embed_image_refused_in_lite_with_full_installed() {
+    let dir = ScopedDir::new("lite-edition-no-image");
+    install_embedding_gemma(&dir.path().join("models"), None);
+    let s = test_settings(dir.path(), |x| {
+        x.inference.edition = "lite".to_string();
+        x.privacy.nsfw_filter = true;
+    });
+    let e = RealEngine::with_backends(
+        s,
+        dir.path().to_path_buf(),
+        Arc::new(RefusingMainBackend::new()),
+        Arc::new(OnnxBackend::new(true).unwrap()),
+    );
+    let px = bgra(8, 8, 10, 20, 30);
+    let img = ImageInput {
+        format: "bgra8",
+        width: 8,
+        height: 8,
+        stride: 32,
+        bytes: &px,
+    };
+    let err = e.embed_image(&img, Some(0.8), 1, Some(0.5)).unwrap_err();
+    assert!(matches!(err, WorkerError::ModelNotInstalled(_)), "{err:?}");
+    assert!(e.embedder().is_none());
+}

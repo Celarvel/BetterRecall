@@ -698,7 +698,7 @@ impl RealState {
         }
         // No embedder installed: requests answer "Model not installed" at once, as before.
         if self.embedder.is_none()
-            && (ModelCatalog::load_embedder(&self.s.model_dir).is_some()
+            && (ModelCatalog::load_embedder_for(&self.s.model_dir, self.s.lite_edition).is_some()
                 || ModelCatalog::load(&self.s.model_dir, ModelCatalog::SIGLIP).is_some())
         {
             steps.push(PreloadStep::Embedder);
@@ -984,7 +984,7 @@ impl RealState {
     fn missing(&self) -> Vec<String> {
         let mut m = Vec::new();
         // Lite: text embedder + OCR only; the image, audio, NSFW and NER models are not part of it.
-        if ModelCatalog::lite_installed(&self.s.model_dir) {
+        if ModelCatalog::text_only_for(&self.s.model_dir, self.s.lite_edition) {
             if ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR).is_none() {
                 m.push(ModelCatalog::OCR.to_string());
             }
@@ -1020,7 +1020,7 @@ impl RealState {
     fn models(
         &mut self,
     ) -> Result<(Option<ModelManifest>, Option<ModelManifest>, DeviceCacheKey), WorkerError> {
-        let primary = ModelCatalog::load_embedder(&self.s.model_dir);
+        let primary = ModelCatalog::load_embedder_for(&self.s.model_dir, self.s.lite_edition);
         // A text-only primary (Lite) never falls back to SigLIP 2: that would be another embedding space.
         let fallback = if primary.as_ref().is_some_and(ModelManifest::is_text_only) {
             None
@@ -2233,7 +2233,23 @@ impl RealState {
             return Ok(());
         }
         let res = self.ensure_ocr_inner();
-        crate::memory::log_step("load_ocr");
+        // 0.4.6 S7: the agent retries about every 2 s while a recogniser is missing; log the
+        // memory step on a load only and each distinct failure once.
+        static LAST_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let mut last = LAST_ERR.lock().unwrap_or_else(|e| e.into_inner());
+        match &res {
+            Ok(()) => {
+                *last = None;
+                crate::memory::log_step("load_ocr");
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if last.as_deref() != Some(msg.as_str()) {
+                    Log::warn(&format!("ocr not loaded: {msg}"));
+                    *last = Some(msg);
+                }
+            }
+        }
         res
     }
 
@@ -2893,7 +2909,8 @@ impl IWorkerEngine for RealEngine {
                 .map(|o| format!("onnx {}", NsfwDevicePlan::label(&o.device)))
         };
         // 0.4.4: `npuElseWindowsOcr` without an NPU: the agent embeds screens by their text.
-        let image_embedding = st.image_models_off().then_some(false);
+        // 0.4.6 S8: Lite runs no image model even with the full embedder on disk.
+        let image_embedding = (st.image_models_off() || st.s.lite_edition).then_some(false);
         // 0.4.5: primary ONNX OCR recogniser identity; absent when OCR is off, Windows OCR is
         // active, or OCR models are missing.
         let ocr_model = if !st.s.ocr_enabled
@@ -2951,7 +2968,7 @@ impl IWorkerEngine for RealEngine {
         // Lite has no image model: refuse before the NSFW gate loads (it is not installed there either).
         let text_only = match st.embedder.as_ref() {
             Some(e) => !e.has_vision(),
-            None => ModelCatalog::lite_installed(&st.s.model_dir),
+            None => ModelCatalog::text_only_for(&st.s.model_dir, st.s.lite_edition),
         };
         if text_only {
             return Err(Embedder::no_image_model());

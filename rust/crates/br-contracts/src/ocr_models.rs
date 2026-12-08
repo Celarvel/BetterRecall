@@ -104,6 +104,16 @@ impl OcrModel {
         }
     }
 
+    /// The other BetterRecall recogniser to read with while this one is not on disk yet (an
+    /// edition switch keeps the old one until the new one lands).
+    pub const fn fallback_order(self) -> &'static [Self] {
+        match self {
+            Self::Medium => &[Self::Lite],
+            Self::Lite => &[Self::Medium],
+            Self::Original => &[],
+        }
+    }
+
     /// Precisions this model ships in.
     pub fn precisions(self) -> &'static [OcrPrecision] {
         match self {
@@ -242,6 +252,16 @@ pub fn keep_files(
                     keep.push(f);
                 }
             }
+            // The previous BetterRecall recogniser (an edition switch) reads until the new one
+            // is on disk: never delete it first.
+            for m in [OcrModel::Medium, OcrModel::Lite] {
+                let files = m.precisions().iter().map(|&p| m.file(p)).chain([m.dict()]);
+                for f in files {
+                    if on_disk(f) && !keep.contains(&f) {
+                        keep.push(f);
+                    }
+                }
+            }
         }
     }
     keep
@@ -270,6 +290,30 @@ mod tests {
         let w = wanted_files("original", "auto", "auto", false, false, false);
         assert_eq!(w, keep_files("original", false, &w, |_| true));
         assert_eq!(9, choice_files().len());
+    }
+
+    #[test]
+    fn lite_switch_keeps_medium_until_lite_is_on_disk() {
+        let wanted = wanted_files("auto", "auto", "auto", true, false, false);
+        assert_eq!(vec!["rec-br-lite.int8.onnx", DICT_VI], wanted);
+        let keep = keep_files("auto", true, &wanted, |f| f == "rec-br.onnx" || f == DICT_VI);
+        assert!(keep.contains(&"rec-br.onnx"));
+        assert!(keep.contains(&"rec-br-lite.int8.onnx") && keep.contains(&DICT_VI));
+        // Back to Full: the Lite recogniser stays until Medium lands.
+        let wanted = wanted_files("auto", "auto", "auto", false, false, false);
+        let keep = keep_files("auto", false, &wanted, |f| f == "rec-br-lite.int8.onnx" || f == DICT_VI);
+        assert!(keep.contains(&"rec-br-lite.int8.onnx"));
+    }
+
+    #[test]
+    fn medium_goes_once_lite_is_on_disk() {
+        let wanted = wanted_files("auto", "auto", "auto", true, false, false);
+        let keep = keep_files("auto", true, &wanted, |f| {
+            ["rec-br.onnx", "rec-br-lite.int8.onnx", DICT_VI].contains(&f)
+        });
+        assert_eq!(vec!["rec-br-lite.int8.onnx", DICT_VI], keep);
+        assert_eq!(&[OcrModel::Medium], OcrModel::Lite.fallback_order());
+        assert_eq!(&[OcrModel::Lite], OcrModel::Medium.fallback_order());
     }
 
     #[test]

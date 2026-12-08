@@ -64,6 +64,27 @@ impl ModelCatalog {
             && Self::load(model_dir, Self::EMBEDDING_GEMMA_LITE).is_some()
     }
 
+    /// 0.4.6 S8: the embedder for the edition. Lite takes the Lite build first and, when only
+    /// the full one is on disk, the full one's text tower (vision graphs dropped: no image model
+    /// in Lite). Full keeps [`Self::load_embedder`]'s order.
+    pub fn load_embedder_for(model_dir: &Path, lite_edition: bool) -> Option<ModelManifest> {
+        if !lite_edition {
+            return Self::load_embedder(model_dir);
+        }
+        Self::load(model_dir, Self::EMBEDDING_GEMMA_LITE)
+            .or_else(|| Self::load(model_dir, Self::EMBEDDING_GEMMA).map(ModelManifest::text_only))
+    }
+
+    /// 0.4.6 S8: true when search runs text-only: the Lite edition with an embedder installed,
+    /// or [`Self::lite_installed`].
+    pub fn text_only_for(model_dir: &Path, lite_edition: bool) -> bool {
+        if lite_edition {
+            Self::load_embedder_for(model_dir, true).is_some()
+        } else {
+            Self::lite_installed(model_dir)
+        }
+    }
+
     /// OpenVINO GenAI Whisper folder: encoder, decoder, tokenizer and detokenizer IR.
     pub fn whisper_present(model_dir: &Path) -> bool {
         let d = Self::dir(model_dir, Self::WHISPER);
