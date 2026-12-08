@@ -30,7 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, MB_ICONERROR, MB_OK, BM_SETCHECK, BN_CLICKED, DWLP_MSGRESULT, GWL_STYLE, GetDlgItem, GetParent,
     GetWindowLongPtrW, GetWindowLongW, PostMessageW, SW_HIDE, SW_SHOW, SendMessageW,
     SetDlgItemTextW, SetWindowLongPtrW, SetWindowLongW, ShowWindow, WINDOW_LONG_PTR_INDEX, WM_APP,
-    WM_COMMAND, WM_DRAWITEM, WM_INITDIALOG, WM_NOTIFY, WM_TIMER, SetTimer, KillTimer,
+    WM_COMMAND, WM_DRAWITEM, WM_INITDIALOG, WM_NOTIFY, WM_TIMER, SetTimer, KillTimer, GA_ROOT,
+    GetAncestor,
 };
 use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::core::PCWSTR;
@@ -66,7 +67,8 @@ use crate::wizard::ids::{
     IDC_TOUR_IMAGE, IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
-    FinishMessage, PageId, WizardButtons, WizardInit, WizardModel, edition_from_radio,
+    FinishMessage, PageId, PlannedSelections, WizardButtons, WizardInit, WizardModel,
+    edition_from_radio,
     format_finish_error, format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio,
     models_radio_for, pages_for, radio_from_edition, scale_progress, show_system_check,
 };
@@ -91,7 +93,8 @@ struct WizardState {
     catalog: Option<Catalog>,
     dev_catalog: Option<Catalog>,
     /// Sweep 13 N11: the model selection Setup will write, for the Models page sizes.
-    planned: Option<br_fetch::Selection>,
+    /// 0.4.6 S6: one per edition; [`WizardState::planned_for`] picks the chosen one.
+    planned: PlannedSelections,
     model: WizardModel,
     gate: Arc<CancelGate>,
     bytes_done: Arc<AtomicU64>,
@@ -110,6 +113,13 @@ struct WizardState {
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
     /// Feature tour while models download; `None` when the payload has no valid deck.
     tour: Option<crate::wizard::tour_player::TourPlayer>,
+}
+
+impl WizardState {
+    /// 0.4.6 S6: the planned selection for the edition picked in the wizard.
+    fn planned_for(&self) -> Option<&br_fetch::Selection> {
+        self.planned.for_edition(self.model.edition)
+    }
 }
 
 const TOUR_TIMER: usize = 0x7001;
@@ -209,15 +219,23 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         }
         _ => (String::new(), false),
     };
-    let planned = probed.as_ref().map(|hw| {
-        crate::install::planned_selection(
-            &crate::install::resolve_models_dir(&ctx.home),
-            &hwcheck::hardware_profile(hw, hwcheck::intel_cpu()),
-            &ctx.home,
-            crate::edition::installed_edition(&ctx) == br_contracts::Edition::Lite,
-            catalog.as_ref(),
-        )
-    });
+    // 0.4.6 S6: planned for both editions; the wizard's edition choice picks one.
+    let planned = probed
+        .as_ref()
+        .map(|hw| {
+            let models_dir = crate::install::resolve_models_dir(&ctx.home);
+            let profile = hwcheck::hardware_profile(hw, hwcheck::intel_cpu());
+            PlannedSelections::build(|lite| {
+                crate::install::planned_selection(
+                    &models_dir,
+                    &profile,
+                    &ctx.home,
+                    lite,
+                    catalog.as_ref(),
+                )
+            })
+        })
+        .unwrap_or_default();
 
     // Plan 0.4.2 item 9: edition choice. A build below every floor is shown on the System check
     // page (Next disabled); `/edition=full` on a Lite-only build is refused before the wizard.
@@ -984,6 +1002,16 @@ unsafe extern "system" fn finish_proc(
                     &state.ctx.home,
                     &format!("wizard: Finish button found={found}"),
                 );
+                // 0.4.6 C7c: to diagnose a miss, name the buttons that were there (once).
+                static LISTED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !found && !LISTED.swap(true, Ordering::Relaxed) {
+                    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+                    log_line(
+                        &state.ctx.home,
+                        &format!("wizard: buttons seen: {}", list_buttons(root).join(", ")),
+                    );
+                }
             }
             1
         }
@@ -1074,6 +1102,8 @@ fn set_finish_header(hwnd: HWND, page_count: usize, header: &str) {
             Some(LPARAM(wide.as_ptr() as isize)),
         );
     }
+    // 0.4.6 S5: the new title must go through the dark pass.
+    crate::wizard::dark::repaint_frame(hwnd);
 }
 
 fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
@@ -1141,6 +1171,9 @@ fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
     }
     // N7: end pages (Finish, Cancelled, Uninstall Complete) show Finish alone, no dead Cancel.
     set_sheet_cancel(hwnd, buttons.cancel, !buttons.finish);
+    // 0.4.6 S5: every page activation and step runs here; repaint the header and button bar
+    // dark once the posted button changes have run (never on byte ticks, to avoid flicker).
+    crate::wizard::dark::repaint_frame(hwnd);
 }
 
 /// `PSWIZB_CANCEL`: the Cancel button for `PSM_SETBUTTONTEXTW`.
@@ -1148,9 +1181,9 @@ const PSWIZB_CANCEL_BTN: usize = 0x10;
 /// Aero wizard only: show or hide wizard buttons (`wParam` shown, `lParam` affected).
 const PSM_SHOWWIZBUTTONS: u32 = 0x0400 + 138;
 
-/// The sheet's Finish button: the Win32 button labelled Finish anywhere under the sheet (the
+/// The wizard's Finish button: the Win32 button labelled Finish anywhere under `root` (the
 /// Aero wizard nests its command buttons in a child window, so `GetDlgItem(sheet, ..)` misses it).
-fn find_finish_button(sheet: HWND) -> Option<HWND> {
+fn find_finish_button(root: HWND) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, GetClassNameW, GetWindowTextW,
     };
@@ -1171,12 +1204,42 @@ fn find_finish_button(sheet: HWND) -> Option<HWND> {
     let mut found: isize = 0;
     unsafe {
         let _ = EnumChildWindows(
-            Some(sheet),
+            Some(root),
             Some(visit),
             LPARAM(&mut found as *mut isize as isize),
         );
     }
     (found != 0).then_some(HWND(found as *mut c_void))
+}
+
+/// 0.4.6 C7c: class and text of every child under `root` whose class contains "Button", for
+/// the log when [`find_finish_button`] finds nothing.
+fn list_buttons(root: HWND) -> Vec<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetClassNameW, GetWindowTextW,
+    };
+    unsafe extern "system" fn visit(child: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let mut class = [0u16; 64];
+        let n = unsafe { GetClassNameW(child, &mut class) }.max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        if class.to_ascii_lowercase().contains("button") {
+            let mut text = [0u16; 64];
+            let t = unsafe { GetWindowTextW(child, &mut text) }.max(0) as usize;
+            let label = String::from_utf16_lossy(&text[..t]);
+            let out = unsafe { &mut *(lparam.0 as *mut Vec<String>) };
+            out.push(format!("{class} {label:?}"));
+        }
+        true.into()
+    }
+    let mut out: Vec<String> = Vec::new();
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(root),
+            Some(visit),
+            LPARAM(&mut out as *mut Vec<String> as isize),
+        );
+    }
+    out
 }
 
 /// Sweep 11 U34: UI Automation did not list Finish on the Complete page. Make sure the Finish
@@ -1188,7 +1251,11 @@ fn expose_finish_button(page: HWND) -> bool {
     let Ok(sheet) = (unsafe { GetParent(page) }) else {
         return false;
     };
-    let Some(button) = find_finish_button(sheet) else {
+    // 0.4.6 C7c: in an Aero wizard the page's parent is a `CtrlNotifySink` host and the button
+    // bar sits in other hosts under the root `NativeHWNDHost` (see `dark::page_init`), so search
+    // from the root. The sheet still takes `DM_SETDEFID` and `WM_NEXTDLGCTL`.
+    let root = unsafe { GetAncestor(page, GA_ROOT) };
+    let Some(button) = find_finish_button(if root.0.is_null() { sheet } else { root }) else {
         return false;
     };
     unsafe {
@@ -1354,7 +1421,7 @@ fn models_radio_mode(id: u16, state: &WizardState) -> Option<ModelMode> {
 /// (the Full radio) and Later, with Minimal hidden.
 fn label_models_page(hwnd: HWND, state: &WizardState) {
     let cat = state.catalog.as_ref();
-    let planned = state.planned.as_ref();
+    let planned = state.planned_for();
     let lite = state.model.edition == Edition::Lite;
     if lite {
         set_item_text(hwnd, IDC_MODELS_FULL, &strings::lite_models_radio_label(cat, planned));
@@ -1392,9 +1459,11 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
 
 fn ready_summary(state: &WizardState) -> String {
     let cat = state.catalog.as_ref();
+    // 0.4.6 S6: the same plan as the Models page labels.
+    let planned = state.planned_for();
     match state.model.edition {
-        Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat),
-        Edition::Full => strings::ready_models_summary(state.model.model_mode, cat),
+        Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat, planned),
+        Edition::Full => strings::ready_models_summary(state.model.model_mode, cat, planned),
     }
 }
 
