@@ -1066,6 +1066,7 @@ impl CaptureService {
                 bounds,
                 mask_only: false,
                 bench: false,
+                foreground: snap.foreground.as_ref().is_some_and(|f| is_on_monitor(f, info)),
             };
             o.set_pending_keyframe(Some(req));
         }
@@ -1140,6 +1141,7 @@ impl CaptureService {
                 bounds,
                 mask_only: true,
                 bench: false,
+                foreground: false,
             }));
         }
     }

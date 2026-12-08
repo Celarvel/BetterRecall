@@ -817,6 +817,7 @@ impl BenchTarget for AgentBenchTarget {
                 bounds: Rect::default(),
                 mask_only: false,
                 bench: true,
+                foreground: false,
             };
             for o in &outputs {
                 o.set_pending_keyframe(Some(req.clone()));

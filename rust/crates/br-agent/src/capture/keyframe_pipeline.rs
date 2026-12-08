@@ -4,7 +4,7 @@
 //! Keyframe processing pipeline: dedup, OCR, redaction, replay sample hook, CPU-governed encode,
 //! and encrypted store persistence (`Capture\KeyframePipeline.cs`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -281,7 +281,10 @@ impl MaskState {
 }
 
 struct ChannelState {
-    queue: VecDeque<KeyframeGrab>,
+    /// 0.4.6 P4: at most one waiting grab per monitor (latest wins), taken in
+    /// [`KeyframePipeline::pick_next`] order. More than `CHANNEL_CAPACITY` monitors evict the
+    /// oldest posted grab.
+    slots: Vec<KeyframeGrab>,
     closed: bool,
 }
 
@@ -328,6 +331,8 @@ struct PipelineInner {
     kept: AtomicI64,
     skipped_similar: AtomicI64,
     dropped: AtomicI64,
+    /// 0.4.6 P4: waiting grabs replaced by a newer grab of the same monitor.
+    superseded: AtomicI64,
     failed: AtomicI64,
     ocr_read: AtomicI64,
     ocr_failed: AtomicI64,
@@ -532,6 +537,36 @@ impl KeyframePipeline {
         STAMP_SEQ.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    /// 0.4.6 P4: index of the waiting grab to read next. Order: keyframes of the monitor with the
+    /// foreground window, other keyframes, then sample-only and mask-only grabs; ties go to the
+    /// oldest `grab_ticks`, then the earliest posted. Pure.
+    pub fn pick_next(slots: &[KeyframeGrab]) -> Option<usize> {
+        let rank = |g: &KeyframeGrab| -> u8 {
+            let r = &g.request;
+            if r.keyframe && !r.mask_only {
+                if r.foreground { 0 } else { 1 }
+            } else {
+                2
+            }
+        };
+        slots
+            .iter()
+            .enumerate()
+            .min_by_key(|&(i, g)| (rank(g), g.grab_ticks, i))
+            .map(|(i, _)| i)
+    }
+
+    /// 0.4.6 P4: merges the request flags of a waiting grab into the newer grab of the same
+    /// monitor that replaces it. The newer grab keeps its own `foreground`.
+    fn merge_superseded(next: &mut KeyframeGrab, old: &KeyframeGrab) {
+        let (n, o) = (&mut next.request, &old.request);
+        n.keyframe |= o.keyframe;
+        n.replay_sample |= o.replay_sample;
+        n.trigger |= o.trigger;
+        n.force |= o.force;
+        n.mask_only &= o.mask_only;
+    }
+
     /// Adaptive OCR timeout rule. Pure.
     pub fn next_ocr_wait(
         baseline: Duration,
@@ -562,7 +597,7 @@ impl KeyframePipeline {
             sampler: Mutex::new(None),
             ocr_dropped: Mutex::new(None),
             channel: Mutex::new(ChannelState {
-                queue: VecDeque::with_capacity(Self::CHANNEL_CAPACITY),
+                slots: Vec::with_capacity(Self::CHANNEL_CAPACITY),
                 closed: false,
             }),
             channel_cv: Condvar::new(),
@@ -590,6 +625,7 @@ impl KeyframePipeline {
             kept: AtomicI64::new(0),
             skipped_similar: AtomicI64::new(0),
             dropped: AtomicI64::new(0),
+            superseded: AtomicI64::new(0),
             failed: AtomicI64::new(0),
             ocr_read: AtomicI64::new(0),
             ocr_failed: AtomicI64::new(0),
@@ -655,7 +691,7 @@ impl KeyframePipeline {
             .unwrap_or_else(|e| e.into_inner()) = cb;
     }
 
-    pub fn post(&self, grab: KeyframeGrab) {
+    pub fn post(&self, mut grab: KeyframeGrab) {
         // D4: bench requests skip guardrails and password masks; refuse them at the pipeline entry.
         if grab.request.bench {
             AgentLog::warn("keyframe pipeline: refused bench keyframe grab");
@@ -675,36 +711,27 @@ impl KeyframePipeline {
                 drop(grab);
                 Some(monitor)
             } else {
-                // 0.4.4 hotfix2: a full queue drops its oldest grab, not the new one. Refusing the
-                // newest kept only old grabs queued while every refusal raised the monitor's
-                // "unchecked since" stamp past them, so their reads never counted and the
-                // monitor stayed unchecked for as long as reads ran slow (behind Whisper).
-                let evicted = if ch.queue.len() >= Self::CHANNEL_CAPACITY {
-                    ch.queue.pop_front()
-                } else {
-                    None
-                };
                 let mut lost = None;
-                if let Some(old) = evicted {
-                    if let Some(entry) = ms.queued.get_mut(&old.monitor) {
-                        if entry.0 <= 1 {
-                            ms.queued.remove(&old.monitor);
-                        } else {
-                            entry.0 -= 1;
-                        }
-                    }
-                    // A newer grab of the same monitor still queued (or this one) reads it.
-                    if old.monitor != monitor && !ms.queued.contains_key(&old.monitor) {
-                        self.inner
-                            .mark_unchecked_locked(&mut ms, old.monitor, old.grab_ticks);
-                    }
+                if let Some(pos) = ch.slots.iter().position(|g| g.monitor == monitor) {
+                    // 0.4.6 P4: latest wins. The newer grab of the same monitor reads it, so the
+                    // replaced one is neither a loss nor a reason to mark the monitor unchecked.
+                    let old = ch.slots.remove(pos);
+                    Self::merge_superseded(&mut grab, &old);
+                    self.inner.superseded.fetch_add(1, Ordering::AcqRel);
+                    drop(old);
+                } else if ch.slots.len() >= Self::CHANNEL_CAPACITY {
+                    // More monitors than slots: drop the oldest posted grab, not the new one
+                    // (0.4.4 hotfix2: refusing the newest kept only old grabs while each refusal
+                    // raised the monitor's "unchecked since" stamp past them).
+                    let old = ch.slots.remove(0);
+                    ms.queued.remove(&old.monitor);
+                    self.inner
+                        .mark_unchecked_locked(&mut ms, old.monitor, old.grab_ticks);
                     lost = Some(old.monitor);
                     drop(old);
                 }
-                ch.queue.push_back(grab);
-                let entry = ms.queued.entry(monitor).or_insert((0, 0));
-                entry.0 += 1;
-                entry.1 = entry.1.max(grab_ticks);
+                ch.slots.push(grab);
+                ms.queued.insert(monitor, (1, grab_ticks));
                 if ms.worker_starting {
                     self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
                 }
@@ -917,8 +944,8 @@ impl KeyframePipeline {
         let n = {
             let mut ch = self.inner.channel.lock().unwrap_or_else(|e| e.into_inner());
             let mut ms = self.inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
-            let n = ch.queue.len();
-            ch.queue.clear();
+            let n = ch.slots.len();
+            ch.slots.clear();
             ms.queued.clear();
             self.inner.flush_gen.fetch_add(1, Ordering::AcqRel);
             self.inner.flush_flag.store(true, Ordering::Release);
@@ -955,6 +982,11 @@ impl KeyframePipeline {
 
     pub fn dropped(&self) -> i64 {
         self.inner.dropped.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 P4: waiting grabs replaced by a newer grab of the same monitor (not a loss).
+    pub fn superseded(&self) -> i64 {
+        self.inner.superseded.load(Ordering::Acquire)
     }
 
     pub fn failed(&self) -> i64 {
@@ -1032,7 +1064,7 @@ impl KeyframePipeline {
         }
         {
             let mut ch = self.inner.channel.lock().unwrap_or_else(|e| e.into_inner());
-            ch.queue.clear();
+            ch.slots.clear();
         }
         {
             let mut ms = self
@@ -1086,9 +1118,10 @@ impl KeyframeSubsystem for KeyframePipeline {
         let ocr_total = f64::from_bits(self.inner.ocr_ms_total.load(Ordering::Relaxed));
         let avg_enc = if kept > 0 { enc_total / kept as f64 } else { 0.0 };
         Some(format!(
-            "keyframes: kept {kept}, skipped {}, dropped {}, failed {}, ocr read {}/failed {}/unavail {}, redact dropped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
+            "keyframes: kept {kept}, skipped {}, dropped {}, superseded {}, failed {}, ocr read {}/failed {}/unavail {}, redact dropped {}, encoder '{}', encode avg {avg_enc:.1} ms (cpu {enc_cpu:.0} ms), ocr {ocr_total:.0} ms, budget 10s {p10:.2}% 60s {p60:.2}% waiting {waiting} level {level:?}\n",
             self.skipped_similar(),
             self.dropped(),
+            self.superseded(),
             self.failed(),
             self.ocr_read(),
             self.ocr_failed(),
@@ -1149,14 +1182,9 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
             if inner.flush_flag.load(Ordering::Acquire) {
                 // A flush is pending: clear the governor at the top of the loop first.
                 None
-            } else if let Some(g) = ch.queue.pop_front() {
-                if let Some(entry) = ms.queued.get_mut(&g.monitor) {
-                    if entry.0 <= 1 {
-                        ms.queued.remove(&g.monitor);
-                    } else {
-                        entry.0 -= 1;
-                    }
-                }
+            } else if let Some(i) = KeyframePipeline::pick_next(&ch.slots) {
+                let g = ch.slots.remove(i);
+                ms.queued.remove(&g.monitor);
                 Some((g, gen_now))
             } else {
                 None
@@ -1186,7 +1214,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
         };
 
         let mut ch = inner.channel.lock().unwrap_or_else(|e| e.into_inner());
-        if !ch.queue.is_empty() || inner.flush_flag.load(Ordering::Acquire) {
+        if !ch.slots.is_empty() || inner.flush_flag.load(Ordering::Acquire) {
             continue;
         }
         if ch.closed || ct.is_cancelled() {
@@ -1204,7 +1232,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
                 .wait(ch)
                 .unwrap_or_else(|e| e.into_inner());
         }
-        if ch.closed && ch.queue.is_empty() {
+        if ch.closed && ch.slots.is_empty() {
             break;
         }
     }
