@@ -52,13 +52,74 @@ pub struct PlayerSnapshot {
     pub has_audio: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
+    /// N4: reader, decoder, audio client and queued frames are freed; `Play`/`Seek` reopen the file.
+    pub released: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecodeCmd {
     Play,
     Pause,
     Seek(i64),
+    /// N4: free decode resources, keep the position.
+    Release,
     Stop,
+}
+
+/// N4: decode thread playback state. `Released { eof }` holds no reader; `eof` says the release came from end of
+/// stream (so `Play` starts over at 0) rather than from a page leave or window hide (resume at the kept position).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayState {
+    Playing,
+    Paused,
+    Eof,
+    Released { eof: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayAction {
+    None,
+    Resume,
+    Pause,
+    /// Seek the open reader to 0 and resume (play after end of stream).
+    Restart,
+    SeekTo(i64),
+    Release,
+    /// Recreate the reader, seek to `at_ms`, resume when `play`. `KEPT_POSITION` means the position kept at release.
+    Reopen { at_ms: i64, play: bool },
+}
+
+const KEPT_POSITION: i64 = -1;
+
+fn on_cmd(state: PlayState, cmd: DecodeCmd) -> (PlayState, PlayAction) {
+    use PlayState::{Eof, Paused, Playing, Released};
+    match (state, cmd) {
+        (_, DecodeCmd::Stop) => (state, PlayAction::None),
+        (Playing, DecodeCmd::Play) => (Playing, PlayAction::None),
+        (Paused, DecodeCmd::Play) => (Playing, PlayAction::Resume),
+        (Eof, DecodeCmd::Play) => (Playing, PlayAction::Restart),
+        (Released { eof }, DecodeCmd::Play) => (
+            Playing,
+            PlayAction::Reopen {
+                at_ms: if eof { 0 } else { KEPT_POSITION },
+                play: true,
+            },
+        ),
+        (Playing, DecodeCmd::Pause) => (Paused, PlayAction::Pause),
+        (Paused | Eof | Released { .. }, DecodeCmd::Pause) => (state, PlayAction::None),
+        (Playing, DecodeCmd::Seek(t)) => (Playing, PlayAction::SeekTo(t)),
+        (Paused | Eof, DecodeCmd::Seek(t)) => (Paused, PlayAction::SeekTo(t)),
+        (Released { .. }, DecodeCmd::Seek(t)) => (Paused, PlayAction::Reopen { at_ms: t.max(0), play: false }),
+        (Released { .. }, DecodeCmd::Release) => (state, PlayAction::None),
+        (Eof, DecodeCmd::Release) => (Released { eof: true }, PlayAction::Release),
+        (Playing | Paused, DecodeCmd::Release) => (Released { eof: false }, PlayAction::Release),
+    }
+}
+
+/// N4: after end of stream, release once the UI took the queued frames (the last one stays on screen), or after 1 s
+/// when the UI is not polling.
+fn eof_release_due(queue_len: usize, since_eof: Duration) -> bool {
+    queue_len == 0 || since_eof >= Duration::from_secs(1)
 }
 
 struct SharedState {
@@ -121,6 +182,16 @@ impl MediaPlayer {
 
     pub fn seek_ms(&self, ms: i64) {
         let _ = self.cmd_tx.send(DecodeCmd::Seek(ms.max(0)));
+    }
+
+    /// N4: free the reader, decoder, audio client and queued frames; the position is kept and `play`/`seek_ms`
+    /// reopen the file.
+    pub fn release(&self) {
+        let _ = self.cmd_tx.send(DecodeCmd::Release);
+    }
+
+    pub fn is_released(&self) -> bool {
+        self.shared.snapshot.lock().map(|s| s.released).unwrap_or(false)
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -367,6 +438,38 @@ fn open_video(path: &Path) -> Result<(IMFSourceReader, VideoFormat), String> {
     }
 }
 
+type OpenedReader = (IMFSourceReader, VideoFormat, Option<WasapiPlayer>, i64);
+
+/// Opens the reader with video and audio output types and reads the duration. `nv12`: the format found at the first
+/// open (None on the first open: try NV12, fall back to RGB32).
+fn open_reader(path: &Path, nv12: Option<bool>) -> Result<OpenedReader, String> {
+    let (reader, fmt) = match nv12 {
+        Some(false) => {
+            let reader = create_source_reader(path, true)?;
+            let fmt = configure_video_stream(&reader, false)?;
+            (reader, fmt)
+        }
+        _ => open_video(path)?,
+    };
+    let duration_ms = read_duration_ms(&reader);
+    let audio = configure_audio_stream(&reader);
+    if audio.is_none() {
+        deselect_audio_stream(&reader);
+    }
+    Ok((reader, fmt, audio, duration_ms))
+}
+
+fn log_release(reason: &str) {
+    if br_core::Log::level() != br_core::LogLevel::Debug {
+        return;
+    }
+    let u = br_contracts::usage::sample_process(std::process::id());
+    br_core::Log::debug(&format!(
+        "player released ({reason}) ws={} private={}",
+        u.ws_mb, u.private_mb
+    ));
+}
+
 fn deselect_audio_stream(reader: &IMFSourceReader) {
     unsafe {
         let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
@@ -554,21 +657,21 @@ fn decode_loop(
     shared: &Arc<SharedState>,
     cmd_rx: &mpsc::Receiver<DecodeCmd>,
 ) -> Result<(), String> {
-    let (reader, mut video_fmt) = open_video(path)?;
-    let duration_ms = read_duration_ms(&reader);
-    let mut audio = configure_audio_stream(&reader);
-    if audio.is_none() {
-        deselect_audio_stream(&reader);
-    }
+    let (first_reader, mut video_fmt, mut audio, mut duration_ms) = open_reader(path, None)?;
+    let mut reader = Some(first_reader);
 
     let mut playing = true;
     let mut eof = false;
+    let mut eof_at = Instant::now();
+    let mut released: Option<bool> = None;
     let mut audio_eof = audio.is_none();
     let mut mono_base_ms = clamp_offset_ms(start_offset_ms, duration_ms);
     let mut mono_start = Instant::now();
 
-    if mono_base_ms > 0 {
-        let _ = seek_reader(&reader, mono_base_ms);
+    if mono_base_ms > 0
+        && let Some(ref r) = reader
+    {
+        let _ = seek_reader(r, mono_base_ms);
     }
     if let Some(ref a) = audio {
         a.flush(mono_base_ms);
@@ -590,45 +693,72 @@ fn decode_loop(
     let mut consecutive_convert_errors: u32 = 0;
 
     while !shared.stop.load(Ordering::Relaxed) {
+        let mut cmds: Vec<DecodeCmd> = Vec::new();
+        if released.is_some() {
+            // Parked: nothing to decode, wait for a command.
+            match cmd_rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(cmd) => cmds.push(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else if eof {
+            let qlen = shared.frames.lock().map(|q| q.len()).unwrap_or(0);
+            if eof_release_due(qlen, eof_at.elapsed()) {
+                cmds.push(DecodeCmd::Release);
+            }
+        }
         while let Ok(cmd) = cmd_rx.try_recv() {
-            match cmd {
-                DecodeCmd::Play => {
-                    if !playing {
-                        playing = true;
-                        mono_start = Instant::now();
-                        if let Some(ref a) = audio {
-                            a.set_playing(true);
-                        }
-                        if eof {
-                            eof = false;
-                            audio_eof = audio.is_none();
-                            mono_base_ms = 0;
-                            let _ = seek_reader(&reader, 0);
-                            if let Some(ref a) = audio {
-                                a.flush(0);
-                            }
-                            if let Ok(mut snap) = shared.snapshot.lock() {
-                                snap.eof = false;
-                            }
-                        }
+            cmds.push(cmd);
+        }
+        for cmd in cmds {
+            if cmd == DecodeCmd::Stop {
+                shared.stop.store(true, Ordering::Relaxed);
+                continue;
+            }
+            let state = match released {
+                Some(e) => PlayState::Released { eof: e },
+                None if eof => PlayState::Eof,
+                None if playing => PlayState::Playing,
+                None => PlayState::Paused,
+            };
+            let (next, action) = on_cmd(state, cmd);
+            match action {
+                PlayAction::None => {}
+                PlayAction::Resume => {
+                    mono_start = Instant::now();
+                    if let Some(ref a) = audio {
+                        a.set_playing(true);
                     }
                 }
-                DecodeCmd::Pause => {
-                    if playing {
-                        mono_base_ms = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, true);
-                        playing = false;
-                        if let Some(ref a) = audio {
-                            a.set_playing(false);
-                        }
+                PlayAction::Pause => {
+                    mono_base_ms = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, true);
+                    if let Some(ref a) = audio {
+                        a.set_playing(false);
                     }
                 }
-                DecodeCmd::Seek(target) => {
+                PlayAction::Restart => {
+                    audio_eof = audio.is_none();
+                    mono_base_ms = 0;
+                    mono_start = Instant::now();
+                    if let Some(ref r) = reader {
+                        let _ = seek_reader(r, 0);
+                    }
+                    if let Some(ref a) = audio {
+                        a.set_playing(true);
+                        a.flush(0);
+                    }
+                    if let Ok(mut snap) = shared.snapshot.lock() {
+                        snap.eof = false;
+                    }
+                }
+                PlayAction::SeekTo(target) => {
                     let clamped = clamp_offset_ms(target, duration_ms);
                     if let Ok(mut q) = shared.frames.lock() {
                         q.clear();
                     }
-                    let _ = seek_reader(&reader, clamped);
-                    eof = false;
+                    if let Some(ref r) = reader {
+                        let _ = seek_reader(r, clamped);
+                    }
                     audio_eof = audio.is_none();
                     mono_base_ms = clamped;
                     mono_start = Instant::now();
@@ -641,10 +771,61 @@ fn decode_loop(
                         snap.queue_len = 0;
                     }
                 }
-                DecodeCmd::Stop => {
-                    shared.stop.store(true, Ordering::Relaxed);
+                PlayAction::Release => {
+                    let kept = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, state == PlayState::Playing);
+                    mono_base_ms = if duration_ms > 0 { kept.min(duration_ms) } else { kept };
+                    if let Ok(mut q) = shared.frames.lock() {
+                        q.clear();
+                    }
+                    audio = None;
+                    audio_eof = true;
+                    reader = None;
+                    if let Ok(mut snap) = shared.snapshot.lock() {
+                        snap.released = true;
+                        snap.playing = false;
+                        snap.queue_len = 0;
+                        snap.decoded_fps = 0.0;
+                    }
+                    log_release(if state == PlayState::Eof { "eof" } else { "leave" });
+                }
+                PlayAction::Reopen { at_ms, play } => {
+                    let (r, fmt, a, dur) = open_reader(path, Some(video_fmt.nv12))?;
+                    video_fmt = fmt;
+                    if dur > 0 {
+                        duration_ms = dur;
+                    }
+                    let target = clamp_offset_ms(
+                        if at_ms == KEPT_POSITION { mono_base_ms } else { at_ms },
+                        duration_ms,
+                    );
+                    if target > 0 {
+                        let _ = seek_reader(&r, target);
+                    }
+                    if let Some(ref a) = a {
+                        a.flush(target);
+                        a.set_playing(play);
+                    }
+                    audio_eof = a.is_none();
+                    audio = a;
+                    reader = Some(r);
+                    mono_base_ms = target;
+                    mono_start = Instant::now();
+                    if let Ok(mut snap) = shared.snapshot.lock() {
+                        snap.released = false;
+                        snap.eof = false;
+                        snap.position_ms = target;
+                        snap.duration_ms = duration_ms;
+                        snap.has_audio = audio.is_some();
+                        snap.queue_len = 0;
+                    }
                 }
             }
+            playing = next == PlayState::Playing;
+            eof = next == PlayState::Eof;
+            released = match next {
+                PlayState::Released { eof: e } => Some(e),
+                _ => None,
+            };
         }
         if shared.stop.load(Ordering::Relaxed) {
             break;
@@ -662,7 +843,9 @@ fn decode_loop(
             mono_start = Instant::now();
             audio = None;
             audio_eof = true;
-            deselect_audio_stream(&reader);
+            if let Some(ref r) = reader {
+                deselect_audio_stream(r);
+            }
             if let Ok(mut snap) = shared.snapshot.lock() {
                 snap.has_audio = false;
                 snap.notice = Some(crate::i18n::tr("Audio device lost; playing without sound").into());
@@ -677,13 +860,20 @@ fn decode_loop(
                 clock_ms
             };
             snap.playing = playing;
-            snap.eof = eof;
+            snap.eof = eof || released == Some(true);
         }
 
+        if released.is_some() {
+            continue;
+        }
         if !playing || eof {
             thread::sleep(Duration::from_millis(12));
             continue;
         }
+        let Some(ref rd) = reader else {
+            thread::sleep(Duration::from_millis(12));
+            continue;
+        };
 
         // Read each stream on its own: audio while its buffer is below ~250 ms, video only while the
         // 3-frame queue has room. Reading MF_SOURCE_READER_ANY_STREAM let audio demand push video far
@@ -713,7 +903,7 @@ fn decode_loop(
         let mut sample = None;
 
         let read_res = unsafe {
-            reader.ReadSample(
+            rd.ReadSample(
                 stream,
                 0,
                 None,
@@ -727,7 +917,7 @@ fn decode_loop(
         }
 
         if is_video && (flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32)) != 0 {
-            video_fmt = read_video_format(&reader, video_fmt.nv12)?;
+            video_fmt = read_video_format(rd, video_fmt.nv12)?;
         }
 
         if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
@@ -744,6 +934,7 @@ fn decode_loop(
                 };
             }
             eof = true;
+            eof_at = Instant::now();
             playing = false;
             if let Some(ref a) = audio {
                 a.set_playing(false);
@@ -880,6 +1071,74 @@ mod tests {
         assert_eq!(clamp_offset_ms(-100, 0), 0);
         assert_eq!(clamp_offset_ms(7_500, 0), 7_500);
         assert_eq!(clamp_offset_ms(7_500, -1), 7_500);
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn eof_releases_reader() {
+        assert_eq!(
+            on_cmd(PlayState::Eof, DecodeCmd::Release),
+            (PlayState::Released { eof: true }, PlayAction::Release)
+        );
+        assert!(eof_release_due(0, Duration::ZERO));
+        assert!(!eof_release_due(2, Duration::from_millis(100)));
+        assert!(eof_release_due(2, Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn play_after_eof_reopens_at_zero() {
+        assert_eq!(
+            on_cmd(PlayState::Released { eof: true }, DecodeCmd::Play),
+            (PlayState::Playing, PlayAction::Reopen { at_ms: 0, play: true })
+        );
+        // Before the release lands, play after end of stream restarts the open reader.
+        assert_eq!(on_cmd(PlayState::Eof, DecodeCmd::Play), (PlayState::Playing, PlayAction::Restart));
+    }
+
+    #[test]
+    fn seek_after_release_reopens_at_target() {
+        for eof in [false, true] {
+            assert_eq!(
+                on_cmd(PlayState::Released { eof }, DecodeCmd::Seek(4_200)),
+                (PlayState::Paused, PlayAction::Reopen { at_ms: 4_200, play: false })
+            );
+        }
+    }
+
+    #[test]
+    fn release_keeps_position() {
+        for state in [PlayState::Playing, PlayState::Paused] {
+            assert_eq!(
+                on_cmd(state, DecodeCmd::Release),
+                (PlayState::Released { eof: false }, PlayAction::Release)
+            );
+        }
+        assert_eq!(
+            on_cmd(PlayState::Released { eof: false }, DecodeCmd::Play),
+            (PlayState::Playing, PlayAction::Reopen { at_ms: KEPT_POSITION, play: true })
+        );
+        // Pause and a second release while released change nothing.
+        let r = PlayState::Released { eof: false };
+        assert_eq!(on_cmd(r, DecodeCmd::Pause), (r, PlayAction::None));
+        assert_eq!(on_cmd(r, DecodeCmd::Release), (r, PlayAction::None));
+    }
+
+    #[test]
+    fn plain_transitions_match_the_old_loop() {
+        assert_eq!(on_cmd(PlayState::Paused, DecodeCmd::Play), (PlayState::Playing, PlayAction::Resume));
+        assert_eq!(on_cmd(PlayState::Playing, DecodeCmd::Pause), (PlayState::Paused, PlayAction::Pause));
+        assert_eq!(
+            on_cmd(PlayState::Eof, DecodeCmd::Seek(10)),
+            (PlayState::Paused, PlayAction::SeekTo(10))
+        );
+        assert_eq!(
+            on_cmd(PlayState::Playing, DecodeCmd::Seek(10)),
+            (PlayState::Playing, PlayAction::SeekTo(10))
+        );
     }
 }
 
