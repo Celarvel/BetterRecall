@@ -282,6 +282,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                     oldest: Some(utc(2026, 11, 1, 8, 30, 0, 0)),
                     newest: Some(utc(2026, 11, 21, 9, 59, 30, 500)),
                     pending_embeddings: 2,
+                    pending_new: 0,
                     vectors: 118,
                 },
                 retention_days: 30,

@@ -37,6 +37,23 @@ use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
 pub(crate) const STATE_PENDING: i32 = 0;
 pub(crate) const STATE_FAILED: i32 = 2;
 
+/// `take_pending_embeddings` row: rid, id, kind, text, kf_month, has_keyframe, fresh (state 0).
+type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool);
+
+/// 0.4.6 P0: pending captures, newest first. `CROSS JOIN` keeps `captures` outer, so SQLite walks
+/// `ix_captures_state_ts` backwards for state 0 and probes `jobs` by its primary key (no sort).
+const TAKE_PENDING_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 1
+     FROM captures c CROSS JOIN jobs j ON j.rid = c.rid
+     WHERE c.state = 0 ORDER BY c.ts DESC LIMIT $n";
+
+/// 0.4.6 P0: the backlog (jobs for visible rows: stale vectors, audio, re-OCR), newest first.
+const TAKE_BACKLOG_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 0
+     FROM jobs j JOIN captures c ON c.rid = j.rid
+     WHERE c.state <> 0 ORDER BY c.ts DESC LIMIT $n";
+
+const PENDING_NEW_COUNT_SQL: &str =
+    "SELECT count(*) FROM captures c CROSS JOIN jobs j ON j.rid = c.rid WHERE c.state = 0";
+
 pub(crate) const KIND_SCREEN: i32 = 0;
 pub(crate) const KIND_AUDIO: i32 = 1;
 pub(crate) const KIND_REPLAY: i32 = 2;
@@ -1288,29 +1305,22 @@ impl EncryptedStore {
         let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
         st.inflight.retain(|_, &mut at| lease_now - at < timeout);
 
+        // 0.4.6 P0: pending captures (state 0, not yet visible) first, newest first; the backlog
+        // (stale vectors, audio, re-OCR) after them, newest first, only when pending ones do not
+        // fill the batch.
         let limit = (max + st.inflight.len()) as i64;
-        let mut rows = Vec::new();
-        {
-            let mut stmt = st.w()?.prepare(
-                "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe
-                 FROM jobs j JOIN captures c ON c.rid = j.rid
-                 ORDER BY c.ts LIMIT $n",
-            )?;
-            stmt.bind_named("$n", Value::Int64(limit))?;
-            while stmt.step()? {
-                rows.push((
-                    stmt.get_i64(0)?,
-                    stmt.get_string(1)?,
-                    stmt.get_i32(2)?,
-                    stmt.get_opt_string(3)?,
-                    stmt.get_opt_string(4)?,
-                    stmt.get_i32(5)? == 1,
-                ));
-            }
+        let mut rows: Vec<JobRow> = Vec::new();
+        Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, &mut rows)?;
+        let usable = rows
+            .iter()
+            .filter(|r| !self.is_leased(&st, r.0, lease_now))
+            .count();
+        if usable < max {
+            Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, &mut rows)?;
         }
 
         let mut jobs = Vec::new();
-        for (rid, id, kind, text, month, has_kf) in rows {
+        for (rid, id, kind, text, month, has_kf, fresh) in rows {
             if jobs.len() >= max {
                 break;
             }
@@ -1324,6 +1334,7 @@ impl EncryptedStore {
                     image: None,
                     image_mime: None,
                     text: Some(text.unwrap_or_default()),
+                    fresh,
                 });
                 st.inflight.insert(rid, lease_now);
                 continue;
@@ -1350,10 +1361,42 @@ impl EncryptedStore {
                 image_mime: Some(mime),
                 // BetterRecall Lite embeds a screen by its OCR text (no image model).
                 text,
+                fresh,
             });
             st.inflight.insert(rid, lease_now);
         }
         Ok(jobs)
+    }
+
+    /// Runs one of the `take_pending_embeddings` statements and appends its rows.
+    fn read_job_rows(
+        w: &Connection,
+        sql: &str,
+        limit: i64,
+        rows: &mut Vec<JobRow>,
+    ) -> Result<(), StoreError> {
+        let mut stmt = w.prepare(sql)?;
+        stmt.bind_named("$n", Value::Int64(limit))?;
+        while stmt.step()? {
+            rows.push((
+                stmt.get_i64(0)?,
+                stmt.get_string(1)?,
+                stmt.get_i32(2)?,
+                stmt.get_opt_string(3)?,
+                stmt.get_opt_string(4)?,
+                stmt.get_i32(5)? == 1,
+                stmt.get_i32(6)? == 1,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Captures saved but not indexed yet (state 0 with a job): new screens and replay frames.
+    /// The index-queue banner (0.4.6 P7) counts these; `pending_embeddings` counts all jobs.
+    pub fn pending_new_count(&self) -> Result<i64, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?.unwrap_or(0))
     }
 
     pub fn set_embedding(
@@ -2798,6 +2841,9 @@ impl EncryptedStore {
         let pending = r
             .query_scalar_i64("SELECT count(*) FROM jobs", &[])?
             .unwrap_or(0);
+        let pending_new = r
+            .query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?
+            .unwrap_or(0);
         let vectors = r
             .query_scalar_i64("SELECT count(*) FROM vectors", &[])?
             .unwrap_or(0);
@@ -2810,6 +2856,7 @@ impl EncryptedStore {
             oldest: oldest.map(ms_to_utc),
             newest: newest.map(ms_to_utc),
             pending_embeddings: pending as i32,
+            pending_new,
             vectors,
         })
     }
@@ -3069,6 +3116,21 @@ impl EncryptedStore {
     }
 
     // ---------------------------------------------------------------- test hooks
+
+    /// `EXPLAIN QUERY PLAN` of the pending-captures statement of `take_pending_embeddings`, one
+    /// detail line per plan row.
+    pub fn take_pending_query_plan_for_test(&self) -> Result<String, StoreError> {
+        let st = self.wl.lock();
+        let mut stmt = st
+            .w()?
+            .prepare(&format!("EXPLAIN QUERY PLAN {TAKE_PENDING_SQL}"))?;
+        let mut out = String::new();
+        while stmt.step()? {
+            out.push_str(&stmt.get_string(3)?);
+            out.push('\n');
+        }
+        Ok(out)
+    }
 
     pub fn keyframe_count_for_test(&self) -> Result<i64, StoreError> {
         let mut st = self.wl.lock();

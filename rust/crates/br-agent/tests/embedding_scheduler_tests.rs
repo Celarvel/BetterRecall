@@ -583,6 +583,7 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
         image: Some(vec![7, 7, 7]),
         image_mime: Some("image/webp".to_string()),
         text: None,
+        fresh: false,
     };
     let kept = br_contracts::PendingJob {
         id: "s_kept".to_string(),
@@ -590,6 +591,7 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
         image: Some(vec![5, 5]),
         image_mime: Some("image/webp".to_string()),
         text: None,
+        fresh: false,
     };
     sched.enqueue_for_test([gone, kept]);
     let mut ids = HashSet::new();
@@ -1431,6 +1433,59 @@ fn back_on_ac_the_held_screens_are_embedded() {
     sched.set_defer_images(false);
     sched.step(&CancelToken::none());
     assert!(store.inner.lock().unwrap().vectors.contains_key(&screen));
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn fresh_signal_pulls_new_capture_ahead_of_queued_backlog() {
+    let store = FakeStore::new();
+    let settings = Settings::default();
+    for i in 0..(EmbeddingScheduler::TAKE_BATCH + 4) {
+        store.add_screen(new_screen_capture(vec![1, 2, i as u8]));
+    }
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let load = Arc::new(Mutex::new(busy_inputs()));
+    let l_cb = load.clone();
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(move || *l_cb.lock().unwrap()),
+        Arc::new(|| false),
+        None,
+    );
+
+    // Busy: the step takes one batch of backlog jobs and runs none of them.
+    sched.step(&CancelToken::none());
+    assert_eq!(EmbeddingScheduler::TAKE_BATCH, sched.queued());
+    assert!(sched.queued_jobs_for_test().iter().all(|j| !j.fresh));
+
+    // A plain signal does not pull more while backlog jobs are queued.
+    sched.signal();
+    sched.step(&CancelToken::none());
+    assert_eq!(EmbeddingScheduler::TAKE_BATCH, sched.queued());
+
+    let fresh = store.add_fresh_screen(new_screen_capture(vec![9, 9, 9]));
+    sched.signal_fresh();
+    sched.step(&CancelToken::none());
+    let queued = sched.queued_jobs_for_test();
+    assert_eq!(fresh, queued[0].id, "the new capture is next");
+    assert!(queued[0].fresh);
+    // The 4 backlog jobs of that take are kept (they are leased), behind the earlier ones.
+    assert_eq!(EmbeddingScheduler::TAKE_BATCH + 5, queued.len());
+    assert_eq!(
+        queued.len(),
+        queued.iter().map(|j| j.id.as_str()).collect::<HashSet<_>>().len(),
+        "no job queued twice"
+    );
+
+    // Idle: the fresh one is embedded first.
+    *load.lock().unwrap() = idle_inputs();
+    sched.step(&CancelToken::none());
+    assert!(store.inner.lock().unwrap().vectors.contains_key(&fresh));
     sched.stop();
     sup.dispose();
 }

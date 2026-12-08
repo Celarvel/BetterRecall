@@ -70,6 +70,8 @@ struct QueueState {
 
 struct WakeState {
     signaled: bool,
+    /// 0.4.6 P0: a new capture was stored since the last step (`signal_fresh`).
+    fresh: bool,
     hello_seq: i64,
     step_hello_seq: i64,
     backing_off: bool,
@@ -124,6 +126,9 @@ impl EmbeddingScheduler {
     pub const MAX_CRASH_ATTEMPTS: i32 = 3;
     /// Next try after the worker answered that the embedder is still loading.
     pub const MODEL_LOADING_RETRY: Duration = Duration::from_secs(15);
+    /// 0.4.6 P0: jobs taken from the store per call. Small, so a new capture does not wait
+    /// behind a long in-memory batch of backlog jobs.
+    pub const TAKE_BATCH: usize = 8;
 
     pub fn new(
         store: StoreProvider,
@@ -168,6 +173,7 @@ impl EmbeddingScheduler {
             }),
             wake: Mutex::new(WakeState {
                 signaled: false,
+                fresh: false,
                 hello_seq: 0,
                 step_hello_seq: 0,
                 backing_off: false,
@@ -265,6 +271,17 @@ impl EmbeddingScheduler {
 
     pub fn signal(&self) {
         let mut w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
+        if !w.backing_off {
+            w.signaled = true;
+            self.inner.wake_cv.notify_one();
+        }
+    }
+
+    /// 0.4.6 P0: a new capture was stored. Like [`Self::signal`], and the next step also pulls
+    /// new captures from the store ahead of the backlog jobs already queued.
+    pub fn signal_fresh(&self) {
+        let mut w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
+        w.fresh = true;
         if !w.backing_off {
             w.signaled = true;
             self.inner.wake_cv.notify_one();
@@ -573,8 +590,16 @@ impl EmbeddingScheduler {
             .unwrap_or_else(|e| e.into_inner())
             .queue
             .is_empty();
+        let fresh_signal = std::mem::take(
+            &mut self
+                .inner
+                .wake
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fresh,
+        );
         if !have_work {
-            let jobs = match store.take_pending_embeddings(32) {
+            let jobs = match store.take_pending_embeddings(Self::TAKE_BATCH) {
                 Ok(j) => j,
                 Err(e) => {
                     AgentLog::warn_err("TakePendingEmbeddings", &e);
@@ -587,6 +612,13 @@ impl EmbeddingScheduler {
             }
             let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
             q.queue.extend(jobs);
+        } else if fresh_signal && !self.queue_has_fresh() {
+            // A new capture arrived while backlog jobs are queued: take it now and put it in
+            // front. The store skips leased rows, so nothing queued is handed out twice.
+            match store.take_pending_embeddings(Self::TAKE_BATCH) {
+                Ok(jobs) => self.enqueue_fresh_first(jobs),
+                Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
+            }
         }
 
         let inputs = (self.inner.probe)();
@@ -766,6 +798,28 @@ impl EmbeddingScheduler {
             }
         }
         decision.next_check
+    }
+
+    fn queue_has_fresh(&self) -> bool {
+        self.inner
+            .qstate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .iter()
+            .any(|j| j.fresh)
+    }
+
+    /// Fresh jobs go to the queue front (store order kept), the rest to the back: they are
+    /// leased, so dropping them would hold them until the lease runs out.
+    fn enqueue_fresh_first(&self, jobs: Vec<PendingJob>) {
+        let (fresh, rest): (Vec<PendingJob>, Vec<PendingJob>) =
+            jobs.into_iter().partition(|j| j.fresh);
+        let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
+        for j in fresh.into_iter().rev() {
+            q.queue.push_front(j);
+        }
+        q.queue.extend(rest);
     }
 
     fn dropped_in_flight(&self, id: &str) -> bool {

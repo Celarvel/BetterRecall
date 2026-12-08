@@ -182,6 +182,10 @@ pub struct PendingJob {
     pub image_mime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// 0.4.6 P0: a new capture not yet visible (store state 0), not a backlog job (stale
+    /// vector, audio item, re-OCR). The scheduler pulls these ahead of queued backlog jobs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fresh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +289,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
@@ -351,6 +359,10 @@ pub struct StoreStats {
     )]
     pub newest: Option<DateTime<Utc>>,
     pub pending_embeddings: i32,
+    /// 0.4.6 P0: captures saved but not indexed yet (state 0 with a job); `pending_embeddings`
+    /// counts every job, the backlog included.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub pending_new: i64,
     pub vectors: i64,
 }
 
