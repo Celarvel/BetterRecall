@@ -972,7 +972,7 @@ impl SettingsShellView {
         let audio_reason = crate::views::edition::audio_models_reason(
             d.key,
             &self.editor.working,
-            self.agent.status().audio.models_missing,
+            d.key.starts_with("audio.") && self.agent.status().audio.models_missing,
         );
         let enabled = d.is_enabled(&self.editor.working) && audio_reason.is_none();
         // U29: on a narrow window every control but a switch goes under its text.
