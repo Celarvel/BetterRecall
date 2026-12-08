@@ -535,9 +535,9 @@ impl Render for AboutView {
 
         let bug_report_url =
             links::build_bug_report_url(env!("CARGO_PKG_VERSION"), &self.windows_build);
-        let update_dialog = if self.update_view.read(cx).is_confirming_install() {
+        let update_dialog = if self.update_view.read(cx).has_dialog() {
             self.update_view
-                .update(cx, |u, cx| u.render_install_dialog(&t, cx))
+                .update(cx, |u, cx| u.render_dialog(&t, cx))
         } else {
             None
         };
@@ -563,10 +563,10 @@ impl Render for AboutView {
                         cx.stop_propagation();
                     }
                 } else if ev.keystroke.key == "escape"
-                    && this.update_view.read(cx).is_confirming_install()
+                    && this.update_view.read(cx).has_dialog()
                 {
                     this.update_view
-                        .update(cx, |u, cx| u.cancel_install_confirm(cx));
+                        .update(cx, |u, cx| u.close_dialog(cx));
                     cx.stop_propagation();
                 }
             }));

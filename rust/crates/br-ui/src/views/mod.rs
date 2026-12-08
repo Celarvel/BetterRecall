@@ -23,6 +23,7 @@ pub mod onboarding;
 pub mod player;
 pub mod presence;
 pub mod reindex;
+pub mod release_notes;
 pub mod replays;
 pub mod settings;
 pub mod settings_schema;
