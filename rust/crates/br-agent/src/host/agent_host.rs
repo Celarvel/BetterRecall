@@ -2592,6 +2592,15 @@ impl AgentHost {
             self.sync_audio_sources();
         }
         let _ = self.loopback.check_health(tick_count64());
+        // 0.4.6 A3: drop warning per source (20 % of speech over 10 min on, below 10 % off).
+        let now_ms = tick_count64();
+        let mut dropping_changed = false;
+        for src in self.open_audio_sources() {
+            dropping_changed |= src.update_dropping_at(now_ms).is_some();
+        }
+        if dropping_changed {
+            self.raise_status(true);
+        }
 
         let store_open = self.store().is_some();
         Self::sync_key_lock_pause(&self.pause, store_open, self.core.keys().needs_passphrase());
@@ -3102,8 +3111,17 @@ impl AgentHost {
         }
     }
 
+    /// 0.4.6 A3: the transcript sources open now (system audio, microphone).
+    fn open_audio_sources(&self) -> Vec<Arc<TranscriptSource>> {
+        let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+        st.system_audio.iter().chain(st.mic_audio.iter()).cloned().collect()
+    }
+
     fn warnings(&self) -> Option<Vec<String>> {
         let mut list = Vec::new();
+        if self.open_audio_sources().iter().any(|s| s.dropping()) {
+            list.push("audio-dropping".to_string());
+        }
         if self.core.settings().load_error().is_some() {
             list.push("settings-unreadable".to_string());
         }
@@ -4403,6 +4421,31 @@ impl AgentControl for AgentHost {
         }
         out.push('\n');
         out.push_str(&crate::host::diagnostics::Diagnostics::report(self));
+        // 0.4.6 A3: audio loss counts, one line per open source (counts only).
+        let now_ms = tick_count64();
+        let tr = self.transcriber.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for src in self.open_audio_sources() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&format!(
+                "audio {}: segments {}, queue dropped {}, dropped audio {} s, last 10 min dropped {}",
+                src.source(),
+                src.segments(),
+                src.evicted(),
+                src.dropped_ms() / 1000,
+                src.loss_share_at(now_ms)
+                    .map_or_else(|| "n/a".to_string(), |p| format!("{:.0} %", p * 100.0)),
+            ));
+            if let Some(tr) = tr.as_ref() {
+                out.push_str(&format!(
+                    ", transcriber gave up {}, blocked {}",
+                    tr.gave_up(),
+                    tr.blocked()
+                ));
+            }
+            out.push('\n');
+        }
         out
     }
 

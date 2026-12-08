@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use br_agent::audio::{
-    AudioGuardTimeline, AudioReplayEncoder, AudioStore, AudioTimeline, CaptureStream, LoopbackHub,
+    AudioGuardTimeline, AudioLossWindow, AudioReplayEncoder, AudioStore, AudioTimeline, CaptureStream, LoopbackHub,
     Pcm, PcmHandler, SpeechSegment, SpeechSegmenter, TimelineStep, TranscribeBackend, Transcriber,
     TranscriptSource, WasapiCapture,
 };
@@ -1972,4 +1972,89 @@ fn transcriber_does_not_join_across_a_10_s_gap() {
     let (lens, rows) = run_join_case(segs, 3);
     assert_eq!(vec![80_000, 80_000, 80_000], lens);
     assert!(rows.iter().all(|r| r.duration_ms == 5_000));
+}
+
+// =========================================================================
+// 0.4.6 A3: audio loss window and drop warning
+// =========================================================================
+
+#[test]
+fn loss_window_needs_a_minute_of_speech() {
+    let mut w = AudioLossWindow::new();
+    w.note_produced(0, 59_000);
+    w.note_dropped(0, 59_000);
+    assert_eq!(None, w.share(1_000));
+    w.note_produced(2_000, 1_000);
+    let p = w.share(2_000).expect("a minute of speech is enough to judge");
+    assert!((p - 59.0 / 60.0).abs() < 1e-9);
+}
+
+#[test]
+fn loss_window_forgets_after_10_minutes() {
+    let mut w = AudioLossWindow::new();
+    w.note_produced(0, 120_000);
+    w.note_dropped(0, 60_000);
+    w.note_produced(5 * 60_000, 120_000);
+    let p = w.share(5 * 60_000).unwrap();
+    assert!((p - 0.25).abs() < 1e-9);
+    // Minute 0 leaves the window at minute 10; minute 5 stays.
+    let p = w.share(10 * 60_000).unwrap();
+    assert_eq!(0.0, p);
+    // A gap longer than the window clears everything.
+    assert_eq!(None, w.share(30 * 60_000));
+}
+
+#[test]
+fn loss_share_counts_queue_drops_not_guard_blocks() {
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    // Only queue eviction and gave-up count; the guard path never calls `note_dropped_at`.
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    let now = 1_000_000i64;
+    for i in 0..4i64 {
+        let _ = src.enqueue_segment_at(
+            SpeechSegment {
+                samples: vec![0.1f32; 16],
+                start_qpc_100ns: i,
+                duration_ms: 15_000,
+                app: String::new(),
+            },
+            now,
+        );
+    }
+    assert_eq!(0, src.dropped_ms());
+    assert_eq!(Some(0.0), src.loss_share_at(now));
+    // 120 s queue bound: 5 more x 15 s evict one 15 s segment.
+    for i in 4..9i64 {
+        let _ = src.enqueue_segment_at(
+            SpeechSegment {
+                samples: vec![0.1f32; 16],
+                start_qpc_100ns: i,
+                duration_ms: 15_000,
+                app: String::new(),
+            },
+            now,
+        );
+    }
+    assert_eq!(1, src.evicted());
+    assert_eq!(15_000, src.dropped_ms());
+    let p = src.loss_share_at(now).unwrap();
+    assert!((p - 15.0 / 135.0).abs() < 1e-9, "share {p}");
+}
+
+#[test]
+fn dropping_flag_has_hysteresis() {
+    assert!(!AudioLossWindow::dropping_next(false, Some(0.15)));
+    assert!(AudioLossWindow::dropping_next(false, Some(0.20)));
+    assert!(AudioLossWindow::dropping_next(true, Some(0.15)));
+    assert!(AudioLossWindow::dropping_next(true, Some(0.10)));
+    assert!(!AudioLossWindow::dropping_next(true, Some(0.09)));
+    assert!(!AudioLossWindow::dropping_next(true, None));
+    assert!(!AudioLossWindow::dropping_next(false, None));
 }

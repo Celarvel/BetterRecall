@@ -499,6 +499,90 @@ struct QueueInner {
     closed: bool,
 }
 
+/// 0.4.6 A3: share of speech dropped over the last 10 minutes, in 1-minute buckets. Pure:
+/// `now_ms` is injected (agent: `tick_count64`).
+#[derive(Debug, Clone)]
+pub struct AudioLossWindow {
+    buckets: [LossBucket; LOSS_WINDOW_MINUTES],
+    head_minute: i64,
+}
+
+const LOSS_WINDOW_MINUTES: usize = 10;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct LossBucket {
+    produced_ms: i64,
+    dropped_ms: i64,
+}
+
+impl Default for AudioLossWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioLossWindow {
+    pub const MINUTES: usize = LOSS_WINDOW_MINUTES;
+    /// Do not judge on less than a minute of speech (decision A-Q3).
+    pub const MIN_PRODUCED_MS: i64 = 60_000;
+    /// The warning turns on at this share and off below [`Self::OFF_SHARE`] (hysteresis).
+    pub const ON_SHARE: f64 = 0.20;
+    pub const OFF_SHARE: f64 = 0.10;
+
+    pub fn new() -> Self {
+        Self { buckets: [LossBucket::default(); Self::MINUTES], head_minute: i64::MIN }
+    }
+
+    /// Moves the head to `now_ms`'s minute, clearing buckets that fell out of the window.
+    fn advance(&mut self, now_ms: i64) {
+        let minute = now_ms.div_euclid(60_000);
+        if self.head_minute == i64::MIN || minute - self.head_minute >= Self::MINUTES as i64 {
+            self.buckets = [LossBucket::default(); Self::MINUTES];
+        } else if minute > self.head_minute {
+            for m in (self.head_minute + 1)..=minute {
+                self.buckets[m.rem_euclid(Self::MINUTES as i64) as usize] = LossBucket::default();
+            }
+        } else {
+            return;
+        }
+        self.head_minute = minute;
+    }
+
+    fn bucket(&mut self, now_ms: i64) -> &mut LossBucket {
+        self.advance(now_ms);
+        let idx = self.head_minute.rem_euclid(Self::MINUTES as i64) as usize;
+        &mut self.buckets[idx]
+    }
+
+    pub fn note_produced(&mut self, now_ms: i64, ms: i64) {
+        self.bucket(now_ms).produced_ms += ms.max(0);
+    }
+
+    pub fn note_dropped(&mut self, now_ms: i64, ms: i64) {
+        self.bucket(now_ms).dropped_ms += ms.max(0);
+    }
+
+    /// Dropped / produced over the last 10 minutes; `None` below [`Self::MIN_PRODUCED_MS`].
+    pub fn share(&mut self, now_ms: i64) -> Option<f64> {
+        self.advance(now_ms);
+        let produced: i64 = self.buckets.iter().map(|b| b.produced_ms).sum();
+        let dropped: i64 = self.buckets.iter().map(|b| b.dropped_ms).sum();
+        if produced < Self::MIN_PRODUCED_MS {
+            return None;
+        }
+        Some((dropped as f64 / produced as f64).min(1.0))
+    }
+
+    /// Next `dropping` flag: on at 20 %, off below 10 % or without enough speech to judge.
+    pub fn dropping_next(prev: bool, share: Option<f64>) -> bool {
+        match share {
+            None => false,
+            Some(p) if prev => p >= Self::OFF_SHARE,
+            Some(p) => p >= Self::ON_SHARE,
+        }
+    }
+}
+
 struct TranscriptInner {
     segmenter: SpeechSegmenter,
     buf: Vec<f32>,
@@ -524,6 +608,10 @@ pub struct TranscriptSource {
     has_buffered: AtomicBool,
     segments_count: AtomicI64,
     evicted: AtomicI64,
+    /// 0.4.6 A3: audio dropped (queue eviction, gave up), total milliseconds.
+    dropped_ms: AtomicI64,
+    loss: Mutex<AudioLossWindow>,
+    dropping: AtomicBool,
     disposed: AtomicBool,
 }
 
@@ -577,6 +665,9 @@ impl TranscriptSource {
             has_buffered: AtomicBool::new(false),
             segments_count: AtomicI64::new(0),
             evicted: AtomicI64::new(0),
+            dropped_ms: AtomicI64::new(0),
+            loss: Mutex::new(AudioLossWindow::new()),
+            dropping: AtomicBool::new(false),
             disposed: AtomicBool::new(false),
         })
     }
@@ -645,6 +736,52 @@ impl TranscriptSource {
 
     pub fn evicted(&self) -> i64 {
         self.evicted.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 A3: milliseconds of audio dropped so far (queue eviction and gave up).
+    pub fn dropped_ms(&self) -> i64 {
+        self.dropped_ms.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 A3: counts `ms` of audio as dropped (queue eviction, or the transcriber gave up).
+    /// Guard-blocked, short, filler and cleared segments are not drops.
+    pub fn note_dropped_at(&self, now_ms: i64, ms: i64) {
+        let ms = ms.max(0);
+        self.dropped_ms.fetch_add(ms, Ordering::AcqRel);
+        self.loss.lock().unwrap_or_else(|e| e.into_inner()).note_dropped(now_ms, ms);
+    }
+
+    /// 0.4.6 A3: share of speech dropped in the last 10 minutes (`None`: under a minute of speech).
+    pub fn loss_share_at(&self, now_ms: i64) -> Option<f64> {
+        self.loss.lock().unwrap_or_else(|e| e.into_inner()).share(now_ms)
+    }
+
+    /// 0.4.6 A3: the drop warning is on (20 % on, below 10 % off).
+    pub fn dropping(&self) -> bool {
+        self.dropping.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 A3: re-evaluates the drop warning (status tick, 1 s). Returns the new value when it
+    /// changed and logs the change once.
+    pub fn update_dropping_at(&self, now_ms: i64) -> Option<bool> {
+        let share = self.loss_share_at(now_ms);
+        let prev = self.dropping();
+        let next = !self.disposed.load(Ordering::Acquire)
+            && AudioLossWindow::dropping_next(prev, share);
+        if next == prev {
+            return None;
+        }
+        self.dropping.store(next, Ordering::Release);
+        if next {
+            AgentLog::warn(&format!(
+                "audio {}: {:.0} % of speech dropped in the last 10 min, the worker transcribes too slowly",
+                self.source,
+                share.unwrap_or(0.0) * 100.0
+            ));
+        } else {
+            AgentLog::info(&format!("audio {}: drop rate back to normal", self.source));
+        }
+        Some(next)
     }
 
     pub fn clear_gen(&self) -> i32 {
@@ -744,7 +881,17 @@ impl TranscriptSource {
     /// Enqueues a segment and, if an oldest segment was evicted, returns it after zeroization
     /// along with its original sample count (for tests).
     pub fn enqueue_segment_for_test(&self, seg: SpeechSegment) -> Option<(SpeechSegment, usize)> {
+        self.enqueue_segment_at(seg, tick_count64())
+    }
+
+    /// [`Self::enqueue_segment_for_test`] with the loss-window clock injected (0.4.6 A3 tests).
+    pub fn enqueue_segment_at(
+        &self,
+        seg: SpeechSegment,
+        now_ms: i64,
+    ) -> Option<(SpeechSegment, usize)> {
         self.segments_count.fetch_add(1, Ordering::AcqRel);
+        let produced_ms = seg.duration_ms.max(0) as i64;
         let evicted = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if q.closed {
@@ -769,7 +916,15 @@ impl TranscriptSource {
             self.queue_cv.notify_one();
             ev
         };
+        self.loss
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_produced(now_ms, produced_ms);
         let dropped = evicted.len() as i64;
+        if dropped > 0 {
+            let ms: i64 = evicted.iter().map(|s| s.duration_ms.max(0) as i64).sum();
+            self.note_dropped_at(now_ms, ms);
+        }
         let mut first: Option<(SpeechSegment, usize)> = None;
         for mut old in evicted {
             let orig_len = old.samples.len();
@@ -792,9 +947,12 @@ impl TranscriptSource {
             };
             if should_warn {
                 AgentLog::warn(&format!(
-                    "transcribe {}: the worker is behind, {} s of audio wait and the oldest was dropped ({n} so far)",
+                    "transcribe {}: the worker is behind, {} s of audio wait and the oldest was dropped ({n} so far{})",
                     self.source,
-                    Self::QUEUE_MAX_AUDIO_MS / 1000
+                    Self::QUEUE_MAX_AUDIO_MS / 1000,
+                    self.loss_share_at(now_ms)
+                        .map(|p| format!(", {:.0} % of speech in the last 10 min", p * 100.0))
+                        .unwrap_or_default()
                 ));
             }
             return Some((old, orig_len));
@@ -1567,6 +1725,8 @@ impl Transcriber {
                 }
                 Err(e) => {
                     self.gave_up.fetch_add(1, Ordering::AcqRel);
+                    // 0.4.6 A3: 16 kHz mono, so samples / 16 = milliseconds.
+                    src.note_dropped_at(tick_count64(), samples.len() as i64 / 16);
                     return Err(format!(
                         "segment dropped after {} tries: {}",
                         Self::MAX_ATTEMPTS,
