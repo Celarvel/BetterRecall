@@ -182,6 +182,10 @@ pub struct PendingJob {
     pub image_mime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// 0.4.6 P0: a new capture not yet visible (store state 0), not a backlog job (stale
+    /// vector, audio item, re-OCR). The scheduler pulls these ahead of queued backlog jobs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fresh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +289,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
@@ -351,6 +359,10 @@ pub struct StoreStats {
     )]
     pub newest: Option<DateTime<Utc>>,
     pub pending_embeddings: i32,
+    /// 0.4.6 P0: captures saved but not indexed yet (state 0 with a job); `pending_embeddings`
+    /// counts every job, the backlog included.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub pending_new: i64,
     pub vectors: i64,
 }
 
@@ -1368,6 +1380,25 @@ pub struct WorkerRequest {
     pub entities: Option<bool>,
 }
 
+/// 0.4.6 P5: scores behind an NSFW drop (`dropped == "nsfw"`). The classifier stops at the first
+/// tile at or above its threshold, and the detector does not run after a classifier drop.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NsfwScores {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub classifier: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub detector: Option<f64>,
+}
+
 /// Response header for the worker pipe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1404,6 +1435,9 @@ pub struct WorkerResponse {
     /// `benchThreads` (0.4.5): `None` on a hybrid CPU or when nothing could be timed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
+    /// 0.4.6 P5: set only on an NSFW drop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw_scores: Option<NsfwScores>,
 }
 
 impl WorkerResponse {
@@ -1424,6 +1458,7 @@ impl WorkerResponse {
             revision: None,
             device: None,
             cpu_threads: None,
+            nsfw_scores: None,
         }
     }
 
@@ -1444,6 +1479,7 @@ impl WorkerResponse {
             revision: None,
             device: None,
             cpu_threads: None,
+            nsfw_scores: None,
         }
     }
 }

@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchResult, BinaryFrame, DataPaths, OcrLine, OcrResult, PipeNames, Settings, TranscribeResult,
-    WorkerHello, WorkerRequest, WorkerResponse,
+    BenchResult, BinaryFrame, DataPaths, NsfwScores, OcrLine, OcrResult, PipeNames, Settings,
+    TranscribeResult, WorkerHello, WorkerRequest, WorkerResponse,
 };
 use br_worker::engine::{EngineFactory, FakeEngine, IWorkerEngine, ImageEmbedding, ImageInput, TextKind};
 use br_worker::hosting::WorkerSettings;
@@ -567,6 +567,7 @@ impl IWorkerEngine for ThrowingEngine {
         Ok(ImageEmbedding {
             vector: Some(v),
             dropped: None,
+            nsfw_scores: None,
         })
     }
     fn embed_text(&self, _text: &str, _kind: TextKind) -> Result<Vec<f32>, WorkerError> {
@@ -1251,6 +1252,93 @@ fn connect_or_fail(server: HANDLE, ev: HANDLE, child: &mut std::process::Child, 
             panic!("worker did not connect within {limit:?}");
         }
     }
+}
+
+// ---- 0.4.6 P5: the scores behind an NSFW drop go back to the agent ----
+
+struct NsfwDropEngine;
+
+impl IWorkerEngine for NsfwDropEngine {
+    fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
+        FakeEngine.hello(dim)
+    }
+    fn embed_image(
+        &self,
+        _image: &ImageInput<'_>,
+        _t: Option<f64>,
+        _grid: i32,
+        _det: Option<f64>,
+    ) -> Result<ImageEmbedding, WorkerError> {
+        // Like the real gate when the classifier drops: the detector does not run.
+        Ok(ImageEmbedding {
+            vector: None,
+            dropped: Some("nsfw".to_string()),
+            nsfw_scores: Some(NsfwScores {
+                classifier: Some(0.75),
+                detector: None,
+            }),
+        })
+    }
+    fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
+        FakeEngine.embed_text(text, kind)
+    }
+    fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
+        FakeEngine.transcribe(pcm, src, lang)
+    }
+    fn bench(&self) -> Result<BenchResult, WorkerError> {
+        FakeEngine.bench()
+    }
+    fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
+        FakeEngine.ocr(image, entities)
+    }
+}
+
+#[test]
+fn nsfw_drop_reply_carries_the_classifier_score_only() {
+    let dir = ScopedDir::new("nsfw-scores");
+    let s = test_settings(dir.path(), |x| x.inference.fake = true);
+    let h = RequestHandler::new(&NsfwDropEngine, move || s.clone());
+    let r = send_req(
+        &h,
+        &WorkerRequest {
+            id: 9,
+            op: "embed_image".into(),
+            format: Some("bgra8".into()),
+            width: Some(2),
+            height: Some(2),
+            stride: Some(8),
+            nsfw: Some(0.5),
+            ..Default::default()
+        },
+        &[0u8; 16],
+    );
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(Some("nsfw".to_string()), r.dropped);
+    let scores = r.nsfw_scores.expect("scores on a drop");
+    assert_eq!(Some(0.75), scores.classifier);
+    assert_eq!(None, scores.detector);
+    let json = serde_json::to_string(&r).unwrap();
+    assert!(json.contains("\"nsfwScores\":{\"classifier\":0.75}"), "{json}");
+
+    let plain = RequestHandler::new(&FakeEngine, {
+        let s = test_settings(dir.path(), |x| x.inference.fake = true);
+        move || s.clone()
+    });
+    let ok = send_req(
+        &plain,
+        &WorkerRequest {
+            id: 10,
+            op: "embed_image".into(),
+            format: Some("bgra8".into()),
+            width: Some(2),
+            height: Some(2),
+            stride: Some(8),
+            ..Default::default()
+        },
+        &[0u8; 16],
+    );
+    assert!(ok.ok, "{:?}", ok.error);
+    assert_eq!(None, ok.nsfw_scores);
 }
 
 // ---- 0.4.4: a worker still loading models after hello stays up ----

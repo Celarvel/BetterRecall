@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write as _};
@@ -187,6 +187,8 @@ pub struct FakeStoreInner {
     pub failed: HashMap<String, String>,
     pub settled_no_vector: Vec<String>,
     pub pending: VecDeque<String>,
+    /// Ids handed out with `fresh` set (new captures, store state 0).
+    pub fresh: HashSet<String>,
     pub space: Option<EmbeddingInfo>,
     pub storage_use: StorageUse,
     pub deletable: i32,
@@ -204,6 +206,7 @@ impl Default for FakeStoreInner {
             failed: HashMap::new(),
             settled_no_vector: Vec::new(),
             pending: VecDeque::new(),
+            fresh: HashSet::new(),
             space: None,
             storage_use: StorageUse {
                 file_bytes: 0,
@@ -234,6 +237,16 @@ impl FakeStore {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.screens.insert(id.clone(), c);
         g.pending.push_back(id.clone());
+        id
+    }
+
+    /// A new capture (store state 0): handed out first, with `fresh` set, like the real store.
+    pub fn add_fresh_screen(&self, c: NewScreenCapture) -> String {
+        let id = format!("s{}", self.next.fetch_add(1, Ordering::AcqRel) + 1);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.screens.insert(id.clone(), c);
+        g.fresh.insert(id.clone());
+        g.pending.push_front(id.clone());
         id
     }
 
@@ -276,6 +289,7 @@ impl EmbeddingStore for FakeStore {
                     image: Some(s.image.clone()),
                     image_mime: Some(s.image_mime.clone()),
                     text: s.text.clone(),
+                    fresh: g.fresh.contains(&id),
                 });
             } else if let Some(a) = g.audio.get(&id) {
                 out.push(PendingJob {
@@ -284,6 +298,7 @@ impl EmbeddingStore for FakeStore {
                     image: None,
                     image_mime: None,
                     text: Some(a.text.clone()),
+                    fresh: false,
                 });
             }
         }
@@ -442,6 +457,7 @@ pub fn resp_ok(id: i64) -> WorkerResponse {
         revision: None,
         device: None,
         cpu_threads: None,
+        nsfw_scores: None,
     }
 }
 

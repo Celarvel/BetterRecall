@@ -572,7 +572,8 @@ impl AgentHost {
     fn on_capture_stored(&self, meta: CaptureMeta) {
         *self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(sc) = self.scheduler() {
-            sc.signal();
+            // 0.4.6 P0: the new capture is pulled ahead of queued backlog jobs.
+            sc.signal_fresh();
         }
         let listeners: Vec<CaptureListener> = self
             .capture_listeners

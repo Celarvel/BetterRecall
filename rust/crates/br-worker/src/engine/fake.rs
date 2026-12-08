@@ -103,6 +103,7 @@ impl IWorkerEngine for FakeEngine {
         Ok(ImageEmbedding {
             vector: Some(v),
             dropped: None,
+            nsfw_scores: None,
         })
     }
 

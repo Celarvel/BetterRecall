@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use br_contracts::{CaptureKind, EmbeddingInfo, PendingJob, Settings, WorkerHello};
+use br_contracts::{CaptureKind, EmbeddingInfo, NsfwScores, PendingJob, Settings, WorkerHello};
 use br_core::{CancelSource, CancelToken, EncryptedStore};
 use zeroize::Zeroize;
 
@@ -70,6 +70,8 @@ struct QueueState {
 
 struct WakeState {
     signaled: bool,
+    /// 0.4.6 P0: a new capture was stored since the last step (`signal_fresh`).
+    fresh: bool,
     hello_seq: i64,
     step_hello_seq: i64,
     backing_off: bool,
@@ -124,6 +126,9 @@ impl EmbeddingScheduler {
     pub const MAX_CRASH_ATTEMPTS: i32 = 3;
     /// Next try after the worker answered that the embedder is still loading.
     pub const MODEL_LOADING_RETRY: Duration = Duration::from_secs(15);
+    /// 0.4.6 P0: jobs taken from the store per call. Small, so a new capture does not wait
+    /// behind a long in-memory batch of backlog jobs.
+    pub const TAKE_BATCH: usize = 8;
 
     pub fn new(
         store: StoreProvider,
@@ -168,6 +173,7 @@ impl EmbeddingScheduler {
             }),
             wake: Mutex::new(WakeState {
                 signaled: false,
+                fresh: false,
                 hello_seq: 0,
                 step_hello_seq: 0,
                 backing_off: false,
@@ -265,6 +271,17 @@ impl EmbeddingScheduler {
 
     pub fn signal(&self) {
         let mut w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
+        if !w.backing_off {
+            w.signaled = true;
+            self.inner.wake_cv.notify_one();
+        }
+    }
+
+    /// 0.4.6 P0: a new capture was stored. Like [`Self::signal`], and the next step also pulls
+    /// new captures from the store ahead of the backlog jobs already queued.
+    pub fn signal_fresh(&self) {
+        let mut w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
+        w.fresh = true;
         if !w.backing_off {
             w.signaled = true;
             self.inner.wake_cv.notify_one();
@@ -573,8 +590,16 @@ impl EmbeddingScheduler {
             .unwrap_or_else(|e| e.into_inner())
             .queue
             .is_empty();
+        let fresh_signal = std::mem::take(
+            &mut self
+                .inner
+                .wake
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fresh,
+        );
         if !have_work {
-            let jobs = match store.take_pending_embeddings(32) {
+            let jobs = match store.take_pending_embeddings(Self::TAKE_BATCH) {
                 Ok(j) => j,
                 Err(e) => {
                     AgentLog::warn_err("TakePendingEmbeddings", &e);
@@ -587,6 +612,13 @@ impl EmbeddingScheduler {
             }
             let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
             q.queue.extend(jobs);
+        } else if fresh_signal && !self.queue_has_fresh() {
+            // A new capture arrived while backlog jobs are queued: take it now and put it in
+            // front. The store skips leased rows, so nothing queued is handed out twice.
+            match store.take_pending_embeddings(Self::TAKE_BATCH) {
+                Ok(jobs) => self.enqueue_fresh_first(jobs),
+                Err(e) => AgentLog::warn_err("TakePendingEmbeddings", &e),
+            }
         }
 
         let inputs = (self.inner.probe)();
@@ -768,6 +800,28 @@ impl EmbeddingScheduler {
         decision.next_check
     }
 
+    fn queue_has_fresh(&self) -> bool {
+        self.inner
+            .qstate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .iter()
+            .any(|j| j.fresh)
+    }
+
+    /// Fresh jobs go to the queue front (store order kept), the rest to the back: they are
+    /// leased, so dropping them would hold them until the lease runs out.
+    fn enqueue_fresh_first(&self, jobs: Vec<PendingJob>) {
+        let (fresh, rest): (Vec<PendingJob>, Vec<PendingJob>) =
+            jobs.into_iter().partition(|j| j.fresh);
+        let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
+        for j in fresh.into_iter().rev() {
+            q.queue.push_front(j);
+        }
+        q.queue.extend(rest);
+    }
+
     fn dropped_in_flight(&self, id: &str) -> bool {
         let dropped = {
             let q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
@@ -850,6 +904,7 @@ impl EmbeddingScheduler {
                 res.map_err(JobErr::Worker)?
             };
             if r.dropped_nsfw {
+                AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), s));
                 let _ = store.drop_capture(&job.id, "nsfw");
                 self.inner.dropped.fetch_add(1, Ordering::AcqRel);
                 return Ok(());
@@ -949,6 +1004,31 @@ impl Drop for EmbeddingScheduler {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// 0.4.6 P5: log line for a capture the NSFW filter dropped. Numbers only: no app, title, id or
+/// text. A score the worker did not send (an older worker, or a stage that did not run) reads
+/// "not run".
+pub fn nsfw_drop_line(scores: Option<&NsfwScores>, s: &Settings) -> String {
+    fn score(v: Option<f64>) -> String {
+        v.map_or_else(|| "not run".to_string(), |x| format!("{x:.3}"))
+    }
+    let p = &s.privacy;
+    let detector = if p.nsfw_detector {
+        format!(
+            "detector {} (threshold {:.2})",
+            score(scores.and_then(|x| x.detector)),
+            p.nsfw_detector_threshold
+        )
+    } else {
+        "detector off".to_string()
+    };
+    format!(
+        "capture dropped by the NSFW filter: classifier {} (threshold {:.2}, grid {}), {detector}",
+        score(scores.and_then(|x| x.classifier)),
+        p.nsfw_threshold,
+        p.nsfw_grid
+    )
 }
 
 enum JobErr {

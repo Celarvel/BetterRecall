@@ -129,6 +129,160 @@ fn take_does_not_hand_out_the_same_job_twice() {
     }
 }
 
+// ---- 0.4.6 P0: pending captures first in the embedding job order ----
+
+/// Adds `n` screens one second apart from `t0`, embeds them in `vec_info()` space, then moves to
+/// another revision and queues them again as stale jobs (state 1). Returns their ids, oldest first.
+fn stale_screens(t: &TempStore, t0: chrono::DateTime<Utc>, n: usize) -> Vec<String> {
+    t.store().ensure_embedding_space(&vec_info()).expect("space a");
+    let mut ids = Vec::with_capacity(n);
+    for i in 0..n {
+        ids.push(
+            t.store()
+                .add_screen_capture(&screen(
+                    t0 + ChronoDuration::seconds(i as i64),
+                    "chrome.exe",
+                    &format!("stale {i}"),
+                    true,
+                ))
+                .expect("add"),
+        );
+    }
+    let jobs = t.store().take_pending_embeddings(n).expect("take");
+    assert_eq!(jobs.len(), n);
+    for (i, j) in jobs.iter().enumerate() {
+        t.store()
+            .set_embedding(&j.id, &vec_seeded(i as i32 + 1), &vec_info())
+            .expect("embed");
+    }
+    let mut b = vec_info();
+    b.revision = "r2".to_string();
+    t.store().ensure_embedding_space(&b).expect("space b");
+    assert_eq!(t.store().queue_stale_vectors().expect("queue"), n);
+    ids
+}
+
+fn add_pending(t: &TempStore, ts: chrono::DateTime<Utc>, title: &str) -> String {
+    t.store()
+        .add_screen_capture(&screen(ts, "chrome.exe", title, true))
+        .expect("add")
+}
+
+#[test]
+fn pending_capture_is_taken_before_1000_stale_jobs() {
+    let t = TempStore::new();
+    let t0 = Utc::now() - ChronoDuration::hours(3);
+    stale_screens(&t, t0, 1000);
+    // Older than every stale row, so only the state decides.
+    let new_id = add_pending(&t, t0 - ChronoDuration::minutes(1), "new capture");
+    assert_eq!(t.store().stats().expect("stats").pending_new, 1);
+    assert_eq!(t.store().pending_new_count().expect("count"), 1);
+    assert_eq!(t.store().stats().expect("stats").pending_embeddings, 1001);
+
+    let jobs = t.store().take_pending_embeddings(1).expect("take");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, new_id);
+    assert!(jobs[0].fresh);
+    let next = t.store().take_pending_embeddings(1).expect("take backlog");
+    assert_eq!(next.len(), 1);
+    assert!(!next[0].fresh);
+}
+
+#[test]
+fn pending_captures_are_taken_newest_first() {
+    let t = TempStore::new();
+    let t0 = Utc::now() - ChronoDuration::hours(1);
+    let ids: Vec<String> = (0..4)
+        .map(|i| add_pending(&t, t0 + ChronoDuration::seconds(i), &format!("row {i}")))
+        .collect();
+    let jobs = t.store().take_pending_embeddings(10).expect("take");
+    let got: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+    let want: Vec<&str> = ids.iter().rev().map(String::as_str).collect();
+    assert_eq!(got, want);
+    assert!(jobs.iter().all(|j| j.fresh));
+}
+
+#[test]
+fn stale_jobs_are_taken_newest_first() {
+    let t = TempStore::new();
+    let t0 = Utc::now() - ChronoDuration::hours(1);
+    let stale = stale_screens(&t, t0, 4);
+    let pending = add_pending(&t, t0 - ChronoDuration::minutes(5), "pending");
+    let jobs = t.store().take_pending_embeddings(10).expect("take");
+    let got: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+    let mut want = vec![pending.as_str()];
+    want.extend(stale.iter().rev().map(String::as_str));
+    assert_eq!(got, want);
+    assert!(jobs[0].fresh);
+    assert!(jobs[1..].iter().all(|j| !j.fresh));
+}
+
+#[test]
+fn audio_item_is_taken_before_older_stale_screens() {
+    let t = TempStore::new();
+    let t0 = Utc::now() - ChronoDuration::hours(1);
+    let stale = stale_screens(&t, t0, 3);
+    let pending = add_pending(&t, t0 - ChronoDuration::minutes(5), "pending");
+    let audio_id = t
+        .store()
+        .add_audio_capture(&audio(t0 + ChronoDuration::minutes(10), "standup notes", "teams.exe"))
+        .expect("add audio");
+    let jobs = t.store().take_pending_embeddings(10).expect("take");
+    let got: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+    let mut want = vec![pending.as_str(), audio_id.as_str()];
+    want.extend(stale.iter().rev().map(String::as_str));
+    assert_eq!(got, want);
+    assert_eq!(jobs[1].kind, CaptureKind::Audio);
+    assert!(!jobs[1].fresh, "audio rows are visible at once, so they are backlog");
+    assert_eq!(t.store().stats().expect("stats").pending_new, 1);
+}
+
+#[test]
+fn leased_jobs_are_skipped_with_new_order() {
+    let t = TempStore::new();
+    let t0 = Utc::now() - ChronoDuration::hours(1);
+    let stale = stale_screens(&t, t0, 3);
+    let pending: Vec<String> = (0..5)
+        .map(|i| add_pending(&t, t0 + ChronoDuration::minutes(5 + i), &format!("p{i}")))
+        .collect();
+    let a = t.store().take_pending_embeddings(3).expect("take a");
+    let b = t.store().take_pending_embeddings(3).expect("take b");
+    let c = t.store().take_pending_embeddings(3).expect("take c");
+    assert_eq!((a.len(), b.len(), c.len()), (3, 3, 2));
+    assert!(a.iter().all(|j| j.fresh));
+    let mut seen = std::collections::HashSet::new();
+    for j in a.iter().chain(&b).chain(&c) {
+        assert!(seen.insert(j.id.clone()), "{} handed out twice", j.id);
+    }
+    assert!(pending.iter().chain(&stale).all(|id| seen.contains(id)));
+    assert!(t.store().take_pending_embeddings(3).expect("leased").is_empty());
+}
+
+#[test]
+fn take_pending_query_plan_uses_state_index() {
+    let t = TempStore::new();
+    let plan = t.store().take_pending_query_plan_for_test().expect("plan");
+    assert!(plan.contains("ix_captures_state_ts"), "plan: {plan}");
+    assert!(!plan.contains("TEMP B-TREE"), "plan: {plan}");
+}
+
+#[test]
+#[ignore = "perf: 20,000 stale jobs; run by hand on the dev PC"]
+fn take_with_20000_stale_jobs_is_fast() {
+    let t = TempStore::new();
+    let t0 = Utc::now() - ChronoDuration::days(1);
+    stale_screens(&t, t0, 20_000);
+    for i in 0..10 {
+        add_pending(&t, t0 + ChronoDuration::hours(2) + ChronoDuration::seconds(i), "new");
+    }
+    let started = std::time::Instant::now();
+    let jobs = t.store().take_pending_embeddings(8).expect("take");
+    let took = started.elapsed();
+    assert_eq!(jobs.len(), 8);
+    assert!(jobs.iter().all(|j| j.fresh));
+    assert!(took < Duration::from_millis(50), "took {took:?}");
+}
+
 #[test]
 fn nsfw_drop_leaves_no_trace() {
     let t = TempStore::new();
