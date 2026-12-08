@@ -220,10 +220,30 @@ def copy_vc_runtime(layout: Path, src: Path) -> list[Path]:
     return out
 
 
-def finish(layout: Path) -> None:
-    """Release layout: own licences, third-party notices, junk removed."""
+RELEASE_NOTES = "RELEASE-NOTES.md"  # br-ui release_notes.rs reads it next to BetterRecall.UI.exe (0.4.6 S9)
+
+
+def workspace_version(cargo_toml: Path | None = None) -> str:
+    import tomllib
+    data = tomllib.loads((cargo_toml or ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8"))
+    return data["workspace"]["package"]["version"]
+
+
+def copy_release_notes(layout: Path, version: str, root: Path = ROOT) -> Path:
+    """docs/releases/v{version}-release-notes.md -> <layout>/RELEASE-NOTES.md; a release build without notes fails."""
+    src = root / "docs" / "releases" / f"v{version}-release-notes.md"
+    if not src.is_file():
+        sys.exit(f"release notes missing: {src} (write them before a release build)")
+    dest = layout / RELEASE_NOTES
+    shutil.copy2(src, dest)
+    return dest
+
+
+def finish(layout: Path, version: str | None = None) -> None:
+    """Release layout: own licences, release notes, third-party notices, junk removed."""
     for f in ("LICENSE", "LICENSING.md"):
         shutil.copy2(ROOT / f, layout / f)
+    copy_release_notes(layout, version or workspace_version())
     lic = layout / "LICENSES"
     if lic.exists():
         shutil.rmtree(lic)
@@ -265,6 +285,18 @@ def _self_test() -> None:
         removed = {r.as_posix() for r in prune(layout)}
         assert removed == {"worker/createdump.exe", "worker/onnxruntime.lib", DEV_MARKER, "x.pdb"}, removed
         assert (layout / "worker" / "a.dll").exists()
+        # Release notes bundled under the fixed name (0.4.6 S9); missing notes fail the build
+        (t / "docs" / "releases").mkdir(parents=True)
+        (t / "docs" / "releases" / "v9.9.9-test-release-notes.md").write_text("# Notes", encoding="utf-8")
+        assert copy_release_notes(layout, "9.9.9-test", t) == layout / RELEASE_NOTES
+        assert (layout / RELEASE_NOTES).read_text(encoding="utf-8") == "# Notes"
+        assert is_shipped(Path(RELEASE_NOTES))
+        try:
+            copy_release_notes(layout, "9.9.8", t)
+            raise AssertionError("missing release notes must fail")
+        except SystemExit:
+            pass
+        assert workspace_version()
         # VC++ runtime copied next to the root and worker binaries (T2)
         crt = t / "crt"
         crt.mkdir()
