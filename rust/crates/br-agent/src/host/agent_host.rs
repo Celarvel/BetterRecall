@@ -3501,6 +3501,21 @@ impl AgentHost {
         true
     }
 
+    /// 0.4.6 A4 (F7): the speech detector and this PC's Whisper model are fully installed. An
+    /// unreadable catalog does not block (same as `text_models_missing`).
+    pub fn audio_models_ready(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return true;
+        };
+        let live = self.core.settings().effective();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
+        let needed = crate::host::models::audio_components(&live);
+        crate::host::models::audio_models_ready_in(
+            &br_fetch::installed_state(&models_dir, &catalog),
+            &needed,
+        )
+    }
+
     /// Text-recognition model components that are not fully installed: `ocr`, and `ner` while
     /// name or address redaction is on (0.4.3 OCR Retry).
     fn text_models_missing(&self) -> Vec<String> {
@@ -4369,6 +4384,10 @@ impl AgentControl for AgentHost {
 
     fn unlock(&self, ct: &CancelToken) -> bool {
         self.unlock_detailed(ct).is_verified()
+    }
+
+    fn audio_models_ready(&self) -> bool {
+        AgentHost::audio_models_ready(self)
     }
 
     fn diag_report(&self) -> String {

@@ -291,6 +291,8 @@ impl HttpTransport for MockTransport {
 /// Fake [`AgentControl`] matching `TestSupport.cs`.
 pub struct FakeAgent {
     pub unlocked: AtomicBool,
+    /// 0.4.6 A4: `audio_models_ready` answer (default true).
+    pub audio_models: AtomicBool,
     /// Sweep 12 Fc1: Lock/Panic held until an unlock.
     pub user_locked: AtomicBool,
     /// 0.4.3: the pipe window (MCP, CLI); `None` follows `unlocked`.
@@ -343,6 +345,7 @@ impl FakeAgent {
     pub fn new() -> Self {
         Self {
             unlocked: AtomicBool::new(true),
+            audio_models: AtomicBool::new(true),
             user_locked: AtomicBool::new(false),
             pipes_unlocked: Mutex::new(None),
             presence: Mutex::new(Vec::new()),
@@ -462,6 +465,10 @@ impl AgentControl for FakeAgent {
 
     fn is_unlocked(&self) -> bool {
         self.unlocked.load(Ordering::Acquire)
+    }
+
+    fn audio_models_ready(&self) -> bool {
+        self.audio_models.load(Ordering::Acquire)
     }
 
     fn is_user_locked(&self) -> bool {

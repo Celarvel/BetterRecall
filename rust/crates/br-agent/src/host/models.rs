@@ -39,6 +39,22 @@ const COMPONENT_META: [(&str, &str, &str); 9] = [
 
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
+/// 0.4.6 A4 (F7): the components audio transcription needs on this PC (speech detector and
+/// Whisper). Fix 2 (smaller Whisper on weak PCs) changes only this helper.
+pub fn audio_components(_settings: &br_contracts::Settings) -> Vec<&'static str> {
+    vec!["silero-vad", "whisper-large-v3-turbo"]
+}
+
+/// 0.4.6 A4: true when every component in `needed` is `Complete` in `states`. A component the
+/// catalog does not list counts as missing.
+pub fn audio_models_ready_in(states: &[(String, ComponentState)], needed: &[&str]) -> bool {
+    needed.iter().all(|id| {
+        states
+            .iter()
+            .any(|(cid, st)| cid == id && *st == ComponentState::Complete)
+    })
+}
+
 /// Returns `(title, description)` for a catalog component id.
 pub fn component_meta(id: &str) -> (&str, &str) {
     for &(cid, title, desc) in &COMPONENT_META {
@@ -633,6 +649,22 @@ pub fn download_models(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audio_models_ready_needs_vad_and_whisper_complete() {
+        let needed = audio_components(&br_contracts::Settings::default());
+        let st = |w: ComponentState, v: Option<ComponentState>| {
+            let mut out = vec![("whisper-large-v3-turbo".to_string(), w)];
+            if let Some(v) = v {
+                out.push(("silero-vad".to_string(), v));
+            }
+            out
+        };
+        assert!(!audio_models_ready_in(&st(ComponentState::Missing, Some(ComponentState::Complete)), &needed));
+        assert!(!audio_models_ready_in(&st(ComponentState::Partial, Some(ComponentState::Complete)), &needed));
+        assert!(!audio_models_ready_in(&st(ComponentState::Complete, None), &needed));
+        assert!(audio_models_ready_in(&st(ComponentState::Complete, Some(ComponentState::Complete)), &needed));
+    }
+
     use super::*;
 
     fn test_catalog(ocr_in_lite: bool) -> Catalog {

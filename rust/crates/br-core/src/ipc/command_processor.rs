@@ -485,6 +485,8 @@ impl CommandProcessor {
     pub const USAGE_MODELS: &'static str =
         "Usage: models list | models download <full|minimal|lite|<id>> | models remove <id>";
     pub const ERR_MODELS_BUSY: &'static str = "A model download is already running.";
+    /// 0.4.6 A4: `settings set` turning audio on without the speech models.
+    pub const ERR_AUDIO_MODELS: &'static str = "Audio models are not installed.";
     pub const USAGE_UPDATE: &'static str =
         "Usage: update status | update check | update download | update apply";
     pub const ERR_UPDATE_BUSY: &'static str = "An update download is already running.";
@@ -3935,6 +3937,12 @@ impl CommandProcessor {
         None
     }
 
+    /// 0.4.6 A4: true when the update turns system audio or the microphone on. Turning audio off
+    /// is never blocked.
+    fn turns_audio_on(current: &br_contracts::Settings, merged: &br_contracts::Settings) -> bool {
+        (merged.audio.system && !current.audio.system) || (merged.audio.mic && !current.audio.mic)
+    }
+
     fn settings_verb(&self, session: &ClientSession, rest: &str) -> Reply {
         let (sub, json) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
@@ -3981,6 +3989,9 @@ impl CommandProcessor {
                     Ok(pair) => pair,
                     Err(err) => return Reply::err(&err),
                 };
+                if Self::turns_audio_on(&current, &merged) && !self.d.agent.audio_models_ready() {
+                    return Reply::err(Self::ERR_AUDIO_MODELS);
+                }
                 let weakened = br_contracts::weakened_keys(&current, &merged);
                 if !weakened.is_empty() && !self.fresh_presence() {
                     return Reply::err(&Self::err_presence_required(&weakened));
