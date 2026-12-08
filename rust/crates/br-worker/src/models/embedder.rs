@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::engine::TextKind;
 use crate::hosting::Log;
@@ -21,6 +21,114 @@ use crate::vectors::VectorMath;
 /// Sweep 13 N5: when every device fails only for this reason, the model is "not installed" here,
 /// not broken, and the worker says so (the agent then waits instead of failing captures).
 pub const ABSENT_GRAPH: &str = "is not installed on this PC";
+
+/// 0.4.6 M1: text-length layouts for the OpenVINO text tower. OpenVINO compiles one copy of the
+/// text weights per static length; ONNX Runtime shares one dynamic session, so it keeps them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextLayout {
+    /// Every manifest length (64/256/320/512): the pre-0.4.6 behaviour, reference for the cosine gate.
+    A,
+    /// 512 only.
+    B,
+    /// 512 + 64.
+    C,
+    /// 512 + 320.
+    D,
+}
+
+impl TextLayout {
+    pub const fn lengths(self) -> &'static [i32] {
+        match self {
+            TextLayout::A => &[64, 256, 320, 512],
+            TextLayout::B => &[512],
+            TextLayout::C => &[512, 64],
+            TextLayout::D => &[512, 320],
+        }
+    }
+}
+
+/// Layout used on every OpenVINO text device (CPU included, M-Q1). Switch to `C` or `D` if the
+/// Optiplex latency run (`text_length_latency`) says so. A code constant, not a setting.
+pub const OPENVINO_TEXT_LAYOUT: TextLayout = TextLayout::B;
+/// Text lengths kept on OpenVINO: [`OPENVINO_TEXT_LAYOUT`]'s lengths.
+pub const OPENVINO_TEXT_LENGTHS: &[i32] = OPENVINO_TEXT_LAYOUT.lengths();
+
+static TEXT_LENGTHS_FOR_TEST: Mutex<Option<Vec<i32>>> = Mutex::new(None);
+
+/// Test seam: overrides the kept OpenVINO text lengths for embedders built after this call
+/// (`None` restores [`OPENVINO_TEXT_LENGTHS`]). Works in release builds too.
+#[doc(hidden)]
+pub fn set_text_lengths_for_test(lengths: Option<Vec<i32>>) {
+    *TEXT_LENGTHS_FOR_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = lengths;
+}
+
+/// Parses a comma list of text lengths (`"512,64"`); `None` when empty or any item is not a
+/// positive number.
+pub fn parse_text_lengths(s: &str) -> Option<Vec<i32>> {
+    let mut out = Vec::new();
+    for part in s.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        match part.parse::<i32>() {
+            Ok(n) if n > 0 => out.push(n),
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Override of the kept OpenVINO text lengths: the test seam first, then `BR_TEXT_LENGTHS`, which
+/// only debug builds read (release builds ignore the variable).
+fn text_lengths_override() -> Option<Vec<i32>> {
+    if let Some(v) = TEXT_LENGTHS_FOR_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return Some(v);
+    }
+    if cfg!(debug_assertions)
+        && let Ok(s) = std::env::var("BR_TEXT_LENGTHS")
+    {
+        return parse_text_lengths(&s);
+    }
+    None
+}
+
+/// Text lengths kept for compile on this backend. ORT: all (one dynamic session).
+/// OpenVINO: `keep` filtered to lengths the manifest has; never empty (falls back to the longest).
+pub fn kept_lengths(manifest_seqs: &[i32], openvino: bool, keep: &[i32]) -> Vec<i32> {
+    if !openvino {
+        return manifest_seqs.to_vec();
+    }
+    let kept: Vec<i32> = manifest_seqs
+        .iter()
+        .copied()
+        .filter(|s| keep.contains(s))
+        .collect();
+    if !kept.is_empty() {
+        return kept;
+    }
+    manifest_seqs.iter().copied().max().into_iter().collect()
+}
+
+/// Shortest text length in `text` that can carry the fusion pass for `n` soft tokens: same file,
+/// `inputs_embeds`, `seq >= prefix + n + suffix`. Falls back to that exact length.
+#[doc(hidden)]
+pub fn fusion_seq_in(text: &[TextGraph], f: &FusionGraph, n: i32) -> i32 {
+    let len = f.prefix_ids.len() as i32 + n + f.suffix_ids.len() as i32;
+    text.iter()
+        .filter(|t| {
+            t.inputs_embeds.is_some() && t.file.eq_ignore_ascii_case(&f.file) && t.seq >= len
+        })
+        .map(|t| t.seq)
+        .min()
+        .unwrap_or(len)
+}
 
 /// Manifest-driven image/text embedder. Vision graphs run on `device`; text graphs (and the image's second pass)
 /// on `text_device`, which equals `device` unless the benchmark chose a split (vision on NPU, text on CPU).
@@ -89,6 +197,20 @@ impl Embedder {
             .map_err(WorkerError::Internal)?;
         let mut text = manifest.text.clone();
         text.sort_by_key(|t| t.seq);
+        // 0.4.6 M1: on OpenVINO (any device, CPU included) keep only the chosen lengths of the
+        // `inputs_embeds` text graphs; graphs fed by token ids (SigLIP 2 `text.xml`) stay as they are.
+        if !backend.is_onnx_backend() {
+            let seqs: Vec<i32> = text
+                .iter()
+                .filter(|t| t.inputs_embeds.is_some())
+                .map(|t| t.seq)
+                .collect();
+            if !seqs.is_empty() {
+                let keep = text_lengths_override().unwrap_or_else(|| OPENVINO_TEXT_LENGTHS.to_vec());
+                let kept = kept_lengths(&seqs, true, &keep);
+                text.retain(|t| t.inputs_embeds.is_none() || kept.contains(&t.seq));
+            }
+        }
         let vision = if manifest.vision.is_empty() {
             None
         } else {
@@ -128,6 +250,19 @@ impl Embedder {
     /// Configured image token budget; 0 for a text-only embedder.
     pub fn image_tokens(&self) -> i32 {
         self.vision.as_ref().map_or(0, |v| v.tokens)
+    }
+
+    /// Text lengths this embedder uses, ascending (after the OpenVINO filter and any dropped length).
+    pub fn text_lengths(&self) -> Vec<i32> {
+        self.text.iter().map(|t| t.seq).collect()
+    }
+
+    /// Text length the fusion pass of the configured budget runs at; `None` without a fused vision graph.
+    pub fn fusion_text_seq(&self) -> Option<i32> {
+        let v = self.vision.as_ref()?;
+        let f = v.fusion.as_ref()?;
+        f.inputs_embeds.as_ref()?;
+        Some(self.fusion_seq(f, Self::max_soft_tokens(v)))
     }
 
     /// False for a text-only (Lite) embedder.
@@ -285,17 +420,7 @@ impl Embedder {
     }
 
     fn fusion_seq(&self, f: &FusionGraph, n: i32) -> i32 {
-        let len = Self::fusion_length(f, n);
-        self.text
-            .iter()
-            .filter(|t| {
-                t.inputs_embeds.is_some()
-                    && t.file.eq_ignore_ascii_case(&f.file)
-                    && t.seq >= len
-            })
-            .map(|t| t.seq)
-            .min()
-            .unwrap_or(len)
+        fusion_seq_in(&self.text, f, n)
     }
 
     /// Compiles every graph this embedder will use. On an accelerator, a text length that fails to
@@ -330,6 +455,13 @@ impl Embedder {
                     }
                 }
             }
+            let lengths: Vec<String> = self.text.iter().map(|t| t.seq.to_string()).collect();
+            Log::info(&format!(
+                "{}: text lengths [{}] on {}",
+                self.manifest.name,
+                lengths.join(","),
+                text_dev.id
+            ));
         }
         if let Some(ref v) = vision_graph
             && let Some(ref f) = v.fusion

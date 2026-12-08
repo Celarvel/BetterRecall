@@ -8,13 +8,16 @@
 //! - `BR_MEM_DEVICE`: optional `inference.device` (default `auto`)
 //! - `BR_MEM_OCR_DEVICE`: optional `ocr.device` (default `auto`)
 //! - `BR_MEM_OUT`: optional path to write all measured rows as JSON
+//!
+//! `text_length_latency` (0.4.6 M1) has its own variables, listed on the test.
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use br_contracts::Settings;
 use br_worker::engine::{IWorkerEngine, ImageInput, RealEngine, TextKind};
@@ -24,7 +27,13 @@ use br_worker::inference::openvino::OpenVinoBackend;
 use br_worker::inference::{DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, TensorType};
 use br_worker::memory::{process_memory_mb, trim_working_set};
 use br_worker::models::catalog::ModelCatalog;
+use br_worker::models::embedder::{
+    Embedder, OPENVINO_TEXT_LENGTHS, TextLayout, parse_text_lengths, set_text_lengths_for_test,
+};
+use br_worker::models::image_pipeline::ImagePipeline;
 use br_worker::models::manifest::ModelManifest;
+use br_worker::models::tokenizer::GemmaTokenizer;
+use br_worker::vectors::VectorMath;
 use common::ScopedDir;
 use serde::Serialize;
 
@@ -1046,5 +1055,325 @@ fn per_graph_breakdown() {
                 out_path.display()
             );
         });
+    }
+}
+
+// ---- 0.4.6 M1: text length latency (one layout per process) ----
+
+const LATENCY_WARMUP_RUNS: usize = 3;
+const LATENCY_TIMED_RUNS: usize = 30;
+/// Vectors of a layout must match layout A's this closely, or the index needs a re-embed.
+const SAME_VECTOR_COSINE: f64 = 0.999;
+
+#[derive(Debug, Serialize)]
+struct LatencyRow {
+    layout: String,
+    path: String,
+    tokens: usize,
+    seq_used: i32,
+    p50_ms: f64,
+    p95_ms: f64,
+    private_mb: i64,
+    ws_mb: i64,
+    /// Text rows: compile time of every kept text length together; image row: vision (and fusion
+    /// when it needs its own length) compile time.
+    compile_ms: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct LatencyOut {
+    layout: String,
+    lengths: Vec<i32>,
+    device: String,
+    budget: i32,
+    private_before_mb: i64,
+    private_after_load_mb: i64,
+    ws_after_load_mb: i64,
+    text_compile_ms: f64,
+    vision_compile_ms: f64,
+    rows: Vec<LatencyRow>,
+    vectors: BTreeMap<String, Vec<f32>>,
+}
+
+/// `A`..`D` when `lengths` is one of the M1 layouts (order ignored), else `custom [..]`.
+fn layout_name(lengths: &[i32]) -> String {
+    let mut want = lengths.to_vec();
+    want.sort_unstable();
+    for l in [TextLayout::A, TextLayout::B, TextLayout::C, TextLayout::D] {
+        let mut have = l.lengths().to_vec();
+        have.sort_unstable();
+        if have == want {
+            return format!("{l:?}");
+        }
+    }
+    format!("custom {want:?}")
+}
+
+fn percentile(sorted_ms: &[f64], p: f64) -> f64 {
+    let idx = ((sorted_ms.len() as f64 - 1.0) * p).round() as usize;
+    sorted_ms[idx.min(sorted_ms.len() - 1)]
+}
+
+/// Deterministic text whose prompt (`template` applied) encodes to at least `target` tokens.
+/// Returns the text and the prompt's token count.
+fn text_of_tokens(tok: &GemmaTokenizer, template: &str, target: usize) -> (String, usize) {
+    const WORDS: &[&str] = &[
+        "quarterly", "sales", "report", "for", "the", "widget", "alpha", "product", "line",
+        "shows", "steady", "growth", "across", "every", "region", "and", "sales", "channel",
+    ];
+    let mut words: Vec<&str> = Vec::new();
+    for i in 0..4096 {
+        words.push(WORDS[i % WORDS.len()]);
+        let text = words.join(" ");
+        let n = tok.encode(&template.replace("{text}", &text), 4096).len();
+        if n >= target {
+            return (text, n);
+        }
+    }
+    panic!("could not build a {target}-token text");
+}
+
+/// 0.4.6 M1 measurement: latency, memory and vectors of one text-length layout on OpenVINO.
+///
+/// - `BR_MEM_MODELS`: models root (the embedder folder is read, not copied)
+/// - `BR_MEM_GRAPH_DEVICE`: `gpu` (default) | `npu` | `cpu`, an OpenVINO device
+/// - `BR_TEXT_LENGTHS`: layout, `64,256,320,512` = A, `512` = B (default), `512,64` = C, `512,320` = D
+/// - `BR_MEM_BUDGET`: image token budget (default 140)
+/// - `BR_MEM_GRAPH_OUT`: optional JSON output (rows + every vector)
+/// - `BR_TEXT_REF`: optional layout A JSON; every vector must have cosine >= 0.999 against it
+///
+/// Run one layout per process (the GPU plugin memory pool would carry over otherwise).
+#[test]
+#[ignore = "needs BR_MEM_MODELS"]
+fn text_length_latency() {
+    let models_dir = PathBuf::from(
+        std::env::var_os("BR_MEM_MODELS")
+            .expect("BR_MEM_MODELS must be set to an existing models root"),
+    );
+    assert!(
+        models_dir.is_dir(),
+        "BR_MEM_MODELS is not a directory: {}",
+        models_dir.display()
+    );
+    let target = std::env::var("BR_MEM_GRAPH_DEVICE")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "gpu".to_string());
+    let kind = match target.as_str() {
+        "cpu" => DeviceKind::Cpu,
+        "gpu" => DeviceKind::Gpu,
+        "npu" => DeviceKind::Npu,
+        other => panic!("unsupported BR_MEM_GRAPH_DEVICE={other:?} (expected cpu, gpu, or npu)"),
+    };
+    // The test reads BR_TEXT_LENGTHS itself and sets the seam, so release test builds (which ignore
+    // the variable in the embedder) measure the same layout.
+    let lengths = match std::env::var("BR_TEXT_LENGTHS") {
+        Ok(s) => parse_text_lengths(&s)
+            .unwrap_or_else(|| panic!("BR_TEXT_LENGTHS={s:?} is not a comma list of lengths")),
+        Err(_) => OPENVINO_TEXT_LENGTHS.to_vec(),
+    };
+    set_text_lengths_for_test(Some(lengths.clone()));
+    let layout = layout_name(&lengths);
+    let budget = std::env::var("BR_MEM_BUDGET")
+        .ok()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(140);
+
+    let ov = OpenVinoBackend::try_create().expect("OpenVINO available");
+    let device = ov
+        .devices()
+        .iter()
+        .find(|d| d.kind == kind)
+        .cloned()
+        .unwrap_or_else(|| panic!("no OpenVINO {target} device"));
+    let ov: Arc<dyn IInferenceBackend> = Arc::new(ov);
+
+    let manifest = ModelCatalog::load_embedder(&models_dir).expect("embedder manifest under BR_MEM_MODELS");
+    let precision = manifest.has_precisions().then(|| "fp16".to_string());
+    let tok_spec = manifest.tokenizer.clone().expect("embedder tokenizer");
+    let tok = GemmaTokenizer::from_file(&manifest.path_of(&tok_spec.file), tok_spec)
+        .expect("load tokenizer");
+    let pad_to_max = manifest.tokenizer.as_ref().is_some_and(|t| t.pad_to_max);
+    let prompts = manifest.prompts.clone().unwrap_or_default();
+
+    trim_working_set("text_length_latency start");
+    let (_, private_before) = process_memory_mb();
+    let mut e = Embedder::with_precision(
+        Arc::clone(&ov),
+        device.clone(),
+        manifest,
+        budget,
+        None,
+        None,
+        precision,
+    )
+    .expect("embedder");
+    let t0 = Instant::now();
+    e.load_all(true, false).expect("compile text lengths");
+    let text_compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let t1 = Instant::now();
+    if e.has_vision() {
+        e.load_all(false, true).expect("compile vision");
+    }
+    let vision_compile_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let (ws_after_load, private_after_load) = process_memory_mb();
+    let kept = e.text_lengths();
+    println!(
+        "layout {layout}: kept lengths {kept:?} on {} (budget {budget}); text compile {text_compile_ms:.0} ms, vision compile {vision_compile_ms:.0} ms; private {private_before} -> {private_after_load} MB",
+        device.id
+    );
+
+    let seq_for = |n: usize| -> i32 {
+        if pad_to_max {
+            *kept.last().expect("kept lengths")
+        } else {
+            kept.iter()
+                .copied()
+                .find(|&s| s as usize >= n)
+                .unwrap_or_else(|| *kept.last().expect("kept lengths"))
+        }
+    };
+
+    // (path, kind, text, prompt tokens); the query is a fixed 12-token string.
+    let mut texts: Vec<(String, TextKind, String, usize)> = Vec::new();
+    let (query, _) = text_of_tokens(&tok, "{text}", 12);
+    let query_tokens = tok.encode(&prompts.query.replace("{text}", &query), 4096).len();
+    texts.push(("query".to_string(), TextKind::Query, query, query_tokens));
+    for target in [50usize, 200, 450] {
+        let (doc, n) = text_of_tokens(&tok, &prompts.document, target);
+        assert!(
+            (target..=target + 8).contains(&n),
+            "document text for {target} tokens encodes to {n}"
+        );
+        texts.push((format!("doc{target}"), TextKind::Document, doc, n));
+    }
+
+    let mut rows = Vec::new();
+    let mut vectors: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut time_path = |path: &str,
+                         tokens: usize,
+                         seq_used: i32,
+                         compile_ms: f64,
+                         run: &mut dyn FnMut() -> Vec<f32>| {
+        for _ in 0..LATENCY_WARMUP_RUNS {
+            run();
+        }
+        let mut ms = Vec::with_capacity(LATENCY_TIMED_RUNS);
+        let mut last = Vec::new();
+        for _ in 0..LATENCY_TIMED_RUNS {
+            let t = Instant::now();
+            last = run();
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        ms.sort_by(f64::total_cmp);
+        let (ws, private) = process_memory_mb();
+        let row = LatencyRow {
+            layout: layout.clone(),
+            path: path.to_string(),
+            tokens,
+            seq_used,
+            p50_ms: percentile(&ms, 0.50),
+            p95_ms: percentile(&ms, 0.95),
+            private_mb: private,
+            ws_mb: ws,
+            compile_ms,
+        };
+        println!(
+            "{:<6} | {:<6} | {:>6} | {:>8} | {:>9.1} | {:>9.1} | {:>10} | {:>6} | {:>10.0}",
+            row.layout,
+            row.path,
+            row.tokens,
+            row.seq_used,
+            row.p50_ms,
+            row.p95_ms,
+            row.private_mb,
+            row.ws_mb,
+            row.compile_ms
+        );
+        vectors.insert(path.to_string(), last);
+        rows.push(row);
+    };
+
+    println!(
+        "{:<6} | {:<6} | {:>6} | {:>8} | {:>9} | {:>9} | {:>10} | {:>6} | {:>10}",
+        "layout", "path", "tokens", "seq_used", "p50_ms", "p95_ms", "private_mb", "ws_mb", "compile_ms"
+    );
+    for (path, kind, text, n) in &texts {
+        let seq = seq_for(*n);
+        time_path(path, *n, seq, text_compile_ms, &mut || {
+            e.embed_text(text, *kind).expect("embed text")
+        });
+    }
+    if e.has_vision() {
+        let screens = build_screens();
+        let rgb = ImagePipeline::decode(&screens[0].as_input()).expect("decode rendered screen");
+        let seq = e.fusion_text_seq().unwrap_or(0);
+        let tokens = e.image_tokens() as usize;
+        time_path("image", tokens, seq, vision_compile_ms, &mut || {
+            e.embed_image(&rgb, None).expect("embed image")
+        });
+    }
+    set_text_lengths_for_test(None);
+
+    let out = LatencyOut {
+        layout: layout.clone(),
+        lengths: kept.clone(),
+        device: device.id.clone(),
+        budget,
+        private_before_mb: private_before,
+        private_after_load_mb: private_after_load,
+        ws_after_load_mb: ws_after_load,
+        text_compile_ms,
+        vision_compile_ms,
+        rows,
+        vectors,
+    };
+    if let Some(out_os) = std::env::var_os("BR_MEM_GRAPH_OUT")
+        && !out_os.is_empty()
+    {
+        let out_path = PathBuf::from(out_os);
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).expect("create BR_MEM_GRAPH_OUT parent dir");
+        }
+        let json = serde_json::to_string_pretty(&out).expect("serialize latency JSON");
+        fs::write(&out_path, json).unwrap_or_else(|e| {
+            panic!(
+                "failed to write BR_MEM_GRAPH_OUT at {}: {e}",
+                out_path.display()
+            );
+        });
+    }
+
+    if let Some(ref_os) = std::env::var_os("BR_TEXT_REF")
+        && !ref_os.is_empty()
+    {
+        let ref_path = PathBuf::from(ref_os);
+        let raw = fs::read_to_string(&ref_path)
+            .unwrap_or_else(|e| panic!("read BR_TEXT_REF {}: {e}", ref_path.display()));
+        let reference: serde_json::Value = serde_json::from_str(&raw).expect("parse BR_TEXT_REF");
+        let ref_vectors = reference
+            .get("vectors")
+            .and_then(|v| v.as_object())
+            .expect("BR_TEXT_REF has a vectors object");
+        let mut bad = Vec::new();
+        for (path, v) in &out.vectors {
+            let Some(r) = ref_vectors.get(path).and_then(|x| x.as_array()) else {
+                continue;
+            };
+            let r: Vec<f32> = r.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+            let cos = VectorMath::cosine(v, &r).expect("same vector length");
+            println!("{layout} {path}: cosine vs reference {cos:.6}");
+            if cos < SAME_VECTOR_COSINE {
+                bad.push(format!("{path} {cos:.6}"));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "layout {layout} vectors differ from the reference (cosine < {SAME_VECTOR_COSINE}): {}; re-embed needed",
+            bad.join(", ")
+        );
     }
 }
