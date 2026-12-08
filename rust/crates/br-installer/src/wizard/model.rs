@@ -396,6 +396,33 @@ pub fn radio_from_edition(edition: Edition) -> u16 {
     }
 }
 
+/// 0.4.6 S6: the model selection Setup will write, once per edition, so the Models and Ready
+/// pages size the edition picked in the wizard (the OCR files differ between Full and Lite), not
+/// the installed one.
+#[derive(Debug, Default)]
+pub struct PlannedSelections {
+    pub full: Option<br_fetch::Selection>,
+    pub lite: Option<br_fetch::Selection>,
+}
+
+impl PlannedSelections {
+    /// Builds both plans with `plan(lite)`.
+    pub fn build(mut plan: impl FnMut(bool) -> br_fetch::Selection) -> Self {
+        Self {
+            full: Some(plan(false)),
+            lite: Some(plan(true)),
+        }
+    }
+
+    /// The plan for `edition`.
+    pub fn for_edition(&self, edition: Edition) -> Option<&br_fetch::Selection> {
+        match edition {
+            Edition::Full => self.full.as_ref(),
+            Edition::Lite => self.lite.as_ref(),
+        }
+    }
+}
+
 /// Models page in Lite: two radios, "Lite models" (the Full radio) and Later. Picking the
 /// download radio keeps a stored Full/Minimal choice (it decides the set after a later switch to
 /// Full) and otherwise records Minimal, the fresh-install default.
@@ -1039,6 +1066,76 @@ mod tests {
         );
     }
 
+    /// 0.4.6 S6: the Ready page shows the same size as the Models page for the same plan.
+    #[test]
+    fn ready_summary_matches_models_label_for_same_plan() {
+        let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        let intel = br_fetch::HardwareProfile {
+            intel_cpu: true,
+            ..Default::default()
+        };
+        // The size text inside the parentheses.
+        let size = |s: &str| -> String {
+            let open = s.find('(').expect("size in label");
+            let close = s.rfind(')').expect("size in label");
+            s[open + 1..close].to_string()
+        };
+        for profile in [&intel, &br_fetch::HardwareProfile::default()] {
+            let plans = PlannedSelections::build(|lite| {
+                crate::install::planned_selection(none, profile, none, lite, Some(&cat))
+            });
+            let full_plan = plans.for_edition(Edition::Full);
+            for mode in [ModelMode::Full, ModelMode::Minimal] {
+                let label = strings::model_mode_radio_label(mode, Some(&cat), full_plan);
+                let ready = strings::ready_models_summary(mode, Some(&cat), full_plan);
+                assert_eq!(size(&label), size(&ready), "{mode:?}: {label} vs {ready}");
+            }
+            let lite_plan = plans.for_edition(Edition::Lite);
+            let label = strings::lite_models_radio_label(Some(&cat), lite_plan);
+            let ready = strings::ready_lite_models_summary(ModelMode::Minimal, Some(&cat), lite_plan);
+            assert_eq!(size(&label), size(&ready), "Lite: {label} vs {ready}");
+        }
+        // Full on an Intel PC downloads less than the catalog total, and Ready says so too.
+        let plans = PlannedSelections::build(|lite| {
+            crate::install::planned_selection(none, &intel, none, lite, Some(&cat))
+        });
+        assert_ne!(
+            strings::ready_models_summary(ModelMode::Full, Some(&cat), None),
+            strings::ready_models_summary(ModelMode::Full, Some(&cat), plans.for_edition(Edition::Full))
+        );
+    }
+
+    /// 0.4.6 S6: an upgrade of a Full install switched to Lite sizes the Lite OCR files.
+    #[test]
+    fn planned_follows_chosen_edition() {
+        let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
+        let none = std::path::Path::new("K:/__br_no_such_dir__");
+        let cpu = br_fetch::HardwareProfile::default();
+        let plans = PlannedSelections::build(|lite| {
+            crate::install::planned_selection(none, &cpu, none, lite, Some(&cat))
+        });
+        let m = WizardModel::new(WizardInit {
+            action: Action::Install,
+            fresh_install: false,
+            windows_build: 26100,
+            installed_edition: Edition::Full,
+            cli_edition: Some(Edition::Lite),
+            ..Default::default()
+        });
+        assert_eq!(Edition::Lite, m.edition);
+        let ex = |sel: Option<&br_fetch::Selection>| {
+            sel.and_then(|s| s.exclude_files.get("ocr").cloned())
+                .unwrap_or_default()
+        };
+        let chosen = ex(plans.for_edition(m.edition));
+        assert!(!chosen.contains("rec-br-lite.int8.onnx"), "{chosen:?}");
+        assert!(chosen.contains("rec-br.int8.onnx"), "{chosen:?}");
+        let installed = ex(plans.for_edition(Edition::Full));
+        assert!(installed.contains("rec-br-lite.int8.onnx"), "{installed:?}");
+        assert!(!installed.contains("rec-br.int8.onnx"), "{installed:?}");
+    }
+
     #[test]
     fn planned_ocr_selection_fresh_install_profiles_and_editions() {
         use std::collections::BTreeSet;
@@ -1242,12 +1339,12 @@ mod tests {
         let cat = br_fetch::Catalog::embedded().expect("embedded catalog");
         assert!(strings::lite_models_radio_label(Some(&cat), None).starts_with("Lite models (about "));
         assert!(
-            strings::ready_lite_models_summary(ModelMode::Minimal, Some(&cat))
+            strings::ready_lite_models_summary(ModelMode::Minimal, Some(&cat), None)
                 .starts_with("Models to download: Lite (about ")
         );
         assert_eq!(
-            strings::ready_models_summary(ModelMode::Later, None),
-            strings::ready_lite_models_summary(ModelMode::Later, None)
+            strings::ready_models_summary(ModelMode::Later, None, None),
+            strings::ready_lite_models_summary(ModelMode::Later, None, None)
         );
         assert_eq!(
             "BetterRecall Lite 0.4.2 is installed.",

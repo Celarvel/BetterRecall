@@ -66,7 +66,8 @@ use crate::wizard::ids::{
     IDC_TOUR_IMAGE, IDD_FINISH, IDI_APP_ICON,
 };
 use crate::wizard::model::{
-    FinishMessage, PageId, WizardButtons, WizardInit, WizardModel, edition_from_radio,
+    FinishMessage, PageId, PlannedSelections, WizardButtons, WizardInit, WizardModel,
+    edition_from_radio,
     format_finish_error, format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio,
     models_radio_for, pages_for, radio_from_edition, scale_progress, show_system_check,
 };
@@ -91,7 +92,8 @@ struct WizardState {
     catalog: Option<Catalog>,
     dev_catalog: Option<Catalog>,
     /// Sweep 13 N11: the model selection Setup will write, for the Models page sizes.
-    planned: Option<br_fetch::Selection>,
+    /// 0.4.6 S6: one per edition; [`WizardState::planned_for`] picks the chosen one.
+    planned: PlannedSelections,
     model: WizardModel,
     gate: Arc<CancelGate>,
     bytes_done: Arc<AtomicU64>,
@@ -110,6 +112,13 @@ struct WizardState {
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
     /// Feature tour while models download; `None` when the payload has no valid deck.
     tour: Option<crate::wizard::tour_player::TourPlayer>,
+}
+
+impl WizardState {
+    /// 0.4.6 S6: the planned selection for the edition picked in the wizard.
+    fn planned_for(&self) -> Option<&br_fetch::Selection> {
+        self.planned.for_edition(self.model.edition)
+    }
 }
 
 const TOUR_TIMER: usize = 0x7001;
@@ -209,15 +218,23 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         }
         _ => (String::new(), false),
     };
-    let planned = probed.as_ref().map(|hw| {
-        crate::install::planned_selection(
-            &crate::install::resolve_models_dir(&ctx.home),
-            &hwcheck::hardware_profile(hw, hwcheck::intel_cpu()),
-            &ctx.home,
-            crate::edition::installed_edition(&ctx) == br_contracts::Edition::Lite,
-            catalog.as_ref(),
-        )
-    });
+    // 0.4.6 S6: planned for both editions; the wizard's edition choice picks one.
+    let planned = probed
+        .as_ref()
+        .map(|hw| {
+            let models_dir = crate::install::resolve_models_dir(&ctx.home);
+            let profile = hwcheck::hardware_profile(hw, hwcheck::intel_cpu());
+            PlannedSelections::build(|lite| {
+                crate::install::planned_selection(
+                    &models_dir,
+                    &profile,
+                    &ctx.home,
+                    lite,
+                    catalog.as_ref(),
+                )
+            })
+        })
+        .unwrap_or_default();
 
     // Plan 0.4.2 item 9: edition choice. A build below every floor is shown on the System check
     // page (Next disabled); `/edition=full` on a Lite-only build is refused before the wizard.
@@ -1359,7 +1376,7 @@ fn models_radio_mode(id: u16, state: &WizardState) -> Option<ModelMode> {
 /// (the Full radio) and Later, with Minimal hidden.
 fn label_models_page(hwnd: HWND, state: &WizardState) {
     let cat = state.catalog.as_ref();
-    let planned = state.planned.as_ref();
+    let planned = state.planned_for();
     let lite = state.model.edition == Edition::Lite;
     if lite {
         set_item_text(hwnd, IDC_MODELS_FULL, &strings::lite_models_radio_label(cat, planned));
@@ -1397,9 +1414,11 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
 
 fn ready_summary(state: &WizardState) -> String {
     let cat = state.catalog.as_ref();
+    // 0.4.6 S6: the same plan as the Models page labels.
+    let planned = state.planned_for();
     match state.model.edition {
-        Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat),
-        Edition::Full => strings::ready_models_summary(state.model.model_mode, cat),
+        Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat, planned),
+        Edition::Full => strings::ready_models_summary(state.model.model_mode, cat, planned),
     }
 }
 

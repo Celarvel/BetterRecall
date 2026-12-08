@@ -229,13 +229,18 @@ pub fn lite_models_radio_label(
 /// Description under the Lite download radio.
 pub const LITE_MODELS_DESC: &str = "Text recognition (OCR) and text search: everything BetterRecall Lite needs.";
 
-/// Ready page summary when the edition is Lite.
-pub fn ready_lite_models_summary(mode: ModelMode, catalog: Option<&Catalog>) -> String {
+/// Ready page summary when the edition is Lite. 0.4.6 S6: sized through `planned`, like
+/// [`lite_models_radio_label`], so both pages show the same size.
+pub fn ready_lite_models_summary(
+    mode: ModelMode,
+    catalog: Option<&Catalog>,
+    planned: Option<&br_fetch::Selection>,
+) -> String {
     match (mode, catalog) {
-        (ModelMode::Later, _) => ready_models_summary(ModelMode::Later, catalog),
+        (ModelMode::Later, _) => ready_models_summary(ModelMode::Later, catalog, planned),
         (_, Some(c)) => format!(
             "Models to download: Lite ({})",
-            format_approx_size(c.bytes_for(ModelSet::Lite))
+            format_approx_size(crate::install::set_download_bytes(c, ModelSet::Lite, planned))
         ),
         (_, None) => "Models to download: Lite".to_string(),
     }
@@ -257,19 +262,25 @@ pub fn model_mode_description(mode: ModelMode) -> &'static str {
 }
 
 /// Summary line on the Ready page showing the selected model set and approximate download size.
-pub fn ready_models_summary(mode: ModelMode, catalog: Option<&Catalog>) -> String {
+/// 0.4.6 S6: sized through `planned`, like [`model_mode_radio_label`] on the Models page.
+pub fn ready_models_summary(
+    mode: ModelMode,
+    catalog: Option<&Catalog>,
+    planned: Option<&br_fetch::Selection>,
+) -> String {
+    let bytes = |c: &Catalog, set| crate::install::set_download_bytes(c, set, planned);
     match mode {
         ModelMode::Full => match catalog {
             Some(c) => format!(
                 "Models to download: Full ({})",
-                format_approx_gb(c.bytes_for(ModelSet::Full))
+                format_approx_gb(bytes(c, ModelSet::Full))
             ),
             None => "Models to download: Full".to_string(),
         },
         ModelMode::Minimal => match catalog {
             Some(c) => format!(
                 "Models to download: Minimal ({})",
-                format_approx_gb(c.bytes_for(ModelSet::Minimal))
+                format_approx_gb(bytes(c, ModelSet::Minimal))
             ),
             None => "Models to download: Minimal".to_string(),
         },
