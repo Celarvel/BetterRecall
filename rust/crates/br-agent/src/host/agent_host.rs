@@ -3021,7 +3021,12 @@ impl AgentHost {
         )
         .1
         {
-            list.push("capture-stalled".to_string());
+            // 0.4.6 C1: the code carries the reason (hybrid GPU, screens gone, or plain).
+            list.push(
+                self.capture()
+                    .map_or("capture-stalled", |c| c.current_stall_code())
+                    .to_string(),
+            );
         } else if Self::capture_state(
             self.capture_started.load(Ordering::Acquire),
             self.pause.current().0.is_some(),

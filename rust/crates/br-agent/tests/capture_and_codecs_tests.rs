@@ -1408,3 +1408,145 @@ fn starting_ocr_worker_gets_a_grace_period_before_the_text_warning() {
     assert!(!CaptureService::text_warning_due(29_999, false, true));
     assert!(CaptureService::text_warning_due(30_000, false, true), "a screen never read still warns");
 }
+
+// 0.4.6 C1: capture failures log one error per down episode, then debug at most once a minute.
+#[test]
+fn down_log_errors_once_per_episode_then_debug_per_minute() {
+    use br_agent::capture::DownLog;
+    let t0 = 1_000_000;
+    assert_eq!(OutputCapture::down_log(true, true, 0, 0, t0), DownLog::Error);
+    // Next tries in the same episode: silent until a minute passed since the error line.
+    assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 1000), DownLog::Silent);
+    assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 59_999), DownLog::Silent);
+    assert_eq!(OutputCapture::down_log(false, false, t0, t0, t0 + 60_000), DownLog::Debug);
+    let d = t0 + 60_000;
+    assert_eq!(OutputCapture::down_log(false, false, t0, d, d + 30_000), DownLog::Silent);
+    assert_eq!(OutputCapture::down_log(false, false, t0, d, d + 60_000), DownLog::Debug);
+    // Never an error again in a long episode with one reason.
+    assert_eq!(
+        OutputCapture::down_log(false, false, t0, d, t0 + 3_600_000),
+        DownLog::Debug
+    );
+}
+
+#[test]
+fn down_log_errors_again_on_reason_change() {
+    use br_agent::capture::DownLog;
+    let t0 = 1_000_000;
+    assert_eq!(OutputCapture::down_log(false, true, t0, t0, t0 + 60_000), DownLog::Error);
+    // A reason change right after an error line is held to the one-minute pace.
+    assert_eq!(OutputCapture::down_log(false, true, t0, t0, t0 + 1_000), DownLog::Silent);
+}
+
+#[test]
+fn down_log_caps_flapping_errors_at_ten_minutes() {
+    use br_agent::capture::DownLog;
+    let t0 = 1_000_000;
+    // Up, then down again with the same reason: no second error within 10 minutes.
+    assert_eq!(OutputCapture::down_log(true, false, t0, t0, t0 + 5_000), DownLog::Silent);
+    assert_eq!(OutputCapture::down_log(true, false, t0, t0, t0 + 120_000), DownLog::Debug);
+    assert_eq!(
+        OutputCapture::down_log(true, false, t0, t0 + 120_000, t0 + 599_999),
+        DownLog::Debug
+    );
+    assert_eq!(
+        OutputCapture::down_log(true, false, t0, t0 + 590_000, t0 + OutputCapture::DOWN_ERROR_AGAIN_MS),
+        DownLog::Error
+    );
+}
+
+#[test]
+fn down_reason_maps_dxgi_unsupported_and_access_denied() {
+    use br_agent::capture::DownReason;
+    assert_eq!(DownReason::from_hr(0x887A_0004_u32 as i32), DownReason::Unsupported);
+    assert_eq!(DownReason::from_hr(0x8007_0005_u32 as i32), DownReason::AccessDenied);
+    assert_eq!(DownReason::from_hr(0x887A_0022_u32 as i32), DownReason::Hr);
+    for r in [
+        DownReason::None,
+        DownReason::AdapterGone,
+        DownReason::OutputGone,
+        DownReason::Unsupported,
+        DownReason::AccessDenied,
+        DownReason::Device,
+        DownReason::Hr,
+        DownReason::Setup,
+        DownReason::WgcFailed,
+        DownReason::NoOutputs,
+    ] {
+        assert_eq!(DownReason::from_u8(r as u8), r);
+    }
+    assert_eq!(OutputCapture::backend_label(1), "duplication");
+    assert_eq!(OutputCapture::backend_label(0), "none");
+}
+
+#[test]
+fn stall_code_hybrid_only_when_display_adapter_differs() {
+    use br_agent::capture::{CaptureService, DownReason};
+    let unsupported = [DownReason::Unsupported];
+    // The monitor is driven by the iGPU, BetterRecall's device is on the dGPU.
+    assert!(CaptureService::hybrid(0x11, 0x22, 1));
+    assert!(!CaptureService::hybrid(0x22, 0x22, 1));
+    assert!(!CaptureService::hybrid(0, 0x22, 1), "unknown display adapter alone is not hybrid");
+    assert!(CaptureService::hybrid(0, 0x22, 2), "two hardware adapters");
+    assert_eq!(
+        CaptureService::stall_code(&unsupported, CaptureService::hybrid(0x11, 0x22, 1), false),
+        "capture-stalled-hybrid"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&unsupported, CaptureService::hybrid(0x22, 0x22, 1), false),
+        "capture-stalled"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::AccessDenied], true, false),
+        "capture-stalled"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::Unsupported, DownReason::OutputGone], true, true),
+        "capture-stalled-hybrid"
+    );
+}
+
+#[test]
+fn stall_code_gone_when_every_output_is_gone() {
+    use br_agent::capture::{CaptureService, DownReason};
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::OutputGone, DownReason::AdapterGone], false, false),
+        "capture-stalled-gone"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::NoOutputs], true, false),
+        "capture-stalled-gone"
+    );
+    assert_eq!(
+        CaptureService::stall_code(&[DownReason::OutputGone, DownReason::None], false, false),
+        "capture-stalled",
+        "a barren output (no failed try) is not gone"
+    );
+    assert_eq!(CaptureService::stall_code(&[], false, false), "capture-stalled");
+}
+
+// 0.4.6 C1 harness (main PC, 3 GPUs): DXGI-listed adapter vs the adapter that drives the monitor.
+#[test]
+#[ignore = "hardware harness: prints adapters per output"]
+fn display_adapter_luid_matches_dxgi_output_adapter() {
+    let adapters = GpuDevices::adapters();
+    let name = |l: i64| {
+        adapters
+            .iter()
+            .find(|a| a.luid == l)
+            .map_or_else(|| "?".to_string(), |a| a.name.clone())
+    };
+    for o in GpuDevices::outputs() {
+        let shown = GpuDevices::display_adapter_luid(&o.device_name);
+        println!(
+            "output {} {}: dxgi 0x{:016X} '{}', display config {:?} '{}'",
+            o.index,
+            o.device_name,
+            o.adapter_luid,
+            o.adapter_name,
+            shown.map(|l| format!("0x{l:016X}")),
+            shown.map_or_else(|| "unknown".to_string(), name)
+        );
+        assert!(shown.is_some(), "output {} not in the display config", o.index);
+    }
+}

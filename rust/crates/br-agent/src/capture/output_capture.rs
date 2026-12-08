@@ -3,7 +3,7 @@
 
 //! Per-output DXGI Desktop Duplication thread (`Capture\OutputCapture.cs`).
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -230,6 +230,120 @@ struct SharedCapture {
     down_since: AtomicI64,
     /// Set by [`OutputCapture::retry_duplication_now`]: skip the barren back-off once.
     retry_now: AtomicBool,
+    /// 0.4.6 C1: HRESULT of the last failed try (0: none or not an HRESULT).
+    last_hr: AtomicI32,
+    /// 0.4.6 C1: [`DownReason`] of the last failed try, as `u8`.
+    last_reason: AtomicU8,
+    /// 0.4.6 C1: failed tries in the current (or last) down episode.
+    fail_count: AtomicU64,
+    /// 0.4.6 C1: 0 none, 1 Desktop Duplication, 2 Windows.Graphics.Capture.
+    backend: AtomicU8,
+    /// 0.4.6 C1: adapter the capture device is made on (starts at `info.adapter_luid`).
+    effective_luid: AtomicI64,
+    /// 0.4.6 C1: adapter that drives the monitor (`QueryDisplayConfig`); 0 unknown.
+    display_luid: AtomicI64,
+}
+
+/// 0.4.6 C1: why an output's capture is down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DownReason {
+    None = 0,
+    AdapterGone = 1,
+    OutputGone = 2,
+    Unsupported = 3,
+    AccessDenied = 4,
+    Device = 5,
+    Hr = 6,
+    Setup = 7,
+    WgcFailed = 8,
+    NoOutputs = 9,
+}
+
+impl DownReason {
+    /// `DXGI_ERROR_UNSUPPORTED`: Desktop Duplication across adapters (hybrid laptops).
+    pub const HR_UNSUPPORTED: i32 = 0x887A_0004_u32 as i32;
+    /// `E_ACCESSDENIED`.
+    pub const HR_ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+
+    /// Maps a failing HRESULT to a reason. Pure.
+    pub const fn from_hr(hr: i32) -> Self {
+        if hr == Self::HR_UNSUPPORTED {
+            Self::Unsupported
+        } else if hr == Self::HR_ACCESS_DENIED {
+            Self::AccessDenied
+        } else {
+            Self::Hr
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::AdapterGone,
+            2 => Self::OutputGone,
+            3 => Self::Unsupported,
+            4 => Self::AccessDenied,
+            5 => Self::Device,
+            6 => Self::Hr,
+            7 => Self::Setup,
+            8 => Self::WgcFailed,
+            9 => Self::NoOutputs,
+            _ => Self::None,
+        }
+    }
+
+    /// Short name for logs and diagnostics.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AdapterGone => "adapter gone",
+            Self::OutputGone => "output gone",
+            Self::Unsupported => "desktop duplication unsupported",
+            Self::AccessDenied => "access denied",
+            Self::Device => "GPU device failed",
+            Self::Hr => "error",
+            Self::Setup => "frame setup failed",
+            Self::WgcFailed => "Windows.Graphics.Capture failed",
+            Self::NoOutputs => "no screens",
+        }
+    }
+}
+
+/// 0.4.6 C1: one failed capture try.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureFailure {
+    pub reason: DownReason,
+    /// HRESULT; 0 if none.
+    pub hr: i32,
+    pub detail: String,
+}
+
+impl CaptureFailure {
+    pub fn new(reason: DownReason, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            hr: 0,
+            detail: detail.into(),
+        }
+    }
+
+    /// A failure from a Windows error: reason from its HRESULT.
+    pub fn from_error(e: &windows::core::Error) -> Self {
+        let hr = e.code().0;
+        Self {
+            reason: DownReason::from_hr(hr),
+            hr,
+            detail: format!("0x{:08X}", hr as u32),
+        }
+    }
+}
+
+/// 0.4.6 C1: what [`OutputCapture::down_log`] says to do with a failed try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownLog {
+    Error,
+    Debug,
+    Silent,
 }
 
 unsafe impl Send for SharedCapture {}
@@ -248,7 +362,6 @@ impl OutputCapture {
     pub fn new(info: OutputInfo, devices: Arc<GpuDeviceCache>, on_grab: GrabCallback) -> Self {
         Self {
             shared: Arc::new(SharedCapture {
-                info,
                 devices,
                 on_grab,
                 stop: AtomicBool::new(false),
@@ -275,6 +388,13 @@ impl OutputCapture {
                 barren_streak: AtomicI32::new(0),
                 down_since: AtomicI64::new(0),
                 retry_now: AtomicBool::new(false),
+                last_hr: AtomicI32::new(0),
+                last_reason: AtomicU8::new(DownReason::None as u8),
+                fail_count: AtomicU64::new(0),
+                backend: AtomicU8::new(0),
+                effective_luid: AtomicI64::new(info.adapter_luid),
+                display_luid: AtomicI64::new(0),
+                info,
             }),
             thread: Mutex::new(None),
         }
@@ -524,8 +644,92 @@ impl OutputCapture {
 
     /// Sweep 13 N10: a duplication that never comes up for this long counts as stalled.
     pub const DOWN_STALL_MS: i64 = 10_000;
-    /// Sweep 13 N10: a failed-duplication warning is logged again at most this often.
-    pub const DOWN_LOG_EVERY_MS: i64 = 600_000;
+    /// 0.4.6 C1: while down, one debug line at most this often.
+    pub const DOWN_DEBUG_EVERY_MS: i64 = 60_000;
+    /// 0.4.6 C1: a new down episode with the same reason logs an error again only after this
+    /// long (caps a flapping output).
+    pub const DOWN_ERROR_AGAIN_MS: i64 = 600_000;
+
+    /// 0.4.6 C1: how a failed try is logged. `Error` for the first failure of an episode (at
+    /// most once per [`Self::DOWN_ERROR_AGAIN_MS`]) or when the reason differs from the last
+    /// error line's (at most once per [`Self::DOWN_DEBUG_EVERY_MS`]); else `Debug` at most
+    /// once per [`Self::DOWN_DEBUG_EVERY_MS`]; else `Silent`. `last_*_at` 0: never. Pure.
+    pub const fn down_log(
+        first_in_episode: bool,
+        reason_changed: bool,
+        last_error_at: i64,
+        last_debug_at: i64,
+        now: i64,
+    ) -> DownLog {
+        let never = last_error_at == 0;
+        if (first_in_episode && (never || now - last_error_at >= Self::DOWN_ERROR_AGAIN_MS))
+            || (reason_changed && (never || now - last_error_at >= Self::DOWN_DEBUG_EVERY_MS))
+        {
+            DownLog::Error
+        } else if last_debug_at == 0 || now - last_debug_at >= Self::DOWN_DEBUG_EVERY_MS {
+            DownLog::Debug
+        } else {
+            DownLog::Silent
+        }
+    }
+
+    /// 0.4.6 C1: why the output is down; [`DownReason::None`] while it is up.
+    pub fn down_reason(&self) -> DownReason {
+        if self.shared.down_since.load(Ordering::Acquire) == 0 {
+            DownReason::None
+        } else {
+            self.last_reason()
+        }
+    }
+
+    /// 0.4.6 C1: reason of the last failed try, kept after recovery (diagnostics).
+    pub fn last_reason(&self) -> DownReason {
+        DownReason::from_u8(self.shared.last_reason.load(Ordering::Acquire))
+    }
+
+    /// 0.4.6 C1: HRESULT of the last failed try (0: none).
+    pub fn last_hr(&self) -> i32 {
+        self.shared.last_hr.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C1: failed tries in the current (or last) down episode.
+    pub fn fail_count(&self) -> u64 {
+        self.shared.fail_count.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C1: capture backend name for diagnostics.
+    pub fn backend_name(&self) -> &'static str {
+        Self::backend_label(self.shared.backend.load(Ordering::Acquire))
+    }
+
+    /// Pure.
+    pub const fn backend_label(backend: u8) -> &'static str {
+        match backend {
+            1 => "duplication",
+            2 => "wgc",
+            _ => "none",
+        }
+    }
+
+    /// 0.4.6 C1: adapter the capture device is made on.
+    pub fn effective_adapter_luid(&self) -> i64 {
+        self.shared.effective_luid.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 C1: adapter that drives the monitor (0: unknown or not looked up yet).
+    pub fn display_adapter_luid(&self) -> i64 {
+        self.shared.display_luid.load(Ordering::Acquire)
+    }
+
+    /// Test helper: sets the down state as a failed try would (no thread needed).
+    pub fn set_down_for_test(&self, reason: DownReason, hr: i32, display_luid: i64) {
+        self.shared
+            .down_since
+            .store(if reason == DownReason::None { 0 } else { tick_count64().max(1) }, Ordering::Release);
+        self.shared.last_reason.store(reason as u8, Ordering::Release);
+        self.shared.last_hr.store(hr, Ordering::Release);
+        self.shared.display_luid.store(display_luid, Ordering::Release);
+    }
 
     /// The duplication has failed every try since `down_since` (0: it is up) for
     /// [`Self::DOWN_STALL_MS`] or more at `now`. Pure.
@@ -608,8 +812,15 @@ struct CaptureWorker {
     frames_at_up: u64,
     lost_why: Option<String>,
     barren: RetryBackoff,
-    /// Sweep 13 N10: when a failed duplication was last logged at warn.
-    down_logged_at: i64,
+    /// 0.4.6 C1: when a failed try was last logged at error / debug (0: never).
+    down_error_at: i64,
+    down_debug_at: i64,
+    /// 0.4.6 C1: reason of the last error line.
+    down_error_reason: DownReason,
+    /// 0.4.6 C1: failed tries since the last log line.
+    down_tries_since_log: u64,
+    /// 0.4.6 C1: the driving adapter was looked up for this output.
+    display_checked: bool,
 }
 
 impl CaptureWorker {
@@ -647,31 +858,89 @@ impl CaptureWorker {
             frames_at_up: 0,
             lost_why: None,
             barren: RetryBackoff::new(1000, OutputCapture::BARREN_MAX_MS),
-            down_logged_at: 0,
+            down_error_at: 0,
+            down_debug_at: 0,
+            down_error_reason: DownReason::None,
+            down_tries_since_log: 0,
+            display_checked: false,
         }
     }
 
-    /// Sweep 13 N10: a duplication try failed. The first failure in a row is logged at warn
-    /// (it was debug-only, so an output that never came up left no trace), then once per
-    /// [`OutputCapture::DOWN_LOG_EVERY_MS`].
-    fn note_down(&mut self, why: &str) {
+    /// A duplication try failed (sweep 13 N10, 0.4.6 C1). The first failure of a down episode
+    /// is logged at error with reason, HRESULT and adapters, then a debug line at most once a
+    /// minute (see [`OutputCapture::down_log`]).
+    fn note_down(&mut self, f: &CaptureFailure) {
         let now = tick_count64();
         let first = self
             .shared
             .down_since
             .compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire)
             .is_ok();
-        if first || now - self.down_logged_at >= OutputCapture::DOWN_LOG_EVERY_MS {
-            self.down_logged_at = now;
-            AgentLog::warn(&format!(
-                "duplication output {} failed: {why}; trying again every second",
-                self.shared.info.index
-            ));
+        if first {
+            self.shared.fail_count.store(0, Ordering::Release);
+        }
+        if !self.display_checked {
+            self.display_checked = true;
+            if let Some(luid) = GpuDevices::display_adapter_luid(&self.shared.info.device_name) {
+                self.shared.display_luid.store(luid, Ordering::Release);
+            }
+        }
+        self.shared.last_reason.store(f.reason as u8, Ordering::Release);
+        self.shared.last_hr.store(f.hr, Ordering::Release);
+        self.shared.fail_count.fetch_add(1, Ordering::AcqRel);
+        self.down_tries_since_log += 1;
+        let i = self.shared.info.index;
+        match OutputCapture::down_log(
+            first,
+            f.reason != self.down_error_reason,
+            self.down_error_at,
+            self.down_debug_at,
+            now,
+        ) {
+            DownLog::Error => {
+                self.down_error_at = now;
+                self.down_debug_at = now;
+                self.down_error_reason = f.reason;
+                self.down_tries_since_log = 0;
+                AgentLog::error(&self.down_error_text(f));
+            }
+            DownLog::Debug => {
+                self.down_debug_at = now;
+                AgentLog::debug(&format!(
+                    "output {i}: still down: {} (0x{:08X}), {} tries in the last minute",
+                    f.reason.name(),
+                    f.hr as u32,
+                    self.down_tries_since_log
+                ));
+                self.down_tries_since_log = 0;
+            }
+            DownLog::Silent => {}
+        }
+    }
+
+    /// 0.4.6 C1: the error line for a failed try.
+    fn down_error_text(&self, f: &CaptureFailure) -> String {
+        let i = self.shared.info.index;
+        let device = &self.shared.info.adapter_name;
+        let display = self.shared.display_luid.load(Ordering::Acquire);
+        let effective = self.shared.effective_luid.load(Ordering::Acquire);
+        if f.reason == DownReason::Unsupported && display != 0 && display != effective {
+            let display_name = GpuDevices::adapters()
+                .into_iter()
+                .find(|a| a.luid == display)
+                .map_or_else(|| "another adapter".to_string(), |a| a.name);
+            // C2 (other adapters) and C3 (Windows.Graphics.Capture) are not in this build.
+            format!(
+                "output {i}: desktop duplication unsupported (0x{:08X}): BetterRecall runs on {device}, the screen is on {display_name}; no other capture path",
+                f.hr as u32
+            )
         } else {
-            AgentLog::debug(&format!(
-                "duplication output {} failed: {why}",
-                self.shared.info.index
-            ));
+            format!(
+                "output {i}: screen capture cannot start: {} (0x{:08X}) on {device}; trying again ({})",
+                f.reason.name(),
+                f.hr as u32,
+                f.detail
+            )
         }
     }
 
@@ -816,17 +1085,17 @@ impl CaptureWorker {
                 }
                 Err(e) => {
                     self.set_state("unavailable");
-                    self.note_down(&e.to_string());
+                    self.note_down(&CaptureFailure::new(DownReason::Device, e.to_string()));
                     return false;
                 }
             },
         };
 
-        let res = (|| -> Result<IDXGIOutputDuplication, String> {
+        let res = (|| -> Result<IDXGIOutputDuplication, CaptureFailure> {
             let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
-                .map_err(|e| format!("0x{:08X}", e.code().0 as u32))?;
+                .map_err(|e| CaptureFailure::from_error(&e))?;
             let adapter = GpuDevices::find_adapter(&factory, self.shared.info.adapter_luid)
-                .ok_or_else(|| "adapter gone".to_string())?;
+                .ok_or_else(|| CaptureFailure::new(DownReason::AdapterGone, "adapter gone"))?;
             let mut found: Option<IDXGIOutput> = None;
             let mut i = 0u32;
             while let Ok(o) = unsafe { adapter.EnumOutputs(i) } {
@@ -844,20 +1113,21 @@ impl CaptureWorker {
                     }
                 }
             }
-            let output = found.ok_or_else(|| "output gone".to_string())?;
+            let output = found
+                .ok_or_else(|| CaptureFailure::new(DownReason::OutputGone, "output gone"))?;
             let dup = if let Ok(o5) = output.cast::<IDXGIOutput5>() {
                 unsafe { o5.DuplicateOutput1(&dev.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]) }
             } else {
                 let o1: IDXGIOutput1 = output
                     .cast()
-                    .map_err(|e| format!("0x{:08X}", e.code().0 as u32))?;
+                    .map_err(|e| CaptureFailure::from_error(&e))?;
                 unsafe { o1.DuplicateOutput(&dev.device) }
             }
-            .map_err(|e| format!("0x{:08X}", e.code().0 as u32))?;
+            .map_err(|e| CaptureFailure::from_error(&e))?;
 
             let desc = unsafe { dup.GetDesc() };
             let desk = unsafe { output.GetDesc() }
-                .map_err(|e| format!("0x{:08X}", e.code().0 as u32))?
+                .map_err(|e| CaptureFailure::from_error(&e))?
                 .DesktopCoordinates;
             let rotation = OutputRotation::degrees(desc.Rotation);
             let (tex_w, tex_h) = OutputRotation::texture_size_for(
@@ -868,14 +1138,25 @@ impl CaptureWorker {
                 rotation,
             );
             let (desk_w, desk_h) = OutputRotation::desktop_size(tex_w, tex_h, rotation);
-            self.setup_frames(&dev, tex_w, tex_h, desk_w, desk_h, rotation)?;
+            self.setup_frames(&dev, tex_w, tex_h, desk_w, desk_h, rotation)
+                .map_err(|e| CaptureFailure::new(DownReason::Setup, e))?;
             Ok(dup)
         })();
 
         match res {
             Ok(dup) => {
                 self.dup = Some(dup);
-                self.shared.down_since.store(0, Ordering::Release);
+                let was_down = self.shared.down_since.swap(0, Ordering::AcqRel);
+                self.shared.backend.store(1, Ordering::Release);
+                if was_down > 0 {
+                    AgentLog::info(&format!(
+                        "output {} up after {} s ({} failed tries, backend {})",
+                        self.shared.info.index,
+                        (tick_count64() - was_down).max(0) / 1000,
+                        self.shared.fail_count.load(Ordering::Acquire),
+                        OutputCapture::backend_label(1)
+                    ));
+                }
                 self.keyframe_gate.invalidate();
                 self.sample_gate.invalidate();
                 self.set_state(if self.rotation_blocked {
@@ -908,6 +1189,7 @@ impl CaptureWorker {
             }
             Err(e) => {
                 self.set_state("unavailable");
+                self.shared.backend.store(0, Ordering::Release);
                 self.note_down(&e);
                 self.drop_device_if_removed();
                 false

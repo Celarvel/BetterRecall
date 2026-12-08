@@ -10,7 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use br_contracts::ReplaySettings;
-use windows::Win32::Foundation::{HMODULE, LUID};
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+    QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
@@ -180,6 +185,49 @@ impl GpuDevices {
             }
         }
         list
+    }
+
+    /// 0.4.6 C1: LUID of the adapter that really drives the monitor named `device_name`
+    /// (`\\.\DISPLAYn`), from the display configuration. On hybrid laptops DXGI may list the
+    /// output under another adapter. `None` when not found or the query fails.
+    pub fn display_adapter_luid(device_name: &str) -> Option<i64> {
+        let mut n_paths = 0u32;
+        let mut n_modes = 0u32;
+        let r = unsafe {
+            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes)
+        };
+        if r != ERROR_SUCCESS || n_paths == 0 {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n_paths as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); n_modes as usize];
+        let r = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut n_paths,
+                paths.as_mut_ptr(),
+                &mut n_modes,
+                modes.as_mut_ptr(),
+                None,
+            )
+        };
+        if r != ERROR_SUCCESS {
+            return None;
+        }
+        paths.truncate(n_paths as usize);
+        for p in &paths {
+            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            src.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+            src.header.adapterId = p.sourceInfo.adapterId;
+            src.header.id = p.sourceInfo.id;
+            let rc = unsafe { DisplayConfigGetDeviceInfo(&mut src.header) };
+            if rc == 0 && wide_z_to_string(&src.viewGdiDeviceName).eq_ignore_ascii_case(device_name)
+            {
+                return Some(Self::luid_to_i64(p.sourceInfo.adapterId));
+            }
+        }
+        None
     }
 
     pub fn find_adapter(factory: &IDXGIFactory1, luid: i64) -> Option<IDXGIAdapter1> {
