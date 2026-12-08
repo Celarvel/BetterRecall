@@ -1215,11 +1215,41 @@ fn samples_stop_while_a_pause_stops_keyframes_and_inference() {
         sample_seconds: 5,
         ..ReplaySettings::default()
     };
-    assert!(CaptureService::sample_due(&r, false, false, 1, 5000, false));
-    assert!(!CaptureService::sample_due(&r, false, true, 1, 5000, false));
-    assert!(!CaptureService::sample_due(&r, true, false, 1, 5000, false));
-    assert!(!CaptureService::sample_due(&r, false, false, 0, 5000, false));
-    assert!(!CaptureService::sample_due(&r, false, false, 1, 4000, false));
+    assert!(CaptureService::sample_due(&r, false, false, 1, 5000, false, 5000));
+    assert!(!CaptureService::sample_due(&r, false, true, 1, 5000, false, 5000));
+    assert!(!CaptureService::sample_due(&r, true, false, 1, 5000, false, 5000));
+    assert!(!CaptureService::sample_due(&r, false, false, 0, 5000, false, 5000));
+    assert!(!CaptureService::sample_due(&r, false, false, 1, 4000, false, 5000));
+}
+
+#[test]
+fn sample_interval_stretches_with_ocr_time() {
+    assert_eq!(15_000, CaptureService::sample_interval_ms(5, 4_000.0, 3));
+    assert_eq!(5_000, CaptureService::sample_interval_ms(5, 500.0, 3));
+    assert_eq!(60_000, CaptureService::sample_interval_ms(5, 40_000.0, 3));
+    // No reads yet, no outputs, bad numbers: the setting (clamped 2..60 s) stands.
+    assert_eq!(5_000, CaptureService::sample_interval_ms(5, 0.0, 0));
+    assert_eq!(2_000, CaptureService::sample_interval_ms(1, f64::NAN, 2));
+    assert_eq!(60_000, CaptureService::sample_interval_ms(90, 0.0, 1));
+
+    let r = ReplaySettings {
+        enabled: true,
+        searchable: true,
+        sample_seconds: 5,
+        ..ReplaySettings::default()
+    };
+    let stretched = CaptureService::sample_interval_ms(r.sample_seconds, 4_000.0, 3);
+    assert!(!CaptureService::sample_due(&r, false, false, 1, 5_000, false, stretched));
+    assert!(CaptureService::sample_due(&r, false, false, 1, 15_000, false, stretched));
+}
+
+#[test]
+fn ocr_ewma_seeds_then_smooths() {
+    assert_eq!(1_000.0, CaptureService::ocr_ewma_ms(0.0, 1_000.0));
+    let next = CaptureService::ocr_ewma_ms(1_000.0, 2_000.0);
+    assert!((next - 1_300.0).abs() < 1e-9);
+    assert_eq!(1_300.0, CaptureService::ocr_ewma_ms(1_300.0, f64::NAN));
+    assert_eq!(1_300.0, CaptureService::ocr_ewma_ms(1_300.0, -5.0));
 }
 
 #[test]
@@ -2079,9 +2109,9 @@ fn c2_samples_keep_running_through_storage_battery_and_fullscreen_pauses() {
         searchable: false,
         ..ReplaySettings::default()
     };
-    assert!(!CaptureService::sample_due(&r, false, false, 1, 5000, false));
-    assert!(CaptureService::sample_due(&r, false, false, 1, 5000, true));
-    assert!(!CaptureService::sample_due(&r, true, false, 1, 5000, true));
+    assert!(!CaptureService::sample_due(&r, false, false, 1, 5000, false, 5000));
+    assert!(CaptureService::sample_due(&r, false, false, 1, 5000, true, 5000));
+    assert!(!CaptureService::sample_due(&r, true, false, 1, 5000, true, 5000));
 
     let p = PauseController::new();
     for why in ["storage", "battery", "fullscreen"] {
