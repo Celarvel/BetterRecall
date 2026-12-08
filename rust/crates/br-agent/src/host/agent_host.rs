@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -226,6 +226,9 @@ pub struct AgentHost {
     loopback: Arc<LoopbackHub>,
     transcriber: Mutex<Option<Arc<Transcriber>>>,
     audio_sources: Mutex<AudioSourcesState>,
+    /// 0.4.6 A4: last `audio_models_ready` answer and when it was taken (`tick_count64`).
+    audio_models_ok: AtomicBool,
+    audio_models_checked_at: AtomicI64,
     /// Serializes `sync_audio_sources` (S2-4).
     audio_sync: Mutex<()>,
     save_lock: Mutex<()>,
@@ -432,6 +435,8 @@ impl AgentHost {
             sampler: Arc::new(ReplaySampler::new()),
             loopback: Arc::new(LoopbackHub::new()),
             transcriber: Mutex::new(None),
+            audio_models_ok: AtomicBool::new(true),
+            audio_models_checked_at: AtomicI64::new(i64::MIN),
             audio_sources: Mutex::new(AudioSourcesState {
                 system_audio: None,
                 mic_audio: None,
@@ -1731,14 +1736,28 @@ impl AgentHost {
             )
         };
         // Loopback state read outside the audio_sources lock.
-        Self::audio_state_with_devices(
+        let mut a = Self::audio_state_with_devices(
             system_src,
             self.loopback.running(),
             mic_src,
             mic_lost,
             no_output,
             no_mic,
-        )
+        );
+        // 0.4.6 A3/A4.
+        a.dropping = self.open_audio_sources().iter().any(|s| s.dropping());
+        a.models_missing = !self.audio_models_ready_cached();
+        a
+    }
+
+    /// 0.4.6 A4: [`Self::audio_models_ready`] at most once a minute (status path).
+    fn audio_models_ready_cached(&self) -> bool {
+        let now = tick_count64();
+        let at = self.audio_models_checked_at.load(Ordering::Acquire);
+        if at != i64::MIN && now.saturating_sub(at) < 60_000 {
+            return self.audio_models_ok.load(Ordering::Acquire);
+        }
+        self.audio_models_ready()
     }
 
     /// 0.4.6 A5 (F8): [`Self::audio_state_of`] plus the "no audio device" flags; a source with no
@@ -1757,6 +1776,7 @@ impl AgentHost {
             mic: base.mic && !no_mic_device,
             no_output_device,
             no_mic_device,
+            ..AudioState::default()
         }
     }
 
@@ -3528,10 +3548,13 @@ impl AgentHost {
         let live = self.core.settings().effective();
         let models_dir = DataPaths::models_dir(&self.opt.home, &live);
         let needed = crate::host::models::audio_components(&live);
-        crate::host::models::audio_models_ready_in(
+        let ok = crate::host::models::audio_models_ready_in(
             &br_fetch::installed_state(&models_dir, &catalog),
             &needed,
-        )
+        );
+        self.audio_models_ok.store(ok, Ordering::Release);
+        self.audio_models_checked_at.store(tick_count64(), Ordering::Release);
+        ok
     }
 
     /// Text-recognition model components that are not fully installed: `ocr`, and `ner` while

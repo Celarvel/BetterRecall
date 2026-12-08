@@ -264,6 +264,8 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
             mic: s.audio.mic,
             no_output_device: s.audio.no_output_device,
             no_mic_device: s.audio.no_mic_device,
+            dropping: s.audio.dropping,
+            models_missing: s.audio.models_missing,
         },
         queue: ui::QueueState {
             pending: s.queue.pending,

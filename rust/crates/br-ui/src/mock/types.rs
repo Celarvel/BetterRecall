@@ -520,6 +520,10 @@ pub struct AudioState {
     pub no_output_device: bool,
     /// 0.4.6 A5 (F8): the microphone is on but Windows has no recording device.
     pub no_mic_device: bool,
+    /// 0.4.6 A3: most speech of an open source is dropped (worker too slow).
+    pub dropping: bool,
+    /// 0.4.6 A4 (F7): the speech models are not installed.
+    pub models_missing: bool,
 }
 
 impl AudioState {
@@ -1778,7 +1782,10 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
 /// Detail parts for the bottom StatusBar, filtered by window width as in `StatusText.Fit`.
 pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
     let mut parts = Vec::new();
-    if window_width >= 700.0 && (st.audio.system || st.audio.mic) {
+    if window_width >= 700.0 && st.audio.dropping {
+        // 0.4.6 A3: replaces the audio part while most speech is dropped.
+        parts.push(tr("Audio: most dropped").to_string());
+    } else if window_width >= 700.0 && (st.audio.system || st.audio.mic) {
         parts.push(match (st.audio.system, st.audio.mic) {
             (true, true) => tr("System audio and microphone").to_string(),
             (true, false) => tr("System audio").to_string(),
@@ -1788,6 +1795,10 @@ pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
     }
     if window_width >= 700.0 && st.audio.no_device() {
         parts.push(tr("No audio device").to_string());
+    }
+    // 0.4.6 A4: audio on (hand edit, or models removed) while the speech models are missing.
+    if window_width >= 700.0 && st.audio.models_missing && (st.audio.system || st.audio.mic) {
+        parts.push(tr("Audio models missing").to_string());
     }
     parts.push(trf("Device: {0}", &[&device_display_text(&st.device)]));
     if st.locked {
@@ -1919,6 +1930,23 @@ mod tests {
         assert_eq!(parse_replay_link("r_001@-5"), Some(("r_001".to_string(), 0)));
         assert_eq!(parse_replay_link("@100"), None);
         assert_eq!(parse_replay_link("r_001"), None);
+    }
+
+    #[test]
+    fn status_detail_parts_says_audio_dropped() {
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.audio = AudioState { system: true, ..AudioState::default() };
+        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "System audio"));
+        st.audio.dropping = true;
+        let parts = status_detail_parts(&st, 2000.0);
+        assert!(parts.iter().any(|p| p == "Audio: most dropped"));
+        assert!(!parts.iter().any(|p| p == "System audio"));
+        st.audio.dropping = false;
+        st.audio.models_missing = true;
+        assert!(status_detail_parts(&st, 2000.0).iter().any(|p| p == "Audio models missing"));
+        st.audio.system = false;
+        assert!(!status_detail_parts(&st, 2000.0).iter().any(|p| p == "Audio models missing"));
     }
 
     #[test]

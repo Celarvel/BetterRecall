@@ -377,6 +377,14 @@ pub struct AudioState {
     /// 0.4.6 A5 (F8): the microphone is on in settings but Windows has no recording device.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_mic_device: bool,
+    /// 0.4.6 A3: an open source dropped at least 20 % of its speech in the last 10 minutes
+    /// (off again below 10 %).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dropping: bool,
+    /// 0.4.6 A4 (F7): the speech detector or Whisper is not installed; sent whether or not audio
+    /// is on, so the UI can grey the switches.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub models_missing: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
