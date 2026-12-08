@@ -71,6 +71,8 @@ pub struct PlayerView {
     on_full_window: Option<FullWindowCallback>,
     on_close_request: Option<PlayerCloseCallback>,
     focus_handle: FocusHandle,
+    /// N4: released on page leave or window hide; frames still queued before the release lands are not shown.
+    parked: bool,
 }
 
 impl PlayerView {
@@ -92,7 +94,8 @@ impl PlayerView {
                 cx.background_executor().timer(wait).await;
                 let Ok(loaded) = weak.update_in(cx, |this, window, cx| {
                     this.tick(window, cx);
-                    this.player.is_some() || this.mock_play.is_some()
+                    // N4: a released player has nothing to show until Play/seek; poll at the idle rate.
+                    this.player.as_ref().is_some_and(|p| !p.is_released()) || this.mock_play.is_some()
                 }) else {
                     break;
                 };
@@ -125,6 +128,7 @@ impl PlayerView {
             on_full_window: None,
             on_close_request: None,
             focus_handle,
+            parked: false,
         }
     }
 
@@ -167,6 +171,7 @@ impl PlayerView {
     ) {
         self.player = None;
         self.mock_play = None;
+        self.parked = false;
         // A1: the last frame of the previous clip leaves the GPU atlas too.
         if let Some(old) = self.current_frame.take() {
             crate::views::templates::retire_render_image(old);
@@ -231,6 +236,7 @@ impl PlayerView {
     /// Start playback lazily the first time the Player page is shown.
     /// Does not auto-resume if the player was previously paused on page leave.
     pub fn on_enter(&mut self, cx: &mut Context<Self>) {
+        self.parked = false;
         if self.player.is_none()
             && self.mock_play.is_none()
             && let Some(path) = self.video_path.clone()
@@ -245,10 +251,17 @@ impl PlayerView {
     }
 
     /// Pause playback when leaving the Player page (resuming is an explicit user action).
+    /// N4: also release the decoder, queued frames and the shown frame; the position is kept and Play reopens there.
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         if let Some(ref player) = self.player {
             player.pause();
+            player.release();
+            self.parked = true;
             self.snapshot.playing = false;
+            if let Some(old) = self.current_frame.take() {
+                crate::views::templates::retire_render_image(old);
+                crate::views::templates::flush_retired_images_later(cx);
+            }
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
             mock.playing = false;
@@ -265,6 +278,7 @@ impl PlayerView {
         let clamped = crate::platform::video::clamp_offset_ms(target_ms, self.snapshot.duration_ms);
         if let Some(ref player) = self.player {
             player.seek_ms(clamped);
+            self.parked = false;
             self.snapshot.position_ms = clamped;
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
@@ -347,7 +361,10 @@ impl PlayerView {
             || snap.error != self.snapshot.error;
         self.snapshot = snap;
 
-        if let Some(frame) = player.take_due_frame() {
+        // N4: at end of stream the decode side releases and the last shown frame stays on screen.
+        if !self.parked
+            && let Some(frame) = player.take_due_frame()
+        {
             if let Some(old) = self.current_frame.replace(frame.image) {
                 let _ = window.drop_image(old);
             }
@@ -383,6 +400,7 @@ impl PlayerView {
                 player.pause();
             } else {
                 player.play();
+                self.parked = false;
             }
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
