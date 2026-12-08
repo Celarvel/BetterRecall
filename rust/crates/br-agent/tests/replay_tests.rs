@@ -750,7 +750,34 @@ fn make_sample(ts: DateTime<Utc>, mon: i32, mark: u8) -> Sample {
         bytes: vec![mark, mark, mark],
         mime: "image/webp".to_string(),
         grabbed: None,
+        masks_age_ms: None,
     }
+}
+
+#[test]
+fn stale_mask_samples_are_not_exported_while_text_redaction_is_on() {
+    let fresh = Sample {
+        masks_age_ms: Some(3_000),
+        ..make_sample(t0(), 0, 1)
+    };
+    let stale = Sample {
+        masks_age_ms: Some(7_000),
+        ..make_sample(t0(), 1, 2)
+    };
+    let read_now = Sample {
+        masks_age_ms: Some(0),
+        ..make_sample(t0(), 2, 3)
+    };
+    let no_text = make_sample(t0(), 3, 4);
+    assert!(ReplaySampler::masks_fresh(&fresh, 5, true));
+    assert!(!ReplaySampler::masks_fresh(&stale, 5, true));
+    assert!(ReplaySampler::masks_fresh(&stale, 5, false));
+    assert!(ReplaySampler::masks_fresh(&no_text, 5, true));
+
+    let all = vec![fresh, stale, read_now, no_text];
+    let kept = ReplaySampler::drop_stale_masks(all.clone(), 5, true);
+    assert_eq!(vec![0, 2, 3], kept.iter().map(|s| s.monitor).collect::<Vec<_>>());
+    assert_eq!(4, ReplaySampler::drop_stale_masks(all, 5, false).len());
 }
 
 #[test]
@@ -861,6 +888,7 @@ fn carry_in_sample_keeps_its_grab_time_for_the_fence() {
             bytes: vec![1, 2, 3],
             mime: "image/webp".to_string(),
             grabbed: None,
+            masks_age_ms: None,
         },
         130,
     );
@@ -886,6 +914,7 @@ fn carry_in_sample_keeps_its_grab_time_for_the_fence() {
             bytes: vec![4],
             mime: "image/webp".to_string(),
             grabbed: None,
+            masks_age_ms: None,
         },
         130,
     );
@@ -2134,6 +2163,7 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
         bytes: vec![0xAB; 64],
         mime: "image/webp".to_string(),
         grabbed: None,
+        masks_age_ms: None,
     });
     assert_eq!(1, agent.sampler_for_test().count());
 
@@ -2174,6 +2204,7 @@ fn a1_paused_replay_range_purge_clears_ring_and_samples() {
         bytes: vec![0xCD; 64],
         mime: "image/webp".to_string(),
         grabbed: None,
+        masks_age_ms: None,
     });
     assert_eq!(1, agent.sampler_for_test().count());
     agent.on_purged(&PurgeNotice {

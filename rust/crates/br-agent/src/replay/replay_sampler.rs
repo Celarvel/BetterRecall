@@ -25,6 +25,9 @@ pub struct Sample {
     pub bytes: Vec<u8>,
     pub mime: String,
     pub grabbed: Option<DateTime<Utc>>,
+    /// 0.4.6 P3: age of the text masks applied to this sample at grab time (ms); `None` when
+    /// no text redaction was needed.
+    pub masks_age_ms: Option<i64>,
 }
 
 struct SamplerInner {
@@ -185,6 +188,34 @@ impl ReplaySampler {
         list
     }
 
+    /// 0.4.6 P3 export rule: while text redaction is on, a sample whose masks were older than
+    /// `sample_seconds` at grab time is not exported (same as the unchecked-text rule: no sample
+    /// without a fresh check). Pure.
+    pub fn masks_fresh(s: &Sample, sample_seconds: i32, text_redaction: bool) -> bool {
+        if !text_redaction {
+            return true;
+        }
+        s.masks_age_ms
+            .is_none_or(|age| age <= i64::from(sample_seconds.max(0)) * 1000)
+    }
+
+    /// 0.4.6 P3: keeps only samples that pass [`Self::masks_fresh`].
+    pub fn drop_stale_masks(
+        samples: Vec<Sample>,
+        sample_seconds: i32,
+        text_redaction: bool,
+    ) -> Vec<Sample> {
+        let mut out = Vec::with_capacity(samples.len());
+        for mut s in samples {
+            if Self::masks_fresh(&s, sample_seconds, text_redaction) {
+                out.push(s);
+            } else {
+                s.bytes.zeroize();
+            }
+        }
+        out
+    }
+
     pub fn clear(&self) {
         let _ = self.clear_for_test();
     }
@@ -249,6 +280,7 @@ impl ReplaySampleSink for ReplaySampler {
                 bytes: sample.bytes,
                 mime: sample.mime,
                 grabbed: None,
+                masks_age_ms: None,
             },
             keep_seconds,
         );

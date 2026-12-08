@@ -5,7 +5,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -41,6 +41,8 @@ struct TickState {
     pause_sample_grabs: i64,
     pause_ocr_at_start: i64,
     pause_start_ms: i64,
+    /// 0.4.6 P3: last logged effective replay sample interval (ms), 0 before the first log.
+    sample_interval_logged_ms: i64,
 }
 
 struct OutputsState {
@@ -72,6 +74,8 @@ pub struct CaptureService {
     pending_trigger_at: AtomicI64,
     replay_paused_cached: AtomicBool,
     skipped_by_guard: AtomicI64,
+    /// 0.4.6 P3: measured OCR time per read (ms, f64 bits), EWMA; 0 until the first read.
+    ocr_ms_estimate: AtomicU64,
     /// 0.4.4: the replay-text warning's diagnostics were logged for this warning period.
     text_unchecked_logged: AtomicBool,
     /// 0.4.4 hotfix3: monitors the guardrails keep out of capture (a denied window such as the
@@ -179,10 +183,12 @@ impl CaptureService {
                 pause_sample_grabs: 0,
                 pause_ocr_at_start: 0,
                 pause_start_ms: 0,
+                sample_interval_logged_ms: 0,
             }),
             pending_trigger_at: AtomicI64::new(0),
             replay_paused_cached: AtomicBool::new(false),
             skipped_by_guard: AtomicI64::new(0),
+            ocr_ms_estimate: AtomicU64::new(0),
             text_unchecked_logged: AtomicBool::new(false),
             guard_held: Mutex::new(Vec::new()),
             bench_hold: AtomicBool::new(false),
@@ -908,6 +914,7 @@ impl CaptureService {
             let ts = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
             now - ts.last_sample_tick
         };
+        let sample_interval = self.effective_sample_interval_ms(&s);
         let sample_due = Self::sample_due(
             &s.replay,
             replay_paused,
@@ -915,6 +922,7 @@ impl CaptureService {
             pipelines,
             since_last_sample,
             kf_paused && Self::text_masks_needed(&s),
+            sample_interval,
         );
         if kf_paused {
             if sample_due {
@@ -1170,7 +1178,8 @@ impl CaptureService {
         }
     }
 
-    /// Pure replay-sample schedule decision (`CaptureService.SampleDue`).
+    /// Pure replay-sample schedule decision (`CaptureService.SampleDue`). `interval_ms` comes
+    /// from [`Self::sample_interval_ms`] (0.4.6 P3).
     pub fn sample_due(
         r: &ReplaySettings,
         replay_paused: bool,
@@ -1178,13 +1187,78 @@ impl CaptureService {
         pipelines: i32,
         since_last_ms: i64,
         mask_refresh: bool,
+        interval_ms: i64,
     ) -> bool {
         r.enabled
             && (r.searchable || mask_refresh)
             && !replay_paused
             && !samples_paused
             && pipelines > 0
-            && since_last_ms >= (r.sample_seconds.clamp(2, 60) as i64) * 1000
+            && since_last_ms >= interval_ms
+    }
+
+    /// 0.4.6 P3: replay samples follow worker speed. The interval is `sampleSeconds` (2..60 s),
+    /// stretched to the measured OCR time x monitors (+25 % headroom for keyframe reads on the
+    /// same worker), capped at 60 s. Pure.
+    pub fn sample_interval_ms(sample_seconds: i32, ocr_ms: f64, monitors: usize) -> i64 {
+        let base = i64::from(sample_seconds.clamp(2, 60)) * 1000;
+        let ocr_ms = if ocr_ms.is_finite() { ocr_ms.max(0.0) } else { 0.0 };
+        // 25 % headroom for keyframe reads on the same worker.
+        let need = (ocr_ms * monitors.max(1) as f64 * 1.25).ceil() as i64;
+        base.max(need).min(60_000)
+    }
+
+    /// 0.4.6 P3: EWMA step (alpha 0.3) for the measured OCR time; the first read seeds it. Pure.
+    pub fn ocr_ewma_ms(prev_ms: f64, read_ms: f64) -> f64 {
+        if !read_ms.is_finite() || read_ms < 0.0 {
+            return prev_ms;
+        }
+        if prev_ms <= 0.0 {
+            read_ms
+        } else {
+            prev_ms * 0.7 + read_ms * 0.3
+        }
+    }
+
+    /// 0.4.6 P3: records the wall time of one OCR attempt (including the wait in the worker
+    /// write gate; a timeout counts as the full wait). Feeds the replay sample pacing.
+    pub fn note_ocr_ms(&self, read_ms: f64) {
+        let prev = f64::from_bits(self.ocr_ms_estimate.load(Ordering::Acquire));
+        let next = Self::ocr_ewma_ms(prev, read_ms);
+        self.ocr_ms_estimate.store(next.to_bits(), Ordering::Release);
+    }
+
+    /// 0.4.6 P3: measured OCR time per read (ms), 0 until the first read.
+    pub fn ocr_ms_estimate(&self) -> f64 {
+        f64::from_bits(self.ocr_ms_estimate.load(Ordering::Acquire))
+    }
+
+    /// Effective sample interval for the outputs captured now; logs when it moves by > 1 s.
+    fn effective_sample_interval_ms(&self, s: &Settings) -> i64 {
+        let monitors = self
+            .outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .outputs
+            .len();
+        let ocr_ms = self.ocr_ms_estimate();
+        let interval = Self::sample_interval_ms(s.replay.sample_seconds, ocr_ms, monitors);
+        let mut ts = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
+        let logged = ts.sample_interval_logged_ms;
+        if (logged == 0 && interval > i64::from(s.replay.sample_seconds.clamp(2, 60)) * 1000)
+            || (logged != 0 && (interval - logged).abs() > 1000)
+        {
+            ts.sample_interval_logged_ms = interval;
+            drop(ts);
+            AgentLog::info(&format!(
+                "replay samples every {} s (ocr {ocr_ms:.0} ms x {} monitors)",
+                interval / 1000,
+                monitors.max(1)
+            ));
+        } else if logged == 0 {
+            ts.sample_interval_logged_ms = interval;
+        }
+        interval
     }
 
     pub fn retry_all(&self) {
