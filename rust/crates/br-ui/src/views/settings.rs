@@ -2581,6 +2581,20 @@ impl SettingsShellView {
                 .available_width(settings_bar_w)
                 .into_any_element(),
             );
+            // 0.4.6 S3: Developer Mode overrides the unlock password; show the effective state.
+            if br_contracts::developer::active(&self.agent.settings()) {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-sec-devmode",
+                        InfoBarSeverity::Error,
+                        tr("Unlock password off while Developer Mode is on"),
+                        tr("Your saved unlock settings are kept and apply again when you turn Developer Mode off."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
         }
 
         if matches!(group, "inference" | "replay") {
