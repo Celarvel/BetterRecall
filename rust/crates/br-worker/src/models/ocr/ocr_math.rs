@@ -59,6 +59,9 @@ const SCRIPT_RANGES: &[(&str, &[(u32, u32)])] = &[
 impl OcrMath {
     pub const DEFAULT_MAX_BOXES: usize = 3000;
     pub const REC_BUCKETS: [i32; 7] = [256, 512, 768, 1024, 1536, 2048, 3200];
+    /// 0.4.6 M5b: recogniser widths on GPU/NPU (fixed shapes). Three shapes = `Graph::REC_LIVE`, so
+    /// a compiled shape is never dropped and recompiled between reads.
+    pub const REC_BUCKETS_ACCEL: [i32; 3] = [512, 1280, 3200];
 
     /// Detector input size: scaled down so its longer side is at most `max_side`, each side
     /// rounded to a multiple of 32 (at least 32).
@@ -198,12 +201,17 @@ impl OcrMath {
     }
 
     pub fn rec_bucket(width: i32) -> i32 {
-        for &b in &Self::REC_BUCKETS {
+        Self::rec_bucket_in(width, &Self::REC_BUCKETS)
+    }
+
+    /// Smallest bucket in `buckets` (ascending, not empty) that fits `width`; the last one when none does.
+    pub fn rec_bucket_in(width: i32, buckets: &[i32]) -> i32 {
+        for &b in buckets {
             if width <= b {
                 return b;
             }
         }
-        Self::REC_BUCKETS[Self::REC_BUCKETS.len() - 1]
+        buckets[buckets.len() - 1]
     }
 
     /// Batch tensor `[batch,3,height,width]` (zero to the right / extra rows = mid grey after `2x-1`).

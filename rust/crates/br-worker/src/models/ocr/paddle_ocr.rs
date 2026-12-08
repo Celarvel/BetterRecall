@@ -688,7 +688,8 @@ fn recognise_with(
             .collect();
         let max_w = *widths.iter().max().unwrap_or(&8);
         let width = if fixed_shapes {
-            OcrMath::rec_bucket(max_w)
+            // 0.4.6 M5b: 3 coarse widths, so the 3 live shapes never recompile on the NPU.
+            OcrMath::rec_bucket_in(max_w, &OcrMath::REC_BUCKETS_ACCEL)
         } else {
             3200.min(((max_w + PaddleOcr::WIDTH_STEP - 1) / PaddleOcr::WIDTH_STEP) * PaddleOcr::WIDTH_STEP)
         };

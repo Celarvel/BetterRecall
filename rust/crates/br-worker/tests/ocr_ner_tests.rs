@@ -575,6 +575,17 @@ fn rec_bucket_picks_smallest_fitting_width_up_to_3200() {
     assert_eq!(3200, OcrMath::rec_bucket(4000));
 }
 
+#[test]
+fn rec_bucket_in_accel() {
+    // 0.4.6 M5b: 3 widths on GPU/NPU, equal to the 3 live recogniser shapes.
+    assert_eq!(OcrMath::REC_BUCKETS_ACCEL.len(), 3);
+    assert_eq!(512, OcrMath::rec_bucket_in(10, &OcrMath::REC_BUCKETS_ACCEL));
+    assert_eq!(512, OcrMath::rec_bucket_in(512, &OcrMath::REC_BUCKETS_ACCEL));
+    assert_eq!(1280, OcrMath::rec_bucket_in(600, &OcrMath::REC_BUCKETS_ACCEL));
+    assert_eq!(3200, OcrMath::rec_bucket_in(3000, &OcrMath::REC_BUCKETS_ACCEL));
+    assert_eq!(3200, OcrMath::rec_bucket_in(4000, &OcrMath::REC_BUCKETS_ACCEL));
+}
+
 // ---- OcrTests: BpeTokenizerTests ----
 
 #[test]
