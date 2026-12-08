@@ -275,12 +275,11 @@ fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
     )
     .unwrap();
     let mut evicted = None;
-    // 0.4.6 A1: the queue is bounded by 120 s of audio; 8 x 15 s fit, the 9th evicts.
     for i in 0..9i64 {
         let ev = src.enqueue_segment_for_test(SpeechSegment {
-            samples: vec![0.25f32; 240_000],
+            samples: vec![0.25f32; 16000],
             start_qpc_100ns: i,
-            duration_ms: 15_000,
+            duration_ms: 1000,
             app: String::new(),
         });
         if i < 8 {
@@ -292,7 +291,7 @@ fn a16_segments_evicted_by_drop_oldest_are_zeroed() {
     assert_eq!(1, src.evicted());
     let (old, orig_len) = evicted.expect("9th enqueue must evict oldest segment");
     assert_eq!(0, old.start_qpc_100ns);
-    assert_eq!(240_000, orig_len);
+    assert_eq!(16000, orig_len);
     assert!(old.samples.is_empty());
     assert!(old.samples.capacity() >= orig_len);
     unsafe {
@@ -428,9 +427,9 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     );
     let now_qpc = || OutputCapture::qpc_100ns(qpc());
     src.enqueue_segment(SpeechSegment {
-        samples: vec![0.2f32; 32000],
+        samples: vec![0.2f32; 16000],
         start_qpc_100ns: now_qpc() - 20_000_000,
-        duration_ms: 2000,
+        duration_ms: 1000,
         app: String::new(),
     });
 
@@ -458,9 +457,9 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
     thread::sleep(Duration::from_millis(200));
 
     src.enqueue_segment(SpeechSegment {
-        samples: vec![0.2f32; 32000],
+        samples: vec![0.2f32; 8000],
         start_qpc_100ns: now_qpc(),
-        duration_ms: 2000,
+        duration_ms: 500,
         app: String::new(),
     });
     assert!(until(
@@ -759,13 +758,13 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1500);
+    spk.play(true, 1000);
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 0,
     };
-    spk.play(false, 2200);
+    spk.play(false, 800);
     assert!(until(|| tr.blocked() == 1, Duration::from_secs(5)));
     assert_eq!(1, tr.blocked());
 
@@ -774,13 +773,13 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
         app: "powershell".to_string(),
         epoch: 0,
     };
-    spk.play(true, 1500);
+    spk.play(true, 1000);
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
         app: "notepad".to_string(),
         epoch: 0,
     };
-    spk.play(false, 2200);
+    spk.play(false, 800);
     assert!(until(
         || !store.inner.lock().unwrap().audio.is_empty(),
         Duration::from_secs(5)
@@ -840,8 +839,8 @@ fn am5_segment_survives_a_worker_crash_and_the_restart_backoff() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 800);
     assert!(until(
         || !store.inner.lock().unwrap().audio.is_empty(),
         Duration::from_secs(10)
@@ -891,8 +890,8 @@ fn am5_retries_end_on_panic_and_error_replies_are_not_retried() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 800);
     assert!(until(|| tr.retried() >= 1, Duration::from_secs(5)));
     src.clear();
     let rc = reply_calls.clone();
@@ -906,8 +905,8 @@ fn am5_retries_end_on_panic_and_error_replies_are_not_retried() {
     assert_eq!(0, reply_calls.load(Ordering::Acquire));
 
     let retried = tr.retried();
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 800);
     assert!(
         until(|| reply_calls.load(Ordering::Acquire) >= 1, Duration::from_secs(5)),
         "transcriber never called backend for second segment"
@@ -995,12 +994,10 @@ fn am7_split_card_number_is_stored_redacted() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1500);
-    spk.play(false, 2200);
-    // 0.4.6 A1: let the first piece reach the worker so the second is not joined to it.
-    assert!(until(|| n.load(Ordering::Acquire) >= 1, Duration::from_secs(5)));
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 700);
+    spk.play(true, 1000);
+    spk.play(false, 800);
     assert!(until(
         || store.inner.lock().unwrap().audio.len() == 2,
         Duration::from_secs(5)
@@ -1066,8 +1063,8 @@ fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 800);
     assert!(until(|| done.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
     thread::sleep(Duration::from_millis(200));
     assert!(store.inner.lock().unwrap().audio.is_empty());
@@ -1080,8 +1077,8 @@ fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
         assert!(first.text.contains("number 1"));
     }
 
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 800);
     assert!(until(|| done.load(Ordering::Acquire) == 2, Duration::from_secs(5)));
     thread::sleep(Duration::from_millis(200));
     cts.cancel();
@@ -1136,9 +1133,9 @@ fn s4_panic_ends_a_retry_wait_at_once() {
         ),
     );
     src.enqueue_segment(SpeechSegment {
-        samples: vec![0.25f32; 32000],
+        samples: vec![0.25f32; 16000],
         start_qpc_100ns: OutputCapture::qpc_100ns(qpc()),
-        duration_ms: 2000,
+        duration_ms: 1000,
         app: String::new(),
     });
     let cts = CancelSource::new();
@@ -1213,13 +1210,13 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 800);
+    spk.play(true, 600);
     *verdict.lock().unwrap() = AudioVerdict {
         gate: AudioGate::Allowed,
         app: "edge".to_string(),
         epoch: 2,
     };
-    spk.play(true, 800);
+    spk.play(true, 600);
     assert!(src.segmenter_active());
 
     paused.store(true, Ordering::Release);
@@ -1239,8 +1236,8 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
         app: "powershell".to_string(),
         epoch: 3,
     };
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 800);
 
     assert!(until(
         || store.inner.lock().unwrap().audio.len() == 2,
@@ -1301,7 +1298,7 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1500);
+    spk.play(true, 1000);
     assert!(src.segmenter_active());
 
     paused.store(true, Ordering::Release);
@@ -1365,7 +1362,7 @@ fn a4_agent_host_pause_and_session_lock_flush_transcript_sources() {
     .unwrap();
     agent.set_system_audio_for_test(Some(src.clone()));
 
-    spk.play(true, 1500);
+    spk.play(true, 1000);
     assert!(src.segmenter_active());
 
     agent.pause(None, "user");
@@ -1376,7 +1373,7 @@ fn a4_agent_host_pause_and_session_lock_flush_transcript_sources() {
 
     agent.resume("user");
     spk.qpc_pos += 10_000_000;
-    spk.play(true, 1500);
+    spk.play(true, 1000);
     assert!(src.segmenter_active());
 
     agent.on_session_changed(WTS_SESSION_LOCK);
@@ -1529,10 +1526,7 @@ fn segmenter_emits_speech_and_ignores_silence() {
     };
     feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 2]); // 2 s silence
     feed(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3)); // 2 s "speech"
-    // 0.4.6 A1: 1 s of silence no longer ends a segment; 2 s does.
-    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]);
-    assert_eq!(0, outp.len());
-    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 3 / 2]); // 2.5 s silence ends it
+    feed(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]); // 1 s silence ends it
     assert_eq!(1, outp.len());
     let s0 = &outp[0];
     assert!(
@@ -1734,11 +1728,11 @@ fn filler_on_short_clip_is_dropped() {
     let tok = cts.token();
     let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
 
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 800);
     assert!(until(|| tr.filler() == 1, Duration::from_secs(5)));
-    spk.play(true, 1500);
-    spk.play(false, 2200);
+    spk.play(true, 1000);
+    spk.play(false, 800);
     assert!(until(
         || !store.inner.lock().unwrap().audio.is_empty(),
         Duration::from_secs(5)
@@ -1751,225 +1745,4 @@ fn filler_on_short_clip_is_dropped() {
     assert_eq!("hello there", audio.values().next().unwrap().text);
     assert_eq!(1, tr.filler());
     assert_eq!(2, transcribes.load(Ordering::Acquire));
-}
-
-// =========================================================================
-// 0.4.6 A1: longer segments, queue bound by audio time, joining when behind
-// =========================================================================
-
-fn feed_16k(seg: &mut SpeechSegmenter, t: &mut i64, outp: &mut Vec<SpeechSegment>, s: &[f32]) {
-    seg.push(s, *t, outp);
-    *t += (s.len() as i64) * 10_000_000 / 16_000;
-}
-
-#[test]
-fn segmenter_keeps_speech_across_a_1_5_s_pause() {
-    let mut seg = SpeechSegmenter::new(Arc::new(|| 30));
-    let mut outp: Vec<SpeechSegment> = Vec::new();
-    let mut t = 0i64;
-    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]);
-    feed_16k(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3));
-    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 3 / 2]);
-    feed_16k(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3));
-    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 5 / 2]);
-    assert_eq!(1, outp.len());
-    assert!(
-        (5_500..=6_200).contains(&outp[0].duration_ms),
-        "duration_ms={}",
-        outp[0].duration_ms
-    );
-}
-
-#[test]
-fn segmenter_ends_after_2_s_of_silence() {
-    let mut seg = SpeechSegmenter::new(Arc::new(|| 30));
-    let mut outp: Vec<SpeechSegment> = Vec::new();
-    let mut t = 0i64;
-    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000]);
-    feed_16k(&mut seg, &mut t, &mut outp, &tone_16k(16_000 * 2, 0.3));
-    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 * 19 / 10]);
-    assert_eq!(0, outp.len(), "1.9 s of silence must not end the segment");
-    feed_16k(&mut seg, &mut t, &mut outp, &vec![0.0f32; 16_000 / 5]);
-    assert_eq!(1, outp.len());
-    // 200 ms pre-roll + 2 s tone + at most 220 ms of tail.
-    let tail = outp[0].duration_ms - 2_200;
-    assert!((0..=220).contains(&tail), "duration_ms={}", outp[0].duration_ms);
-}
-
-#[test]
-fn queue_is_bounded_by_120_s_of_audio() {
-    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
-    let src = TranscriptSource::new(
-        "system",
-        Some(hub),
-        Arc::new(Settings::default),
-        Arc::new(|| false),
-        Arc::new(AudioVerdict::allowed),
-    )
-    .unwrap();
-    let seg = |i: i64, ms: i32| SpeechSegment {
-        samples: vec![0.1f32; 160],
-        start_qpc_100ns: i,
-        duration_ms: ms,
-        app: String::new(),
-    };
-    for i in 0..4 {
-        assert!(src.enqueue_segment_for_test(seg(i, 30_000)).is_none());
-    }
-    let (old, len) = src
-        .enqueue_segment_for_test(seg(4, 10_000))
-        .expect("over 120 s must evict the oldest");
-    assert_eq!(0, old.start_qpc_100ns);
-    assert_eq!(160, len);
-    assert!(old.samples.is_empty());
-    assert_eq!(1, src.evicted());
-    // 90 s + 10 s queued; a 30 s segment evicts one more 30 s segment.
-    assert!(src.enqueue_segment_for_test(seg(5, 30_000)).is_some());
-    assert_eq!(2, src.evicted());
-    assert_eq!(Some((2, 30_000)), src.peek_front_meta());
-}
-
-#[test]
-fn join_pieces_has_exact_capacity_and_300_ms_gaps() {
-    let a = SpeechSegment {
-        samples: vec![0.5f32; 1_000],
-        start_qpc_100ns: 0,
-        duration_ms: 62,
-        app: String::new(),
-    };
-    let b = SpeechSegment {
-        samples: vec![0.25f32; 500],
-        start_qpc_100ns: 1_000_000,
-        duration_ms: 31,
-        app: String::new(),
-    };
-    let mut joined = Transcriber::join_pieces(&[&a, &b]);
-    let n = 1_000 + Transcriber::COALESCE_SILENCE_SAMPLES + 500;
-    assert_eq!(n, joined.len());
-    assert_eq!(n, joined.capacity());
-    assert!(joined[..1_000].iter().all(|&x| x == 0.5));
-    assert!(joined[1_000..1_000 + 4_800].iter().all(|&x| x == 0.0));
-    assert!(joined[1_000 + 4_800..].iter().all(|&x| x == 0.25));
-    let cap = joined.capacity();
-    Pcm::wipe(&mut joined);
-    assert!(joined.is_empty());
-    unsafe {
-        let raw = std::slice::from_raw_parts(joined.as_ptr(), cap);
-        assert!(raw.iter().all(|&x| x == 0.0), "joined PCM was not zeroed");
-    }
-}
-
-/// Runs a transcriber whose first call blocks until the rest of `segs` are queued, then
-/// returns the input length of every call and the stored rows.
-fn run_join_case(segs: Vec<SpeechSegment>, rows: usize) -> (Vec<usize>, Vec<br_contracts::NewAudioCapture>) {
-    let store = FakeStore::new();
-    let lens = Arc::new(Mutex::new(Vec::<usize>::new()));
-    let release = Arc::new(AtomicBool::new(false));
-    let (lens_cb, rel_cb) = (lens.clone(), release.clone());
-    let backend = FakeBackend::new(move |pcm, _, _, _| {
-        let n = {
-            let mut g = lens_cb.lock().unwrap();
-            g.push(pcm.len());
-            g.len()
-        };
-        if n == 1 {
-            while !rel_cb.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(10));
-            }
-        }
-        Ok(TranscribeResult {
-            speech: true,
-            text: format!("words number {n}"),
-            language: "en".to_string(),
-            segments: Vec::new(),
-            ms: 3,
-        })
-    });
-    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
-    let src = TranscriptSource::new(
-        "system",
-        Some(hub),
-        Arc::new(Settings::default),
-        Arc::new(|| false),
-        Arc::new(AudioVerdict::allowed),
-    )
-    .unwrap();
-    src.note_guard(
-        0,
-        AudioVerdict {
-            gate: AudioGate::Allowed,
-            app: "teams".to_string(),
-            epoch: 0,
-        },
-    );
-    let st_cb = store.clone();
-    let tr = Arc::new(
-        Transcriber::new(
-            backend,
-            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
-            Arc::new(Settings::default),
-            Arc::new(|| {}),
-        )
-        .with_timing(
-            Arc::new(|_| Duration::from_millis(200)),
-            Duration::from_millis(300),
-            300,
-        ),
-    );
-    let mut it = segs.into_iter();
-    src.enqueue_segment(it.next().unwrap());
-    let cts = CancelSource::new();
-    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
-    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
-    assert!(until(|| lens.lock().unwrap().len() == 1, Duration::from_secs(5)));
-    for s in it {
-        src.enqueue_segment(s);
-    }
-    release.store(true, Ordering::Release);
-    assert!(until(
-        || store.inner.lock().unwrap().audio.len() == rows,
-        Duration::from_secs(10)
-    ));
-    cts.cancel();
-    handle.join().unwrap();
-    let got = lens.lock().unwrap().clone();
-    let stored = store.inner.lock().unwrap().audio.values().cloned().collect();
-    (got, stored)
-}
-
-fn five_s_segment(start: i64) -> SpeechSegment {
-    SpeechSegment {
-        samples: vec![0.2f32; 80_000],
-        start_qpc_100ns: start,
-        duration_ms: 5_000,
-        app: String::new(),
-    }
-}
-
-#[test]
-fn transcriber_joins_queued_segments_up_to_max_segment() {
-    // 8 x 5 s segments, 2.5 s apart. The first call blocks; the next 6 (30 s) are joined
-    // into one call, the last goes alone.
-    let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
-    let step = 75_000_000; // 5 s + 2.5 s
-    let segs: Vec<SpeechSegment> = (0..8).map(|i| five_s_segment(base + i * step)).collect();
-    let (lens, rows) = run_join_case(segs, 3);
-    let joined = 6 * 80_000 + 5 * Transcriber::COALESCE_SILENCE_SAMPLES;
-    assert_eq!(vec![80_000, joined, 80_000], lens);
-    let row = rows
-        .iter()
-        .find(|r| r.duration_ms == 5 * 7_500 + 5_000)
-        .expect("joined row spans the pieces");
-    let off = (row.ts - Transcriber::qpc_to_wall(base + step)).num_milliseconds();
-    assert!(off.abs() < 1_000, "row ts off by {off} ms");
-}
-
-#[test]
-fn transcriber_does_not_join_across_a_10_s_gap() {
-    let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
-    let step = 50_000_000 + 110_000_000; // 5 s + 11 s gap
-    let segs: Vec<SpeechSegment> = (0..3).map(|i| five_s_segment(base + i * step)).collect();
-    let (lens, rows) = run_join_case(segs, 3);
-    assert_eq!(vec![80_000, 80_000, 80_000], lens);
-    assert!(rows.iter().all(|r| r.duration_ms == 5_000));
 }

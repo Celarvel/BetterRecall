@@ -167,8 +167,7 @@ impl SpeechSegment {
 type MaxSegmentFn = Arc<dyn Fn() -> i32 + Send + Sync>;
 
 /// Energy pre-gate and segmenter on 16 kHz mono float: 20 ms frames, adaptive noise floor,
-/// segments end after 2 s of silence or at `max_segment_s` (0.4.6 A1: longer segments, fewer
-/// Whisper calls; the 30 s Whisper window costs about the same for 1 s or 30 s of audio).
+/// segments end after 600 ms of silence or at `max_segment_s`.
 pub struct SpeechSegmenter {
     max_segment_s: MaxSegmentFn,
     pending: Vec<f32>,
@@ -188,7 +187,7 @@ impl SpeechSegmenter {
     pub const RATE: i32 = 16_000;
     pub const FRAME_SAMPLES: usize = (Self::RATE / 50) as usize; // 320 (20 ms)
     const PRE_ROLL_FRAMES: usize = 10; // 200 ms
-    const END_SILENCE_FRAMES: i32 = 100; // 2 s (0.4.6 A1)
+    const END_SILENCE_FRAMES: i32 = 30; // 600 ms
     const MIN_SPEECH_FRAMES: i32 = 15; // 300 ms
 
     pub fn new(max_segment_s: MaxSegmentFn) -> Self {
@@ -279,10 +278,7 @@ impl SpeechSegmenter {
             if !speech {
                 return;
             }
-            // 0.4.6 A1: sized for a whole `max_segment_s` segment so it does not regrow (each
-            // regrow copies and wipes the old buffer).
-            let cap = ((self.max_segment_s)().clamp(5, 30) * Self::RATE) as usize;
-            let mut seg = Vec::with_capacity(cap);
+            let mut seg = Vec::with_capacity((Self::RATE * 4) as usize);
             self.seg_start =
                 self.stream_pos - (self.pre_roll.len() as i64 - 1) * Self::FRAME_SAMPLES as i64;
             for f in &self.pre_roll {

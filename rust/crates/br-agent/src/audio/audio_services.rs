@@ -532,13 +532,7 @@ pub struct TranscriptSource {
 pub struct QueueClosed;
 
 impl TranscriptSource {
-    /// Initial queue capacity (segments). The bound is [`Self::QUEUE_MAX_AUDIO_MS`].
     pub const QUEUE_SEGMENTS: usize = 8;
-    /// 0.4.6 A1 (decision A-Q1): the queue holds at most 120 s of audio per source (about
-    /// 7.7 MB at 16 kHz float); the oldest segments beyond it are dropped and counted.
-    pub const QUEUE_MAX_AUDIO_MS: i64 = 120_000;
-    /// Safety cap on the number of queued segments (many tiny pieces).
-    pub const QUEUE_MAX_SEGMENTS: usize = 64;
     pub const GUARD_PAD_100NS: i64 = 2_500_000;
 
     fn alloc(
@@ -752,34 +746,19 @@ impl TranscriptSource {
                 s.zeroize_samples();
                 return None;
             }
-            // 0.4.6 A1: bound by audio time, oldest first.
-            let mut queued_ms: i64 = q.items.iter().map(|s| s.duration_ms.max(0) as i64).sum();
-            let new_ms = seg.duration_ms.max(0) as i64;
-            let mut ev = Vec::new();
-            while !q.items.is_empty()
-                && (queued_ms + new_ms > Self::QUEUE_MAX_AUDIO_MS
-                    || q.items.len() >= Self::QUEUE_MAX_SEGMENTS)
-            {
-                if let Some(old) = q.items.pop_front() {
-                    queued_ms -= old.duration_ms.max(0) as i64;
-                    ev.push(old);
-                }
-            }
+            let ev = if q.items.len() >= Self::QUEUE_SEGMENTS {
+                q.items.pop_front()
+            } else {
+                None
+            };
             q.items.push_back(seg);
             self.queue_cv.notify_one();
             ev
         };
-        let dropped = evicted.len() as i64;
-        let mut first: Option<(SpeechSegment, usize)> = None;
-        for mut old in evicted {
+        if let Some(mut old) = evicted {
             let orig_len = old.samples.len();
             old.zeroize_samples();
-            if first.is_none() {
-                first = Some((old, orig_len));
-            }
-        }
-        if let Some((old, orig_len)) = first {
-            let n = self.evicted.fetch_add(dropped, Ordering::AcqRel) + dropped;
+            let n = self.evicted.fetch_add(1, Ordering::AcqRel) + 1;
             let now = tick_count64();
             let should_warn = {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -792,9 +771,9 @@ impl TranscriptSource {
             };
             if should_warn {
                 AgentLog::warn(&format!(
-                    "transcribe {}: the worker is behind, {} s of audio wait and the oldest was dropped ({n} so far)",
+                    "transcribe {}: the worker is behind, {} segments wait and the oldest was dropped ({n} so far)",
                     self.source,
-                    Self::QUEUE_MAX_AUDIO_MS / 1000
+                    Self::QUEUE_SEGMENTS
                 ));
             }
             return Some((old, orig_len));
@@ -826,27 +805,6 @@ impl TranscriptSource {
         } else {
             Ok(None)
         }
-    }
-
-    /// 0.4.6 A1: `(start_qpc_100ns, duration_ms)` of the queue head, without copying PCM.
-    pub fn peek_front_meta(&self) -> Option<(i64, i32)> {
-        self.queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .items
-            .front()
-            .map(|s| (s.start_qpc_100ns, s.duration_ms))
-    }
-
-    /// 0.4.6 A1: pops the queue head only when `take(start_qpc_100ns, duration_ms)` says so
-    /// (checked under the queue lock, so an eviction between peek and pop cannot slip in).
-    pub fn try_recv_if(&self, take: impl FnOnce(i64, i32) -> bool) -> Option<SpeechSegment> {
-        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let ok = q
-            .items
-            .front()
-            .is_some_and(|s| take(s.start_qpc_100ns, s.duration_ms));
-        if ok { q.items.pop_front() } else { None }
     }
 
     pub fn try_recv(&self) -> Option<SpeechSegment> {
@@ -1063,7 +1021,6 @@ pub struct Transcriber {
     gave_up: AtomicI64,
     blocked: AtomicI64,
     filler: AtomicI64,
-    short: AtomicI64,
 }
 
 /// 0.4.6 A2: Whisper outputs on short or nearly silent clips that are not real speech
@@ -1103,11 +1060,6 @@ impl Transcriber {
     pub const FILLER_MAX_DURATION_MS: i32 = 5_000;
     /// ... or with less VAD speech than this.
     pub const FILLER_MAX_SPEECH_MS: i64 = 2_000;
-    /// 0.4.6 A1: queued segments are joined only when the next starts at most this long
-    /// after the previous one ends.
-    pub const COALESCE_GAP_100NS: i64 = 100_000_000;
-    /// A1: silence put between joined pieces (300 ms at 16 kHz).
-    pub const COALESCE_SILENCE_SAMPLES: usize = 4_800;
 
     pub fn new(
         worker: Arc<dyn TranscribeBackend>,
@@ -1131,7 +1083,6 @@ impl Transcriber {
             gave_up: AtomicI64::new(0),
             blocked: AtomicI64::new(0),
             filler: AtomicI64::new(0),
-            short: AtomicI64::new(0),
         }
     }
 
@@ -1162,49 +1113,6 @@ impl Transcriber {
     /// A2: transcripts dropped as filler (never held or stored).
     pub fn filler(&self) -> i64 {
         self.filler.load(Ordering::Acquire)
-    }
-
-    /// A2: segments or joined groups not sent because they were under [`Self::MIN_TRANSCRIBE_MS`].
-    pub fn short(&self) -> i64 {
-        self.short.load(Ordering::Acquire)
-    }
-
-    /// 0.4.6 A1: joins pieces into one buffer of exact capacity with
-    /// [`Self::COALESCE_SILENCE_SAMPLES`] zeros between them. The caller wipes it with
-    /// [`Pcm::wipe`] after use.
-    pub fn join_pieces(pieces: &[&SpeechSegment]) -> Vec<f32> {
-        let total: usize = pieces.iter().map(|p| p.samples.len()).sum::<usize>()
-            + pieces.len().saturating_sub(1) * Self::COALESCE_SILENCE_SAMPLES;
-        let mut out = Vec::with_capacity(total);
-        for (i, p) in pieces.iter().enumerate() {
-            if i > 0 {
-                out.resize(out.len() + Self::COALESCE_SILENCE_SAMPLES, 0.0);
-            }
-            out.extend_from_slice(&p.samples);
-        }
-        out
-    }
-
-    /// 0.4.6 A1: when the worker is behind, takes more queued segments of the same source
-    /// while each starts within [`Self::COALESCE_GAP_100NS`] of the previous end and the
-    /// sum stays within `audio.maxSegmentS`. When the worker keeps up the queue is empty.
-    fn take_batch(&self, src: &TranscriptSource, first: SpeechSegment) -> Vec<SpeechSegment> {
-        let max_ms = ((self.settings)().audio.max_segment_s.clamp(5, 30) as i64) * 1000;
-        let mut total = first.duration_ms.max(0) as i64;
-        let mut prev_end = first.start_qpc_100ns + (first.duration_ms as i64) * 10_000;
-        let mut batch = vec![first];
-        loop {
-            let (pe, tot) = (prev_end, total);
-            let Some(next) = src.try_recv_if(move |start, dur| {
-                start - pe <= Self::COALESCE_GAP_100NS && tot + dur.max(0) as i64 <= max_ms
-            }) else {
-                break;
-            };
-            total += next.duration_ms.max(0) as i64;
-            prev_end = next.start_qpc_100ns + (next.duration_ms as i64) * 10_000;
-            batch.push(next);
-        }
-        batch
     }
 
     /// 0.4.6 A2: a segment or joined group under [`Self::MIN_TRANSCRIBE_MS`] is not sent.
@@ -1297,8 +1205,7 @@ impl Transcriber {
 
             match src.recv_timeout(wait) {
                 Ok(Some(seg)) => {
-                    let batch = self.take_batch(&src, seg);
-                    self.process_batch(&src, batch, &slot, ct);
+                    self.process_segment(&src, seg, &slot, ct);
                 }
                 Ok(None) => continue,
                 Err(QueueClosed) => {
@@ -1317,13 +1224,10 @@ impl Transcriber {
             .remove(&key);
     }
 
-    /// A1/A2: guard per piece, join consecutive allowed pieces with the same app label, drop
-    /// groups under [`Self::MIN_TRANSCRIBE_MS`], send each group as one call. Every piece is
-    /// zeroized at the end; a joined buffer is wiped right after its call.
-    fn process_batch(
+    fn process_segment(
         &self,
         src: &TranscriptSource,
-        batch: Vec<SpeechSegment>,
+        mut seg: SpeechSegment,
         slot: &HeldSlot,
         ct: &CancelToken,
     ) {
@@ -1335,14 +1239,7 @@ impl Transcriber {
         let _g2 = cleared.on_cancel(move || c2.cancel());
         let tok = combined.token();
 
-        let mut pieces: Vec<(SpeechSegment, Option<AudioVerdict>)> =
-            Vec::with_capacity(batch.len());
-        let mut cancelled = false;
-        for seg in batch {
-            if cancelled {
-                pieces.push((seg, None));
-                continue;
-            }
+        'handle: {
             let verdict = self.wait_guard(src, &seg, &tok);
             if tok.is_cancelled() {
                 if cleared.is_cancelled() && !ct.is_cancelled() {
@@ -1351,9 +1248,7 @@ impl Transcriber {
                         src.source()
                     ));
                 }
-                cancelled = true;
-                pieces.push((seg, None));
-                continue;
+                break 'handle;
             }
             if verdict.gate != AudioGate::Allowed {
                 self.blocked.fetch_add(1, Ordering::AcqRel);
@@ -1362,141 +1257,64 @@ impl Transcriber {
                     src.source(),
                     verdict.gate
                 ));
-                pieces.push((seg, None));
-                continue;
+                break 'handle;
             }
-            pieces.push((seg, Some(verdict)));
-        }
-
-        let mut i = 0;
-        while !cancelled && i < pieces.len() {
-            let Some(verdict) = pieces[i].1.clone() else {
-                i += 1;
-                continue;
-            };
-            let mut j = i + 1;
-            while j < pieces.len() && pieces[j].1.as_ref().is_some_and(|w| w.app == verdict.app) {
-                j += 1;
-            }
-            let start = pieces[i].0.start_qpc_100ns;
-            let last = &pieces[j - 1].0;
-            let end = last.start_qpc_100ns + (last.duration_ms as i64) * 10_000;
-            let duration_ms = ((end - start) / 10_000).clamp(0, i32::MAX as i64) as i32;
-            if Self::too_short_to_send(duration_ms) {
-                self.short.fetch_add(1, Ordering::AcqRel);
-                AgentLog::debug(&format!(
-                    "transcribe {}: segment under {} ms, not sent",
-                    src.source(),
-                    Self::MIN_TRANSCRIBE_MS
-                ));
-            } else if j - i == 1 {
-                self.send_group(
-                    src,
-                    &pieces[i].0.samples,
-                    start,
-                    duration_ms,
-                    verdict,
-                    clear_gen,
-                    &cleared,
-                    &tok,
-                    slot,
-                    ct,
-                );
-            } else {
-                let mut joined = {
-                    let refs: Vec<&SpeechSegment> = pieces[i..j].iter().map(|p| &p.0).collect();
-                    Self::join_pieces(&refs)
-                };
-                self.send_group(
-                    src,
-                    &joined,
-                    start,
-                    duration_ms,
-                    verdict,
-                    clear_gen,
-                    &cleared,
-                    &tok,
-                    slot,
-                    ct,
-                );
-                Pcm::wipe(&mut joined);
-            }
-            if tok.is_cancelled() {
-                cancelled = true;
-            }
-            i = j;
-        }
-        for (mut seg, _) in pieces {
-            seg.zeroize_samples();
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn send_group(
-        &self,
-        src: &TranscriptSource,
-        samples: &[f32],
-        start_qpc: i64,
-        duration_ms: i32,
-        verdict: AudioVerdict,
-        clear_gen: i32,
-        cleared: &CancelToken,
-        tok: &CancelToken,
-        slot: &HeldSlot,
-        ct: &CancelToken,
-    ) {
-        let res = match self.transcribe_with_retry(src, samples, clear_gen, tok) {
-            Ok(Some(r)) => r,
-            Ok(None) => return,
-            Err(e) => {
-                if cleared.is_cancelled() && !ct.is_cancelled() {
-                    AgentLog::debug(&format!(
-                        "transcribe {}: segment cleared (panic or purge) while it waited",
-                        src.source()
-                    ));
-                } else if !ct.is_cancelled() {
-                    AgentLog::warn_err(&format!("transcribe {}", src.source()), &e);
+            let res = match self.transcribe_with_retry(src, &seg, clear_gen, &tok) {
+                Ok(Some(r)) => r,
+                Ok(None) => break 'handle,
+                Err(e) => {
+                    if cleared.is_cancelled() && !ct.is_cancelled() {
+                        AgentLog::debug(&format!(
+                            "transcribe {}: segment cleared (panic or purge) while it waited",
+                            src.source()
+                        ));
+                    } else if !ct.is_cancelled() {
+                        AgentLog::warn_err(&format!("transcribe {}", src.source()), &e);
+                    }
+                    break 'handle;
                 }
-                return;
+            };
+            if !res.speech || res.text.trim().is_empty() {
+                break 'handle;
             }
-        };
-        if !res.speech || res.text.trim().is_empty() {
-            return;
-        }
-        // 0.4.6 A2: the worker does not report VAD speech length yet (TranscribeResult has
-        // no speech_ms), so only the clip length decides "short" here.
-        if Self::is_filler(&res.text, duration_ms, i64::MAX) {
-            self.filler.fetch_add(1, Ordering::AcqRel);
-            AgentLog::debug(&format!(
-                "transcribe {}: filler output on a short clip, dropped",
-                src.source()
-            ));
-            return;
-        }
-        let end = start_qpc + (duration_ms as i64) * 10_000;
-        let now_ms = tick_count64();
-        let mut cur = HeldTranscript {
-            ts: Self::qpc_to_wall(start_qpc),
-            duration_ms,
-            raw: res.text.trim().to_string(),
-            language: res.language,
-            app: verdict.app,
-            clear_gen,
-            end_qpc: end,
-            due_at: now_ms + self.hold_for_ms,
-            held_at: now_ms,
-            forced: Vec::new(),
-        };
-        if let Some(mut held) = slot.take() {
-            if held.clear_gen == clear_gen && start_qpc - held.end_qpc <= Self::JOIN_GAP_100NS {
-                let opts = RedactionOptions::from_privacy(&(self.settings)().privacy);
-                let (a, b) = Self::boundary_spans(&held.raw, &cur.raw, opts);
-                held.forced.extend(a);
-                cur.forced.extend(b);
+            // 0.4.6 A2: the worker does not report VAD speech length yet (TranscribeResult has
+            // no speech_ms), so only the clip length decides "short" here.
+            if Self::is_filler(&res.text, seg.duration_ms, i64::MAX) {
+                self.filler.fetch_add(1, Ordering::AcqRel);
+                AgentLog::debug(&format!(
+                    "transcribe {}: filler output on a short clip, dropped",
+                    src.source()
+                ));
+                break 'handle;
             }
-            self.store_held(src, held);
+            let end = seg.start_qpc_100ns + (seg.duration_ms as i64) * 10_000;
+            let now_ms = tick_count64();
+            let mut cur = HeldTranscript {
+                ts: Self::qpc_to_wall(seg.start_qpc_100ns),
+                duration_ms: seg.duration_ms,
+                raw: res.text.trim().to_string(),
+                language: res.language,
+                app: verdict.app,
+                clear_gen,
+                end_qpc: end,
+                due_at: now_ms + self.hold_for_ms,
+                held_at: now_ms,
+                forced: Vec::new(),
+            };
+            if let Some(mut held) = slot.take() {
+                if held.clear_gen == clear_gen
+                    && seg.start_qpc_100ns - held.end_qpc <= Self::JOIN_GAP_100NS
+                {
+                    let opts = RedactionOptions::from_privacy(&(self.settings)().privacy);
+                    let (a, b) = Self::boundary_spans(&held.raw, &cur.raw, opts);
+                    held.forced.extend(a);
+                    cur.forced.extend(b);
+                }
+                self.store_held(src, held);
+            }
+            slot.put(cur);
         }
-        slot.put(cur);
+        seg.zeroize_samples();
     }
 
     fn wait_guard(
@@ -1519,14 +1337,14 @@ impl Transcriber {
     fn transcribe_with_retry(
         &self,
         src: &TranscriptSource,
-        samples: &[f32],
+        seg: &SpeechSegment,
         clear_gen: i32,
         ct: &CancelToken,
     ) -> Result<Option<TranscribeResult>, String> {
         let mut attempt = 1;
         loop {
             let lang = (self.settings)().audio.language;
-            match self.worker.transcribe(samples, src.source(), &lang, ct) {
+            match self.worker.transcribe(&seg.samples, src.source(), &lang, ct) {
                 Ok(r) => return Ok(Some(r)),
                 Err(e) if e.model_loading() => {
                     AgentLog::debug(&format!(
