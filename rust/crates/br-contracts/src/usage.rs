@@ -27,6 +27,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{GUID, PCWSTR};
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
 /// `DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML` (`{b71b0d41-1088-422f-a27c-0250b7d3a988}`).
 const DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML: GUID =
     GUID::from_u128(0xb71b0d41_1088_422f_a27c_0250b7d3a988);
@@ -45,6 +48,92 @@ pub struct UsageSample {
     pub cpu_ms: f64,
     pub gpu_ms: f64,
     pub npu_ms: f64,
+    /// GPU and NPU memory of the process (0.4.6 N2).
+    pub mem: GpuMem,
+}
+
+/// Per-process device memory from PDH `GPU Process Memory`, MiB, split by adapter kind.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct GpuMem {
+    pub gpu_dedicated_mb: i64,
+    pub gpu_shared_mb: i64,
+    pub npu_dedicated_mb: i64,
+    pub npu_shared_mb: i64,
+}
+
+impl GpuMem {
+    pub fn npu_mb(&self) -> i64 {
+        self.npu_dedicated_mb + self.npu_shared_mb
+    }
+
+    /// `gpu=<dedicated>/<shared> MB npu=<dedicated+shared> MB`, the tail of memory log lines.
+    pub fn log_tail(&self) -> String {
+        format!(
+            "gpu={}/{} MB npu={} MB",
+            self.gpu_dedicated_mb,
+            self.gpu_shared_mb,
+            self.npu_mb()
+        )
+    }
+}
+
+/// Memory of one process (or the sum of several, for the UI) for diagnostics and status.
+#[derive(Serialize, Deserialize, Clone, Copy, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcMem {
+    pub ws_mb: i64,
+    pub private_mb: i64,
+    pub gpu_dedicated_mb: i64,
+    pub gpu_shared_mb: i64,
+    pub npu_mb: i64,
+}
+
+impl ProcMem {
+    /// Samples `pid` (memory and device memory; engine time is read too and ignored).
+    pub fn sample(pid: u32) -> Self {
+        Self::from(&sample_process(pid))
+    }
+
+    /// Field-wise sum, used to add up several UI processes.
+    pub fn add(self, o: ProcMem) -> Self {
+        Self {
+            ws_mb: self.ws_mb + o.ws_mb,
+            private_mb: self.private_mb + o.private_mb,
+            gpu_dedicated_mb: self.gpu_dedicated_mb + o.gpu_dedicated_mb,
+            gpu_shared_mb: self.gpu_shared_mb + o.gpu_shared_mb,
+            npu_mb: self.npu_mb + o.npu_mb,
+        }
+    }
+
+    /// `ws=.. private=.. gpu=../.. npu=..` (MiB).
+    pub fn short(&self) -> String {
+        format!(
+            "ws={} private={} gpu={}/{} npu={}",
+            self.ws_mb, self.private_mb, self.gpu_dedicated_mb, self.gpu_shared_mb, self.npu_mb
+        )
+    }
+}
+
+impl From<&UsageSample> for ProcMem {
+    fn from(s: &UsageSample) -> Self {
+        Self {
+            ws_mb: s.ws_mb,
+            private_mb: s.private_mb,
+            gpu_dedicated_mb: s.mem.gpu_dedicated_mb,
+            gpu_shared_mb: s.mem.gpu_shared_mb,
+            npu_mb: s.mem.npu_mb(),
+        }
+    }
+}
+
+/// Agent, worker and UI memory, sampled by the agent every 60 s (0.4.6 N1).
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryReport {
+    pub agent: ProcMem,
+    pub worker: Option<ProcMem>,
+    pub ui: Option<ProcMem>,
+    pub sampled_utc: Option<DateTime<Utc>>,
 }
 
 /// Formats a periodic per-process usage line, computing deltas against `prev`.
@@ -57,8 +146,15 @@ pub fn format_process_usage(
     let dgpu = prev.map_or(0.0, |p| (cur.gpu_ms - p.gpu_ms).max(0.0));
     let dnpu = prev.map_or(0.0, |p| (cur.npu_ms - p.npu_ms).max(0.0));
     format!(
-        "usage {process}: cpu={:.1} (+{dcpu:.1}) gpu={:.1} (+{dgpu:.1}) npu={:.1} (+{dnpu:.1}) private={} ws={}",
-        cur.cpu_ms, cur.gpu_ms, cur.npu_ms, cur.private_mb, cur.ws_mb
+        "usage {process}: cpu={:.1} (+{dcpu:.1}) gpu={:.1} (+{dgpu:.1}) npu={:.1} (+{dnpu:.1}) private={} ws={} gpu_mem={}/{} npu_mem={}",
+        cur.cpu_ms,
+        cur.gpu_ms,
+        cur.npu_ms,
+        cur.private_mb,
+        cur.ws_mb,
+        cur.mem.gpu_dedicated_mb,
+        cur.mem.gpu_shared_mb,
+        cur.mem.npu_mb()
     )
 }
 
@@ -67,6 +163,11 @@ pub fn format_process_usage(
 pub fn sample_process(pid: u32) -> UsageSample {
     let (ws_mb, private_mb, cpu_ms) = sample_mem_and_cpu(pid);
     let (gpu_ms, npu_ms) = sample_gpu_npu_ms(pid);
+    let mem = if pid == 0 {
+        GpuMem::default()
+    } else {
+        sample_gpu_memory(pid)
+    };
     UsageSample {
         at: Instant::now(),
         ws_mb,
@@ -74,7 +175,139 @@ pub fn sample_process(pid: u32) -> UsageSample {
         cpu_ms,
         gpu_ms,
         npu_ms,
+        mem,
     }
+}
+
+/// Dedicated and shared GPU/NPU memory of `pid` from PDH `GPU Process Memory` (no process
+/// handle needed). Instances are split by adapter LUID into GPU and NPU. Failure gives zeros.
+pub fn sample_gpu_memory(pid: u32) -> GpuMem {
+    let mut out = GpuMem::default();
+    let pattern = format!("pid_{pid}_*");
+    let Some([dedicated, shared]) = pdh_read_two("GPU Process Memory", &pattern) else {
+        return out;
+    };
+    let kinds = adapter_kinds();
+    let kind_of = |name: &str| {
+        parse_luid(name)
+            .and_then(|luid| kinds.get(&luid).copied())
+            .unwrap_or(AdapterKind::Gpu)
+    };
+    for (name, bytes) in dedicated {
+        let mb = bytes / 1_048_576;
+        match kind_of(&name) {
+            AdapterKind::Npu => out.npu_dedicated_mb += mb,
+            AdapterKind::Gpu => out.gpu_dedicated_mb += mb,
+        }
+    }
+    for (name, bytes) in shared {
+        let mb = bytes / 1_048_576;
+        match kind_of(&name) {
+            AdapterKind::Npu => out.npu_shared_mb += mb,
+            AdapterKind::Gpu => out.gpu_shared_mb += mb,
+        }
+    }
+    out
+}
+
+/// Per-adapter totals from PDH `GPU Adapter Memory`: `(luid, kind, dedicated MiB, shared MiB)`.
+/// Failure gives an empty list.
+pub fn sample_adapter_memory() -> Vec<(u64, AdapterKind, i64, i64)> {
+    let Some([dedicated, shared]) = pdh_read_two("GPU Adapter Memory", "*") else {
+        return Vec::new();
+    };
+    let kinds = adapter_kinds();
+    let mut map: std::collections::BTreeMap<u64, (i64, i64)> = std::collections::BTreeMap::new();
+    for (name, bytes) in dedicated {
+        if let Some(luid) = parse_luid(&name) {
+            map.entry(luid).or_default().0 += bytes / 1_048_576;
+        }
+    }
+    for (name, bytes) in shared {
+        if let Some(luid) = parse_luid(&name) {
+            map.entry(luid).or_default().1 += bytes / 1_048_576;
+        }
+    }
+    map.into_iter()
+        .map(|(luid, (d, s))| {
+            let kind = kinds.get(&luid).copied().unwrap_or(AdapterKind::Gpu);
+            (luid, kind, d, s)
+        })
+        .collect()
+}
+
+/// Reads `\<object>(<instance>)\Dedicated Usage` and `\...\Shared Usage` in one PDH query.
+/// Returns `(instance name, bytes)` per counter; `None` when the query cannot be built or read.
+fn pdh_read_two(object: &str, instance: &str) -> Option<[Vec<(String, i64)>; 2]> {
+    let mut query = PDH_HQUERY::default();
+    if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+        return None;
+    }
+    let _guard = PdhQueryGuard(query);
+    let mut counters = [PDH_HCOUNTER::default(); 2];
+    for (slot, name) in counters.iter_mut().zip(["Dedicated Usage", "Shared Usage"]) {
+        let path = format!(r"\{object}({instance})\{name}");
+        let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        if unsafe { PdhAddEnglishCounterW(query, PCWSTR(wide.as_ptr()), 0, slot) } != 0 {
+            return None;
+        }
+    }
+    if unsafe { PdhCollectQueryData(query) } != 0 {
+        return None;
+    }
+    Some([pdh_items(counters[0]), pdh_items(counters[1])])
+}
+
+/// All instances of a wildcard counter as `(instance name, value)`; empty on any failure.
+fn pdh_items(counter: PDH_HCOUNTER) -> Vec<(String, i64)> {
+    let mut size = 0u32;
+    let mut count = 0u32;
+    let rc = unsafe {
+        PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut size, &mut count, None)
+    };
+    if rc != PDH_MORE_DATA || size == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+    let rc = unsafe {
+        PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_LARGE,
+            &mut size,
+            &mut count,
+            Some(buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>()),
+        )
+    };
+    if rc != 0 {
+        return Vec::new();
+    }
+    let items = unsafe {
+        std::slice::from_raw_parts(
+            buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
+            count as usize,
+        )
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if item.szName.is_null() || item.FmtValue.CStatus > 1 {
+            continue;
+        }
+        let value = unsafe { item.FmtValue.Anonymous.largeValue };
+        if value <= 0 {
+            continue;
+        }
+        let name = unsafe {
+            let mut len = 0usize;
+            while *item.szName.0.add(len) != 0 {
+                len += 1;
+            }
+            OsString::from_wide(std::slice::from_raw_parts(item.szName.0, len))
+                .to_string_lossy()
+                .into_owned()
+        };
+        out.push((name, value));
+    }
+    out
 }
 
 /// Parses an adapter LUID (`((hi as u64) << 32) | (lo as u64)`) from a PDH GPU Engine instance
@@ -401,6 +634,60 @@ mod tests {
         assert_eq!(Some(0x0000_0001_00AB_CDEF), parse_luid(inst_hi));
 
         assert_eq!(None, parse_luid("pid_1234_phys_0_eng_0"));
+    }
+
+    #[test]
+    fn gpu_memory_of_current_process_is_non_negative() {
+        let m = sample_gpu_memory(std::process::id());
+        assert!(m.gpu_dedicated_mb >= 0 && m.gpu_shared_mb >= 0, "{m:?}");
+        assert!(m.npu_dedicated_mb >= 0 && m.npu_shared_mb >= 0, "{m:?}");
+        for (_, _, d, s) in sample_adapter_memory() {
+            assert!(d >= 0 && s >= 0);
+        }
+    }
+
+    #[test]
+    fn format_process_usage_includes_gpu_and_npu_memory() {
+        let s = UsageSample {
+            at: Instant::now(),
+            ws_mb: 100,
+            private_mb: 200,
+            cpu_ms: 1.0,
+            gpu_ms: 0.0,
+            npu_ms: 0.0,
+            mem: GpuMem {
+                gpu_dedicated_mb: 12,
+                gpu_shared_mb: 34,
+                npu_dedicated_mb: 5,
+                npu_shared_mb: 700,
+            },
+        };
+        let line = format_process_usage("worker", &s, None);
+        assert!(line.ends_with("gpu_mem=12/34 npu_mem=705"), "{line}");
+        assert_eq!("gpu=12/34 MB npu=705 MB", s.mem.log_tail());
+        let p = ProcMem::from(&s);
+        assert_eq!(705, p.npu_mb);
+        assert_eq!("ws=100 private=200 gpu=12/34 npu=705", p.short());
+        assert_eq!(400, p.add(p).private_mb);
+    }
+
+    #[test]
+    fn memory_report_serde_camel_case_round_trip() {
+        let r = MemoryReport {
+            agent: ProcMem {
+                ws_mb: 1,
+                private_mb: 2,
+                ..Default::default()
+            },
+            worker: None,
+            ui: Some(ProcMem::default()),
+            sampled_utc: None,
+        };
+        let j = serde_json::to_string(&r).unwrap();
+        assert!(j.contains("\"privateMb\":2"), "{j}");
+        assert!(j.contains("\"npuMb\":0"), "{j}");
+        let back: MemoryReport = serde_json::from_str(&j).unwrap();
+        assert_eq!(r, back);
     }
 
     #[test]

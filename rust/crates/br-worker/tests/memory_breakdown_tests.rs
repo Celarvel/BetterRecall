@@ -36,6 +36,10 @@ struct MemRow {
     private_mb: i64,
     ws_mb: i64,
     delta_private_mb: i64,
+    gpu_dedicated_mb: i64,
+    gpu_shared_mb: i64,
+    npu_dedicated_mb: i64,
+    npu_shared_mb: i64,
 }
 
 struct RenderedScreen {
@@ -344,12 +348,20 @@ fn record_step(rows: &mut Vec<MemRow>, last_private: &mut Option<i64>, step: &st
     let (ws_mb, private_mb) = process_memory_mb();
     let delta_private_mb = last_private.map_or(0, |prev| private_mb - prev);
     *last_private = Some(private_mb);
-    println!("{step:<28} | {private_mb:>10} | {ws_mb:>10} | {delta_private_mb:>+13}");
+    let dev = br_contracts::usage::sample_gpu_memory(std::process::id());
+    println!(
+        "{step:<28} | {private_mb:>10} | {ws_mb:>10} | {delta_private_mb:>+13} | {}",
+        dev.log_tail()
+    );
     rows.push(MemRow {
         step: step.to_string(),
         private_mb,
         ws_mb,
         delta_private_mb,
+        gpu_dedicated_mb: dev.gpu_dedicated_mb,
+        gpu_shared_mb: dev.gpu_shared_mb,
+        npu_dedicated_mb: dev.npu_dedicated_mb,
+        npu_shared_mb: dev.npu_shared_mb,
     });
 }
 

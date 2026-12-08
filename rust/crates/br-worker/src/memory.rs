@@ -52,13 +52,14 @@ pub fn trim_working_set(reason: &str) {
     let (before_ws, _) = process_memory_mb();
     let ok = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) }.as_bool();
     let (after_ws, priv_mb) = process_memory_mb();
+    let dev = device_memory_tail();
     if ok {
         Log::info(&format!(
-            "trim {reason}: ws {before_ws} -> {after_ws} MB, private {priv_mb} MB"
+            "trim {reason}: ws {before_ws} -> {after_ws} MB, private {priv_mb} MB, {dev}"
         ));
     } else {
         Log::warn(&format!(
-            "trim {reason} failed: ws {before_ws} -> {after_ws} MB, private {priv_mb} MB"
+            "trim {reason} failed: ws {before_ws} -> {after_ws} MB, private {priv_mb} MB, {dev}"
         ));
     }
 }
@@ -89,5 +90,12 @@ pub fn process_memory_mb() -> (i64, i64) {
 /// Logs one info line with current process private and working-set memory after `step`.
 pub fn log_step(step: &str) {
     let (w, p) = process_memory_mb();
-    Log::info(&format!("mem after {step}: private={p} MB ws={w} MB"));
+    let dev = device_memory_tail();
+    Log::info(&format!("mem after {step}: private={p} MB ws={w} MB {dev}"));
+}
+
+/// `gpu=<dedicated>/<shared> MB npu=<n> MB` for this process (0.4.6 N2: NPU and GPU memory sit
+/// outside the private and working-set numbers).
+fn device_memory_tail() -> String {
+    br_contracts::usage::sample_gpu_memory(std::process::id()).log_tail()
 }
