@@ -25,16 +25,16 @@ pub use bitstream::{AnnexB, Av1, BitReader, Nal, Obu, SeqInfo, VideoCodec};
 pub use canvas_blit::{CanvasBlit, Nv12Mut, Nv12Ref};
 pub use cursor_overlay::{CursorDrawParams, CursorPainter, CursorProbe, CursorShape, CursorState};
 pub use encoder_watchdog::EncoderWatchdog;
-pub use fmp4_writer::{BoxBuilder, Fmp4Writer, MuxTrack, TrackKind, VideoFormat};
+pub use fmp4_writer::{BoxBuilder, Fmp4Writer, MuxTrack, PacketSource, TrackKind, VideoFormat};
 pub use mf_video_encoder::{MediaFoundationRuntime, MfVideoEncoder};
-pub use packet_ring::{PacketRing, RingPacket, RingSnapshot};
+pub use packet_ring::{LockedScratch, PacketRing, RingMoved, RingPacket, RingPin, RingSnapshot};
 pub use replay_engine::{PipelineDiagStats, ReplayEngine, ReplayEngineConfig};
 pub use replay_layout::{
     CanvasLayout, DirtyMapper, FramePacer, MonitorDest, MonitorPlacement, ReplayRate,
     ReplayScaling, dirty_to_dest,
 };
 pub use replay_library::{ReplayBlobCipher, ReplayBlobWriter, ReplayLibrary};
-pub use replay_mux::{AudioRingSource, ReplayMux};
+pub use replay_mux::{AudioRingSource, ReplayMux, RingView};
 pub use replay_pipeline::{PipelineSpec, ReplayPipeline};
 pub use replay_sampler::{ReplaySampler, Sample};
 pub use video_encoders::{

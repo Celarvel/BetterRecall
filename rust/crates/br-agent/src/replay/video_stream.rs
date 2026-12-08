@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::replay::bitstream::VideoCodec;
-use crate::replay::fmp4_writer::{MuxTrack, TrackKind, VideoFormat};
-use crate::replay::packet_ring::{PacketRing, RingSnapshot};
+use crate::replay::fmp4_writer::{MuxTrack, PacketSource, TrackKind, VideoFormat};
+use crate::replay::packet_ring::PacketRing;
 use crate::replay::video_encoders::CodecBits;
 
 struct StreamState {
@@ -145,7 +145,7 @@ impl VideoStream {
             .clone()
     }
 
-    pub fn to_mux_track<'a>(&self, snapshot: &'a RingSnapshot) -> Option<MuxTrack<'a>> {
+    pub fn to_mux_track<'a>(&self, snapshot: &'a dyn PacketSource) -> Option<MuxTrack<'a>> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let last_pkt = snapshot.packets().last()?;
         let fmt = st.formats.get(&last_pkt.format)?;
