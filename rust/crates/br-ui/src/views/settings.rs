@@ -2534,6 +2534,37 @@ impl SettingsShellView {
             );
         }
 
+        // 0.4.6 A3/A4: audio drop warning and missing speech models.
+        if group == "audio" {
+            let audio = self.agent.status().audio;
+            if audio.dropping {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-audio-dropping",
+                        InfoBarSeverity::Warning,
+                        tr("Most of your audio is being dropped: this PC transcribes too slowly"),
+                        tr("Use the smaller speech model in Settings > Models, or turn audio transcription off."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
+            if audio.models_missing {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-audio-models-missing",
+                        InfoBarSeverity::Informational,
+                        tr("Audio transcription needs the speech models"),
+                        tr("Download Whisper and speech detection in Settings > Models, then turn audio on."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
+        }
+
         if group == "ai" {
             if self.editor.original.ai.enabled {
                 cards.push(
