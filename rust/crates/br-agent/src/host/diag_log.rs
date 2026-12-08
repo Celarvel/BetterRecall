@@ -95,16 +95,26 @@ pub fn flatten(s: &Settings) -> BTreeMap<String, String> {
 /// One `diag config <section>: k=v ...` line per settings section. Pure apart from the build
 /// profile check (see [`config_lines_with`]).
 pub fn config_lines(s: &Settings) -> Vec<String> {
-    config_lines_with(s, br_integrity::is_release_build())
+    config_lines_with(
+        s,
+        br_integrity::is_release_build(),
+        br_contracts::developer::active(s),
+    )
 }
 
-/// Pure form of [`config_lines`] with an explicit `release_build` flag.
+/// Pure form of [`config_lines`] with an explicit `release_build` flag and Developer Mode active
+/// state (`developer.mode` AND the machine flag).
 ///
 /// Logs `inference.fake` using its effective value plus Developer Mode state
-/// (e.g. `fake=true (developer mode on)`).
-pub fn config_lines_with(s: &Settings, release_build: bool) -> Vec<String> {
-    let eff_fake = br_contracts::developer::effective_fake_inference(s, release_build);
-    let dev_mode = br_contracts::developer::mode_on(s);
+/// (e.g. `fake=true (developer mode on)`), and marks a stored `security.requireUnlock=true` that
+/// Developer Mode turns off (`requireUnlock=true (off: Developer Mode)`).
+pub fn config_lines_with(s: &Settings, release_build: bool, dev_active: bool) -> Vec<String> {
+    let eff_fake = if release_build {
+        dev_active && s.inference.fake
+    } else {
+        s.inference.fake
+    };
+    let dev_mode = dev_active;
     let mut by_section: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in flatten(s) {
         let (section, field) = key.split_once('.').unwrap_or(("settings", key.as_str()));
@@ -119,6 +129,8 @@ pub fn config_lines_with(s: &Settings, release_build: bool) -> Vec<String> {
                 "developer mode off"
             };
             let _ = write!(line, "{field}={eff_fake} ({dev_label})");
+        } else if key == "security.requireUnlock" && dev_active && s.security.require_unlock {
+            let _ = write!(line, "{field}={value} (off: Developer Mode)");
         } else {
             let _ = write!(line, "{field}={value}");
         }
@@ -422,8 +434,9 @@ mod tests {
     #[test]
     fn config_lines_log_effective_fake_inference_and_developer_mode() {
         let mut s = Settings::default();
+        // Developer Mode active = developer.mode plus the machine flag (taken as present here).
         let inf_line = |s: &Settings, release: bool| {
-            config_lines_with(s, release)
+            config_lines_with(s, release, s.developer.mode)
                 .into_iter()
                 .find(|l| l.starts_with("diag config inference: "))
                 .expect("inference line")
@@ -442,10 +455,41 @@ mod tests {
         assert!(inf_line(&s, true).contains("fake=true (developer mode on)"));
         assert!(inf_line(&s, false).contains("fake=true (developer mode on)"));
 
+        // developer.mode + inference.fake but no machine flag: not active, release logs false.
+        let no_flag = |s: &Settings, release: bool| {
+            config_lines_with(s, release, false)
+                .into_iter()
+                .find(|l| l.starts_with("diag config inference: "))
+                .expect("inference line")
+        };
+        assert!(no_flag(&s, true).contains("fake=false (developer mode off)"));
+        assert!(no_flag(&s, false).contains("fake=true (developer mode off)"));
+
         // Developer Mode on alone: fake stays false.
         s.inference.fake = false;
         assert!(inf_line(&s, true).contains("fake=false (developer mode on)"));
         assert!(inf_line(&s, false).contains("fake=false (developer mode on)"));
+    }
+
+    #[test]
+    fn config_lines_mark_require_unlock_off_in_developer_mode() {
+        let mut s = Settings::default();
+        s.security.require_unlock = true;
+        let sec_line = |s: &Settings, active: bool| {
+            config_lines_with(s, true, active)
+                .into_iter()
+                .find(|l| l.starts_with("diag config security: "))
+                .expect("security line")
+        };
+        let on = sec_line(&s, true);
+        assert!(on.contains("requireUnlock=true (off: Developer Mode)"), "{on}");
+        let off = sec_line(&s, false);
+        assert!(off.contains("requireUnlock=true"), "{off}");
+        assert!(!off.contains("(off: Developer Mode)"), "{off}");
+        s.security.require_unlock = false;
+        let stored_off = sec_line(&s, true);
+        assert!(stored_off.contains("requireUnlock=false"), "{stored_off}");
+        assert!(!stored_off.contains("(off: Developer Mode)"), "{stored_off}");
     }
 
     #[test]

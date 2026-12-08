@@ -1771,15 +1771,13 @@ impl Render for MainShell {
             && !self.recovery_open
             && !self.reset_confirm_open;
         let shell_settings = self.agent.settings();
-        let dev_banner = dev_mode_banner_state(
-            br_contracts::developer::active_with(
-                shell_settings.developer.mode,
-                self.dev_machine_flag.is_present(),
-            ),
-            st.developer_mode_used,
-        );
-        let fake_banner = fake_inference_banner_visible(
+        let dev_mode_active = br_contracts::developer::active_with(
             shell_settings.developer.mode,
+            self.dev_machine_flag.is_present(),
+        );
+        let dev_banner = dev_mode_banner_state(dev_mode_active, st.developer_mode_used);
+        let fake_banner = fake_inference_banner_visible(
+            dev_mode_active,
             shell_settings.inference.fake,
             br_core::install_integrity::is_release_build(),
         );
@@ -1794,7 +1792,7 @@ impl Render for MainShell {
                         "main-dev-mode-bar",
                         InfoBarSeverity::Error,
                         "",
-                        tr("Developer Mode is on. Security, privacy and integrity are not guaranteed."),
+                        tr("Developer Mode is on. Unlock password and Windows Hello are off. Security, privacy and integrity are not guaranteed."),
                     ),
                     DevModeBanner::Tainted => FluentInfoBar::new(
                         "main-dev-mode-used-bar",
@@ -2206,16 +2204,17 @@ pub fn dev_mode_banner_state(dev_mode_on: bool, developer_mode_used: bool) -> De
     }
 }
 
-/// Pure state derivation for the Fake Inference top InfoBar.
+/// Pure state derivation for the Fake Inference top InfoBar. `dev_mode_active` is
+/// `developer.mode` AND the HKLM machine flag.
 pub fn fake_inference_banner_visible(
-    dev_mode_setting: bool,
+    dev_mode_active: bool,
     inference_fake: bool,
     release_build: bool,
 ) -> bool {
     let mut s = br_contracts::Settings::default();
-    s.developer.mode = dev_mode_setting;
+    s.developer.mode = dev_mode_active;
     s.inference.fake = inference_fake;
-    br_contracts::developer::effective_fake_inference(&s, release_build)
+    br_contracts::developer::effective_fake_inference_with(&s, release_build, dev_mode_active)
 }
 
 pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
@@ -2613,5 +2612,15 @@ mod warning_banner_tests {
         assert!(!fake_inference_banner_visible(true, false, true));
         assert!(fake_inference_banner_visible(true, true, false));
         assert!(fake_inference_banner_visible(true, true, true));
+        // Mode on but machine flag off = not active: hidden in release builds.
+        let active = br_contracts::developer::active_with(true, false);
+        assert!(!fake_inference_banner_visible(active, true, true));
+    }
+
+    #[test]
+    fn dev_mode_banner_names_unlock_password() {
+        let key = "Developer Mode is on. Unlock password and Windows Hello are off. Security, privacy and integrity are not guaranteed.";
+        assert!(include_str!("shell.rs").contains(&format!("tr(\"{key}\")")));
+        assert!(include_str!("../../locales/keys.json").contains(key));
     }
 }

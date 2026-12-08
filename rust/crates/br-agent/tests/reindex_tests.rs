@@ -591,8 +591,15 @@ fn reindex_allowed_truth_table() {
     assert!(reindex_allowed(&s, true));
 
     s.developer.mode = true;
-    assert!(!reindex_allowed(&s, false));
-    assert!(!reindex_allowed(&s, true));
+    br_contracts::developer::with_machine_flag_override(true, || {
+        assert!(!reindex_allowed(&s, false));
+        assert!(!reindex_allowed(&s, true));
+    });
+    // developer.mode without the machine flag is not active: release builds keep reindexing.
+    br_contracts::developer::with_machine_flag_override(false, || {
+        assert!(!reindex_allowed(&s, false));
+        assert!(reindex_allowed(&s, true));
+    });
 
     s.inference.fake = false;
     assert!(reindex_allowed(&s, false));
