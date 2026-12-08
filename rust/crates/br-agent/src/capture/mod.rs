@@ -36,6 +36,9 @@ pub use keyframe_pipeline::{
     ReplaySampleSink, WorkerKeyframeReader,
 };
 pub use monitor_selection::{MonitorPin, MonitorSelection};
-pub use output_capture::{DirtyMapper, FramePacer, KeyframeGrab, KeyframeRequest, OutputCapture};
+pub use output_capture::{
+    CaptureFailure, DirtyMapper, DownLog, DownReason, FramePacer, KeyframeGrab, KeyframeRequest,
+    OutputCapture,
+};
 pub use output_rotation::OutputRotation;
 pub use video_scaler::{VideoScaler, VideoScalerError, VideoScalerParams};

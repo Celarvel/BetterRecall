@@ -34,6 +34,7 @@ zeroize = { version = "1", features = ["derive"] }
 version = "0.62"
 features = [
   "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Display",
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",

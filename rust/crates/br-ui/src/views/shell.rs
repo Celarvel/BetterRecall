@@ -2278,6 +2278,18 @@ pub fn warning_banners(codes: &[String]) -> Vec<WarningBanner> {
                 false,
                 false,
             ),
+            "capture-stalled-hybrid" => (
+                tr("Screen capture cannot start on this laptop").to_string(),
+                tr("BetterRecall runs on one graphics card and the screen is on the other, and Windows refuses screen capture across them. In Windows Settings > System > Display > Graphics, add BetterRecall.Agent.exe and set it to Power saving, then restart BetterRecall.").to_string(),
+                false,
+                false,
+            ),
+            "capture-stalled-gone" => (
+                tr("Screen capture gets no images").to_string(),
+                tr("The screen layout changed and BetterRecall is looking for your screens again. If this lasts more than a minute, restart BetterRecall.").to_string(),
+                false,
+                false,
+            ),
             "capture-output-stalled" => (
                 tr("A screen gets no images").to_string(),
                 tr("Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.").to_string(),
@@ -2476,6 +2488,43 @@ mod warning_banner_tests {
         assert!(drop_b[0].error);
         assert!(!drop_b[0].closable);
         assert!(drop_b[0].message.contains("dropped to protect your privacy"));
+    }
+
+    #[test]
+    fn capture_stalled_hybrid_banner_names_the_graphics_setting() {
+        let b = warning_banners(&["capture-stalled-hybrid".to_string()]);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].title, "Screen capture cannot start on this laptop");
+        assert!(b[0].message.contains("System > Display > Graphics"));
+        assert!(b[0].message.contains("BetterRecall.Agent.exe"));
+        assert!(b[0].message.contains("Power saving"));
+        assert!(b[0].closable);
+    }
+
+    #[test]
+    fn capture_stalled_codes_each_get_their_own_banner() {
+        let codes: Vec<String> = [
+            "capture-stalled",
+            "capture-stalled-hybrid",
+            "capture-stalled-gone",
+            "capture-output-stalled",
+            "capture-stalled-unknown-reason",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let b = warning_banners(&codes);
+        assert_eq!(b.len(), 5);
+        assert_eq!(b[0].title, "Screen capture gets no images");
+        assert!(b[0].message.contains("Windows keeps refusing the screen"));
+        assert_eq!(b[1].title, "Screen capture cannot start on this laptop");
+        assert_eq!(b[2].title, "Screen capture gets no images");
+        assert!(b[2].message.contains("The screen layout changed"));
+        assert_eq!(b[3].title, "A screen gets no images");
+        assert_eq!(
+            b[4].message,
+            "Warning code: capture-stalled-unknown-reason. The log has details."
+        );
     }
 
     #[test]

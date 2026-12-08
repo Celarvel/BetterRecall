@@ -15,10 +15,10 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use crate::audio::{AudioReplayEncoder, LoopbackHub};
 use crate::capture::change_map::CapturePolicy;
-use crate::capture::gpu_devices::{GpuDeviceCache, GpuDevices, OutputInfo};
+use crate::capture::gpu_devices::{AdapterInfo, GpuDeviceCache, GpuDevices, OutputInfo};
 use crate::capture::keyframe_pipeline::KeyframePipeline;
 use crate::capture::monitor_selection::MonitorSelection;
-use crate::capture::output_capture::{KeyframeRequest, OutputCapture};
+use crate::capture::output_capture::{DownReason, KeyframeRequest, OutputCapture};
 use crate::guardrails::{
     AudioGate, GuardReason, GuardSnapshot, GuardrailService, WindowInfo, WindowInspector,
 };
@@ -89,6 +89,8 @@ pub struct CaptureService {
     timer_thread: Mutex<Option<JoinHandle<()>>>,
     // Unused in A5; kept for tick state parity.
     _last_input_tick_atomic: AtomicU32,
+    /// 0.4.6 C1: adapter list for diagnostics names and the hybrid check; refreshed on rebuild.
+    adapters: Mutex<Vec<AdapterInfo>>,
 }
 
 /// Optional configuration for [`CaptureService::with_options`].
@@ -190,6 +192,7 @@ impl CaptureService {
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timer_thread: Mutex::new(None),
             _last_input_tick_atomic: AtomicU32::new(0),
+            adapters: Mutex::new(Vec::new()),
         });
         let weak_out = Arc::downgrade(&cs);
         let weak_masks = Arc::downgrade(&cs);
@@ -351,6 +354,58 @@ impl CaptureService {
             }
     }
 
+    /// 0.4.6 C1: Windows.Graphics.Capture (C3) is in this build. While false, a hybrid
+    /// `Unsupported` stall has no other capture path.
+    pub const WGC_BUILT: bool = false;
+
+    /// 0.4.6 C1: warning code for "all outputs stalled", from the stalled outputs' reasons.
+    /// `capture-stalled-hybrid`: duplication refused across adapters on a hybrid PC with no other
+    /// path; `capture-stalled-gone`: every output or adapter is gone (screen layout changed);
+    /// else `capture-stalled`. Pure.
+    pub fn stall_code(reasons: &[DownReason], hybrid: bool, wgc_failed: bool) -> &'static str {
+        if hybrid
+            && (wgc_failed || !Self::WGC_BUILT)
+            && reasons.contains(&DownReason::Unsupported)
+        {
+            "capture-stalled-hybrid"
+        } else if !reasons.is_empty()
+            && reasons.iter().all(|r| {
+                matches!(
+                    r,
+                    DownReason::OutputGone | DownReason::AdapterGone | DownReason::NoOutputs
+                )
+            })
+        {
+            "capture-stalled-gone"
+        } else {
+            "capture-stalled"
+        }
+    }
+
+    /// 0.4.6 C1: the PC counts as hybrid for the warning: the monitor is driven by another
+    /// adapter than the capture device's, or there is more than one hardware adapter. Pure.
+    pub const fn hybrid(display_luid: i64, effective_luid: i64, hardware_adapters: usize) -> bool {
+        (display_luid != 0 && display_luid != effective_luid) || hardware_adapters > 1
+    }
+
+    /// 0.4.6 C1: [`Self::stall_code`] for the current outputs (meaningful while
+    /// [`Self::capture_stalled`]).
+    pub fn current_stall_code(&self) -> &'static str {
+        let outs = self.outputs();
+        let hardware = self
+            .adapters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|a| !a.software)
+            .count();
+        let reasons: Vec<DownReason> = outs.iter().map(|o| o.down_reason()).collect();
+        let hybrid = outs.iter().any(|o| {
+            Self::hybrid(o.display_adapter_luid(), o.effective_adapter_luid(), hardware)
+        });
+        Self::stall_code(&reasons, hybrid, false)
+    }
+
     /// Capture runs but no output delivers frames, so nothing new is stored.
     pub fn capture_stalled(&self) -> bool {
         let flags: Vec<bool> = self.outputs().iter().map(|o| o.stalled()).collect();
@@ -459,6 +514,7 @@ impl CaptureService {
         }
         let s = (self.settings)();
         let all = GpuDevices::outputs();
+        *self.adapters.lock().unwrap_or_else(|e| e.into_inner()) = GpuDevices::adapters();
         let pinned = MonitorSelection::load(self.monitor_selection_file.as_deref());
         let (selected, pin) = MonitorSelection::resolve(
             &s.capture.monitors,
@@ -1268,14 +1324,38 @@ impl CaptureSubsystem for CaptureService {
             outs.len(),
             self.skipped_by_guard()
         );
+        let adapters = self
+            .adapters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let name_of = |luid: i64| {
+            adapters
+                .iter()
+                .find(|a| a.luid == luid)
+                .map(|a| (a.name.clone(), a.vendor_id))
+        };
         for o in outs {
             let i = o.info();
+            let (adapter, vendor) = name_of(o.effective_adapter_luid())
+                .unwrap_or_else(|| (i.adapter_name.clone(), i.vendor_id));
+            let display = match o.display_adapter_luid() {
+                0 => "unknown".to_string(),
+                l => name_of(l).map_or_else(|| "unknown".to_string(), |(n, _)| n),
+            };
             s.push_str(&format!(
-                "  output {} ({}x{}): state {}, frames {}, grabs {}, skipped_no_change {}, access_lost {}\n",
+                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}\n",
                 i.index,
                 i.width,
                 i.height,
                 o.state(),
+                o.backend_name(),
+                adapter,
+                vendor,
+                display,
+                o.last_reason().name(),
+                o.last_hr() as u32,
+                o.fail_count(),
                 o.frame_count(),
                 o.grab_count(),
                 o.skipped_no_change(),
