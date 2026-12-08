@@ -30,7 +30,7 @@ use crate::capture::keyframe_encoder::KeyframeEncoder;
 use crate::capture::output_capture::KeyframeGrab;
 use crate::guardrails::GuardrailPolicy;
 use crate::native::{current_thread_cpu_ms, tick_count64};
-use crate::privacy::{RedactionMasks, RedactionOptions, Redactor};
+use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
 use crate::seams::KeyframeSubsystem;
 use crate::util::AgentLog;
 use crate::worker::{WorkerClient, WorkerError};
@@ -145,6 +145,9 @@ pub struct ReplaySample {
     pub height: i32,
     pub bytes: Vec<u8>,
     pub mime: String,
+    /// 0.4.6 P3: age of the text masks applied at grab time (ms): 0 when this sample was read,
+    /// `None` when no text redaction was needed.
+    pub masks_age_ms: Option<i64>,
 }
 
 /// Sink for redacted replay samples (real implementation lands in stage A6).
@@ -247,6 +250,8 @@ struct MaskState {
     /// turn one of them was nearly always waiting, so the warning came on while every screen was
     /// read every few seconds. Key [`Self::UNTRACKED_KEY`]: no monitor tracked yet.
     unchecked_at: HashMap<i32, i64>,
+    /// 0.4.6 P3: tick ms of the last successful text read per monitor (set in `mark_checked`).
+    read_ok_at: HashMap<i32, i64>,
 }
 
 impl MaskState {
@@ -302,6 +307,7 @@ type StoreProvider = Arc<dyn Fn() -> Option<Arc<dyn KeyframeStore>> + Send + Syn
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 type StoredCallback = Arc<dyn Fn(CaptureMeta) + Send + Sync>;
 type OcrDroppedCallback = Arc<dyn Fn(i32) + Send + Sync>;
+type OcrTimeCallback = Arc<dyn Fn(f64) + Send + Sync>;
 
 struct PipelineInner {
     store: StoreProvider,
@@ -311,6 +317,8 @@ struct PipelineInner {
     masks: Option<Arc<RedactionMasks>>,
     sampler: Mutex<Option<Arc<dyn ReplaySampleSink>>>,
     ocr_dropped: Mutex<Option<OcrDroppedCallback>>,
+    /// 0.4.6 P3: wall time of each OCR attempt (ms, incl. the gate wait) for sample pacing.
+    ocr_time: Mutex<Option<OcrTimeCallback>>,
     channel: Mutex<ChannelState>,
     channel_cv: Condvar,
     dedup: Mutex<HashMap<i32, DedupFilter>>,
@@ -340,6 +348,8 @@ struct PipelineInner {
     redact_dropped: AtomicI64,
     redacted_spans: AtomicI64,
     sample_ocr_reads: AtomicI64,
+    /// 0.4.6 P3: sample-only grabs stored without their own text read.
+    sample_ocr_skipped: AtomicI64,
     // Governor (locked for Offer/Pump/Budget/Clear)
     governor: Mutex<Option<EncodeGovernor<PendingEncode>>>,
     budget_deferred: AtomicU64,
@@ -426,6 +436,7 @@ impl PipelineInner {
         let accepted = since == MASK_CHECKED || grab_stamp >= since;
         if accepted {
             ms.by_monitor.insert(monitor, MASK_CHECKED);
+            ms.read_ok_at.insert(monitor, tick_count64());
         }
         self.recompute_masks_locked(&mut ms);
         accepted
@@ -456,6 +467,32 @@ impl PipelineInner {
         ms.by_monitor
             .get(&monitor)
             .is_none_or(|&v| v != MASK_CHECKED)
+    }
+
+    /// 0.4.6 P3: age (ms) of `monitor`'s masks when it is checked and was read successfully
+    /// less than `max_age_ms` ago; `None` otherwise (the sample needs its own read).
+    fn fresh_masks_age(&self, monitor: i32, max_age_ms: i64) -> Option<i64> {
+        let ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        if ms.no_text_masks
+            || ms.untracked(monitor)
+            || ms.by_monitor.get(&monitor).is_none_or(|&v| v != MASK_CHECKED)
+        {
+            return None;
+        }
+        let at = *ms.read_ok_at.get(&monitor)?;
+        let age = (tick_count64() - at).max(0);
+        (age < max_age_ms).then_some(age)
+    }
+
+    fn note_ocr_time(&self, ms: f64) {
+        if let Some(cb) = self
+            .ocr_time
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            cb(ms);
+        }
     }
 
     fn store_keyframe(&self, args: StoreKeyframeArgs<'_>) -> Result<(), KeyframeStoreError> {
@@ -596,6 +633,7 @@ impl KeyframePipeline {
             masks,
             sampler: Mutex::new(None),
             ocr_dropped: Mutex::new(None),
+            ocr_time: Mutex::new(None),
             channel: Mutex::new(ChannelState {
                 slots: Vec::with_capacity(Self::CHANNEL_CAPACITY),
                 closed: false,
@@ -611,6 +649,7 @@ impl KeyframePipeline {
                 no_text_masks: false,
                 tracked: false,
                 unchecked_at: HashMap::new(),
+                read_ok_at: HashMap::new(),
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -633,6 +672,7 @@ impl KeyframePipeline {
             redact_dropped: AtomicI64::new(0),
             redacted_spans: AtomicI64::new(0),
             sample_ocr_reads: AtomicI64::new(0),
+            sample_ocr_skipped: AtomicI64::new(0),
             governor: Mutex::new(None),
             budget_deferred: AtomicU64::new(0),
             budget_dropped: AtomicU64::new(0),
@@ -687,6 +727,16 @@ impl KeyframePipeline {
         *self
             .inner
             .ocr_dropped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = cb;
+    }
+
+    /// 0.4.6 P3: called with the wall time (ms) of each OCR attempt on a warm reader, including
+    /// the wait in the worker gate (a timeout counts as the full wait).
+    pub fn set_ocr_time(&self, cb: Option<OcrTimeCallback>) {
+        *self
+            .inner
+            .ocr_time
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = cb;
     }
@@ -1015,6 +1065,21 @@ impl KeyframePipeline {
 
     pub fn sample_ocr_reads(&self) -> i64 {
         self.inner.sample_ocr_reads.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 P3: sample-only grabs stored without their own text read.
+    pub fn sample_ocr_skipped(&self) -> i64 {
+        self.inner.sample_ocr_skipped.load(Ordering::Acquire)
+    }
+
+    /// Test helper (0.4.6 P3): backdate `monitor`'s last successful text read to tick `ms`.
+    pub fn set_read_ok_at_for_test(&self, monitor: i32, ms: i64) {
+        self.inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .read_ok_at
+            .insert(monitor, ms);
     }
 
     pub fn encoder(&self) -> String {
@@ -1348,16 +1413,48 @@ fn process_grab(
         Vec::new()
     };
 
+    // 0.4.6 P3: a sample-only grab skips its own text read when no text redaction is on (the
+    // sample keeps no text), or when the monitor was read less than `sampleSeconds` ago: then
+    // the monitor's current masks are applied instead.
+    let text_masks = s.ocr.enabled && inner.reader.is_some() && red.any_text();
+    let mut reused_masks: Option<(Vec<PixelBox>, i64)> = None;
+    let mut skip_ocr = false;
+    if !keep && sample && s.ocr.enabled && inner.reader.is_some() {
+        if !red.any_text() {
+            skip_ocr = true;
+        } else if has_bounds
+            && let Some(ref masks) = inner.masks
+            && let Some(age) = inner.fresh_masks_age(
+                g.monitor,
+                i64::from(s.replay.sample_seconds.clamp(2, 60)) * 1000,
+            )
+        {
+            let boxes =
+                RedactionMasks::to_keyframe(&masks.get(g.monitor), req.bounds, g.width, g.height);
+            reused_masks = Some((boxes, age));
+            skip_ocr = true;
+        }
+        if skip_ocr {
+            inner.sample_ocr_skipped.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     let mut ocr: Option<OcrResult> = None;
     let mut mask_fresh = true;
-    if s.ocr.enabled
+    if !skip_ocr
+        && s.ocr.enabled
         && let Some(ref reader) = inner.reader
     {
         let cpu0 = current_thread_cpu_ms();
+        let warm = reader.is_ready();
         let ocr_sw = Instant::now();
         let (result, permanent, why) = read_ocr(inner, &**reader, &g, red.ner_wanted(), ct);
         let ocr_ms = ocr_sw.elapsed().as_secs_f64() * 1000.0;
         inner.last_ocr_ms.store(ocr_ms.to_bits(), Ordering::Relaxed);
+        // 0.4.6 P3: a worker start or a missing OCR model is not the read speed.
+        if warm && !permanent && !ct.is_cancelled() {
+            inner.note_ocr_time(ocr_ms);
+        }
         add_f64_atomic(&inner.ocr_ms_total, ocr_ms);
         add_f64_atomic(
             &inner.ocr_cpu_ms_total,
@@ -1454,8 +1551,19 @@ fn process_grab(
             RedactionMasks::fill(g.pixels_mut().as_mut_ptr(), w, h, st, &r.boxes);
         }
     }
+    if let Some((ref boxes, _)) = reused_masks
+        && !boxes.is_empty()
+    {
+        let w = g.width;
+        let h = g.height;
+        let st = g.stride;
+        unsafe {
+            RedactionMasks::fill(g.pixels_mut().as_mut_ptr(), w, h, st, boxes);
+        }
+    }
     // Sweep 13 N20: boxes of a monitor removed since the grab would land on another one.
-    if has_bounds && mask_fresh && inner.monitor_tracked(g.monitor) && let Some(ref masks) = inner.masks {
+    // 0.4.6 P3: a sample built from reused masks leaves the monitor's masks as they are.
+    if has_bounds && mask_fresh && reused_masks.is_none() && inner.monitor_tracked(g.monitor) && let Some(ref masks) = inner.masks {
         masks.set(
             g.monitor,
             RedactionMasks::to_desktop(&r.boxes, g.width, g.height, req.bounds),
@@ -1524,6 +1632,11 @@ fn process_grab(
                         height: g.height,
                         bytes: bytes.clone(),
                         mime: ImageCodec::mime(sample_format).to_string(),
+                        masks_age_ms: if text_masks {
+                            Some(reused_masks.as_ref().map_or(0, |(_, age)| *age))
+                        } else {
+                            None
+                        },
                     },
                     s.replay.seconds.clamp(15, 600) + 10,
                 );

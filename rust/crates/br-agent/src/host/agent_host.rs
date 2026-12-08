@@ -1819,6 +1819,22 @@ impl AgentHost {
         self.loopback.stop();
     }
 
+    /// Samples of `[start, end]` indexed for a saved replay. 0.4.6 P3: while text redaction is
+    /// on, a sample whose masks were older than `sampleSeconds` at grab time is left out.
+    pub fn replay_index_samples(
+        sampler: &ReplaySampler,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        s: &Settings,
+    ) -> Vec<crate::replay::Sample> {
+        let sample_seconds = s.replay.sample_seconds.clamp(2, 60);
+        ReplaySampler::drop_stale_masks(
+            sampler.take(start, end, sample_seconds),
+            sample_seconds,
+            CaptureService::text_masks_needed(s),
+        )
+    }
+
     fn index_replay_frames(&self, id: &str, end: DateTime<Utc>, duration_ms: i32) {
         let s = self.settings();
         if !s.replay.searchable {
@@ -1828,9 +1844,7 @@ impl AgentHost {
             return;
         };
         let start = end - ChronoDuration::milliseconds(duration_ms as i64);
-        let samples = self
-            .sampler
-            .take(start, end, s.replay.sample_seconds.clamp(2, 60));
+        let samples = Self::replay_index_samples(&self.sampler, start, end, &s);
         let mut n = 0usize;
         for mut f in ReplaySampler::to_frames(id, start, duration_ms, &samples) {
             match store.add_replay_frame(&f) {

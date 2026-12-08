@@ -45,6 +45,17 @@ impl RedactionMasks {
         st.all = st.by_monitor.values().flatten().copied().collect();
     }
 
+    /// 0.4.6 P3: current desktop masks of `monitor` (empty when it has none).
+    pub fn get(&self, monitor: i32) -> Vec<Rect> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_monitor
+            .get(&monitor)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn clear(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.by_monitor.clear();

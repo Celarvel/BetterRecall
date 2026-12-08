@@ -215,6 +215,12 @@ impl CaptureService {
                     c.retry_keyframe(monitor);
                 }
             })));
+            let weak_ocr = Arc::downgrade(&cs);
+            p.set_ocr_time(Some(Arc::new(move |ms| {
+                if let Some(c) = weak_ocr.upgrade() {
+                    c.note_ocr_ms(ms);
+                }
+            })));
         }
         cs
     }

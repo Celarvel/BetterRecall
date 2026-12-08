@@ -1252,6 +1252,148 @@ fn ocr_ewma_seeds_then_smooths() {
     assert_eq!(1_300.0, CaptureService::ocr_ewma_ms(1_300.0, -5.0));
 }
 
+fn p3_sample_pipe(
+    s: Settings,
+    reader: Arc<SwitchReader>,
+    masks: Arc<RedactionMasks>,
+) -> (Arc<KeyframePipeline>, Arc<FakeSampleSink>) {
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let sink = FakeSampleSink::new();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(masks),
+        None,
+    );
+    pipe.set_sampler(Some(sink.clone()));
+    (pipe, sink)
+}
+
+fn p3_card_reader() -> Arc<SwitchReader> {
+    SwitchReader::with_answer(|| {
+        Ok(OcrResult {
+            lines: vec![ocr_line("Card: 4111 1111 1111 1111", 10, 10, 20, None)],
+            engine: "fake".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+        })
+    })
+}
+
+fn p3_sample_grab(monitor: i32) -> KeyframeGrab {
+    let mut g = white_grab(monitor, 400, 200, None, 1, None);
+    g.request.keyframe = false;
+    g.request.replay_sample = true;
+    g
+}
+
+/// Keyframe read on monitor 0 (card box at the top left), returns once its masks are set.
+fn p3_read_keyframe(pipe: &KeyframePipeline, reader: &SwitchReader, masks: &RedactionMasks) {
+    pipe.post(white_grab(0, 400, 200, None, 0, None));
+    assert!(until(
+        || !masks.all().is_empty() && reader.calls.load(Ordering::Acquire) == 1,
+        Duration::from_secs(5)
+    ));
+}
+
+fn p3_settings() -> Settings {
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    s.keyframes.quality = 95;
+    s.ocr.enabled = true;
+    s.replay.searchable = true;
+    s.replay.sample_seconds = 5;
+    s.privacy.redact_cards = true;
+    s
+}
+
+#[test]
+fn sample_skips_ocr_when_monitor_read_recently() {
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
+    let times = Arc::new(Mutex::new(Vec::<f64>::new()));
+    let times_cb = times.clone();
+    pipe.set_ocr_time(Some(Arc::new(move |ms| times_cb.lock().unwrap().push(ms))));
+    p3_read_keyframe(&pipe, &reader, &masks);
+    assert_eq!(1, times.lock().unwrap().len());
+
+    pipe.post(p3_sample_grab(0));
+    assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(1, reader.calls.load(Ordering::Acquire));
+    assert_eq!(1, pipe.sample_ocr_skipped());
+    assert_eq!(1, times.lock().unwrap().len());
+    let sample = &sink.snapshot()[0];
+    let age = sample.masks_age_ms.expect("text redaction is on");
+    assert!((0..5_000).contains(&age));
+    // The old card box is blacked out in the sample; the rest stays white.
+    assert!(decode_pixel_r(&sample.bytes, 100, 20) < 40);
+    assert!(decode_pixel_r(&sample.bytes, 380, 150) > 200);
+}
+
+#[test]
+fn sample_reads_when_masks_are_older_than_sample_seconds() {
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
+    p3_read_keyframe(&pipe, &reader, &masks);
+    pipe.set_read_ok_at_for_test(0, tick_count64() - 10_000);
+
+    pipe.post(p3_sample_grab(0));
+    assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
+    assert_eq!(0, pipe.sample_ocr_skipped());
+    let sample = &sink.snapshot()[0];
+    assert_eq!(Some(0), sample.masks_age_ms);
+    assert!(decode_pixel_r(&sample.bytes, 100, 20) < 40);
+}
+
+#[test]
+fn sample_skips_ocr_without_text_redaction() {
+    let mut s = p3_settings();
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, sink) = p3_sample_pipe(s, reader.clone(), masks);
+
+    pipe.post(p3_sample_grab(0));
+    assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(0, reader.calls.load(Ordering::Acquire));
+    assert_eq!(1, pipe.sample_ocr_skipped());
+    assert_eq!(None, sink.snapshot()[0].masks_age_ms);
+}
+
+#[test]
+fn unchecked_monitor_sample_still_reads() {
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
+    p3_read_keyframe(&pipe, &reader, &masks);
+    pipe.mark_all_unchecked();
+    assert!(pipe.monitor_unchecked(0));
+
+    pipe.post(p3_sample_grab(0));
+    assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
+    assert_eq!(0, pipe.sample_ocr_skipped());
+    assert_eq!(Some(0), sink.snapshot()[0].masks_age_ms);
+    assert!(!pipe.monitor_unchecked(0));
+}
+
 #[test]
 fn repeated_failures_mark_ocr_failing_and_warn_at_most_every_ten_minutes() {
     let now = Arc::new(AtomicI64::new(0));
