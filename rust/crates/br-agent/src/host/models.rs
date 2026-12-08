@@ -270,6 +270,14 @@ fn resolve_target<'a>(catalog: &'a Catalog, target: &str) -> Option<Vec<&'a Comp
             return Some(catalog.components_for(set));
         }
     }
+    // 0.4.6 A4: `audio` = the speech detector and this PC's Whisper (Settings > Audio download).
+    if target.eq_ignore_ascii_case("audio") {
+        let comps: Vec<&Component> = audio_components(&br_contracts::Settings::default())
+            .into_iter()
+            .filter_map(|id| catalog.component(id))
+            .collect();
+        return (!comps.is_empty()).then_some(comps);
+    }
     catalog.component(target).map(|c| vec![c])
 }
 
@@ -666,6 +674,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn resolve_target_audio_lists_vad_and_whisper() {
+        let mut cat = test_catalog(false);
+        assert!(resolve_target(&cat, "audio").is_none());
+        for id in ["silero-vad", "whisper-large-v3-turbo"] {
+            let mut c = cat.components[0].clone();
+            c.id = id.to_string();
+            cat.components.push(c);
+        }
+        let ids: Vec<&str> = resolve_target(&cat, "audio")
+            .expect("audio target")
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(vec!["silero-vad", "whisper-large-v3-turbo"], ids);
+    }
 
     fn test_catalog(ocr_in_lite: bool) -> Catalog {
         let mut ocr_sets = vec!["full".to_string(), "minimal".to_string()];
