@@ -73,7 +73,7 @@ Settings > Update checks GitHub Releases and installs a signed update when you c
 
 ## Developer Mode
 
-Developer Mode (Settings > About > Developer Mode) is for testing BetterRecall without downloading models or clicking through security prompts. Turning it on takes three steps in order:
+Developer Mode (Settings > About > Developer Mode) is for testing BetterRecall without clicking through security prompts. Turning it on takes three steps in order:
 1. Confirm the warning dialog after its 10-second countdown.
 2. Confirm it is you with Windows Hello or your unlock password.
 3. Approve the Windows administrator (UAC) prompt showing **Windows PowerShell** from **Microsoft Windows** (this creates a machine-level flag under `HKLM\SOFTWARE\Celarvel\BetterRecall\DeveloperMode` so another program under your user account cannot enable Developer Mode silently).
@@ -81,14 +81,16 @@ Developer Mode (Settings > About > Developer Mode) is for testing BetterRecall w
 Developer Mode is active only when both the setting and the machine-level flag are present. If you decline the UAC prompt, Developer Mode stays off. Turning it off removes the machine-level flag and takes effect at once without a UAC prompt.
 
 What Developer Mode relaxes while it is on:
-- **Unlock:** the unlock password and Windows Hello are not required (your stored `security.requireUnlock` setting is kept).
+- **Unlock:** the unlock password and Windows Hello are not required (your stored `security.requireUnlock` setting is kept and applies again when Developer Mode is off; the agent log shows it as `requireUnlock=true (off: Developer Mode)`).
 - **Privacy prompts and guard:** confirmation prompts for privacy changes are skipped, and the settings guard does not restore privacy settings changed outside the app.
 - **Install integrity:** damaged or changed program files are logged to `integrity.log` (`dev mode: not enforced`) and raise a red banner instead of stopping startup or refusing connections. A revoked release signing key is never relaxed and still stops.
-- **Fake inference:** AI models are replaced with deterministic test vectors, so search results are meaningless.
 
 Banners and taint:
-- **Red banner (every page):** shown while Developer Mode is on ("Developer Mode is on. Security, privacy and integrity are not guaranteed."). If a program file fails its integrity check while Developer Mode is on, a second red banner reports "Program files are damaged or changed (Developer Mode: not enforced)".
+- **Red banner (every page):** shown while Developer Mode is on ("Developer Mode is on. Unlock password and Windows Hello are off. Security, privacy and integrity are not guaranteed."). If a program file fails its integrity check while Developer Mode is on, a second red banner reports "Program files are damaged or changed (Developer Mode: not enforced)".
 - **Yellow banner (every page):** turning Developer Mode on writes `<home>\developer-mode-used`. Even after you turn Developer Mode off, every page shows a yellow banner ("Developer Mode was used on this PC. Security, privacy and integrity are not guaranteed until you delete all data and reinstall.").
+
+Fake inference:
+Fake inference is a separate switch under Developer Mode on the About page. It is off by default and shown only while Developer Mode is active (setting plus machine-level flag); turning Developer Mode off also turns it off. While it is on, new captures get placeholder results from deterministic test vectors instead of the AI models, so search results are meaningless, a yellow banner shows on every page, and re-OCR and re-embed do not run.
 
 Returning to a guaranteed state:
 Delete all BetterRecall data (Settings > Danger zone, or uninstall with data removal) and reinstall BetterRecall from an official signed release.

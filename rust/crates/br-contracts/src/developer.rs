@@ -220,17 +220,28 @@ pub fn encode_powershell_command(script: &str) -> String {
 /// `inference.fake`; Developer Mode alone never turns on fake inference, and a stored
 /// `inference.fake=true` is ignored while Developer Mode is off.
 pub fn effective_fake_inference(s: &Settings, release_build: bool) -> bool {
+    effective_fake_inference_with(s, release_build, machine_flag_present())
+}
+
+/// Pure form of [`effective_fake_inference`] with an explicit machine flag state. Release builds
+/// need Developer Mode active (`developer.mode` AND the HKLM machine flag) plus `inference.fake`.
+pub fn effective_fake_inference_with(s: &Settings, release_build: bool, flag: bool) -> bool {
     if release_build {
-        mode_on(s) && s.inference.fake
+        active_with(mode_on(s), flag) && s.inference.fake
     } else {
         s.inference.fake
     }
 }
 
-/// True when a release build ignores a stored `inference.fake=true` because Developer Mode is off
-/// (callers log one warning line).
+/// True when a release build ignores a stored `inference.fake=true` because Developer Mode is not
+/// active (callers log one warning line).
 pub fn ignored_stored_fake(s: &Settings, release_build: bool) -> bool {
-    release_build && !mode_on(s) && s.inference.fake
+    ignored_stored_fake_with(s, release_build, machine_flag_present())
+}
+
+/// Pure form of [`ignored_stored_fake`] with an explicit machine flag state.
+pub fn ignored_stored_fake_with(s: &Settings, release_build: bool, flag: bool) -> bool {
+    release_build && !active_with(mode_on(s), flag) && s.inference.fake
 }
 
 /// Small lenient reader of `<home>\settings.json` -> `developer.mode` for early startup and
@@ -399,31 +410,54 @@ mod tests {
     fn release_build_rule_for_inference_fake() {
         let mut s = Settings::default();
         // Both off: fake inference off in both dev/test and release builds.
-        assert!(!effective_fake_inference(&s, false));
-        assert!(!effective_fake_inference(&s, true));
-        assert!(!ignored_stored_fake(&s, false));
-        assert!(!ignored_stored_fake(&s, true));
+        assert!(!effective_fake_inference_with(&s, false, true));
+        assert!(!effective_fake_inference_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, true));
+        assert!(!ignored_stored_fake_with(&s, true, true));
 
         // Stored inference.fake=true only: active in dev/test builds, ignored in release builds.
         s.inference.fake = true;
-        assert!(effective_fake_inference(&s, false));
-        assert!(!effective_fake_inference(&s, true));
-        assert!(!ignored_stored_fake(&s, false));
-        assert!(ignored_stored_fake(&s, true));
+        assert!(effective_fake_inference_with(&s, false, true));
+        assert!(!effective_fake_inference_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, true));
+        assert!(ignored_stored_fake_with(&s, true, true));
 
         // Both developer.mode=true and inference.fake=true: active in both builds.
         s.developer.mode = true;
-        assert!(effective_fake_inference(&s, false));
-        assert!(effective_fake_inference(&s, true));
-        assert!(!ignored_stored_fake(&s, false));
-        assert!(!ignored_stored_fake(&s, true));
+        assert!(effective_fake_inference_with(&s, false, true));
+        assert!(effective_fake_inference_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, true));
+        assert!(!ignored_stored_fake_with(&s, true, true));
 
         // Developer Mode on alone (inference.fake=false): fake inference stays off in both builds.
         s.inference.fake = false;
-        assert!(!effective_fake_inference(&s, false));
-        assert!(!effective_fake_inference(&s, true));
-        assert!(!ignored_stored_fake(&s, false));
-        assert!(!ignored_stored_fake(&s, true));
+        assert!(!effective_fake_inference_with(&s, false, true));
+        assert!(!effective_fake_inference_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, true));
+        assert!(!ignored_stored_fake_with(&s, true, true));
+    }
+
+    #[test]
+    fn fake_needs_machine_flag_in_release() {
+        let mut s = Settings::default();
+        s.developer.mode = true;
+        s.inference.fake = true;
+        // Release build: developer.mode + inference.fake without the HKLM flag = no fake inference.
+        assert!(!effective_fake_inference_with(&s, true, false));
+        assert!(effective_fake_inference_with(&s, true, true));
+        // Dev/test build: inference.fake alone decides.
+        assert!(effective_fake_inference_with(&s, false, false));
+        assert!(effective_fake_inference_with(&s, false, true));
+    }
+
+    #[test]
+    fn ignored_stored_fake_when_flag_missing() {
+        let mut s = Settings::default();
+        s.developer.mode = true;
+        s.inference.fake = true;
+        assert!(ignored_stored_fake_with(&s, true, false));
+        assert!(!ignored_stored_fake_with(&s, true, true));
+        assert!(!ignored_stored_fake_with(&s, false, false));
     }
 
     #[test]

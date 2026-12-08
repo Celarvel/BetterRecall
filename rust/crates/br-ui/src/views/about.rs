@@ -849,7 +849,7 @@ impl Render for AboutView {
                 .gap(px(10.0))
                 .child(
                     body(tr(
-                        "Developer Mode turns off protections that get in the way of testing: the unlock password and Windows Hello, confirmation prompts for privacy changes, the check that restores privacy settings changed outside the app, and stopping on damaged or changed program files. It also replaces the AI models with test vectors.",
+                        "Developer Mode turns off protections that get in the way of testing: the unlock password and Windows Hello, confirmation prompts for privacy changes, the check that restores privacy settings changed outside the app, and stopping on damaged or changed program files.",
                     ))
                     .text_color(t.text_primary),
                 )
