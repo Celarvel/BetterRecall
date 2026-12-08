@@ -19,6 +19,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use br_contracts::Settings;
+use br_contracts::usage::{MemoryReport, ProcMem};
 use serde_json::Value;
 
 /// Keys whose value is logged only as "set" / "empty" (strings) or a count (lists).
@@ -158,6 +159,22 @@ pub struct ResourceSample {
     pub memory_load_pct: u32,
     /// Free space of the drive holding the data folder, GB (`None` when unknown).
     pub data_free_gb: Option<f64>,
+    /// 0.4.6 N1: worker working set and private bytes, MB (`None` when the worker is not running).
+    pub worker_ws_mb: Option<u64>,
+    pub worker_private_mb: Option<u64>,
+    /// Worker GPU shared + NPU memory, MB (N2; system RAM outside the worker's own counters).
+    pub worker_device_mb: Option<u64>,
+    /// UI private bytes, MB (`None` when no UI is known).
+    pub ui_private_mb: Option<u64>,
+}
+
+impl ResourceSample {
+    /// Worker memory gated against the edition target (decision N-Q1): working set plus device
+    /// shared memory. `None` when the worker is not running.
+    pub fn worker_gate_mb(&self) -> Option<u64> {
+        self.worker_ws_mb
+            .map(|ws| ws + self.worker_device_mb.unwrap_or(0))
+    }
 }
 
 /// Limits a reading is checked against.
@@ -167,6 +184,8 @@ pub struct ResourceLimits {
     pub agent_cpu_pct: f64,
     pub memory_load_pct: u32,
     pub data_free_gb: f64,
+    /// 0.4.6 N1: worker working set + device shared memory, MB (Lite 1024, Full 3072).
+    pub worker_mb: u64,
 }
 
 impl ResourceLimits {
@@ -176,6 +195,16 @@ impl ResourceLimits {
             agent_cpu_pct: 25.0,
             memory_load_pct: 90,
             data_free_gb: f64::from(s.storage.min_free_gb.max(1)),
+            worker_mb: Self::worker_mb_for(&s.inference.edition),
+        }
+    }
+
+    /// Worker memory target by edition: 1 GB on Lite, 3 GB on Full.
+    pub fn worker_mb_for(edition: &str) -> u64 {
+        if edition.eq_ignore_ascii_case("lite") {
+            1024
+        } else {
+            3072
         }
     }
 }
@@ -184,18 +213,47 @@ impl ResourceLimits {
 #[derive(Default)]
 pub struct ResourceMonitor {
     over: BTreeMap<&'static str, Instant>,
+    /// When the last `diag memory` line was logged.
+    last_memory_line: Option<Instant>,
 }
 
 impl ResourceMonitor {
     pub const REPEAT: Duration = Duration::from_secs(15 * 60);
+    /// 0.4.6 N1: interval of the Info `diag memory` line.
+    pub const MEMORY_LINE_EVERY: Duration = Duration::from_secs(10 * 60);
+
+    /// `diag memory: ...` on the first call and then every 10 minutes; `None` in between.
+    pub fn memory_line(&mut self, m: &MemoryReport, now: Instant) -> Option<String> {
+        if self
+            .last_memory_line
+            .is_some_and(|t| now.duration_since(t) < Self::MEMORY_LINE_EVERY)
+        {
+            return None;
+        }
+        self.last_memory_line = Some(now);
+        Some(memory_line(m))
+    }
 
     /// Lines to log for this reading. Pure apart from `now`.
     pub fn check(&mut self, r: ResourceSample, l: ResourceLimits, now: Instant) -> Vec<String> {
-        let checks: [(&'static str, bool, String); 4] = [
+        let worker = r.worker_gate_mb();
+        let checks: [(&'static str, bool, String); 5] = [
             (
                 "agent memory",
                 r.agent_private_mb > l.agent_private_mb,
                 format!("{} MB private (limit {} MB)", r.agent_private_mb, l.agent_private_mb),
+            ),
+            (
+                "worker memory",
+                worker.is_some_and(|w| w > l.worker_mb),
+                format!(
+                    "{} MB working set + device memory (ws {} MB, device {} MB, private {} MB; limit {} MB)",
+                    worker.unwrap_or(0),
+                    r.worker_ws_mb.unwrap_or(0),
+                    r.worker_device_mb.unwrap_or(0),
+                    r.worker_private_mb.unwrap_or(0),
+                    l.worker_mb
+                ),
             ),
             (
                 "agent CPU",
@@ -239,8 +297,40 @@ impl ResourceMonitor {
     }
 }
 
-/// Live reading of the agent process and the system. `last_cpu` carries the previous CPU time.
-pub fn sample(home: &Path, last_cpu: &mut Option<(u64, Instant)>) -> ResourceSample {
+/// 0.4.6 N1: agent, worker and UI memory (with GPU/NPU memory, N2). `worker_pid` only when the
+/// worker runs; `ui_pids` are summed. Costs one PDH query per process (tens of ms).
+pub fn memory_report(worker_pid: Option<u32>, ui_pids: &[u32]) -> MemoryReport {
+    let ui = ui_pids
+        .iter()
+        .filter(|&&p| p != 0)
+        .map(|&p| ProcMem::sample(p))
+        .reduce(ProcMem::add);
+    MemoryReport {
+        agent: ProcMem::sample(std::process::id()),
+        worker: worker_pid.filter(|&p| p != 0).map(ProcMem::sample),
+        ui,
+        sampled_utc: Some(chrono::Utc::now()),
+    }
+}
+
+/// `diag memory: agent ws=.. private=..; worker ws=.. private=.. gpu=../.. npu=..; ui ...` (MB).
+pub fn memory_line(m: &MemoryReport) -> String {
+    let opt = |p: &Option<ProcMem>| p.as_ref().map_or_else(|| "not running".to_string(), ProcMem::short);
+    format!(
+        "diag memory: agent {}; worker {}; ui {}",
+        m.agent.short(),
+        opt(&m.worker),
+        opt(&m.ui)
+    )
+}
+
+/// Live reading of the agent process and the system. `last_cpu` carries the previous CPU time;
+/// worker and UI memory come from `mem` (see [`memory_report`]).
+pub fn sample(
+    home: &Path,
+    last_cpu: &mut Option<(u64, Instant)>,
+    mem: &MemoryReport,
+) -> ResourceSample {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let (_, private_mb) = crate::host::diagnostics::process_memory_mb();
     let cpu_now = crate::host::diagnostics::process_cpu_100ns();
@@ -264,11 +354,16 @@ pub fn sample(home: &Path, last_cpu: &mut Option<(u64, Instant)>) -> ResourceSam
     };
     let free = crate::host::storage_guard::StorageGuard::free_bytes_of(home)
         .map(|b| b as f64 / 1_000_000_000.0);
+    let mb = |v: i64| v.max(0) as u64;
     ResourceSample {
         agent_private_mb: private_mb as u64,
         agent_cpu_pct: cpu_pct,
         memory_load_pct: load,
         data_free_gb: free,
+        worker_ws_mb: mem.worker.map(|w| mb(w.ws_mb)),
+        worker_private_mb: mem.worker.map(|w| mb(w.private_mb)),
+        worker_device_mb: mem.worker.map(|w| mb(w.gpu_shared_mb) + mb(w.npu_mb)),
+        ui_private_mb: mem.ui.map(|u| mb(u.private_mb)),
     }
 }
 
@@ -373,12 +468,14 @@ mod tests {
             agent_cpu_pct: 25.0,
             memory_load_pct: 90,
             data_free_gb: 5.0,
+            worker_mb: 3072,
         };
         let ok = ResourceSample {
             agent_private_mb: 300,
             agent_cpu_pct: 2.0,
             memory_load_pct: 50,
             data_free_gb: Some(100.0),
+            ..Default::default()
         };
         let mut m = ResourceMonitor::default();
         let t0 = Instant::now();
@@ -402,5 +499,94 @@ mod tests {
         // Unknown free space is not "over".
         let unknown = ResourceSample { data_free_gb: None, ..ok };
         assert!(m.check(unknown, l, t0 + Duration::from_secs(3000)).is_empty());
+    }
+
+    #[test]
+    fn resource_monitor_warns_on_worker_memory() {
+        let mut s = Settings::default();
+        s.inference.edition = "lite".into();
+        assert_eq!(1024, ResourceLimits::from_settings(&s).worker_mb);
+        s.inference.edition = "full".into();
+        assert_eq!(3072, ResourceLimits::from_settings(&s).worker_mb);
+
+        let l = ResourceLimits {
+            agent_private_mb: 1024,
+            agent_cpu_pct: 25.0,
+            memory_load_pct: 90,
+            data_free_gb: 5.0,
+            worker_mb: 1024,
+        };
+        let ok = ResourceSample {
+            agent_private_mb: 300,
+            memory_load_pct: 50,
+            data_free_gb: Some(100.0),
+            worker_ws_mb: Some(600),
+            worker_private_mb: Some(900),
+            worker_device_mb: Some(100),
+            ..Default::default()
+        };
+        let mut m = ResourceMonitor::default();
+        let t0 = Instant::now();
+        assert!(m.check(ok, l, t0).is_empty());
+        // Device shared memory counts toward the gate (N-Q1): 600 + 500 > 1024.
+        let hot = ResourceSample {
+            worker_device_mb: Some(500),
+            ..ok
+        };
+        let first = m.check(hot, l, t0 + Duration::from_secs(60));
+        assert_eq!(1, first.len(), "{first:?}");
+        assert!(
+            first[0].starts_with("diag over limit: worker memory: 1100 MB"),
+            "{first:?}"
+        );
+        assert!(first[0].contains("private 900 MB"), "{first:?}");
+        assert!(m.check(hot, l, t0 + Duration::from_secs(120)).is_empty());
+        let again = m.check(hot, l, t0 + Duration::from_secs(60) + ResourceMonitor::REPEAT);
+        assert_eq!(1, again.len());
+        assert!(again[0].starts_with("diag still over limit: worker memory"));
+        let back = m.check(ok, l, t0 + Duration::from_secs(2000));
+        assert_eq!(1, back.len());
+        assert!(back[0].starts_with("diag back under limit: worker memory"));
+        // A stopped worker is not "over".
+        let stopped = ResourceSample {
+            worker_ws_mb: None,
+            worker_private_mb: None,
+            worker_device_mb: None,
+            ..ok
+        };
+        assert!(m.check(stopped, l, t0 + Duration::from_secs(3000)).is_empty());
+    }
+
+    #[test]
+    fn memory_line_lists_three_processes_every_ten_minutes() {
+        let w = ProcMem {
+            ws_mb: 500,
+            private_mb: 800,
+            gpu_dedicated_mb: 1,
+            gpu_shared_mb: 2,
+            npu_mb: 3000,
+        };
+        let r = MemoryReport {
+            agent: ProcMem {
+                ws_mb: 100,
+                private_mb: 150,
+                ..Default::default()
+            },
+            worker: Some(w),
+            ui: None,
+            sampled_utc: None,
+        };
+        assert_eq!(
+            "diag memory: agent ws=100 private=150 gpu=0/0 npu=0; worker ws=500 private=800 gpu=1/2 npu=3000; ui not running",
+            memory_line(&r)
+        );
+        let mut m = ResourceMonitor::default();
+        let t0 = Instant::now();
+        assert!(m.memory_line(&r, t0).is_some());
+        assert!(m.memory_line(&r, t0 + Duration::from_secs(60)).is_none());
+        assert!(
+            m.memory_line(&r, t0 + ResourceMonitor::MEMORY_LINE_EVERY)
+                .is_some()
+        );
     }
 }

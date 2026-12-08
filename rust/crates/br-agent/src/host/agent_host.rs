@@ -1246,27 +1246,54 @@ impl AgentHost {
         *prev = Some(cur);
     }
 
+    /// Worker pid for memory sampling, only while the worker runs (`pid()` keeps the last one).
+    pub(crate) fn memory_report_worker_pid(&self) -> Option<u32> {
+        self.supervisor
+            .is_running()
+            .then(|| self.supervisor.pid())
+            .filter(|&p| p != 0)
+    }
+
+    /// UI pid for memory sampling: the hello-owner UI while its window still belongs to it.
+    /// The `--approval-prompt` UI is not tracked here.
+    pub(crate) fn memory_report_ui_pids(&self) -> Vec<u32> {
+        let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
+        ui.filter(|&(h, p)| p > 0 && window_pid(h) == Some(p as u32))
+            .map(|(_, p)| p as u32)
+            .into_iter()
+            .collect()
+    }
+
     /// 0.4.4 item 7: the first tick logs the system and the whole configuration and takes the
     /// CPU baseline; every later tick checks the resource limits.
     fn diag_tick(self: &Arc<Self>) {
         use crate::host::diag_log;
         let limits = diag_log::ResourceLimits::from_settings(&self.settings());
-        let (first, lines) = {
+        // 0.4.6 N1: worker and UI memory, read by pid (no worker pipe round trip).
+        let mem = diag_log::memory_report(
+            self.memory_report_worker_pid(),
+            &self.memory_report_ui_pids(),
+        );
+        let (first, lines, mem_line) = {
             let mut g = self
                 .resource_monitor
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let first = g.1.is_none();
-            let r = diag_log::sample(&self.opt.home, &mut g.1);
+            let r = diag_log::sample(&self.opt.home, &mut g.1, &mem);
+            let now = std::time::Instant::now();
             let lines = if first {
                 Vec::new()
             } else {
-                g.0.check(r, limits, std::time::Instant::now())
+                g.0.check(r, limits, now)
             };
-            (first, lines)
+            (first, lines, g.0.memory_line(&mem, now))
         };
         for l in lines {
             AgentLog::warn(&l);
+        }
+        if let Some(l) = mem_line {
+            AgentLog::info(&l);
         }
         if first {
             AgentLog::info(&diag_log::system_line(

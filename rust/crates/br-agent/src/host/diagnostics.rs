@@ -9,7 +9,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::Win32::Foundation::FILETIME;
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 use crate::host::agent_host::AgentHost;
@@ -44,6 +43,12 @@ impl Diagnostics {
         }
         let (ws_mb, priv_mb) = process_memory_mb();
         let _ = writeln!(sb, "working set {ws_mb} MB, private {priv_mb} MB");
+        // 0.4.6 N1/N2: worker and UI from the same sampler, with GPU/NPU memory.
+        let mem = crate::host::diag_log::memory_report(
+            host.memory_report_worker_pid(),
+            &host.memory_report_ui_pids(),
+        );
+        let _ = writeln!(sb, "{}", crate::host::diag_log::memory_line(&mem));
 
         if let Some(cap_diag) = host.capture_diagnostics() {
             sb.push_str(&cap_diag);
@@ -133,20 +138,6 @@ pub(crate) fn process_cpu_100ns() -> u64 {
 }
 
 pub(crate) fn process_memory_mb() -> (usize, usize) {
-    let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
-        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        ..Default::default()
-    };
-    let ok = unsafe {
-        GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            (&raw mut pmc).cast(),
-            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        )
-    };
-    if ok.is_ok() {
-        (pmc.WorkingSetSize / 1_048_576, pmc.PrivateUsage / 1_048_576)
-    } else {
-        (0, 0)
-    }
+    let (ws, private) = br_contracts::usage::sample_memory(std::process::id());
+    (ws.max(0) as usize, private.max(0) as usize)
 }

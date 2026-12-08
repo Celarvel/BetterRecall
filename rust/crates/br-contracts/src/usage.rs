@@ -179,6 +179,13 @@ pub fn sample_process(pid: u32) -> UsageSample {
     }
 }
 
+/// Working set and private bytes of `pid` in MiB, without the PDH engine and device-memory
+/// queries (cheap; the single memory reader for agent, worker and diagnostics). 0 on failure.
+pub fn sample_memory(pid: u32) -> (i64, i64) {
+    let (ws_mb, private_mb, _) = sample_mem_and_cpu(pid);
+    (ws_mb, private_mb)
+}
+
 /// Dedicated and shared GPU/NPU memory of `pid` from PDH `GPU Process Memory` (no process
 /// handle needed). Instances are split by adapter LUID into GPU and NPU. Failure gives zeros.
 pub fn sample_gpu_memory(pid: u32) -> GpuMem {
