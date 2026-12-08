@@ -1020,7 +1020,31 @@ pub struct Transcriber {
     retried: AtomicI64,
     gave_up: AtomicI64,
     blocked: AtomicI64,
+    filler: AtomicI64,
 }
+
+/// 0.4.6 A2: Whisper outputs on short or nearly silent clips that are not real speech
+/// (normalised: lowercase, no punctuation). English only (decision A-Q2).
+pub const FILLER_OUTPUTS: &[&str] = &[
+    "you",
+    "thank you",
+    "thanks",
+    "thank you very much",
+    "thanks for watching",
+    "thank you for watching",
+    "bye",
+    "what",
+    "okay",
+    "ok",
+    "so",
+    "oh",
+    "uh",
+    "um",
+    "hmm",
+    "music",
+    // "Subtitles by the Amara.org community" after normalising (the dot is stripped).
+    "subtitles by the amara org community",
+];
 
 impl Transcriber {
     pub const MAX_ATTEMPTS: i32 = 7;
@@ -1030,6 +1054,12 @@ impl Transcriber {
     /// How long a segment waits before asking again while the worker loads Whisper in the
     /// background (0.4.4-beta.hotfix1). Loading does not count as a failed try.
     pub const LOADING_WAIT: Duration = Duration::from_secs(5);
+    /// 0.4.6 A2: a joined group shorter than this is not sent to Whisper.
+    pub const MIN_TRANSCRIBE_MS: i32 = 1_500;
+    /// A2: filler outputs are dropped only on clips shorter than this ...
+    pub const FILLER_MAX_DURATION_MS: i32 = 5_000;
+    /// ... or with less VAD speech than this.
+    pub const FILLER_MAX_SPEECH_MS: i64 = 2_000;
 
     pub fn new(
         worker: Arc<dyn TranscribeBackend>,
@@ -1052,6 +1082,7 @@ impl Transcriber {
             retried: AtomicI64::new(0),
             gave_up: AtomicI64::new(0),
             blocked: AtomicI64::new(0),
+            filler: AtomicI64::new(0),
         }
     }
 
@@ -1077,6 +1108,42 @@ impl Transcriber {
 
     pub fn blocked(&self) -> i64 {
         self.blocked.load(Ordering::Acquire)
+    }
+
+    /// A2: transcripts dropped as filler (never held or stored).
+    pub fn filler(&self) -> i64 {
+        self.filler.load(Ordering::Acquire)
+    }
+
+    /// 0.4.6 A2: a segment or joined group under [`Self::MIN_TRANSCRIBE_MS`] is not sent.
+    pub fn too_short_to_send(duration_ms: i32) -> bool {
+        duration_ms < Self::MIN_TRANSCRIBE_MS
+    }
+
+    /// A2: trim, lowercase, strip `. , ! ? ... " ' ( ) [ ]` and the music note, collapse spaces.
+    pub fn normalize_transcript(text: &str) -> String {
+        const STRIP: &[char] = &[
+            '.', ',', '!', '?', '\u{2026}', '"', '\'', '(', ')', '[', ']', '\u{266A}',
+        ];
+        let lower = text.trim().to_lowercase();
+        let cleaned: String = lower
+            .chars()
+            .map(|c| if STRIP.contains(&c) { ' ' } else { c })
+            .collect();
+        cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// 0.4.6 A2: true when a short or nearly silent clip's text is a known Whisper filler
+    /// output, or nothing but punctuation and music notes. Filler words inside long speech are
+    /// kept.
+    pub fn is_filler(text: &str, duration_ms: i32, speech_ms: i64) -> bool {
+        let short =
+            duration_ms < Self::FILLER_MAX_DURATION_MS || speech_ms < Self::FILLER_MAX_SPEECH_MS;
+        if !short {
+            return false;
+        }
+        let norm = Self::normalize_transcript(text);
+        norm.is_empty() || FILLER_OUTPUTS.contains(&norm.as_str())
     }
 
     /// Stores every held transcript now (session end, shutdown).
@@ -1208,6 +1275,16 @@ impl Transcriber {
                 }
             };
             if !res.speech || res.text.trim().is_empty() {
+                break 'handle;
+            }
+            // 0.4.6 A2: the worker does not report VAD speech length yet (TranscribeResult has
+            // no speech_ms), so only the clip length decides "short" here.
+            if Self::is_filler(&res.text, seg.duration_ms, i64::MAX) {
+                self.filler.fetch_add(1, Ordering::AcqRel);
+                AgentLog::debug(&format!(
+                    "transcribe {}: filler output on a short clip, dropped",
+                    src.source()
+                ));
                 break 'handle;
             }
             let end = seg.start_qpc_100ns + (seg.duration_ms as i64) * 10_000;
