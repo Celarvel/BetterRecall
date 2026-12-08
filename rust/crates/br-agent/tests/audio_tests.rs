@@ -2058,3 +2058,18 @@ fn dropping_flag_has_hysteresis() {
     assert!(!AudioLossWindow::dropping_next(true, None));
     assert!(!AudioLossWindow::dropping_next(false, None));
 }
+
+#[test]
+fn model_missing_is_logged_once_per_source() {
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    assert!(src.note_model_missing());
+    assert!(!src.note_model_missing());
+}

@@ -612,6 +612,8 @@ pub struct TranscriptSource {
     dropped_ms: AtomicI64,
     loss: Mutex<AudioLossWindow>,
     dropping: AtomicBool,
+    /// 0.4.6 A4: "Model not installed" already logged (once until a transcript works again).
+    model_missing_logged: AtomicBool,
     disposed: AtomicBool,
 }
 
@@ -668,6 +670,7 @@ impl TranscriptSource {
             dropped_ms: AtomicI64::new(0),
             loss: Mutex::new(AudioLossWindow::new()),
             dropping: AtomicBool::new(false),
+            model_missing_logged: AtomicBool::new(false),
             disposed: AtomicBool::new(false),
         })
     }
@@ -754,6 +757,12 @@ impl TranscriptSource {
     /// 0.4.6 A3: share of speech dropped in the last 10 minutes (`None`: under a minute of speech).
     pub fn loss_share_at(&self, now_ms: i64) -> Option<f64> {
         self.loss.lock().unwrap_or_else(|e| e.into_inner()).share(now_ms)
+    }
+
+    /// 0.4.6 A4: the worker answered "Model not installed"; true only the first time (log once
+    /// per source until a transcript works again).
+    pub fn note_model_missing(&self) -> bool {
+        !self.model_missing_logged.swap(true, Ordering::AcqRel)
     }
 
     /// 0.4.6 A3: the drop warning is on (20 % on, below 10 % off).
@@ -1604,10 +1613,20 @@ impl Transcriber {
         ct: &CancelToken,
     ) {
         let res = match self.transcribe_with_retry(src, samples, clear_gen, tok) {
-            Ok(Some(r)) => r,
+            Ok(Some(r)) => {
+                src.model_missing_logged.store(false, Ordering::Release);
+                r
+            }
             Ok(None) => return,
             Err(e) => {
-                if cleared.is_cancelled() && !ct.is_cancelled() {
+                // 0.4.6 A4 (F7): models missing: one warning per source, then debug only.
+                let model_missing = e.contains("Model not installed");
+                if model_missing && !ct.is_cancelled() && !src.note_model_missing() {
+                    AgentLog::debug(&format!(
+                        "transcribe {}: speech models not installed, segment dropped",
+                        src.source()
+                    ));
+                } else if cleared.is_cancelled() && !ct.is_cancelled() {
                     AgentLog::debug(&format!(
                         "transcribe {}: segment cleared (panic or purge) while it waited",
                         src.source()
