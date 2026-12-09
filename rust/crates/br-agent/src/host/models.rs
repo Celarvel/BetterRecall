@@ -55,7 +55,7 @@ pub fn settings_needs(models_dir: &Path, catalog: &Catalog, s: &br_contracts::Se
     };
     if Edition::parse(&s.inference.edition) != Edition::Lite {
         let w = s.audio.whisper_model.trim().to_ascii_lowercase();
-        if br_contracts::whisper_models::MODELS.contains(&w.as_str()) {
+        if (s.audio.system || s.audio.mic) && br_contracts::whisper_models::MODELS.contains(&w.as_str()) {
             for id in [
                 br_contracts::whisper_models::VAD_COMPONENT,
                 br_contracts::whisper_models::component_id(&w),
@@ -717,6 +717,13 @@ mod tests {
         let mut s = br_contracts::Settings::default();
         assert!(settings_needs(&base, &cat, &s).components.is_empty());
         s.audio.whisper_model = "small".to_string();
+        s.audio.system = false;
+        s.audio.mic = false;
+        assert!(
+            settings_needs(&base, &cat, &s).components.is_empty(),
+            "no speech model is needed while audio is off"
+        );
+        s.audio.mic = true;
         s.inference.embedding_model = "siglip2".to_string();
         let n = settings_needs(&base, &cat, &s);
         let ids: Vec<&str> = n.components.keys().map(String::as_str).collect();

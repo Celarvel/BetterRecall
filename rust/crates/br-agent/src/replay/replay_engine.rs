@@ -306,16 +306,23 @@ impl ReplayEngine {
         if fit < kbps as i64 { fit as i32 } else { kbps }
     }
 
-    pub fn mode_uncapped(s: &br_contracts::Settings) -> bool {
+    pub fn mode_uncapped(
+        s: &br_contracts::Settings,
+        ctx: &br_contracts::performance::PerfContext,
+    ) -> bool {
         matches!(
-            br_contracts::performance::PerfMode::parse(&s.performance.mode),
+            br_contracts::performance::active_mode(&s.performance, ctx),
             br_contracts::performance::PerfMode::High
                 | br_contracts::performance::PerfMode::Highest
                 | br_contracts::performance::PerfMode::FullSteam
         )
     }
 
-    pub fn reserve_bytes(s: &br_contracts::Settings, outputs: i32) -> i64 {
+    pub fn reserve_bytes(
+        s: &br_contracts::Settings,
+        outputs: i32,
+        ctx: &br_contracts::performance::PerfContext,
+    ) -> i64 {
         if s.replay.enabled {
             let streams = if s.replay.layout.eq_ignore_ascii_case("perMonitor") {
                 outputs.max(1)
@@ -327,7 +334,7 @@ impl ReplayEngine {
                 kbps,
                 s.replay.seconds,
                 streams,
-                Self::ring_budget_bytes(Self::mode_uncapped(s)),
+                Self::ring_budget_bytes(Self::mode_uncapped(s, ctx)),
             );
             Self::locked_bytes(kbps, s.replay.seconds, streams)
         } else if s.audio.system || s.audio.mic {

@@ -2617,7 +2617,8 @@ impl AgentApi for MockAgent {
             "needed" => {
                 let lite = st.settings.inference.edition.trim() == "lite";
                 let whisper = st.settings.audio.whisper_model.trim().to_ascii_lowercase();
-                if !lite && br_contracts::whisper_models::MODELS.contains(&whisper.as_str()) {
+                let audio_on = st.settings.audio.system || st.settings.audio.mic;
+                if !lite && audio_on && br_contracts::whisper_models::MODELS.contains(&whisper.as_str()) {
                     for id in [
                         br_contracts::whisper_models::VAD_COMPONENT,
                         br_contracts::whisper_models::component_id(&whisper),

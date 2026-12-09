@@ -73,6 +73,7 @@ pub struct CaptureService {
     keyframes_paused: BoolProvider,
     replay_paused_fn: BoolProvider,
     samples_paused: Option<BoolProvider>,
+    perf_context: Option<PerfContextProvider>,
     guard: Arc<GuardrailService>,
     pipeline: Option<Arc<KeyframePipeline>>,
     redactions: Option<Arc<RedactionMasks>>,
@@ -115,9 +116,12 @@ pub struct CaptureService {
     borderless: Arc<BorderlessGate>,
 }
 
+pub type PerfContextProvider = Arc<dyn Fn() -> br_contracts::performance::PerfContext + Send + Sync>;
+
 pub struct CaptureServiceOptions {
     pub lock_memory: bool,
     pub samples_paused: Option<BoolProvider>,
+    pub perf_context: Option<PerfContextProvider>,
     pub monitor_selection_file: Option<PathBuf>,
     pub loopback: Option<Arc<LoopbackHub>>,
 }
@@ -204,6 +208,7 @@ impl CaptureService {
             CaptureServiceOptions {
                 lock_memory,
                 samples_paused: None,
+                perf_context: None,
                 monitor_selection_file: None,
                 loopback: None,
             },
@@ -236,6 +241,7 @@ impl CaptureService {
             keyframes_paused,
             replay_paused_fn: replay_paused,
             samples_paused: opts.samples_paused,
+            perf_context: opts.perf_context,
             guard,
             pipeline: pipeline.clone(),
             redactions,
@@ -827,7 +833,10 @@ impl CaptureService {
                 resolution: r.resolution.clone(),
                 scale_percent: r.scale_percent,
                 lock_memory: self.lock_memory.load(Ordering::Acquire),
-                uncapped: ReplayEngine::mode_uncapped(&s),
+                uncapped: ReplayEngine::mode_uncapped(
+                    &s,
+                    &self.perf_context.as_ref().map(|f| f()).unwrap_or_default(),
+                ),
             });
             let rp = (self.replay_paused_fn)();
             self.replay_paused_cached.store(rp, Ordering::Release);

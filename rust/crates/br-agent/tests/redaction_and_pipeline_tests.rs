@@ -3773,17 +3773,18 @@ fn mask_only_grab_never_becomes_a_keyframe() {
     mask.request.title = String::new();
     mask.request.exe_path = String::new();
     pipe.post(mask);
-    assert_eq!(1, pipe.superseded());
+    assert_eq!(0, pipe.superseded(), "a mask refresh never replaces a pending keyframe");
     reader.release();
     assert!(until(
-        || reader.calls.load(Ordering::Acquire) == 2,
+        || reader.calls.load(Ordering::Acquire) == 3,
         Duration::from_secs(5)
     ));
+    assert!(until(|| pipe.kept() >= 2, Duration::from_secs(5)), "the allowed app's keyframe is stored");
     assert!(
-        !until(|| pipe.kept() >= 2, Duration::from_millis(500)),
+        !until(|| pipe.kept() >= 3, Duration::from_millis(500)),
         "a grab taken while the foreground was denied is not stored"
     );
-    assert_eq!(1, pipe.kept());
+    assert_eq!(2, pipe.kept());
     pipe.stop();
 }
 

@@ -2994,7 +2994,7 @@ impl RealState {
             target_ms,
             br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
         );
-        if let Some(m) = manifest.as_ref() {
+        if let Some(m) = manifest.clone() {
             let pick_files = picked.and_then(|i| {
                 let p = br_contracts::model_pick::ModelPick::of(
                     br_contracts::model_pick::KIND_OCR,
@@ -3017,8 +3017,10 @@ impl RealState {
                 files.retain(|f| !choice.contains(&f.as_str()));
                 files.extend(pf.iter().map(|f| (*f).to_string()));
             }
-            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
-            crate::models::needs::used(m, &refs);
+            self.write_or_defer(Box::new(move || {
+                let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+                crate::models::needs::used(&m, &refs);
+            }));
         }
         for r in &rows {
             Log::info(&format!(

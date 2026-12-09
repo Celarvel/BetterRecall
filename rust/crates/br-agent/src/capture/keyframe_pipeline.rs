@@ -881,6 +881,11 @@ impl KeyframePipeline {
             .map(|(i, _)| i)
     }
 
+    fn carries_keyframe(g: &KeyframeGrab) -> bool {
+        let r = &g.request;
+        !r.mask_only && (r.keyframe || r.trigger || r.force)
+    }
+
     fn merge_superseded(next: &mut KeyframeGrab, old: &KeyframeGrab) {
         let (n, o) = (&mut next.request, &old.request);
         if n.mask_only {
@@ -1085,12 +1090,20 @@ impl KeyframePipeline {
                 Some(monitor)
             } else {
                 let mut lost = None;
-                if let Some(pos) = ch.slots.iter().position(|g| g.monitor == monitor) {
+                let mask_only = grab.request.mask_only;
+                let mut replaced = false;
+                while let Some(pos) = ch
+                    .slots
+                    .iter()
+                    .position(|g| g.monitor == monitor && (!mask_only || !Self::carries_keyframe(g)))
+                {
                     let old = ch.slots.remove(pos);
                     Self::merge_superseded(&mut grab, &old);
                     self.inner.superseded.fetch_add(1, Ordering::AcqRel);
+                    replaced = true;
                     drop(old);
-                } else if ch.slots.len() >= Self::CHANNEL_CAPACITY {
+                }
+                if !replaced && ch.slots.len() >= Self::CHANNEL_CAPACITY {
                     let old = ch.slots.remove(0);
                     ms.queued.remove(&old.monitor);
                     self.inner
@@ -1099,7 +1112,8 @@ impl KeyframePipeline {
                     drop(old);
                 }
                 ch.slots.push(grab);
-                ms.queued.insert(monitor, (1, grab_ticks));
+                let count = ch.slots.iter().filter(|g| g.monitor == monitor).count();
+                ms.queued.insert(monitor, (count, grab_ticks));
                 if ms.worker_starting {
                     self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
                 }
@@ -1642,7 +1656,15 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
                 None
             } else if let Some(i) = KeyframePipeline::pick_next(&ch.slots) {
                 let g = ch.slots.remove(i);
-                ms.queued.remove(&g.monitor);
+                match ch.slots.iter().filter(|s| s.monitor == g.monitor).map(|s| s.grab_ticks).max() {
+                    Some(ticks) => {
+                        let left = ch.slots.iter().filter(|s| s.monitor == g.monitor).count();
+                        ms.queued.insert(g.monitor, (left, ticks));
+                    }
+                    None => {
+                        ms.queued.remove(&g.monitor);
+                    }
+                }
                 Some((g, gen_now))
             } else {
                 None

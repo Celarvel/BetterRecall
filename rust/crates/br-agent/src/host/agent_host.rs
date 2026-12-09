@@ -1711,7 +1711,11 @@ impl AgentHost {
             } else {
                 1
             };
-            MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(&s, outputs));
+            MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(
+                &s,
+                outputs,
+                &self.core.settings().perf_context(),
+            ));
         }
         if let Some(guard) = self.guard() {
             let me_pg = Arc::downgrade(self);
@@ -1735,6 +1739,7 @@ impl AgentHost {
             let me_kf = Arc::downgrade(self);
             let me_rp = Arc::downgrade(self);
             let pause_samples = self.pause.clone();
+            let me_pc = Arc::downgrade(self);
             let cap = CaptureService::with_options(
                 Arc::new(move || me_s.upgrade().map(|h| h.settings()).unwrap_or_default()),
                 Arc::new(move || {
@@ -1763,6 +1768,9 @@ impl AgentHost {
                 CaptureServiceOptions {
                     lock_memory: lock_mem,
                     samples_paused: Some(Arc::new(move || pause_samples.continuous_paused(true))),
+                    perf_context: Some(Arc::new(move || {
+                        me_pc.upgrade().map(|h| h.core.settings().perf_context()).unwrap_or_default()
+                    })),
                     monitor_selection_file: Some(self.opt.home.join(MonitorSelection::FILE_NAME)),
                     loopback: Some(self.loopback.clone()),
                 },

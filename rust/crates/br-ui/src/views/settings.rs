@@ -1286,7 +1286,7 @@ impl SettingsShellView {
             &self.editor.working,
             d.key.starts_with("audio.") && self.agent.status().audio.models_missing,
         );
-        let dev_locked = dev_mode_locks(d.key, self.dev_mode_active());
+        let dev_locked = dev_mode_locks(d.key, || self.dev_mode_active());
         let enabled = d.is_enabled(&self.editor.working) && audio_reason.is_none() && !dev_locked;
         let dev_caption = (dev_locked
             && d.key == "security.requireUnlock"
@@ -1409,7 +1409,7 @@ impl SettingsShellView {
             }
             SettingKind::Bool => {
                 let checked = get_bool(self.displayed_settings(d.key), d.key)
-                    && !dev_mode_locks(d.key, self.dev_mode_active());
+                    && !dev_mode_locks(d.key, || self.dev_mode_active());
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
@@ -4758,8 +4758,8 @@ fn password_dialog_text(hello_available: bool) -> &'static str {
     }
 }
 
-fn dev_mode_locks(key: &str, dev_active: bool) -> bool {
-    dev_active && matches!(key, "security.requireUnlock" | "security.unlockMethod")
+fn dev_mode_locks(key: &str, dev_active: impl FnOnce() -> bool) -> bool {
+    matches!(key, "security.requireUnlock" | "security.unlockMethod") && dev_active()
 }
 
 #[cfg(test)]
@@ -4768,10 +4768,10 @@ mod password_text_tests {
 
     #[test]
     fn developer_mode_locks_only_the_unlock_settings() {
-        assert!(super::dev_mode_locks("security.requireUnlock", true));
-        assert!(super::dev_mode_locks("security.unlockMethod", true));
-        assert!(!super::dev_mode_locks("security.requireUnlock", false));
-        assert!(!super::dev_mode_locks("privacy.denyProcesses", true));
+        assert!(super::dev_mode_locks("security.requireUnlock", || true));
+        assert!(super::dev_mode_locks("security.unlockMethod", || true));
+        assert!(!super::dev_mode_locks("security.requireUnlock", || false));
+        assert!(!super::dev_mode_locks("privacy.denyProcesses", || true));
     }
 
     #[test]
