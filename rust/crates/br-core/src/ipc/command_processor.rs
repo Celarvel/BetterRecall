@@ -572,7 +572,7 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 30] = [
+    const UI_ONLY_VERBS: [&'static str; 31] = [
         "unlock",
         "confirm-presence",
         "hello-owner",
