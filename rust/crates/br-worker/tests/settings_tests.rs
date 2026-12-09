@@ -206,6 +206,17 @@ fn a_key_of_the_wrong_type_keeps_only_that_default() {
     assert_eq!(512, parsed.index.dim);
 }
 
+#[test]
+fn a_bad_key_elsewhere_keeps_capture_and_performance_sections() {
+    let parsed = WorkerSettings::parse(
+        r#"{ "inference": { "idleExitS": "soon" }, "capture": { "intervalMs": 4500, "monitors": [2] }, "performance": { "mode": "eco" } }"#,
+    )
+    .expect("parse");
+    assert_eq!(4500, parsed.capture.interval_ms);
+    assert_eq!(vec![2], parsed.capture.monitors);
+    assert_eq!("eco", parsed.performance.mode);
+}
+
 
 #[test]
 fn agent_settings_input_wins_over_settings_json_and_fails_closed() {

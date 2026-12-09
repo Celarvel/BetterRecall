@@ -67,10 +67,16 @@ pub fn layout_dir() -> Option<PathBuf> {
             p.display(),
             InstallLayout::AGENT_EXE
         );
+        crate::worker::assert_layout_version(&p, &p.join(InstallLayout::AGENT_EXE));
         return Some(p);
     }
     let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\..\artifacts\dev");
-    dev.join(InstallLayout::AGENT_EXE).is_file().then_some(dev)
+    let agent = dev.join(InstallLayout::AGENT_EXE);
+    if !agent.is_file() {
+        return None;
+    }
+    crate::worker::assert_layout_version(&dev, &agent);
+    Some(dev)
 }
 
 fn full_worker() -> bool {

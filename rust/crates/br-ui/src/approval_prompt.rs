@@ -177,7 +177,7 @@ impl Render for PromptView {
             if a.id == "deny" {
                 b = b.accent().focus_handle(self.deny_focus.clone());
             }
-            buttons = buttons.child(div().flex_1().child(b));
+            buttons = buttons.child(div().flex_1().min_w_0().child(b));
         }
         let paragraphs: Vec<String> = self
             .spec
@@ -263,7 +263,7 @@ pub fn run() -> ! {
                 display_id: display,
                 is_resizable: false,
                 is_minimizable: false,
-                show: true,
+                show: false,
                 focus: true,
                 ..Default::default()
             };
@@ -281,6 +281,9 @@ pub fn run() -> ! {
                 });
                 let view = cx.new(|cx| PromptView::new(spec_for_view, cx));
                 let focus = view.read(cx).deny_focus.clone();
+                if let Some(hwnd) = platform::hwnd_from_window(window) {
+                    platform::show_hwnd(hwnd);
+                }
                 window.focus(&focus, cx);
                 window.activate();
                 cx.new(|cx| Root::new(view, window, cx))

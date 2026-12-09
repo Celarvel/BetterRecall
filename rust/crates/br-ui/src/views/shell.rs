@@ -36,6 +36,7 @@ use crate::mock::{
     status_detail_parts, status_state_parts,
 };
 use crate::views::about::{AboutEvent, AboutView};
+use crate::views::presence::PresencePrompt;
 use crate::views::donate::DonateFocus;
 use crate::views::audit::AuditView;
 use crate::views::bench::BenchView;
@@ -102,6 +103,7 @@ pub struct MainShell {
     last_warning_codes: Vec<String>,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
+    home_presence: PresencePrompt,
     start_busy: bool,
     reset_confirm_open: bool,
     border_dialog: Option<WarningBanner>,
@@ -141,6 +143,7 @@ pub struct MainShell {
     donate_after_onboarding: bool,
     bench_was_running: bool,
     bench_offer: bool,
+    bench_after_unlock: bool,
     no_shell: bool,
     focus_handle: FocusHandle,
     nav_toggle_focus: FocusHandle,
@@ -267,6 +270,14 @@ impl MainShell {
             )
         });
 
+        let weak_timeline_unlock = cx.entity().downgrade();
+        timeline_view.update(cx, |v, _| {
+            v.set_on_unlock(Rc::new(move |window, cx| {
+                let _ = weak_timeline_unlock
+                    .update(cx, |this, cx| this.show_unlock_overlay(window, cx));
+            }));
+        });
+
         let weak_settings_unlock = cx.entity().downgrade();
         settings_view.update(cx, |v, _| {
             v.set_on_unlock(Rc::new(move |window, cx| {
@@ -305,6 +316,7 @@ impl MainShell {
                     let _ = weak_for_unlock.update(cx, |this, cx| {
                         this.explicit_unlock_overlay = false;
                         this.reload_active_data_page(window, cx);
+                        this.run_bench_after_unlock(cx);
                         (this.on_settings_changed)(window, cx);
                         this.maybe_show_deferred_donate(window, cx);
                         cx.notify();
@@ -414,6 +426,14 @@ impl MainShell {
             }
             cx.notify();
         }));
+        let home_presence = PresencePrompt::new(window, cx);
+        subscriptions.push(home_presence.subscribe_enter(
+            |v: &mut Self| &mut v.home_presence,
+            agent.clone(),
+            Self::home_presence_done,
+            window,
+            cx,
+        ));
 
         let initial_page = if args.mock_firstrun && !args.page_explicit {
             Page::Consent
@@ -473,6 +493,7 @@ impl MainShell {
             last_warning_codes: Vec::new(),
             action_bar: None,
             home_error: None,
+            home_presence,
             start_busy: false,
             reset_confirm_open: false,
             border_dialog: None,
@@ -514,6 +535,7 @@ impl MainShell {
             donate_after_onboarding: false,
             bench_was_running: false,
             bench_offer: false,
+            bench_after_unlock: false,
             no_shell,
             focus_handle,
             nav_toggle_focus,
@@ -630,10 +652,20 @@ impl MainShell {
         } else {
             self.explicit_unlock_overlay = false;
             self.reload_active_data_page(window, cx);
+            self.run_bench_after_unlock(cx);
             self.maybe_show_deferred_donate(window, cx);
             self.check_bench_offer(cx);
         }
         cx.notify();
+    }
+
+    fn run_bench_after_unlock(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.bench_after_unlock)
+            && self.active_page == Page::Bench
+            && !self.agent.status().locked
+        {
+            self.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+        }
     }
 
     fn drop_data_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -787,13 +819,37 @@ impl MainShell {
         );
     }
 
+    fn home_presence_done(
+        &mut self,
+        res: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.home_error = res.err();
+        (self.on_settings_changed)(window, cx);
+        cx.notify();
+    }
+
     fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
+        if let HomeAgentCall::SetBool(key, value) = call {
+            self.home_error = None;
+            PresencePrompt::set_bool_with_presence(
+                |v: &mut Self| &mut v.home_presence,
+                self.agent.clone(),
+                key.to_string(),
+                value,
+                Self::home_presence_done,
+                window,
+                cx,
+            );
+            return;
+        }
         self.run_agent_call(
             move |agent| match call {
                 HomeAgentCall::Pause => agent.pause(None),
                 HomeAgentCall::Resume => agent.resume(),
                 HomeAgentCall::Lock => agent.lock(),
-                HomeAgentCall::SetBool(key, value) => agent.set_bool_setting(key, value).map(|_| ()),
+                HomeAgentCall::SetBool(..) => Ok(()),
                 HomeAgentCall::ReindexStop => agent.reindex_stop().map(|_| ()),
             },
             |this, res, window, cx| {
@@ -1706,12 +1762,24 @@ impl Render for MainShell {
                             )
                             .secondary_action(
                                 tr("Ignore all"),
-                                cx.listener(|this, _, _window, cx| {
-                                    let agent = this.agent.clone();
-                                    cx.background_spawn(async move {
-                                        let _ = agent.os_integrity_ignore_all();
-                                    })
-                                    .detach();
+                                cx.listener(|this, _, window, cx| {
+                                    this.run_agent_call(
+                                        |agent| agent.os_integrity_ignore_all().map(|_| ()),
+                                        |this, res, window, cx| match res {
+                                            Ok(()) => {}
+                                            Err(e) if e.kind == AgentErrorKind::Locked => {
+                                                this.show_unlock_overlay(window, cx);
+                                            }
+                                            Err(e) => {
+                                                this.action_bar = Some((
+                                                    InfoBarSeverity::Error,
+                                                    friendly_error_text(e.kind, Some(&e.message)),
+                                                ));
+                                            }
+                                        },
+                                        window,
+                                        cx,
+                                    );
                                 }),
                             );
                     }
@@ -1871,7 +1939,11 @@ impl Render for MainShell {
                         cx.listener(|this, _, window, cx| {
                             this.hide_bench_offer(cx);
                             this.navigate(Page::Bench, None, window, cx);
-                            this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+                            if this.agent.status().locked {
+                                this.bench_after_unlock = true;
+                            } else {
+                                this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+                            }
                         }),
                     );
                     d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
@@ -2060,6 +2132,19 @@ impl Render for MainShell {
             .when_some(self.border_dialog.clone(), |d, b| {
                 d.child(self.render_border_dialog(&t, b, win_build, cx))
             })
+            .when_some(
+                self.home_presence.render(
+                    "home-presence-dlg",
+                    "home-presence-box",
+                    |v: &mut Self| &mut v.home_presence,
+                    self.agent.clone(),
+                    Self::home_presence_done,
+                    &t,
+                    window,
+                    cx,
+                ),
+                |d, dlg| d.child(dlg),
+            )
             .when(self.reset_confirm_open, |d| {
                 d.child(crate::motion::fade_in(
                     div()

@@ -737,24 +737,29 @@ impl LauncherView {
                 None => (len > 0).then_some(0),
             };
             self.set_selected_index(next_sel, cx);
-            if self.viewer.is_some() {
-                match next_sel {
-                    Some(i) => {
-                        if let Some(v) = self.viewer.as_mut() {
-                            v.last_index = i;
-                        }
-                        self.pin_viewer_keyframes(cx);
-                        self.fetch_viewer_info(cx);
-                    }
-                    None => {
-                        self.viewer = None;
-                        self.thumbs.set_pinned(std::collections::HashSet::new());
-                    }
-                }
-            }
+            self.sync_viewer_after_removal(next_sel, cx);
 
         }
         cx.notify();
+    }
+
+    fn sync_viewer_after_removal(&mut self, next_sel: Option<usize>, cx: &mut Context<Self>) {
+        if self.viewer.is_none() {
+            return;
+        }
+        match next_sel {
+            Some(i) => {
+                if let Some(v) = self.viewer.as_mut() {
+                    v.last_index = i;
+                }
+                self.pin_viewer_keyframes(cx);
+                self.fetch_viewer_info(cx);
+            }
+            None => {
+                self.viewer = None;
+                self.thumbs.set_pinned(std::collections::HashSet::new());
+            }
+        }
     }
 
     fn schedule_thumb_fetch(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1645,10 +1650,13 @@ impl LauncherView {
                                 }
                             });
                         this.set_selected_index(next_sel, cx);
+                        this.sync_viewer_after_removal(next_sel, cx);
                         this.load_facets(cx);
                         this.message_text = trf("Deleted {0} captures.", &[&purged]);
 
-                        if this.flat_results.is_empty() {
+                        if let Some(v) = this.viewer.as_ref() {
+                            window.focus(&v.focus, cx);
+                        } else if this.flat_results.is_empty() {
                             this.focus_search(window, cx);
                         } else {
                             this.focus_region = FocusRegion::Results;

@@ -31,7 +31,8 @@ use crate::mock::{
     DescribePreview, format_date_time_g, friendly_server_error, provider_display_name,
 };
 use crate::views::templates::{
-    CaptureImageSource, SharedImage, decode_wire_image, flush_retired_images_later,
+    CaptureImageSource, LiveImage, SharedImage, decode_wire_image, flush_retired_images_later,
+    spawn_live_image_fetch,
 };
 use crate::views::chat_view::ChatView;
 use crate::i18n::{tr, trf};
@@ -59,6 +60,8 @@ struct ChatContextMenu {
     x: f32,
     y: f32,
 }
+
+const CHAT_DETAIL_OVERLAY_W: f32 = 900.0;
 
 pub struct ChatPageView {
     agent: Arc<dyn AgentApi>,
@@ -159,6 +162,7 @@ impl ChatPageView {
         self.chat_view.update(cx, |v, cx| v.reset(window, cx));
         self.detail.clear();
         self.detail_open = false;
+        self.release_detail_keyframe();
         self.selected_id = None;
         self.context_menu = None;
         self.close_dialog();
@@ -278,6 +282,7 @@ impl ChatPageView {
         }) {
             self.detail.clear();
             self.detail_open = false;
+            self.release_detail_keyframe();
         }
         if self.chat_view.update(cx, |v, cx| v.apply_removed(e, cx)) {
             self.selected_id = None;
@@ -376,6 +381,10 @@ impl ChatPageView {
         cx.notify();
     }
 
+    fn release_detail_keyframe(&mut self) {
+        self.thumbs.release_keyframes_outside(&std::collections::HashSet::new());
+    }
+
     fn open_source_detail(&mut self, src: ChatSource, cx: &mut Context<Self>) {
         let now = self.agent.now();
         let meta = crate::mock::CaptureMeta {
@@ -405,6 +414,19 @@ impl ChatPageView {
             return;
         }
         let id = item.id.clone();
+        let keep: std::collections::HashSet<String> =
+            [ThumbnailCache::keyframe_key(&id)].into_iter().collect();
+        self.thumbs.release_keyframes_outside(&keep);
+        if !item.is_audio() {
+            spawn_live_image_fetch(
+                &self.agent,
+                &mut self.thumbs,
+                LiveImage::Keyframe,
+                id.clone(),
+                cx,
+                |v: &mut Self| &mut v.thumbs,
+            );
+        }
         self.detail.set_item(Some(item), String::new(), None);
         self.detail_open = true;
         cx.notify();
@@ -614,6 +636,12 @@ impl Render for ChatPageView {
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let narrow = viewport_w < 1160.0;
         let sidebar_w = if narrow { 200.0 } else { 260.0 };
+        let detail_overlay = viewport_w < CHAT_DETAIL_OVERLAY_W;
+        let detail_w = if detail_overlay {
+            (viewport_w - 24.0).clamp(260.0, 380.0)
+        } else {
+            380.0
+        };
         let ai_on = self.agent.settings().ai.enabled;
         let hover_bg = t.subtle_fill_secondary;
         let sel_bg = t.subtle_fill_secondary;
@@ -771,15 +799,15 @@ impl Render for ChatPageView {
             .child(div().flex_1().min_w_0().min_h_0().child(self.chat_view.clone()));
 
         let detail_pane = self.detail_open.then(|| {
-            let detail_img = self.detail.item.as_ref().and_then(|item| {
-                (!item.is_audio()).then(|| {
-                    self.thumbs.resolve(
-                        self.assets_dir.as_deref(),
-                        &item.id,
-                        &item.app,
-                        &item.title,
-                    )
-                })
+            let is_live = self.agent.is_live();
+            let detail_img = self.detail.item.as_ref().filter(|i| !i.is_audio()).and_then(|item| {
+                self.thumbs.resolve_keyframe_nonblocking(
+                    is_live,
+                    self.assets_dir.as_deref(),
+                    &item.id,
+                    &item.app,
+                    &item.title,
+                )
             });
             let on_nav = self.on_navigate.clone();
             let weak_desc = cx.entity().downgrade();
@@ -808,15 +836,18 @@ impl Render for ChatPageView {
                 &self.detail,
                 detail_img,
                 show_describe,
-                380.0,
+                detail_w,
                 &t,
                 callbacks,
             );
 
             v_flex()
-                .w(px(380.0))
+                .w(px(detail_w))
                 .h_full()
                 .flex_shrink_0()
+                .when(detail_overlay, |d| {
+                    d.absolute().top(px(0.0)).right(px(0.0)).bottom(px(0.0))
+                })
                 .bg(t.layer_fill_default)
                 .border_l_1()
                 .border_color(t.card_stroke_default)
@@ -830,6 +861,7 @@ impl Render for ChatPageView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.detail.clear();
                                 this.detail_open = false;
+                                this.release_detail_keyframe();
                                 cx.notify();
                             })),
                     ),
@@ -968,6 +1000,7 @@ impl Render for ChatPageView {
                     })
                     .child(
                     h_flex()
+                        .relative()
                         .flex_1()
                         .w_full()
                         .min_w_0()

@@ -46,7 +46,9 @@ pub fn layout_dir() -> Result<PathBuf, String> {
             "the default".to_string(),
         ),
     };
-    if InstallLayout::full(&dir, InstallLayout::WORKER_EXE).is_file() {
+    let worker = InstallLayout::full(&dir, InstallLayout::WORKER_EXE);
+    if worker.is_file() {
+        assert_layout_version(&dir, &worker);
         Ok(dir)
     } else {
         Err(format!(
@@ -55,6 +57,36 @@ pub fn layout_dir() -> Result<PathBuf, String> {
             InstallLayout::WORKER_EXE
         ))
     }
+}
+
+pub fn exe_product_version(exe: &Path) -> Option<String> {
+    let bytes = std::fs::read(exe).ok()?;
+    let key: Vec<u8> = "ProductVersion\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let at = bytes.windows(key.len()).rposition(|w| w == key.as_slice())? + key.len();
+    let value: Vec<u16> = bytes[at..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .skip_while(|&u| u == 0)
+        .take_while(|&u| u != 0)
+        .collect();
+    (!value.is_empty()).then(|| String::from_utf16_lossy(&value))
+}
+
+pub fn assert_layout_version(layout: &Path, exe: &Path) {
+    let want = env!("CARGO_PKG_VERSION");
+    let got = exe_product_version(exe);
+    assert!(
+        got.as_deref() == Some(want),
+        "stale layout: {} is version {} but the tests are {want}; rebuild it with python Scripts/dev_build.py \
+         (or point {LAYOUT_ENV} at a fresh build)",
+        layout.display(),
+        got.as_deref().unwrap_or("unknown"),
+    );
 }
 
 #[macro_export]

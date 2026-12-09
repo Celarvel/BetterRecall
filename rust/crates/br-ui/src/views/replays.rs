@@ -790,8 +790,9 @@ impl ReplaysView {
 }
 
 pub fn inapp_player_size(vp_w: f32, vp_h: f32) -> (f32, f32) {
-    let w = (vp_w - 160.0).clamp(480.0, 960.0);
-    let h = (w * 9.0 / 16.0).clamp(270.0, 520.0);
+    let fit_w = (vp_w - 48.0 - 2.0 * 24.0).max(160.0);
+    let w = (vp_w - 160.0).clamp(480.0, 960.0).min(fit_w);
+    let h = (w * 9.0 / 16.0).min(520.0);
     let max_h = (vp_h - 390.0).max(150.0);
     if h <= max_h {
         (w, h)
@@ -1131,6 +1132,8 @@ mod tests {
         assert!(h <= 720.0 - 390.0 + 0.01, "{h}");
         assert!((w / h - 16.0 / 9.0).abs() < 0.01);
         assert_eq!(150.0, inapp_player_size(1280.0, 400.0).1);
+        let (w, _) = inapp_player_size(500.0, 900.0);
+        assert!(w + 48.0 <= 500.0 - 48.0, "{w}");
     }
 
     #[test]

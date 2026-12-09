@@ -1162,6 +1162,16 @@ fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> std:
 }
 
 #[test]
+fn worker_exe_embeds_a_utf8_active_code_page_manifest() {
+    let bytes = std::fs::read(env!("CARGO_BIN_EXE_br-worker")).expect("worker exe");
+    let needle = b">UTF-8</activeCodePage>";
+    assert!(
+        bytes.windows(needle.len()).any(|w| w == needle),
+        "worker exe has no UTF-8 activeCodePage manifest"
+    );
+}
+
+#[test]
 fn worker_exe_exits_2_on_bad_settings_stdin() {
     use std::io::Write;
     use std::process::Stdio;

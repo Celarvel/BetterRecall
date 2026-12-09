@@ -2131,19 +2131,23 @@ impl SettingsShellView {
                     })
                     .child(
                         h_flex()
+                            .w_full()
+                            .flex_wrap()
                             .gap(px(8.0))
                             .items_center()
                             .child(
-                                render_fluent_text_box(
-                                    "settings-ai-key-box",
-                                    &self.ai_key_input,
-                                    false,
-                                    true,
-                                    Some(280.0),
-                                    window,
-                                    cx,
-                                )
-                                .w(px(280.0)),
+                                div().flex_1().min_w(px(160.0)).max_w(px(280.0)).child(
+                                    render_fluent_text_box(
+                                        "settings-ai-key-box",
+                                        &self.ai_key_input,
+                                        false,
+                                        true,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
+                                    .w_full(),
+                                ),
                             )
                             .child(
                                 FluentButton::new("settings-ai-key-save")
@@ -2239,11 +2243,13 @@ impl SettingsShellView {
                     .unwrap_or(0);
                 (labels, vals, idx, 180.0)
             } else {
+                let shown = self.displayed_settings(key);
                 let cur = if d.kind == SettingKind::IntChoice {
-                    get_int(&self.editor.working, key).to_string()
+                    get_int(shown, key).to_string()
                 } else {
-                    get_string(&self.editor.working, key)
+                    get_string(shown, key)
                 };
+                let cur = shown_choice(key, &cur, self.pw_status.hello_available);
                 let ctx = self.offer_ctx();
                 let offered: Vec<_> = d
                     .choices
@@ -4295,7 +4301,7 @@ impl Render for SettingsShellView {
                 let search_focused =
                     gpui::Focusable::focus_handle(search, cx).is_focused(window);
                 let st = SettingsKeyState {
-                    dialog: this.dialog.is_some(),
+                    dialog: this.dialog.is_some() || this.bypass.key.is_some(),
                     dropdown: this.open_dropdown.is_some(),
                     overflow: this.overflow_open,
                     search_list: this.search_open,
@@ -4306,7 +4312,13 @@ impl Render for SettingsShellView {
                 let key = ev.keystroke.key.as_str();
                 match settings_key_action(key, m.control, m.alt, m.shift, st) {
                     SettingsKey::Save => this.save_changes(window, cx),
-                    SettingsKey::CloseDialog => this.dialog = None,
+                    SettingsKey::CloseDialog => {
+                        if this.dialog.is_some() {
+                            this.dialog = None;
+                        } else {
+                            this.bypass.close(window, cx);
+                        }
+                    }
                     SettingsKey::CloseDropdown => this.open_dropdown = None,
                     SettingsKey::CloseOverflow => this.overflow_open = false,
                     SettingsKey::CloseSearchList => this.search_open = false,

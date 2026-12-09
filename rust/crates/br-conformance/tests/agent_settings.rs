@@ -112,6 +112,6 @@ fn settings_set_rejects_out_of_range_unknown_keys_and_bad_json() {
     assert_eq!(err("settings set {not json").as_deref(), Some("Invalid JSON."));
     assert_eq!(
         err("settings").as_deref(),
-        Some("Usage: settings get | settings set <json> | settings reset")
+        Some("Usage: settings get | settings effective | settings set <json> | settings reset")
     );
 }
