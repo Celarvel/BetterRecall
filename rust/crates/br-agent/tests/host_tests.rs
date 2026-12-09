@@ -526,6 +526,21 @@ fn manual_clear_is_not_an_expiry() {
 }
 
 #[test]
+fn embedding_and_reindex_pause_on_panic_and_bench() {
+    for reason in ["panic", "bench", "keylocked", "consent"] {
+        let p = PauseController::new();
+        assert!(!AgentHost::embedding_paused(&p));
+        p.set(reason, None);
+        assert!(AgentHost::embedding_paused(&p), "{reason}");
+        assert!(AgentHost::reindex_paused(&p), "{reason}");
+    }
+    let p = PauseController::new();
+    p.set("user", None);
+    assert!(!AgentHost::embedding_paused(&p));
+    assert!(AgentHost::reindex_paused(&p));
+}
+
+#[test]
 fn guard_probes_stay_on_while_audio_is_captured() {
     let p = PauseController::new();
     let mut s = Settings::default();

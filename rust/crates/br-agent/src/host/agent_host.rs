@@ -1054,11 +1054,7 @@ impl AgentHost {
                 }
             }),
             Arc::new(move || {
-                gpu_yield_for_sched.pausing()
-                    || pause_for_sched.has("consent")
-                    || pause_for_sched.has("keylocked")
-                    || pause_for_sched.has("keylost")
-                    || pause_for_sched.has("storeerror")
+                gpu_yield_for_sched.pausing() || Self::embedding_paused(&pause_for_sched)
             }),
             Some(Arc::new(move || {
                 me_for_dim
@@ -1102,14 +1098,7 @@ impl AgentHost {
                 }
             }),
             Arc::new(move || {
-                gpu_yield_for_rx.pausing()
-                    || pause_for_rx.has("user")
-                    || pause_for_rx.has("ipc")
-                    || pause_for_rx.has("mcp")
-                    || pause_for_rx.has("consent")
-                    || pause_for_rx.has("keylocked")
-                    || pause_for_rx.has("keylost")
-                    || pause_for_rx.has("storeerror")
+                gpu_yield_for_rx.pausing() || Self::reindex_paused(&pause_for_rx)
             }),
             Arc::new(move || {
                 if let Some(sc) = sched_for_rx.upgrade() {
@@ -2121,6 +2110,18 @@ impl AgentHost {
             sc.signal();
         }
         AgentLog::info(&format!("replay {id}: {n} frames queued for search"));
+    }
+
+    pub const EMBEDDING_PAUSE_REASONS: [&'static str; 6] =
+        ["consent", "keylocked", "keylost", "storeerror", "panic", "bench"];
+    pub const REINDEX_PAUSE_REASONS: [&'static str; 3] = ["user", "ipc", "mcp"];
+
+    pub fn embedding_paused(pause: &PauseController) -> bool {
+        Self::EMBEDDING_PAUSE_REASONS.iter().any(|r| pause.has(r))
+    }
+
+    pub fn reindex_paused(pause: &PauseController) -> bool {
+        Self::embedding_paused(pause) || Self::REINDEX_PAUSE_REASONS.iter().any(|r| pause.has(r))
     }
 
     pub fn guard_probes_paused(st: &Settings, pause: &PauseController, store_open: bool) -> bool {
