@@ -831,6 +831,12 @@ impl OutputCapture {
         frames_since_up == 0 && lived_ms < Self::BARREN_MS
     }
 
+    pub const WGC_RETRY_MS: i64 = 60_000;
+
+    pub const fn wgc_retry_due(now: i64, failed_at: i64) -> bool {
+        failed_at > 0 && now - failed_at >= Self::WGC_RETRY_MS
+    }
+
     pub const fn retry_due(now: i64, last_try: i64, barren_next_at: i64) -> bool {
         now - last_try >= 1000 && now >= barren_next_at
     }
@@ -1072,6 +1078,7 @@ struct CaptureWorker {
     h1_exhausted: bool,
     unsupported_streak: i32,
     wgc_failed: bool,
+    wgc_failed_at: i64,
     borderless_requested: bool,
 }
 
@@ -1121,6 +1128,7 @@ impl CaptureWorker {
             h1_exhausted: false,
             unsupported_streak: 0,
             wgc_failed: false,
+            wgc_failed_at: 0,
             borderless_requested: false,
         }
     }
@@ -1489,6 +1497,12 @@ impl CaptureWorker {
             self.barren.succeeded();
             self.last_retry = 0;
             self.wgc_failed = false;
+            self.wgc_failed_at = 0;
+            self.shared.wgc_failed.store(false, Ordering::Release);
+        }
+        if self.wgc_failed && OutputCapture::wgc_retry_due(now, self.wgc_failed_at) {
+            self.wgc_failed = false;
+            self.wgc_failed_at = 0;
             self.shared.wgc_failed.store(false, Ordering::Release);
         }
         if !OutputCapture::retry_due(now, self.last_retry, self.barren.next_at()) {
@@ -1784,6 +1798,7 @@ impl CaptureWorker {
                     self.shared.wgc_blocked.store(blocked, Ordering::Release);
                 } else {
                     self.wgc_failed = true;
+                    self.wgc_failed_at = tick_count64().max(1);
                     self.shared.wgc_failed.store(true, Ordering::Release);
                 }
                 self.note_down(&f);

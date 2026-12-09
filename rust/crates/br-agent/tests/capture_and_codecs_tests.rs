@@ -2473,3 +2473,10 @@ fn governor_no_cap_never_drops_for_budget() {
     assert_eq!(0, gov.dropped);
     assert_eq!(0, gov.webp_fallbacks);
 }
+
+#[test]
+fn wgc_failure_latch_retries_after_a_minute_a5() {
+    assert!(!OutputCapture::wgc_retry_due(10_000, 0));
+    assert!(!OutputCapture::wgc_retry_due(69_999, 10_000));
+    assert!(OutputCapture::wgc_retry_due(70_000, 10_000));
+}
