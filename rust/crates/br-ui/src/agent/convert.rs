@@ -294,7 +294,6 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         replay_text: s.replay_text,
         index_queue: s.index_queue,
     }
-
 }
 
 pub fn to_ui_capture_meta(m: c::CaptureMeta) -> ui::CaptureMeta {
@@ -330,7 +329,6 @@ pub fn to_ui_capture_detail(d: c::CaptureDetail) -> ui::CaptureDetail {
         fg_app: d.fg_app,
     }
 }
-
 
 pub fn to_ui_search_response(r: c::SearchResponse) -> ui::SearchResponse {
     ui::SearchResponse {
@@ -560,6 +558,7 @@ pub fn to_ui_bench_result(b: c::BenchResult) -> ui::BenchResult {
                 image_ms: t.image_ms,
             })
             .collect(),
+        nsfw: b.nsfw.unwrap_or_default(),
     }
 }
 

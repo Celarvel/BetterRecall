@@ -1103,13 +1103,10 @@ pub const INFERENCE_RUNTIMES: [&str; 4] = ["auto", "openvino", "ort", "directml"
 
 /// 0.4.6 X3b: valid `(inference.runtime, inference.device)` pairs.
 pub fn valid_runtime_pair(inf: &InferenceSettings) -> bool {
-    match (inf.runtime.as_str(), inf.device.as_str()) {
-        ("auto", _) => true,
-        ("openvino", "npu" | "gpu" | "cpu") => true,
-        ("ort", "cpu") => true,
-        ("directml", "gpu") => true,
-        _ => false,
-    }
+    matches!(
+        (inf.runtime.as_str(), inf.device.as_str()),
+        ("auto", _) | ("openvino", "npu" | "gpu" | "cpu") | ("ort", "cpu") | ("directml", "gpu")
+    )
 }
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.

@@ -3,16 +3,8 @@
 
 //! NSFW filter level and precision, embedding family and runtime choices (0.4.6 X1h, X3c).
 
-#![allow(dead_code)]
-
 use crate::i18n::{tr, trf};
 use crate::views::settings_schema::SettingChoice;
-
-pub const NSFW_LEVEL_KEY: &str = "privacy.nsfwLevel";
-pub const NSFW_PRECISION_KEY: &str = "privacy.nsfwPrecision";
-pub const EMBEDDING_MODEL_KEY: &str = "inference.embeddingModel";
-pub const RUNTIME_KEY: &str = "inference.runtime";
-pub const NSFW_COMPONENT: &str = "nsfw-filter";
 
 pub const CHOICES_NSFW_LEVEL: &[SettingChoice] = &[
     SettingChoice { value: "fast", label: "Fast: checks the search vector only" },
@@ -34,38 +26,16 @@ pub const CHOICES_NSFW_PRECISION: &[SettingChoice] = &[
 pub const NSFW_PRECISION_LABEL: &str = "Image filter precision";
 pub const NSFW_THRESHOLD_LABEL: &str = "Sensitivity of the search-vector check";
 pub const NSFW_THRESHOLD_DESC: &str = "0.8 is the tested setting. Lower blocks more.";
-pub const NSFW_THRESHOLD_MIN: f64 = 0.5;
-pub const NSFW_THRESHOLD_MAX: f64 = 0.95;
 
-pub fn nsfw_level_disabled_reason(head_available: bool) -> Option<&'static str> {
-    (!head_available).then(|| tr(NSFW_LEVEL_NO_HEAD))
+pub fn embedding_head_available(lite: bool, family: &str) -> bool {
+    !lite && !matches!(family, "siglip2" | "text")
 }
 
-pub fn nsfw_threshold_enabled(level: &str) -> bool {
-    level != "balanced"
+pub fn nsfw_level_offered(value: &str, current: &str, head_available: bool) -> bool {
+    head_available || value == "balanced" || value == current
 }
 
-pub fn nsfw_precision_label(value: &str) -> &'static str {
-    CHOICES_NSFW_PRECISION
-        .iter()
-        .find(|c| c.value == value)
-        .map_or(tr("Automatic"), |c| tr(c.label))
-}
-
-pub fn nsfw_loaded_line(loaded: Option<&str>) -> Option<String> {
-    let p = loaded?.trim();
-    (!p.is_empty()).then(|| trf("Loaded: {0}", &[&p.to_ascii_uppercase()]))
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct NsfwBenchRow {
-    pub device: String,
-    pub precision: String,
-    pub ms: f64,
-    pub ok: bool,
-}
-
-pub fn nsfw_bench_line(row: &NsfwBenchRow, chosen: bool) -> String {
+pub fn nsfw_bench_line(row: &br_contracts::NsfwBenchRow, fastest: bool) -> String {
     let device = row.device.to_ascii_uppercase();
     let precision = row.precision.to_ascii_uppercase();
     let base = if row.ok {
@@ -73,11 +43,19 @@ pub fn nsfw_bench_line(row: &NsfwBenchRow, chosen: bool) -> String {
     } else {
         trf("{0} {1}: failed", &[&device, &precision])
     };
-    if chosen {
-        trf("{0} (in use)", &[&base])
+    if fastest {
+        trf("{0} (fastest)", &[&base])
     } else {
         base
     }
+}
+
+pub fn fastest_nsfw_row(rows: &[br_contracts::NsfwBenchRow]) -> Option<usize> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| r.ok && r.ms > 0.0)
+        .min_by(|a, b| a.1.ms.total_cmp(&b.1.ms))
+        .map(|(i, _)| i)
 }
 
 pub const CHOICES_EMBEDDING_MODEL: &[SettingChoice] = &[
@@ -102,7 +80,13 @@ pub fn family_label(family: &str) -> &'static str {
         .map_or(tr("Automatic"), |c| tr(c.label))
 }
 
-pub fn reembed_confirm_text(family: &str, captures: i64, eta_secs: Option<i64>) -> String {
+pub fn reembed_confirm_text(family: &str, captures: Option<i64>, eta_secs: Option<i64>) -> String {
+    let Some(captures) = captures else {
+        return trf(
+            "Switching to {0} indexes your whole history again. Search finds only re-indexed captures until it finishes.",
+            &[&family_label(family)],
+        );
+    };
     let n = crate::mock::types::format_int_commas(captures);
     match eta_secs {
         Some(s) => trf(
@@ -119,16 +103,28 @@ pub fn reembed_confirm_text(family: &str, captures: i64, eta_secs: Option<i64>) 
 pub const REEMBED_CONFIRM_TITLE: &str = "Re-index your captures?";
 pub const REEMBED_CONFIRM_OK: &str = "Switch and re-index";
 
-pub fn download_prompt_title(name: &str, bytes: i64) -> String {
-    trf("Download {0} ({1})?", &[&name, &crate::mock::types::format_bytes(bytes)])
+pub const CHOICES_RUNTIME: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic (benchmark)" },
+    SettingChoice { value: "openvino:npu", label: "OpenVINO NPU" },
+    SettingChoice { value: "openvino:gpu", label: "OpenVINO GPU" },
+    SettingChoice { value: "openvino:cpu", label: "OpenVINO CPU" },
+    SettingChoice { value: "ort:cpu", label: "ONNX Runtime CPU" },
+    SettingChoice { value: "directml:gpu", label: "DirectML GPU" },
+];
+
+pub fn runtime_pair_value(runtime: &str, device: &str) -> String {
+    if runtime == "auto" {
+        "auto".to_string()
+    } else {
+        format!("{runtime}:{}", device.to_ascii_lowercase())
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeOption {
-    pub runtime: &'static str,
-    pub device: String,
-    pub adapter: Option<String>,
-    pub label: String,
+pub fn split_runtime_pair(value: &str) -> (String, Option<String>) {
+    match value.split_once(':') {
+        Some((rt, dev)) => (rt.to_string(), Some(dev.to_string())),
+        None => (value.to_string(), None),
+    }
 }
 
 fn runtime_of_ep(ep: &str) -> Option<&'static str> {
@@ -140,25 +136,8 @@ fn runtime_of_ep(ep: &str) -> Option<&'static str> {
     }
 }
 
-fn runtime_device_label(runtime: &str, device: &str, adapter: Option<&str>) -> String {
-    let dev = device.to_ascii_uppercase();
-    match runtime {
-        "openvino" => format!("OpenVINO {dev}"),
-        "ort" => format!("ONNX Runtime {dev}"),
-        _ => match adapter.filter(|a| !a.trim().is_empty()) {
-            Some(a) => format!("DirectML {dev} ({})", a.trim()),
-            None => format!("DirectML {dev}"),
-        },
-    }
-}
-
-pub fn runtime_options(devices: &[br_contracts::BenchDevice]) -> Vec<RuntimeOption> {
-    let mut out = vec![RuntimeOption {
-        runtime: "auto",
-        device: "auto".to_string(),
-        adapter: None,
-        label: tr("Automatic").to_string(),
-    }];
+pub fn runtime_pairs(devices: &[crate::mock::BenchDevice]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     for d in devices {
         let Some(runtime) = runtime_of_ep(&d.ep) else { continue };
         let device = d.device.to_ascii_lowercase();
@@ -167,32 +146,16 @@ pub fn runtime_options(devices: &[br_contracts::BenchDevice]) -> Vec<RuntimeOpti
             "ort" => device == "cpu",
             _ => device == "gpu",
         };
-        if !valid {
-            continue;
+        let v = runtime_pair_value(runtime, &device);
+        if valid && !out.contains(&v) {
+            out.push(v);
         }
-        let adapter = (runtime == "directml").then(|| d.adapter.clone()).flatten();
-        if out
-            .iter()
-            .any(|o| o.runtime == runtime && o.device == device && o.adapter == adapter)
-        {
-            continue;
-        }
-        let label = runtime_device_label(runtime, &device, adapter.as_deref());
-        out.push(RuntimeOption { runtime, device, adapter, label });
     }
     out
 }
 
-pub fn selected_runtime_index(options: &[RuntimeOption], runtime: &str, device: &str, adapter: &str) -> usize {
-    options
-        .iter()
-        .position(|o| {
-            o.runtime == runtime
-                && o.device.eq_ignore_ascii_case(device)
-                && (o.runtime != "directml"
-                    || o.adapter.as_deref().is_none_or(|a| a.eq_ignore_ascii_case(adapter)))
-        })
-        .unwrap_or(0)
+pub fn runtime_offered(value: &str, current: &str, pairs: Option<&[String]>) -> bool {
+    value == "auto" || value == current || pairs.is_none_or(|p| p.iter().any(|x| x == value))
 }
 
 pub fn recommended_suffix(label: &str, recommended: bool) -> String {
@@ -203,12 +166,17 @@ pub fn recommended_suffix(label: &str, recommended: bool) -> String {
     }
 }
 
+pub fn recommended_value(raw: &str) -> String {
+    let t = raw.trim();
+    serde_json::from_str::<String>(t).unwrap_or_else(|_| t.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn dev(device: &str, ep: &str, adapter: Option<&str>) -> br_contracts::BenchDevice {
-        br_contracts::BenchDevice {
+    fn dev(device: &str, ep: &str) -> crate::mock::BenchDevice {
+        crate::mock::BenchDevice {
             device: device.to_string(),
             ep: ep.to_string(),
             ok: true,
@@ -217,36 +185,47 @@ mod tests {
             cosine: 1.0,
             error: None,
             model: None,
-            text_device: None,
             compile_ms: None,
-            adapter: adapter.map(str::to_string),
-            adapter_auto: false,
+            adapter: None,
+        }
+    }
+
+    fn row(precision: &str, ms: f64, ok: bool) -> br_contracts::NsfwBenchRow {
+        br_contracts::NsfwBenchRow {
+            device: "cpu".into(),
+            ep: "OpenVINO".into(),
+            precision: precision.into(),
+            ok,
+            ms,
+            diff: None,
+            error: None,
         }
     }
 
     #[test]
-    fn nsfw_choices_match_the_spec_values() {
+    fn nsfw_choices_match_the_contract() {
         let levels: Vec<_> = CHOICES_NSFW_LEVEL.iter().map(|c| c.value).collect();
-        assert_eq!(vec!["fast", "balanced", "strongest"], levels);
+        assert_eq!(br_contracts::nsfw::NSFW_LEVELS.to_vec(), levels);
         let precisions: Vec<_> = CHOICES_NSFW_PRECISION.iter().map(|c| c.value).collect();
-        assert_eq!(vec!["auto", "fp32", "fp16", "int8"], precisions);
-        assert_eq!("INT8 (smallest, catches a little less)", nsfw_precision_label("int8"));
-        assert_eq!("Automatic", nsfw_precision_label("weird"));
-        assert!(nsfw_threshold_enabled("fast") && nsfw_threshold_enabled("strongest"));
-        assert!(!nsfw_threshold_enabled("balanced"));
-        assert_eq!(None, nsfw_level_disabled_reason(true));
-        assert_eq!(Some(NSFW_LEVEL_NO_HEAD), nsfw_level_disabled_reason(false));
-        assert_eq!(Some("Loaded: INT8".to_string()), nsfw_loaded_line(Some("int8")));
-        assert_eq!(None, nsfw_loaded_line(Some(" ")));
+        assert_eq!(br_contracts::nsfw::NSFW_PRECISIONS.to_vec(), precisions);
+        let families: Vec<_> = CHOICES_EMBEDDING_MODEL.iter().map(|c| c.value).collect();
+        assert_eq!(br_contracts::embedding_models::EMBEDDING_MODELS.to_vec(), families);
+        assert!(embedding_head_available(false, "auto"));
+        assert!(!embedding_head_available(true, "auto"));
+        assert!(!embedding_head_available(false, "siglip2"));
+        assert!(nsfw_level_offered("fast", "balanced", true));
+        assert!(!nsfw_level_offered("fast", "balanced", false));
+        assert!(nsfw_level_offered("strongest", "strongest", false));
+        assert!(nsfw_level_offered("balanced", "strongest", false));
     }
 
     #[test]
-    fn nsfw_bench_line_marks_the_build_in_use() {
-        let row = NsfwBenchRow { device: "cpu".into(), precision: "fp16".into(), ms: 12.34, ok: true };
-        let line = nsfw_bench_line(&row, true);
-        assert!(line.contains("FP16") && line.contains("12.3 ms") && line.ends_with("(in use)"), "{line}");
-        let bad = NsfwBenchRow { ok: false, ..row };
-        assert!(nsfw_bench_line(&bad, false).ends_with("FP16: failed"));
+    fn nsfw_bench_line_marks_the_fastest_build() {
+        let rows = vec![row("fp32", 30.0, true), row("int8", 12.34, true), row("fp16", 1.0, false)];
+        assert_eq!(Some(1), fastest_nsfw_row(&rows));
+        assert_eq!("CPU INT8: 12.3 ms (fastest)", nsfw_bench_line(&rows[1], true));
+        assert_eq!("CPU FP16: failed", nsfw_bench_line(&rows[2], false));
+        assert_eq!(None, fastest_nsfw_row(&[]));
     }
 
     #[test]
@@ -256,42 +235,37 @@ mod tests {
         assert!(switch_needs_reembed("siglip2", "auto"));
         assert!(!switch_needs_reembed("betterrecall", "text"));
         assert!(!switch_needs_reembed("auto", "betterrecall"));
-        let t = reembed_confirm_text("siglip2", 12_345, Some(5_400));
         assert_eq!(
             "Switching to SigLIP 2 re-indexes 12,345 captures (about 1 h 30 min). Search finds only re-indexed captures until it finishes.",
-            t
+            reembed_confirm_text("siglip2", Some(12_345), Some(5_400))
         );
-        assert!(!reembed_confirm_text("siglip2", 3, None).contains("about"));
+        assert!(!reembed_confirm_text("siglip2", Some(3), None).contains("about"));
+        assert!(reembed_confirm_text("siglip2", None, None).contains("whole history"));
     }
 
     #[test]
-    fn runtime_options_list_valid_pairs_once() {
+    fn runtime_pairs_list_valid_pairs_once() {
         let devices = vec![
-            dev("npu", "OpenVINO", None),
-            dev("gpu", "OpenVINO", None),
-            dev("cpu", "OpenVINO", None),
-            dev("cpu", "CPU", None),
-            dev("gpu", "DirectML", Some("NVIDIA GeForce RTX 3050")),
-            dev("gpu", "DirectML", Some("NVIDIA GeForce RTX 3050")),
-            dev("npu", "DirectML", None),
+            dev("NPU", "OpenVINO"),
+            dev("GPU", "OpenVINO"),
+            dev("cpu", "CPU"),
+            dev("gpu", "DirectML"),
+            dev("gpu", "DirectML"),
+            dev("npu", "DirectML"),
         ];
-        let opts = runtime_options(&devices);
-        let labels: Vec<_> = opts.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(
-            vec![
-                "Automatic",
-                "OpenVINO NPU",
-                "OpenVINO GPU",
-                "OpenVINO CPU",
-                "ONNX Runtime CPU",
-                "DirectML GPU (NVIDIA GeForce RTX 3050)",
-            ],
-            labels
-        );
-        assert_eq!(4, selected_runtime_index(&opts, "ort", "cpu", ""));
-        assert_eq!(5, selected_runtime_index(&opts, "directml", "gpu", "nvidia geforce rtx 3050"));
-        assert_eq!(0, selected_runtime_index(&opts, "directml", "npu", ""));
+        let pairs = runtime_pairs(&devices);
+        assert_eq!(vec!["openvino:npu", "openvino:gpu", "ort:cpu", "directml:gpu"], pairs);
+        for p in &pairs {
+            assert!(CHOICES_RUNTIME.iter().any(|c| c.value == p), "{p}");
+        }
+        assert!(runtime_offered("auto", "auto", Some(&pairs)));
+        assert!(!runtime_offered("openvino:cpu", "auto", Some(&pairs)));
+        assert!(runtime_offered("openvino:cpu", "openvino:cpu", Some(&pairs)));
+        assert!(runtime_offered("openvino:cpu", "auto", None));
+        assert_eq!("auto", runtime_pair_value("auto", "gpu"));
+        assert_eq!(("ort".to_string(), Some("cpu".to_string())), split_runtime_pair("ort:cpu"));
         assert_eq!("SigLIP 2 (Recommended)", recommended_suffix("SigLIP 2", true));
-        assert_eq!("Download SigLIP 2 (1.2 GB)?", download_prompt_title("SigLIP 2", 1_288_490_189));
+        assert_eq!("siglip2", recommended_value("\"siglip2\""));
+        assert_eq!("auto", recommended_value("auto"));
     }
 }

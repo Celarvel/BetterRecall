@@ -151,7 +151,7 @@ mod tests {
         let full = ids(&protection_lines(&s, ready()));
         s.inference.edition = "lite".to_string();
         let lite = ids(&protection_lines(&s, ready()));
-        assert!(!lite.contains(&"nsfw"), "{lite:?}");
+        assert!(lite.contains(&"nsfw"), "{lite:?}");
         s.inference.edition = "full".to_string();
         s.security.exclude_own_windows = false;
         assert!(!ids(&protection_lines(&s, ready())).contains(&"hidden-windows"));

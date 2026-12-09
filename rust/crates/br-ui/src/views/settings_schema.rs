@@ -16,6 +16,8 @@ use crate::fluent::icons::{
     STOPWATCH, STORAGE, VIDEO, VOLUME,
 };
 use crate::i18n::{tr, trf};
+use crate::views::engine_choice;
+
 use crate::mock::{GpuInfo, ModelsList, Settings};
 
 /// Navigation entry in `SettingsShellPage`: a schema group, `osIntegrity` or `models`,
@@ -251,6 +253,7 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.donateHidden",
     "ui.noticesHidden",
     "ui.settingsCollapsed",
+    "inference.residencyEnabled",
 ];
 
 /// The sub-category that shows setting `key` (any case): its descriptor's group, or `PAGE_KEYS`.
@@ -797,10 +800,11 @@ const CHOICES_REPLAY_ENC: &[SettingChoice] = &[
     SettingChoice { value: "hevc", label: "HEVC" },
     SettingChoice { value: "h264", label: "H.264" },
 ];
-const CHOICES_NSFW_GRID: &[SettingChoice] = &[
-    SettingChoice { value: "1", label: "Whole screen (fastest)" },
-    SettingChoice { value: "2", label: "Whole screen and quarters" },
-    SettingChoice { value: "3", label: "Whole screen and ninths (catches small windows)" },
+const CHOICES_WHISPER: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic (benchmark)" },
+    SettingChoice { value: "large-v3-turbo", label: "Large v3 Turbo (822 MB)" },
+    SettingChoice { value: "small", label: "Small (about 250 MB)" },
+    SettingChoice { value: "base", label: "Base (about 80 MB)" },
 ];
 const CHOICES_NSFW_DEV: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Auto (NPU, then integrated GPU, then graphics card, then CPU)" },
@@ -1201,6 +1205,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: None,
         min: Some(5.0), max: Some(30.0), choices: &[], warning: None, enabled_when: None,
     },
+    SettingDescriptor {
+        key: "audio.whisperModel", group: "audio", kind: SettingKind::Choice,
+        label: "Speech model",
+        description: Some("Automatic picks from the benchmark. A model that is not installed downloads after Save."),
+        min: None, max: None, choices: CHOICES_WHISPER, warning: None, enabled_when: None,
+    },
 
     // ---- privacy ----
     SettingDescriptor {
@@ -1246,29 +1256,25 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: "privacy.nsfwLevel", group: "nsfw", kind: SettingKind::Choice,
+        label: engine_choice::NSFW_LEVEL_LABEL,
+        description: Some(engine_choice::NSFW_LEVEL_DESC),
+        min: None, max: None, choices: engine_choice::CHOICES_NSFW_LEVEL, warning: None,
+        enabled_when: Some(("privacy.nsfwFilter", "true")),
+    },
+    SettingDescriptor {
         key: "privacy.nsfwThreshold", group: "nsfw", kind: SettingKind::Double,
-        label: "Filter threshold",
-        description: Some("Default 0.8 was chosen by testing; change it only if needed. Lower blocks more."),
-        min: Some(0.01), max: Some(0.99), choices: &[], warning: None, enabled_when: None,
+        label: engine_choice::NSFW_THRESHOLD_LABEL,
+        description: Some(engine_choice::NSFW_THRESHOLD_DESC),
+        min: Some(0.5), max: Some(0.95), choices: &[], warning: None,
+        enabled_when: Some(("privacy.nsfwLevel", "!balanced")),
     },
     SettingDescriptor {
-        key: "privacy.nsfwGrid", group: "nsfw", kind: SettingKind::IntChoice,
-        label: "Filter detail",
-        description: Some("The filter looks at the whole screen at low resolution, then at smaller parts, so explicit images in small windows or thumbnails are caught. More detail uses more CPU: up to 6 checks per screenshot for quarters, 10 for ninths."),
-        min: None, max: None, choices: CHOICES_NSFW_GRID, warning: None, enabled_when: None,
-    },
-    SettingDescriptor {
-        key: "privacy.nsfwDetector", group: "nsfw", kind: SettingKind::Bool,
-        label: "Also detect partial nudity",
-        description: Some("A second model looks for exposed and covered body parts, so suggestive images are caught too."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
-    },
-    SettingDescriptor {
-        key: "privacy.nsfwDetectorThreshold", group: "nsfw", kind: SettingKind::Double,
-        label: "Partial nudity threshold",
-        description: Some("Default 0.4 was chosen by testing; change it only if needed. Lower blocks more, including suggestive images."),
-        min: Some(0.01), max: Some(0.99), choices: &[], warning: None,
-        enabled_when: Some(("privacy.nsfwDetector", "true")),
+        key: "privacy.nsfwPrecision", group: "nsfw", kind: SettingKind::Choice,
+        label: engine_choice::NSFW_PRECISION_LABEL,
+        description: Some("A build that is not installed downloads after Save."),
+        min: None, max: None, choices: engine_choice::CHOICES_NSFW_PRECISION, warning: None,
+        enabled_when: Some(("privacy.nsfwLevel", "!fast")),
     },
     SettingDescriptor {
         key: "privacy.nsfwDevice", group: "nsfw", kind: SettingKind::Choice,
@@ -1389,6 +1395,20 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
 
     // ---- index ----
+    SettingDescriptor {
+        key: "inference.embeddingModel", group: "index", kind: SettingKind::Choice,
+        label: "Search model",
+        description: Some("Changing the search model indexes your whole history again. A model that is not installed downloads after Save."),
+        min: None, max: None, choices: engine_choice::CHOICES_EMBEDDING_MODEL, warning: None,
+        enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "inference.runtime", group: "index", kind: SettingKind::Choice,
+        label: "Runtime and device",
+        description: Some("Where the search model runs. A choice that does not work on this PC falls back to Automatic."),
+        min: None, max: None, choices: engine_choice::CHOICES_RUNTIME, warning: None,
+        enabled_when: None,
+    },
     SettingDescriptor {
         key: "index.dim", group: "index", kind: SettingKind::IntChoice,
         label: "Vector size",
@@ -1833,7 +1853,6 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "privacy.honorDisplayAffinity" => s.privacy.honor_display_affinity = v,
         "privacy.pauseOnLock" => s.privacy.pause_on_lock = v,
         "privacy.nsfwFilter" => s.privacy.nsfw_filter = v,
-        "privacy.nsfwDetector" => s.privacy.nsfw_detector = v,
         "privacy.recordSite" => s.privacy.record_site = v,
         "privacy.searchHistory" => s.privacy.search_history = v,
         "privacy.redactPasswords" => s.privacy.redact_passwords = v,
@@ -1889,7 +1908,6 @@ pub fn get_int(s: &Settings, key: &str) -> i64 {
         "replay.bitrateKbps" => i64::from(s.replay.bitrate_kbps),
         "replay.sampleSeconds" => i64::from(s.replay.sample_seconds),
         "audio.maxSegmentS" => i64::from(s.audio.max_segment_s),
-        "privacy.nsfwGrid" => i64::from(s.privacy.nsfw_grid),
         "privacy.panicPurgeMinutes" => i64::from(s.privacy.panic_purge_minutes),
         "privacy.searchHistoryMax" => i64::from(s.privacy.search_history_max),
         "index.dim" => i64::from(s.index.dim),
@@ -1933,7 +1951,6 @@ pub fn set_int(s: &mut Settings, key: &str, v: i64) {
         "replay.bitrateKbps" => s.replay.bitrate_kbps = v as i32,
         "replay.sampleSeconds" => s.replay.sample_seconds = v as i32,
         "audio.maxSegmentS" => s.audio.max_segment_s = v as i32,
-        "privacy.nsfwGrid" => s.privacy.nsfw_grid = v as i32,
         "privacy.panicPurgeMinutes" => s.privacy.panic_purge_minutes = v as i32,
         "privacy.searchHistoryMax" => s.privacy.search_history_max = v as i32,
         "index.dim" => s.index.dim = v as i32,
@@ -1968,7 +1985,6 @@ pub fn get_double(s: &Settings, key: &str) -> f64 {
     match key {
         "capture.dirtyMinPercent" => s.capture.dirty_min_percent,
         "privacy.nsfwThreshold" => s.privacy.nsfw_threshold,
-        "privacy.nsfwDetectorThreshold" => s.privacy.nsfw_detector_threshold,
         "index.weakMatchBelow" => s.index.weak_match_below,
         _ => 0.0,
     }
@@ -1978,7 +1994,6 @@ pub fn set_double(s: &mut Settings, key: &str, v: f64) {
     match key {
         "capture.dirtyMinPercent" => s.capture.dirty_min_percent = v,
         "privacy.nsfwThreshold" => s.privacy.nsfw_threshold = v,
-        "privacy.nsfwDetectorThreshold" => s.privacy.nsfw_detector_threshold = v,
         "index.weakMatchBelow" => s.index.weak_match_below = v,
         _ => {}
     }
@@ -1996,7 +2011,12 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "replay.encoderAdapter" => s.replay.encoder_adapter.clone(),
         "replay.exportDir" => s.replay.export_dir.clone(),
         "audio.language" => s.audio.language.clone(),
+        "audio.whisperModel" => s.audio.whisper_model.clone(),
         "privacy.nsfwDevice" => s.privacy.nsfw_device.clone(),
+        "privacy.nsfwLevel" => s.privacy.nsfw_level.clone(),
+        "privacy.nsfwPrecision" => s.privacy.nsfw_precision.clone(),
+        "inference.embeddingModel" => s.inference.embedding_model.clone(),
+        "inference.runtime" => engine_choice::runtime_pair_value(&s.inference.runtime, &s.inference.device),
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter.clone(),
         "ocr.engine" => s.ocr.engine.clone(),
         "ocr.languages" => s.ocr.languages.clone(),
@@ -2034,7 +2054,19 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "replay.encoderAdapter" => s.replay.encoder_adapter = v,
         "replay.exportDir" => s.replay.export_dir = v,
         "audio.language" => s.audio.language = v,
+        "audio.whisperModel" => s.audio.whisper_model = v,
+
         "privacy.nsfwDevice" => s.privacy.nsfw_device = v,
+        "privacy.nsfwLevel" => s.privacy.nsfw_level = v,
+        "privacy.nsfwPrecision" => s.privacy.nsfw_precision = v,
+        "inference.embeddingModel" => s.inference.embedding_model = v,
+        "inference.runtime" => {
+            let (runtime, device) = engine_choice::split_runtime_pair(&v);
+            s.inference.runtime = runtime;
+            if let Some(d) = device {
+                s.inference.device = d;
+            }
+        }
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter = v,
         "ocr.engine" => s.ocr.engine = v,
         "ocr.languages" => s.ocr.languages = v,
@@ -2873,6 +2905,67 @@ mod tests {
         for d in ALL_SETTINGS {
             assert!(!HIDDEN_KEYS.contains(&d.key), "{}", d.key);
         }
+    }
+
+    #[test]
+    fn ui_settings_carry_every_contract_key() {
+        let mut contract = Vec::new();
+        flat_keys(&serde_json::to_value(br_contracts::Settings::default()).unwrap(), "", &mut contract);
+        let mut ui = Vec::new();
+        flat_keys(&serde_json::to_value(Settings::default()).unwrap(), "", &mut ui);
+        let missing: Vec<_> = contract.iter().filter(|k| !ui.contains(k)).collect();
+        let extra: Vec<_> = ui.iter().filter(|k| !contract.contains(k)).collect();
+        assert!(missing.is_empty() && extra.is_empty(), "missing {missing:?}, extra {extra:?}");
+    }
+
+    #[test]
+    fn nsfw_rows_follow_the_level() {
+        assert!(find_descriptor("privacy.nsfwGrid").is_none());
+        assert!(find_descriptor("privacy.nsfwDetector").is_none());
+        let mut s = Settings::default();
+        let precision = find_descriptor("privacy.nsfwPrecision").unwrap();
+        let threshold = find_descriptor("privacy.nsfwThreshold").unwrap();
+        assert!(precision.is_enabled(&s) && threshold.is_enabled(&s));
+        set_string(&mut s, "privacy.nsfwLevel", "fast".to_string());
+        assert!(!precision.is_enabled(&s) && threshold.is_enabled(&s));
+        set_string(&mut s, "privacy.nsfwLevel", "balanced".to_string());
+        assert!(precision.is_enabled(&s) && !threshold.is_enabled(&s));
+        s.privacy.nsfw_filter = false;
+        assert!(!precision.is_enabled(&s));
+        for key in ["privacy.nsfwLevel", "privacy.nsfwPrecision", "inference.embeddingModel"] {
+            let d = find_descriptor(key).unwrap();
+            for c in d.choices {
+                let mut t = Settings::default();
+                set_string(&mut t, key, c.value.to_string());
+                assert_eq!(c.value, get_string(&t, key));
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_row_writes_runtime_and_device() {
+        let mut s = Settings::default();
+        assert_eq!("auto", get_string(&s, "inference.runtime"));
+        set_string(&mut s, "inference.runtime", "ort:cpu".to_string());
+        assert_eq!(("ort", "cpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
+        assert_eq!("ort:cpu", get_string(&s, "inference.runtime"));
+        set_string(&mut s, "inference.runtime", "auto".to_string());
+        assert_eq!(("auto", "cpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
+        assert_eq!(Some("index"), sub_of_key("inference.embeddingModel"));
+        let lite = Settings { inference: crate::mock::InferenceSettings { edition: "lite".into(), ..Default::default() }, ..Default::default() };
+        assert!(!find_descriptor("inference.embeddingModel").unwrap().is_enabled(&lite));
+    }
+
+    #[test]
+    fn whisper_row_only_in_full() {
+        let d = find_descriptor("audio.whisperModel").unwrap();
+        assert_eq!("audio", d.group);
+        let values: Vec<_> = d.choices.iter().map(|c| c.value).collect();
+        assert_eq!(br_contracts::settings::WHISPER_MODELS.to_vec(), values);
+        let mut s = Settings::default();
+        assert!(d.is_enabled(&s));
+        s.inference.edition = "lite".to_string();
+        assert!(!d.is_enabled(&s));
     }
 
     #[test]

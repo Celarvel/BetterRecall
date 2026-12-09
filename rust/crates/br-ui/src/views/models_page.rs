@@ -19,7 +19,9 @@ use gpui::{
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentDropdownButton, FluentInfoBar, FluentProgressBar, FluentProgressRing,
+    FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar,
+    FluentProgressRing,
+
     InfoBarSeverity, fluent_card, render_content_dialog, render_dropdown_popup,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
@@ -232,6 +234,28 @@ pub struct ModelsView {
     notice_closed: bool,
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     focus_handle: FocusHandle,
+    on_open_setting: Option<OpenSettingFn>,
+}
+
+pub type OpenSettingFn = Rc<dyn Fn(&'static str, &mut Window, &mut gpui::App)>;
+
+pub fn chosen_in(component: &str) -> Option<(&'static str, &'static str)> {
+    if component == br_contracts::nsfw::FILTER_COMPONENT {
+        return Some((
+            "privacy.nsfwPrecision",
+            "Chosen in Settings > Privacy & Security > Explicit images",
+        ));
+    }
+    if component.starts_with("whisper-") {
+        return Some(("audio.whisperModel", "Chosen in Settings > Capture & Search > Audio"));
+    }
+    if component == COMPONENT_FULL || component == COMPONENT_LITE || component == "embedder" || component == "siglip2-base" {
+        return Some((
+            "inference.embeddingModel",
+            "Chosen in Settings > Capture & Search > Search and index",
+        ));
+    }
+    None
 }
 
 /// What the switch dialog says changes, one line per feature.
@@ -289,6 +313,7 @@ impl ModelsView {
             ocr_error: None,
             ocr_error_locked: false,
             open_dropdown: None,
+            on_open_setting: None,
             choices_open: Vec::new(),
             notice_closed: false,
             combo_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -975,6 +1000,10 @@ impl ModelsView {
         cx.notify();
     }
 
+    pub fn set_on_open_setting(&mut self, f: OpenSettingFn) {
+        self.on_open_setting = Some(f);
+    }
+
     pub(crate) fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
         self.confirm_dialog = None;
         self.result_banner = None;
@@ -1354,6 +1383,7 @@ impl Render for ModelsView {
                 };
                 let choices = choices
                     .map(|(id, label, body_el)| self.render_choices_expander(&t, id, label, body_el, cx));
+                let chosen = chosen_in(&c.id).zip(self.on_open_setting.clone());
                 let ocr_error = if c.id == "ocr" { self.ocr_error.clone() } else { None };
                 let cid = c.id.clone();
                 let ctitle = c.title.clone();
@@ -1413,6 +1443,15 @@ impl Render for ModelsView {
                     )
                     .when_some(ocr_error, |d, e| {
                         d.child(caption(e).text_color(t.system_critical).mt(px(6.0)))
+                    })
+                    .when_some(chosen, |d, ((key, text), open)| {
+                        d.child(
+                            div().mt(px(4.0)).child(
+                                FluentHyperlinkButton::new(("models-chosen-in", i), tr(text))
+                                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                    .on_click(move |_, window, cx| open(key, window, cx)),
+                            ),
+                        )
                     })
                     .when_some(choices, |d, el| d.child(el))
                     .into_any_element()

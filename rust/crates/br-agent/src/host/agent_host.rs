@@ -4791,7 +4791,6 @@ impl AgentControl for AgentHost {
         }
     }
 
-
     fn gpu_request(&self, seconds: Option<u64>, by: &str) {
         self.request_gpu(seconds, by);
     }
