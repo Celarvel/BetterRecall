@@ -1401,7 +1401,11 @@ impl MainShell {
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         flush_retired_images(Some(window), cx);
+        let had_modal = crate::fluent::controls::modal_shown();
         crate::fluent::controls::begin_modal_frame();
+        if had_modal {
+            window.rerender_retained_views();
+        }
         if !window.is_window_hovered() {
             crate::platform::schedule_hover_check(window, cx);
         }

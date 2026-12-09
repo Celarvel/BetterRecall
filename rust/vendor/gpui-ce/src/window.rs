@@ -3065,6 +3065,12 @@ impl Window {
         }
     }
 
+    /// Renders every retained view again in the frame being drawn, without scheduling another
+    /// frame. Call it from a root view's render when this frame must not reuse kept output.
+    pub fn rerender_retained_views(&mut self) {
+        self.refreshing = true;
+    }
+
     /// Closes this window when the current update finishes.
     ///
     /// The window isn't removed in the middle of the update, so you can keep using
