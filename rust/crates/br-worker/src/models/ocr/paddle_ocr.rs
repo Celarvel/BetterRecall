@@ -142,7 +142,6 @@ impl PaddleOcr {
     pub const MAX_EXPLORE: usize = 3;
     pub const EXPLORE_TTL: u64 = 30;
     pub const EXPLORE_KEEP: usize = 64;
-    pub const IDLE_UNLOAD: Duration = Duration::from_secs(600);
     pub const MAX_RETRY_BOXES: usize = 24;
     pub const BATCH: usize = 8;
     pub const WIDTH_STEP: i32 = 64;
@@ -248,15 +247,6 @@ impl PaddleOcr {
             .collect()
     }
 
-    pub fn unload_idle(&mut self, idle: Duration) {
-        for r in self.recs.iter_mut().skip(1) {
-            if r.graph.is_some() && r.last_used.elapsed() >= idle {
-                r.graph = None;
-                crate::hosting::Log::info(&format!("ocr: {} recogniser freed (unused)", r.spec.name));
-            }
-        }
-    }
-
     fn ensure_rec(&mut self, i: usize) -> bool {
         let r = &mut self.recs[i];
         if r.broken {
@@ -359,9 +349,8 @@ impl PaddleOcr {
         img: &RgbImage,
         retry_boxes: Option<u32>,
         max_explore: Option<u32>,
-        recogniser_unload_s: Option<u64>,
     ) -> Result<Vec<OcrLine>, WorkerError> {
-        self.read_with(img, true, retry_boxes, max_explore, recogniser_unload_s)
+        self.read_with(img, true, retry_boxes, max_explore)
     }
 
     fn read_with(
@@ -370,13 +359,7 @@ impl PaddleOcr {
         retry: bool,
         retry_boxes: Option<u32>,
         max_explore: Option<u32>,
-        recogniser_unload_s: Option<u64>,
     ) -> Result<Vec<OcrLine>, WorkerError> {
-        match recogniser_unload_s {
-            Some(0) => {}
-            Some(s) => self.unload_idle(Duration::from_secs(s)),
-            None => self.unload_idle(Self::IDLE_UNLOAD),
-        }
         let (canvas, (dw, dh)) = if self.per_shape {
             let (c, sz) = OcrMath::det_canvas(img.width, img.height);
             (Some(c), sz)

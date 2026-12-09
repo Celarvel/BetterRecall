@@ -103,7 +103,6 @@ pub trait IWorkerEngine: Sync {
         entities: bool,
         _retry_boxes: Option<u32>,
         _max_explore: Option<u32>,
-        _recogniser_unload_s: Option<u64>,
     ) -> Result<OcrResult, WorkerError> {
         self.ocr(image, entities)
     }

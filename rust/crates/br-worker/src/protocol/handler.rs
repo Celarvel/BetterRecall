@@ -249,7 +249,6 @@ impl<'a> RequestHandler<'a> {
                     r.entities == Some(true),
                     r.retry_boxes,
                     r.max_explore,
-                    r.recogniser_unload_s,
                 )?;
                 result.ms = ms(sw);
                 let mut resp = WorkerResponse::ok(r.id);

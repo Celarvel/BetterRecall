@@ -155,7 +155,6 @@ fn worker_contract_fixtures_match_contracts_json() {
                 entities: Some(true),
                 retry_boxes: None,
                 max_explore: None,
-                recogniser_unload_s: None,
             }),
         ),
         (

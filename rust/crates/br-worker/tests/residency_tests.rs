@@ -55,21 +55,6 @@ fn make_room_skips_in_use() {
 }
 
 #[test]
-fn idle_lists_only_expired() {
-    let t0 = Instant::now();
-    let mut r = Residency::for_edition(false);
-    r.loaded(Slot::Whisper, 800, t0);
-    r.loaded(Slot::Ner, 200, t0 + Duration::from_secs(200));
-    r.loaded(Slot::Ocr, 250, t0);
-
-    let at_4min = r.idle(t0 + Duration::from_secs(240));
-    assert!(at_4min.is_empty(), "{at_4min:?}");
-
-    let at_6min = r.idle(t0 + Duration::from_secs(360));
-    assert_eq!(vec![Slot::Whisper], at_6min);
-}
-
-#[test]
 fn unloaded_frees_budget() {
     let t0 = Instant::now();
     let mut r = Residency::for_edition(false);

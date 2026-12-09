@@ -43,7 +43,6 @@ pub struct Entry {
 
 pub struct Residency {
     pub budget_mb: u32,
-    pub idle_after: HashMap<Slot, Duration>,
     entries: Vec<Entry>,
 }
 
@@ -61,14 +60,8 @@ impl Residency {
     }
 
     pub fn for_edition(lite: bool) -> Self {
-        let mut idle_after = HashMap::new();
-        idle_after.insert(Slot::Whisper, Duration::from_secs(5 * 60));
-        idle_after.insert(Slot::Ner, Duration::from_secs(10 * 60));
-        idle_after.insert(Slot::Nsfw, Duration::from_secs(10 * 60));
-        idle_after.insert(Slot::VisionTower, Duration::from_secs(10 * 60));
         Self {
             budget_mb: if lite { 600 } else { 2_200 },
-            idle_after,
             entries: Vec::new(),
         }
     }
@@ -161,19 +154,6 @@ impl Residency {
             }
         }
         evict
-    }
-
-    pub fn idle(&self, now: Instant) -> Vec<Slot> {
-        self.entries
-            .iter()
-            .filter(|e| !e.pinned)
-            .filter(|e| {
-                self.idle_after
-                    .get(&e.slot)
-                    .is_some_and(|d| now.saturating_duration_since(e.last_used) >= *d)
-            })
-            .map(|e| e.slot)
-            .collect()
     }
 
     pub fn summary(&self) -> String {

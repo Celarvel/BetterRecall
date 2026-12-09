@@ -1570,8 +1570,6 @@ pub struct WorkerRequest {
     pub retry_boxes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_explore: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recogniser_unload_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]

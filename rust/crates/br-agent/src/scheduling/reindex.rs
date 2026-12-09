@@ -948,7 +948,6 @@ impl ReindexRunner {
                 WorkerLane::Backlog,
                 Some(s.budget.ocr_retry_boxes),
                 Some(s.budget.ocr_max_explore),
-                Some(s.budget.recogniser_unload_s.unwrap_or(0)),
                 ct,
             );
             bgra.zeroize();

@@ -70,7 +70,6 @@ pub trait KeyframeReader: Send + Sync {
         lane: WorkerLane,
         _retry_boxes: Option<u32>,
         _max_explore: Option<u32>,
-        _recogniser_unload_s: Option<u64>,
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
         self.read_in(bgra, width, height, stride, entities, lane, ct)
@@ -157,7 +156,6 @@ impl KeyframeReader for WorkerKeyframeReader {
         lane: WorkerLane,
         retry_boxes: Option<u32>,
         max_explore: Option<u32>,
-        recogniser_unload_s: Option<u64>,
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
         self.worker.ocr_in_with_limits(
@@ -169,7 +167,6 @@ impl KeyframeReader for WorkerKeyframeReader {
             lane,
             retry_boxes,
             max_explore,
-            recogniser_unload_s,
             ct,
         )
     }
@@ -2398,7 +2395,6 @@ fn read_ocr(
             lane,
             Some(budget.ocr_retry_boxes),
             Some(budget.ocr_max_explore),
-            Some(budget.recogniser_unload_s.unwrap_or(0)),
             &tok,
         );
         cs.cancel();

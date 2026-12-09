@@ -440,7 +440,6 @@ impl WorkerClient {
         lane: WorkerLane,
         retry_boxes: Option<u32>,
         max_explore: Option<u32>,
-        recogniser_unload_s: Option<u64>,
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
         let req = WorkerRequest {
@@ -453,7 +452,6 @@ impl WorkerClient {
             entities: if entities { Some(true) } else { None },
             retry_boxes,
             max_explore,
-            recogniser_unload_s,
             ..Default::default()
         };
         let _read = self.screen_reads.read();

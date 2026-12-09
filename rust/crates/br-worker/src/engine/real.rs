@@ -360,15 +360,11 @@ impl RealEngine {
     }
 
     fn idle_residency_step(state: &Mutex<RealState>, now: Instant, last_diag: &mut Instant) {
-        let Ok(mut st) = state.try_lock() else {
+        let Ok(st) = state.try_lock() else {
             return;
         };
-        if !st.s.residency_enabled || st.preload.pending() {
+        if !st.s.residency_enabled {
             return;
-        }
-        let expired = st.residency.idle(now);
-        for slot in expired {
-            st.unload(slot);
         }
         if Log::debug_enabled() && now.saturating_duration_since(*last_diag) >= Duration::from_secs(60)
         {
@@ -376,12 +372,6 @@ impl RealEngine {
             let dev = br_contracts::usage::sample_gpu_memory(std::process::id()).log_tail();
             Log::debug(&format!("residency: {} {dev}", st.residency.summary()));
         }
-    }
-
-    #[doc(hidden)]
-    pub fn idle_unload_for_test(&self, now: Instant) {
-        let mut diag = now;
-        Self::idle_residency_step(&self.state, now, &mut diag);
     }
 
     #[doc(hidden)]
@@ -601,18 +591,7 @@ impl RealState {
             paddle_deferred: false,
             paddle_npu_failed: false,
             failed_replaces_main: HashSet::new(),
-            residency: {
-                let mut r = Residency::for_edition(lite_edition);
-                if let Ok(secs_s) = std::env::var("BR_MEM_IDLE_S")
-                    && let Ok(secs) = secs_s.trim().parse::<u64>()
-                {
-                    let d = Duration::from_secs(secs);
-                    for v in r.idle_after.values_mut() {
-                        *v = d;
-                    }
-                }
-                r
-            },
+            residency: Residency::for_edition(lite_edition),
             ocr_loaded_model: None,
             ocr_fallback_logged: None,
             last_ocr_err: None,
@@ -3541,7 +3520,6 @@ impl RealState {
         rgb: &RgbImage,
         retry_boxes: Option<u32>,
         max_explore: Option<u32>,
-        recogniser_unload_s: Option<u64>,
     ) -> Result<Vec<OcrLine>, WorkerError> {
         self.ensure_ocr()?;
         self.residency.touch(Slot::Ocr, Instant::now());
@@ -3552,7 +3530,6 @@ impl RealState {
                 rgb,
                 retry_boxes,
                 max_explore,
-                recogniser_unload_s,
             )
         });
         match res {
@@ -4439,7 +4416,6 @@ impl IWorkerEngine for RealEngine {
         entities: bool,
         retry_boxes: Option<u32>,
         max_explore: Option<u32>,
-        recogniser_unload_s: Option<u64>,
     ) -> Result<OcrResult, WorkerError> {
         let _req = self.idle.begin_request();
         let started = Instant::now();
@@ -4503,7 +4479,6 @@ impl IWorkerEngine for RealEngine {
                         rgb,
                         retry_boxes,
                         max_explore,
-                        recogniser_unload_s,
                     ) {
                         Ok(l) => break Ok((l, "onnx")),
                         Err(e) if !prefer_windows && st.ocr_prefers_windows() => {
