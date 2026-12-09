@@ -1548,6 +1548,11 @@ fn fetch_nsfw_models_when_missing() {
     host.set_catalog_for_test(Some(catalog));
 
     // Filter off (make_test_host sets nsfw_filter = false): nothing fetched.
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": false } }))
+            .is_none()
+    );
     assert!(host.fetch_nsfw_models());
     let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
     assert!(!models.join("nsfw-filter").join("manifest.json").exists());

@@ -246,6 +246,7 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
     let s = test_settings(dir.path(), |x| {
         x.inference.device = "cpu".into();
         x.index.dim = 512;
+        x.privacy.nsfw_level = "balanced".into();
     });
     let ort = Arc::new(OnnxBackend::new(true).unwrap());
     let engine = Arc::new(RealEngine::with_backends(

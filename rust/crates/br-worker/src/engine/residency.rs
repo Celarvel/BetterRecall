@@ -128,12 +128,10 @@ impl Residency {
         let mut evict = Vec::new();
         let mut remaining: Vec<&Entry> = self.entries.iter().collect();
         let projected = |list: &[&Entry]| -> u32 {
-            let base: u32 = list.iter().map(|e| e.cost_mb).sum();
-            if list.iter().any(|e| e.slot == in_use) {
-                base
-            } else {
-                base.saturating_add(need_mb)
-            }
+            list.iter()
+                .map(|e| e.cost_mb)
+                .sum::<u32>()
+                .saturating_add(need_mb)
         };
 
         while projected(&remaining) > self.budget_mb {

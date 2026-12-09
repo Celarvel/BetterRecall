@@ -205,7 +205,13 @@ fn lite_hello_reports_the_full_space_and_only_lite_components() {
     install_lite(&dir.path().join("models"));
     let engine = lite_engine(&dir, "auto");
     let hello = engine.hello(768).expect("hello");
-    assert_eq!(vec![ModelCatalog::OCR.to_string()], hello.missing);
+    assert_eq!(
+        vec![
+            ModelCatalog::OCR.to_string(),
+            ModelCatalog::NSFW_FILTER.to_string(),
+        ],
+        hello.missing
+    );
     assert_eq!("CPU", hello.device);
     assert_eq!("CPU", hello.ep);
     assert_eq!(LITE_ID, hello.model);
@@ -388,20 +394,20 @@ fn lite_worker_answers_nsfw_check_and_refuses_embed_image() {
     install_nsfw(&models);
     let e = lite_engine(&dir, "cpu");
 
-    let red = bgra(32, 32, 255, 0, 0);
-    let blue = bgra(32, 32, 0, 0, 255);
+    let red = bgra(224, 224, 255, 0, 0);
+    let blue = bgra(224, 224, 0, 0, 255);
     let img_red = ImageInput {
         format: "bgra8",
-        width: 32,
-        height: 32,
-        stride: 128,
+        width: 224,
+        height: 224,
+        stride: 224 * 4,
         bytes: &red,
     };
     let img_blue = ImageInput {
         format: "bgra8",
-        width: 32,
-        height: 32,
-        stride: 128,
+        width: 224,
+        height: 224,
+        stride: 224 * 4,
         bytes: &blue,
     };
     assert!(e.nsfw_check(&img_red, 0.8).unwrap().dropped);

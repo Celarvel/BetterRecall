@@ -996,7 +996,12 @@ impl RealState {
     }
 
     fn backend_for(&mut self, d: &DeviceInfo) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
-        if d.ep == "CPU" {
+        if d.ep == "CPU"
+            && self
+                .main_backend()
+                .ok()
+                .is_none_or(|m| m.is_openvino_backend())
+        {
             return self.cpu_ort_backend();
         }
         let main = self.main_backend()?;
