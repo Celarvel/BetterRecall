@@ -35,8 +35,33 @@ SETUP_EXE = "BetterRecall-Setup.exe"
 VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
 # Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
 BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/dev_build.py",
-                "Scripts/release_layout.py", "Scripts/native_deps.py"]
+                "Scripts/release_layout.py", "Scripts/native_deps.py", "LICENSE", "LICENSING.md", "LICENSES",
+                "docs/releases"]
 BUILD_STAMP = "build-stamp.json"
+MODELS_CATALOG = ROOT / "rust" / "crates" / "br-fetch" / "models-catalog.json"
+
+
+def catalog_problems(catalog: dict) -> list[str]:
+    problems = []
+    for comp in catalog.get("components", []):
+        cid = comp.get("id", "?")
+        files = comp.get("files", [])
+        for f in files:
+            sha = str(f.get("sha256", ""))
+            if len(sha) != 64 or sha.startswith("00000000"):
+                problems.append(f"{cid}/{f.get('path', '?')}: placeholder sha256")
+        total = sum(int(f.get("size", 0)) for f in files)
+        if comp.get("bytes") != total:
+            problems.append(f"{cid}: bytes {comp.get('bytes')} != sum of files {total}")
+    return problems
+
+
+def assert_catalog_released(path: Path = MODELS_CATALOG) -> None:
+    import json
+    problems = catalog_problems(json.loads(path.read_text(encoding="utf-8")))
+    if problems:
+        raise SystemExit("build_installer: models-catalog.json is not releasable (upload the models, then run "
+                         "Scripts/models/model_catalog.py):\n  " + "\n  ".join(problems))
 
 
 def build_inputs_id(trust_dir: Path | None) -> str | None:
@@ -438,6 +463,13 @@ def _self_test() -> None:
         assert trust_format(d) == 2
         (d / "trust-1.json").write_text('{"version":1}', encoding="utf-8")
         assert trust_format(d) == 1
+
+    good = {"components": [{"id": "a", "bytes": 3, "files": [
+        {"path": "x", "size": 1, "sha256": "ab" * 32}, {"path": "y", "size": 2, "sha256": "cd" * 32}]}]}
+    assert catalog_problems(good) == []
+    bad = {"components": [{"id": "w", "bytes": 9, "files": [{"path": "m", "size": 1, "sha256": "0" * 64}]}]}
+    assert catalog_problems(bad) == ["w/m: placeholder sha256", "w: bytes 9 != sum of files 1"]
+    assert "LICENSE" in BUILD_INPUTS and "docs/releases" in BUILD_INPUTS
     print("build_installer self-test ok")
 
 
@@ -498,6 +530,8 @@ def main() -> None:
             raise SystemExit(f"build_installer: --classic-trust is not a classical chain: {classic_dir}")
     elif classic_dir is not None:
         raise SystemExit("build_installer: --classic-trust needs --trust and --key")
+    if signed:
+        assert_catalog_released()
     else:
         print("build_installer: building UNSIGNED dev installer (no --trust/--key supplied)", flush=True)
 
