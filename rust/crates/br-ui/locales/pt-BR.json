@@ -792,6 +792,8 @@
  "NPU: {0}": "NPU: {0}",
  "NSFW filter": "Filtro NSFW",
  "Name and address redaction": "Ocultação de nomes e endereços",
+ "Name detector": "Detector de nomes",
+ "Name detector {0}": "Detector de nomes {0}",
  "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.": "Ocultação de nomes ou endereços está ligada, mas o modelo detector falta ou está corrompido; dados são salvos sem ocultação. Reinstale os modelos ou desligue em Configurações > Privacidade e segurança > Ocultação.",
  "Names": "Nomes",
  "Names and addresses are not redacted": "Nomes e endereços sem ocultação",

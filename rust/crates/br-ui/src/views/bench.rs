@@ -1023,6 +1023,22 @@ impl Render for BenchView {
                             );
                         }
                     }
+                    if !inf.ner.is_empty() {
+                        inf_rows.push(
+                            caption(tr("Name detector"))
+                                .mt(px(8.0))
+                                .text_color(t.text_secondary)
+                                .into_any_element(),
+                        );
+                        for r in &inf.ner {
+                            let line = crate::views::engine_choice::ner_bench_line(r);
+                            let el = if r.picked { body_strong(line) } else { body(line) };
+                            inf_rows.push(
+                                el.text_color(if r.ok { t.text_primary } else { t.system_critical })
+                                    .into_any_element(),
+                            );
+                        }
+                    }
                     if !inf.whisper.is_empty() {
                         inf_rows.push(
                             caption(tr("Speech to text"))

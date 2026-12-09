@@ -9,6 +9,75 @@ pub const CPU_FILE: &str = "model.int8.onnx";
 
 pub const NER_PRECISIONS: [&str; 3] = ["auto", "full", "int8"];
 
+pub const BENCH_TEXT: &str =
+    "Please call Maria Gonzalez at maria.gonzalez@example.com about the March invoice.";
+pub const BENCH_SPANS: [&str; 2] = ["Maria Gonzalez", "maria.gonzalez@example.com"];
+pub const NER_BENCH_DEVICES: [&str; 3] = ["cpu", "igpu", "gpu"];
+
+pub fn bench_precision(file_is_cpu: bool) -> &'static str {
+    if file_is_cpu { "int8" } else { "full" }
+}
+
+pub fn spans_found(text: &str, wanted: &[&str], found: &[(i32, i32)]) -> bool {
+    let u16_index = |byte: usize| text[..byte].encode_utf16().count() as i32;
+    wanted.iter().all(|w| {
+        text.find(w).is_some_and(|b| {
+            let start = u16_index(b);
+            let end = start + w.encode_utf16().count() as i32;
+            found.iter().any(|&(s, len)| s < end && s + len > start)
+        })
+    })
+}
+
+pub fn pick_candidate(r: &crate::NerBenchRow) -> crate::model_pick::PickCandidate {
+    crate::model_pick::PickCandidate {
+        class: "ner".to_string(),
+        precision: Some(if r.precision == "int8" { "int8" } else { "fp32" }.to_string()),
+        device: r.device.clone(),
+        class_rank: 1,
+        cost: r.ms,
+        mem_mb: r.mem_mb,
+        ok: r.ok,
+        headroom_ok: true,
+        capped: false,
+    }
+}
+
+pub fn mark_pick(rows: &mut [crate::NerBenchRow]) -> Option<usize> {
+    let cands: Vec<_> = rows.iter().map(pick_candidate).collect();
+    let picked = crate::model_pick::pick(&cands, crate::model_pick::NER_MS);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.picked = Some(i) == picked;
+        r.meets_target = r.ok && crate::model_pick::meets_target(r.ms, crate::model_pick::NER_MS);
+    }
+    picked
+}
+
+pub fn apply_pick(
+    precision: &str,
+    ocr_device: &str,
+    inference_device: &str,
+    pick: Option<&crate::model_pick::ModelPick>,
+) -> (String, bool, crate::model_pick::PickSource) {
+    use crate::model_pick::PickSource;
+    let p = precision.trim();
+    if p != "auto" {
+        return (
+            device_setting_for(ocr_device, inference_device, p).to_string(),
+            p != "full",
+            PickSource::User,
+        );
+    }
+    match pick {
+        Some(k) if NER_BENCH_DEVICES.contains(&k.device.as_str()) => (
+            k.device.clone(),
+            k.precision.as_deref() == Some("int8"),
+            PickSource::Auto,
+        ),
+        _ => (device_setting_for(ocr_device, inference_device, p).to_string(), true, PickSource::Auto),
+    }
+}
+
 pub fn device_setting_for(ocr_device: &str, inference_device: &str, precision: &str) -> &'static str {
     if precision.trim() == "int8" {
         return "cpu";
@@ -59,6 +128,48 @@ pub fn keep_files(ner_on_cpu: bool, on_disk: impl Fn(&str) -> bool) -> Vec<&'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_pick_prefers_full_within_150_ms_and_spans_match_by_overlap() {
+        let row = |p: &str, d: &str, ms: f64| crate::NerBenchRow {
+            precision: p.to_string(),
+            device: d.to_string(),
+            ms,
+            ok: true,
+            ..Default::default()
+        };
+        let mut rows = vec![row("int8", "cpu", 40.0), row("full", "cpu", 120.0), row("full", "igpu", 30.0)];
+        assert_eq!(Some(2), mark_pick(&mut rows));
+        rows[2].ok = false;
+        assert_eq!(Some(1), mark_pick(&mut rows));
+        rows[1].ms = 400.0;
+        assert_eq!(Some(0), mark_pick(&mut rows));
+        let name = BENCH_TEXT.find("Maria").unwrap() as i32;
+        let mail = BENCH_TEXT.find("maria.").unwrap() as i32;
+        assert!(spans_found(BENCH_TEXT, &BENCH_SPANS, &[(name, 5), (mail + 3, 4)]));
+        assert!(!spans_found(BENCH_TEXT, &BENCH_SPANS, &[(name, 5)]));
+    }
+
+    #[test]
+    fn apply_pick_follows_the_pick_for_auto_only() {
+        let pick = crate::model_pick::ModelPick::of(
+            crate::model_pick::KIND_NER,
+            &pick_candidate(&crate::NerBenchRow {
+                precision: "full".to_string(),
+                device: "igpu".to_string(),
+                ms: 30.0,
+                ok: true,
+                ..Default::default()
+            }),
+            crate::model_pick::NER_MS,
+            Default::default(),
+            String::new(),
+        );
+        use crate::model_pick::PickSource;
+        assert_eq!(("igpu".to_string(), false, PickSource::Auto), apply_pick("auto", "auto", "auto", Some(&pick)));
+        assert_eq!(("cpu".to_string(), true, PickSource::Auto), apply_pick("auto", "auto", "auto", None));
+        assert_eq!(("cpu".to_string(), true, PickSource::User), apply_pick("int8", "igpu", "auto", Some(&pick)));
+    }
 
     #[test]
     fn precision_rules() {

@@ -792,6 +792,8 @@
  "NPU: {0}": "NPU: {0}",
  "NSFW filter": "Фильтр 18+",
  "Name and address redaction": "Скрытие имён и адресов",
+ "Name detector": "Распознавание имён",
+ "Name detector {0}": "Распознавание имён {0}",
  "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.": "Скрытие имён или адресов включено, но модель-детектор отсутствует или повреждена; данные сохраняются как есть. Переустановите модели или отключите эти пункты в Параметры > Конфиденциальность и защита > Скрытие.",
  "Names": "Имена",
  "Names and addresses are not redacted": "Имена и адреса не скрываются",

@@ -792,6 +792,8 @@
  "NPU: {0}": "NPU: {0}",
  "NSFW filter": "NSFW 필터",
  "Name and address redaction": "이름 및 주소 가리기",
+ "Name detector": "이름 감지기",
+ "Name detector {0}": "이름 감지기 {0}",
  "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.": "이름 또는 주소 가리기가 켜져 있지만 감지기 모델이 없거나 손상되어 화면의 이름과 주소가 그대로 저장됩니다. 모델을 다시 설치하거나 설정 > 개인 정보 및 보안 > 가리기에서 해당 옵션을 끄세요.",
  "Names": "이름",
  "Names and addresses are not redacted": "이름과 주소가 가려지지 않음",

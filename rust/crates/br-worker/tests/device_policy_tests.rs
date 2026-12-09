@@ -510,6 +510,7 @@ fn roundtrip_and_invalidation() {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         }),
         written_utc: "2026-01-01T00:00:00Z".to_string(),
         fp16_cpu_ref: None,

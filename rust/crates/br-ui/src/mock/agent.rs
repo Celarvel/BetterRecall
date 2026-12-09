@@ -2944,6 +2944,27 @@ fn mock_bench_inference() -> BenchResult {
                 ..Default::default()
             },
         ],
+        ner: vec![
+            br_contracts::NerBenchRow {
+                precision: "int8".to_string(),
+                device: "cpu".to_string(),
+                ms: 38.0,
+                mem_mb: Some(140.0),
+                ok: true,
+                meets_target: true,
+                ..Default::default()
+            },
+            br_contracts::NerBenchRow {
+                precision: "full".to_string(),
+                device: "cpu".to_string(),
+                ms: 96.0,
+                mem_mb: Some(410.0),
+                ok: true,
+                meets_target: true,
+                picked: true,
+                ..Default::default()
+            },
+        ],
     }
 }
 

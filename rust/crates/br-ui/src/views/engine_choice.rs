@@ -252,6 +252,21 @@ pub fn ocr_marked_rows(
         .collect()
 }
 
+pub fn ner_bench_line(row: &br_contracts::NerBenchRow) -> String {
+    let name = trf("Name detector {0}", &[&row.precision.to_ascii_uppercase()]);
+    let device = ocr_device_label(&row.device);
+    let line = if row.ok {
+        trf("{0} on {1}: {2} ms", &[&name, &device, &format!("{:.0}", row.ms)])
+    } else {
+        trf("{0} on {1}: failed", &[&name, &device])
+    };
+    if row.picked {
+        trf("{0} (benchmark pick)", &[&line])
+    } else {
+        line
+    }
+}
+
 pub fn whisper_bench_line(row: &br_contracts::WhisperBenchRow) -> String {
     let name = trf("Whisper {0}", &[&row.model]);
     let line = if row.ok {
@@ -312,6 +327,21 @@ pub fn ocr_bench_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ner_rows_render_precision_device_and_pick() {
+        let row = br_contracts::NerBenchRow {
+            precision: "full".to_string(),
+            device: "cpu".to_string(),
+            ms: 96.4,
+            ok: true,
+            picked: true,
+            ..Default::default()
+        };
+        let line = ner_bench_line(&row);
+        assert!(line.starts_with("Name detector FULL on "), "{line}");
+        assert!(line.ends_with(": 96 ms (benchmark pick)"), "{line}");
+    }
 
     #[test]
     fn whisper_rows_render_seconds_per_clip_and_the_pick() {

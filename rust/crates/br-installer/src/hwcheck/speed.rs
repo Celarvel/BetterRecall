@@ -224,6 +224,7 @@ mod tests {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         }
     }
 

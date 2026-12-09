@@ -792,6 +792,8 @@
  "NPU: {0}": "NPU：{0}",
  "NSFW filter": "NSFW 过滤器",
  "Name and address redaction": "姓名与地址隐私遮盖",
+ "Name detector": "姓名检测器",
+ "Name detector {0}": "姓名检测器 {0}",
  "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.": "姓名或地址遮盖已开启，但检测模型缺失或损坏，屏幕上的姓名和地址正按原样保存。请重装模型或在“设置 > 隐私和安全性 > 隐私遮盖”中关闭这些选项。",
  "Names": "姓名",
  "Names and addresses are not redacted": "姓名和地址未被遮盖",

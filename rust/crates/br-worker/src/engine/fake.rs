@@ -220,6 +220,7 @@ impl IWorkerEngine for FakeEngine {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         })
     }
 

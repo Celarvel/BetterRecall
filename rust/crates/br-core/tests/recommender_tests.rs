@@ -187,6 +187,7 @@ fn this_pc() -> BenchReport {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         }),
         vec![
             enc(INTEL_IGPU, "av1", "composited", 6400, 1440, 30, 9.0, 0.6, true),
@@ -228,6 +229,7 @@ fn multi_gpu() -> BenchReport {
         nsfw: None,
         ocr: None,
         whisper: None,
+        ner: None,
     });
     r
 }
@@ -285,6 +287,7 @@ fn nvidia_desktop() -> BenchReport {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         }),
         vec![
             enc("NVIDIA GeForce RTX 4070", "av1", "composited", 3840, 2160, 30, 3.0, 0.4, true),
@@ -340,6 +343,7 @@ fn amd_laptop() -> BenchReport {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         }),
         vec![
             enc("AMD Radeon 780M Graphics", "av1", "composited", 2880, 1800, 30, 12.0, 0.8, true),
@@ -401,6 +405,7 @@ fn old_intel() -> BenchReport {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         }),
         vec![
             enc("Intel(R) UHD Graphics 630", "hevc", "composited", 3840, 1080, 30, 18.0, 1.5, true),
@@ -446,6 +451,7 @@ fn no_encoder() -> BenchReport {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         }),
         Vec::new(),
     )

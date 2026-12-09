@@ -792,6 +792,8 @@
  "NPU: {0}": "NPU: {0}",
  "NSFW filter": "NSFW フィルター",
  "Name and address redaction": "氏名と住所の墨消し",
+ "Name detector": "名前検出",
+ "Name detector {0}": "名前検出 {0}",
  "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.": "氏名または住所の墨消しがオンですが、検出モデルが見つからないか破損しているため、画面上の氏名と住所がそのまま保存されています。モデルを再インストールするか、設定 > プライバシーとセキュリティ > 墨消しでオフにしてください。",
  "Names": "氏名",
  "Names and addresses are not redacted": "氏名と住所が墨消しされていません",

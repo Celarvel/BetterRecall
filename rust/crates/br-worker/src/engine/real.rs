@@ -1609,6 +1609,7 @@ impl RealState {
                             nsfw: None,
                             ocr: None,
                             whisper: None,
+                            ner: None,
                         }));
                     }
                     Err(ex) => {
@@ -1971,6 +1972,7 @@ impl RealState {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         };
         (chosen, result)
     }
@@ -2543,6 +2545,122 @@ impl RealState {
             br_contracts::model_pick::KIND_WHISPER,
             &key,
         )
+    }
+
+    fn bench_ner(&mut self) -> Option<Vec<br_contracts::NerBenchRow>> {
+        use crate::models::ner::bench::{self as nb, NerBenchInput, NerBenchTarget};
+
+        struct Target<'a> {
+            backend: Arc<dyn IInferenceBackend>,
+            device: DeviceInfo,
+            manifest: &'a ModelManifest,
+            file: String,
+            cache_dir: Option<PathBuf>,
+            loaded: Option<PiiNer>,
+        }
+        impl NerBenchTarget for Target<'_> {
+            fn load(&mut self) -> Result<(), String> {
+                let n = PiiNer::new_with_file(
+                    self.backend.as_ref(),
+                    &self.device,
+                    self.manifest,
+                    &self.file,
+                    self.cache_dir.as_deref(),
+                )
+                .map_err(|e| e.wire_message())?;
+                self.loaded = Some(n);
+                Ok(())
+            }
+            fn find(&mut self, text: &str) -> Result<Vec<(i32, i32)>, String> {
+                let found = self
+                    .loaded
+                    .as_ref()
+                    .ok_or_else(|| "NER not loaded".to_string())?
+                    .find(&[text.to_string()])
+                    .map_err(|e| e.wire_message())?;
+                Ok(found
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| (e.start, e.length))
+                    .collect())
+            }
+        }
+
+        let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NER)?;
+        let spec = m.ner.clone()?;
+        if !spec.tokenizer.is_empty() && m.is_absent(&spec.tokenizer) {
+            return None;
+        }
+        if self.ner.is_some() {
+            self.unload(Slot::Ner);
+        }
+        let mem = || crate::memory::process_memory_mb().1;
+        let headroom = crate::memory::headroom_ok_now;
+        let input = NerBenchInput {
+            private_mb: &mem,
+            headroom_ok: &headroom,
+        };
+        let gpu_adapter = self.s.gpu_adapter.clone();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut rows = Vec::new();
+        for setting in br_contracts::ner_models::NER_BENCH_DEVICES {
+            let Ok(cands) = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false) else {
+                continue;
+            };
+            let Some(c) = cands
+                .into_iter()
+                .find(|c| (c.device.kind == DeviceKind::Cpu) == (setting == "cpu"))
+            else {
+                continue;
+            };
+            if !seen.insert(c.device.id.clone()) {
+                continue;
+            }
+            let mut files = vec![spec.file.clone()];
+            if setting == "cpu" && !spec.cpu_file.is_empty() {
+                files.insert(0, spec.cpu_file.clone());
+            }
+            for file in files.into_iter().filter(|f| m.has_file(f)) {
+                let mut target = Target {
+                    backend: Arc::clone(&c.backend),
+                    device: c.device.clone(),
+                    manifest: &m,
+                    file: file.clone(),
+                    cache_dir: c.cache_dir.clone(),
+                    loaded: None,
+                };
+                let precision = br_contracts::ner_models::bench_precision(file == spec.cpu_file);
+                rows.push(nb::measure(precision, setting, &mut target, &input));
+            }
+        }
+        let picked = br_contracts::ner_models::mark_pick(&mut rows);
+        for r in &rows {
+            Log::info(&format!(
+                "bench ner {} {}: {} ms, +{} MB{}{}",
+                r.precision,
+                r.device,
+                r.ms,
+                r.mem_mb.map_or("?".to_string(), |m| m.to_string()),
+                if r.picked { " picked" } else { "" },
+                r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+            ));
+        }
+        if let Some(i) = picked
+            && let Some(key) = self.pick_key(&m.hash)
+        {
+            let pick = br_contracts::model_pick::ModelPick::of(
+                br_contracts::model_pick::KIND_NER,
+                &br_contracts::ner_models::pick_candidate(&rows[i]),
+                br_contracts::model_pick::NER_MS,
+                key,
+                Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            );
+            if let Err(e) = br_contracts::model_pick::write_pick(&DataPaths::ner_cache(&self.home), &pick) {
+                Log::warn(&format!("ner pick write failed: {e}"));
+            }
+        }
+        (!rows.is_empty()).then_some(rows)
     }
 
     fn bench_whisper(&mut self) -> Option<Vec<br_contracts::WhisperBenchRow>> {
@@ -3395,14 +3513,25 @@ impl RealState {
             crate::models::needs::need(&m, &[spec.tokenizer.as_str()]);
             return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
         }
-        let setting = br_contracts::ner_models::device_setting_for(
+        let ner_pick = if self.s.ner_precision.trim() == "auto" {
+            self.pick_key(&m.hash).and_then(|key| {
+                br_contracts::model_pick::read_pick(
+                    &DataPaths::ner_cache(&self.home),
+                    br_contracts::model_pick::KIND_NER,
+                    &key,
+                )
+            })
+        } else {
+            None
+        };
+        let (setting, cpu_file_allowed, source) = br_contracts::ner_models::apply_pick(
+            &self.s.ner_precision,
             &self.s.ocr_device,
             &self.s.device,
-            &self.s.ner_precision,
+            ner_pick.as_ref(),
         );
-        let cpu_file_allowed = self.s.ner_precision.trim() != "full";
         let gpu_adapter = self.s.gpu_adapter.clone();
-        let cands = self.candidates(setting, &gpu_adapter, "ner", &m.hash, false, false)?;
+        let cands = self.candidates(&setting, &gpu_adapter, "ner", &m.hash, false, false)?;
         let had_cands = !cands.is_empty();
         let mut any_file = false;
         let mut last: Option<String> = None;
@@ -3448,6 +3577,17 @@ impl RealState {
                         c.device.id,
                         started.elapsed().as_millis()
                     ));
+                    let precision = br_contracts::ner_models::bench_precision(file == spec.cpu_file);
+                    match ner_pick.as_ref().filter(|p| {
+                        p.device == setting
+                            && (p.precision.as_deref() == Some("int8")) == (precision == "int8")
+                    }) {
+                        Some(p) => Log::info(&p.diag_line(source)),
+                        None => Log::info(&format!(
+                            "diag pick ner: ner {precision} {setting} - - ({})",
+                            source.as_str()
+                        )),
+                    }
                     if spec.tokenizer.is_empty() {
                         crate::models::needs::used(&m, &[file]);
                     } else {
@@ -4187,6 +4327,9 @@ impl IWorkerEngine for RealEngine {
         }
         if res.whisper.is_none() {
             res.whisper = st.bench_whisper();
+        }
+        if res.ner.is_none() {
+            res.ner = st.bench_ner();
         }
         Ok(res)
     }

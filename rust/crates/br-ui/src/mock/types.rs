@@ -783,6 +783,7 @@ pub struct BenchResult {
     pub nsfw: Vec<br_contracts::NsfwBenchRow>,
     pub ocr: Vec<br_contracts::OcrBenchRow>,
     pub whisper: Vec<br_contracts::WhisperBenchRow>,
+    pub ner: Vec<br_contracts::NerBenchRow>,
 }
 
 #[derive(Debug, Clone)]

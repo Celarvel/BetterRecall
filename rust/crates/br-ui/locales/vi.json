@@ -792,6 +792,8 @@
  "NPU: {0}": "NPU: {0}",
  "NSFW filter": "Bộ lọc NSFW",
  "Name and address redaction": "Che tên và địa chỉ",
+ "Name detector": "Bộ phát hiện tên",
+ "Name detector {0}": "Bộ phát hiện tên {0}",
  "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.": "Tính năng che tên hoặc địa chỉ đang bật nhưng mô hình phát hiện bị thiếu hoặc hỏng nên dữ liệu trên màn hình đang lưu nguyên trạng. Hãy cài lại mô hình hoặc tắt trong Cài đặt > Quyền riêng tư & bảo mật > Che mờ.",
  "Names": "Họ tên",
  "Names and addresses are not redacted": "Tên và địa chỉ chưa được che",

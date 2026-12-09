@@ -792,6 +792,8 @@
  "NPU: {0}": "NPU: {0}",
  "NSFW filter": "NSFW-Filter",
  "Name and address redaction": "Namens- & Adressschwärzung",
+ "Name detector": "Namenserkennung",
+ "Name detector {0}": "Namenserkennung {0}",
  "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.": "Namens- oder Adressschwärzung ist ein, doch das Modell fehlt oder ist defekt; Daten werden ungeschwärzt gespeichert. Modelle neu installieren oder unter Einstellungen > Datenschutz und Sicherheit > Schwärzung deaktivieren.",
  "Names": "Namen",
  "Names and addresses are not redacted": "Namen und Adressen ungeschwärzt",

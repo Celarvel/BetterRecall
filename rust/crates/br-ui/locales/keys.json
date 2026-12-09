@@ -792,6 +792,8 @@
 "NPU: {0}",
 "NSFW filter",
 "Name and address redaction",
+"Name detector",
+"Name detector {0}",
 "Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.",
 "Names",
 "Names and addresses are not redacted",

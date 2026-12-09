@@ -686,6 +686,7 @@ impl AgentControl for FakeAgent {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         })
     }
 
@@ -954,6 +955,7 @@ pub fn profile_this_pc() -> BenchReport {
             nsfw: None,
             ocr: None,
             whisper: None,
+            ner: None,
         }),
         encoders: vec![EncoderBench {
             adapter: "Intel(R) Graphics".to_string(),

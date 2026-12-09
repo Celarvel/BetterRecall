@@ -243,6 +243,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 nsfw: None,
                 ocr: None,
                 whisper: None,
+                ner: None,
             }),
         ),
         ("OcrEntity", ser(&entity())),

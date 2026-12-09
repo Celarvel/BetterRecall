@@ -1448,6 +1448,8 @@ pub struct BenchResult {
     pub ocr: Option<Vec<OcrBenchRow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whisper: Option<Vec<WhisperBenchRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ner: Option<Vec<NerBenchRow>>,
 }
 
 pub const OCR_BENCH_BR: &str = "br";
@@ -1475,6 +1477,28 @@ pub struct OcrBenchRow {
     pub error: Option<String>,
     #[serde(default)]
     pub languages_covered: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub meets_target: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub picked: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NerBenchRow {
+    pub precision: String,
+    pub device: String,
+    #[serde(serialize_with = "dotnet_float::ser_f64")]
+    pub ms: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "dotnet_float::ser_opt_f64"
+    )]
+    pub mem_mb: Option<f64>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub meets_target: bool,
     #[serde(default, skip_serializing_if = "is_false")]
