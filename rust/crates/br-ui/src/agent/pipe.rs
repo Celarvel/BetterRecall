@@ -1687,8 +1687,17 @@ impl AgentApi for PipeAgent {
         res
     }
 
+    fn embedding_switch_estimate(
+        &self,
+        family: &str,
+    ) -> Result<Option<br_contracts::EmbeddingSwitchEstimate>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).embedding_switch_estimate(family, &ct).map(Some)
+    }
+
     fn reindex_stop(&self) -> Result<br_contracts::ReindexStatus, AgentError> {
         let ct = self.ct();
+
         let res = WireAgentApi::new(&*self.main_client).reindex_stop(&ct);
         self.refresh_status();
         res

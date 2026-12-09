@@ -169,7 +169,6 @@ pub fn render_detail_pane(
     let app_text = if item.is_audio() {
         crate::mock::types::audio_source_text(&item.app, &state.fg_app)
     } else if item.has_site() {
-
         format!("{}  ·  {}", item.app, item.site)
     } else {
         item.app.clone()

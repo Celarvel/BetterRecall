@@ -579,7 +579,6 @@ pub struct AgentStatus {
     pub index_queue: Option<IndexQueueStatus>,
 }
 
-
 /// Stream event (`subscribe` and `subscribe captures`): captures left the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -305,7 +305,6 @@ fn worker_contract_fixtures_match_contracts_json() {
                 wgc_border: None,
                 index_queue: None,
             }),
-
         ),
         (
             "SearchResponse",

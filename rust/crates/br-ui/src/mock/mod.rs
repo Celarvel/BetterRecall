@@ -386,6 +386,13 @@ pub trait AgentApi: Send + Sync {
     fn capture_info(&self, _id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
         Ok(None)
     }
+    fn embedding_switch_estimate(
+        &self,
+        _family: &str,
+    ) -> Result<Option<br_contracts::EmbeddingSwitchEstimate>, AgentError> {
+        Ok(None)
+    }
+
     fn timeline(
         &self,
         from: DateTime<Utc>,

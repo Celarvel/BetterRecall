@@ -642,7 +642,6 @@ pub fn index_queue_banner_text(st: &AgentStatus) -> String {
     parts.join(" ")
 }
 
-
 /// Recovery code state (`recovery` verb).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RecoveryStatus {
@@ -803,6 +802,7 @@ pub struct BenchResult {
     pub chosen: String,
     pub devices: Vec<BenchDevice>,
     pub tokens: Vec<TokenBench>,
+    pub nsfw: Vec<br_contracts::NsfwBenchRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -1108,7 +1108,6 @@ impl Default for AudioSettings {
             max_segment_s: 30,
             whisper_model: "auto".to_string(),
         }
-
     }
 }
 
@@ -1122,10 +1121,9 @@ pub struct PrivacySettings {
     pub pause_on_lock: bool,
     pub browser_badge_detection: bool,
     pub nsfw_filter: bool,
+    pub nsfw_level: String,
     pub nsfw_threshold: f64,
-    pub nsfw_grid: i32,
-    pub nsfw_detector: bool,
-    pub nsfw_detector_threshold: f64,
+    pub nsfw_precision: String,
     pub nsfw_device: String,
     pub nsfw_gpu_adapter: String,
     pub panic_purge_minutes: i32,
@@ -1180,10 +1178,9 @@ impl Default for PrivacySettings {
             pause_on_lock: true,
             browser_badge_detection: true,
             nsfw_filter: true,
+            nsfw_level: "strongest".to_string(),
             nsfw_threshold: 0.8,
-            nsfw_grid: 1,
-            nsfw_detector: true,
-            nsfw_detector_threshold: 0.4,
+            nsfw_precision: "auto".to_string(),
             nsfw_device: "auto".to_string(),
             nsfw_gpu_adapter: "auto".to_string(),
             panic_purge_minutes: 0,
@@ -1258,6 +1255,7 @@ pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>
 #[serde(rename_all = "camelCase", default)]
 pub struct InferenceSettings {
     pub device: String,
+    pub runtime: String,
     pub gpu_adapter: String,
     pub model_dir: String,
     pub image_tokens: i32,
@@ -1271,14 +1269,17 @@ pub struct InferenceSettings {
     pub cpu_threads: i32,
     /// 0.4.5 part3 `inference.embeddingPrecision`: `auto`, `fp16` or `int8`.
     pub embedding_precision: String,
+    pub embedding_model: String,
     /// 0.4.5-beta.part3.hf1 `inference.nerPrecision`: `auto`, `full` or `int8`.
     pub ner_precision: String,
+    pub residency_enabled: bool,
 }
 
 impl Default for InferenceSettings {
     fn default() -> Self {
         Self {
             device: "auto".to_string(),
+            runtime: "auto".to_string(),
             gpu_adapter: "auto".to_string(),
             model_dir: String::new(),
             image_tokens: 0,
@@ -1288,7 +1289,9 @@ impl Default for InferenceSettings {
             laptop_mode: "npuElseCpu".to_string(),
             cpu_threads: 0,
             embedding_precision: "auto".to_string(),
+            embedding_model: "auto".to_string(),
             ner_precision: "auto".to_string(),
+            residency_enabled: false,
         }
     }
 }
@@ -1653,7 +1656,6 @@ impl Settings {
             "privacy.pauseOnLock" => self.privacy.pause_on_lock,
             "privacy.browserBadgeDetection" => self.privacy.browser_badge_detection,
             "privacy.nsfwFilter" => self.privacy.nsfw_filter,
-            "privacy.nsfwDetector" => self.privacy.nsfw_detector,
             "privacy.recordSite" => self.privacy.record_site,
             "privacy.searchHistory" => self.privacy.search_history,
             "privacy.redactPasswords" => self.privacy.redact_passwords,
@@ -1992,7 +1994,6 @@ mod tests {
         assert_eq!("", audio_source_text("", "Code.exe"));
     }
 
-
     #[test]
     fn index_queue_banner_text_variants() {
         use crate::mock::{AgentApi, MockAgent, MockOptions};
@@ -2035,7 +2036,6 @@ mod tests {
         locked.locked = true;
         assert!(!index_queue_banner_visible(&locked));
     }
-
 
     #[test]
     fn hour_label_and_replay_link_parsing() {

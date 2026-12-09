@@ -132,7 +132,6 @@ impl DiagnosticsView {
             warnings: st.warnings.clone(),
             replay_text: st.replay_text.clone(),
         }
-
     }
 
     /// Sweep 12 V12: the cached status can lag the agent (a warning such as

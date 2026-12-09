@@ -1073,6 +1073,16 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
+    pub fn embedding_switch_estimate(
+        &self,
+        family: &str,
+        ct: &CancelToken,
+    ) -> Result<c::EmbeddingSwitchEstimate, AgentError> {
+        self.client
+            .send(&format!("embedding-switch-estimate {family}"), ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     /// `reindex stop` (0.4.5).
     pub fn reindex_stop(&self, ct: &CancelToken) -> Result<c::ReindexStatus, AgentError> {
         self.client

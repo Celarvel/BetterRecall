@@ -835,7 +835,6 @@ fn mock_capture_drops(now: DateTime<Utc>) -> br_contracts::CaptureDrops {
 }
 
 fn advance_mock_reindex(st: &mut MockState, paused: bool) -> Option<ReindexStatus> {
-
     let mut rx = st.reindex.clone()?;
     if !rx.active {
         return Some(rx);
@@ -1225,7 +1224,6 @@ impl AgentApi for MockAgent {
             "privacy.pauseOnLock" => s.privacy.pause_on_lock = value,
             "privacy.browserBadgeDetection" => s.privacy.browser_badge_detection = value,
             "privacy.nsfwFilter" => s.privacy.nsfw_filter = value,
-            "privacy.nsfwDetector" => s.privacy.nsfw_detector = value,
             "privacy.recordSite" => s.privacy.record_site = value,
             "privacy.searchHistory" => {
                 s.privacy.search_history = value;
@@ -1655,8 +1653,15 @@ impl AgentApi for MockAgent {
         })
     }
 
-    fn capture_info(
-&self, id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
+    fn embedding_switch_estimate(
+        &self,
+        _family: &str,
+    ) -> Result<Option<br_contracts::EmbeddingSwitchEstimate>, AgentError> {
+        let captures = self.state.lock().unwrap().rows.len() as i64;
+        Ok(Some(br_contracts::EmbeddingSwitchEstimate { captures, eta_s: captures / 4 }))
+    }
+
+    fn capture_info(&self, id: &str) -> Result<Option<br_contracts::CaptureInfo>, AgentError> {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
         check_data_unlocked(&mut st, now)?;
@@ -2544,9 +2549,12 @@ impl AgentApi for MockAgent {
                 if whisper != "auto" {
                     st.models_downloaded.insert(format!("whisper-{whisper}"));
                 }
+                if st.settings.privacy.nsfw_filter {
+                    st.models_downloaded.insert(br_contracts::nsfw::FILTER_COMPONENT.to_string());
+                }
             }
-            id => {
 
+            id => {
                 st.models_downloaded.insert(id.to_string());
             }
         }
@@ -2803,6 +2811,19 @@ fn mock_bench_inference() -> BenchResult {
             TokenBench { device: "CPU".to_string(), image_tokens: 140, image_ms: 1_212.0 },
             TokenBench { device: "CPU".to_string(), image_tokens: 280, image_ms: 2_377.5 },
         ],
+        nsfw: ["fp32", "fp16", "int8"]
+            .iter()
+            .zip([21.4, 14.8, 9.6])
+            .map(|(p, ms)| br_contracts::NsfwBenchRow {
+                device: "cpu".to_string(),
+                ep: "OpenVINO".to_string(),
+                precision: p.to_string(),
+                ok: true,
+                ms,
+                diff: None,
+                error: None,
+            })
+            .collect(),
     }
 }
 
@@ -3386,7 +3407,6 @@ mod tests {
             assert!(!has(&a, "replay-text-unchecked"));
             assert!(a.status().replay_text.is_some_and(|r| r.screens == 1));
         }
-
 
         let ner = MockAgent::new(MockOptions { ocr: Some("ner".into()), ..Default::default() });
         let r = ner.ocr_retry().unwrap();

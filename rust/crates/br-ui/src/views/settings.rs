@@ -217,6 +217,7 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 #[derive(Debug, Clone)]
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
+    ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
     PasswordSet { is_change: bool, error: Option<String> },
     PasswordRemove { error: Option<String> },
     /// `SecretCards.PromptPassphraseAsync`: Save hit PassphraseNeeded; verify, then save again.
@@ -299,6 +300,8 @@ pub struct SettingsShellView {
 
     /// Benchmark adapters (cached from last bench report).
     gpu_adapters: Vec<String>,
+    bench_hints: BenchHints,
+    reembed_confirmed: bool,
     /// Inline inference bench result (`BenchCard`).
     bench_result: Option<Result<BenchResult, String>>,
     /// A3: reindex start/stop request state in Settings > Capture & Search > Search and index.
@@ -345,19 +348,28 @@ impl SettingsShellView {
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a setting")));
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
+        let weak_self = cx.entity().downgrade();
+        models_view.update(cx, |v, _| {
+            v.set_on_open_setting(Rc::new(move |key, window, cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.go(crate::views::settings_schema::resolve_route(Some(key)), true, window, cx)
+                });
+            }))
+        });
+
         let os_integrity_view =
             cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), cx));
 
         // Sweep 12 Dc9: the GPU list loads off the GPUI thread (`load_gpu_adapters`), on open and
         // each time Settings is shown, so a benchmark run later fills it.
-        let gpu_adapters = if agent.is_live() {
-            Vec::new()
+        let (gpu_adapters, bench_hints) = if agent.is_live() {
+            (Vec::new(), BenchHints::default())
         } else {
             agent
                 .bench_last()
                 .ok()
                 .flatten()
-                .map(|r| adapter_choices(&r.hardware.gpus))
+                .map(|r| (adapter_choices(&r.hardware.gpus), bench_hints(&r)))
                 .unwrap_or_default()
         };
         let pw_status = agent.password_status();
@@ -416,6 +428,8 @@ impl SettingsShellView {
             save_locked: false,
             on_unlock: None,
             gpu_adapters,
+            bench_hints,
+            reembed_confirmed: false,
             bench_result: None,
             reindex_busy: false,
             reindex_error: None,
@@ -671,14 +685,19 @@ impl SettingsShellView {
         cx.spawn(async move |weak, cx| {
             let gpus = cx
                 .background_spawn(async move {
-                    agent.bench_last().ok().flatten().map(|r| adapter_choices(&r.hardware.gpus))
+                    agent
+                        .bench_last()
+                        .ok()
+                        .flatten()
+                        .map(|r| (adapter_choices(&r.hardware.gpus), bench_hints(&r)))
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(g) = gpus
-                    && g != this.gpu_adapters
+                if let Some((g, hints)) = gpus
+                    && (g != this.gpu_adapters || hints != this.bench_hints)
                 {
                     this.gpu_adapters = g;
+                    this.bench_hints = hints;
                     cx.notify();
                 }
             });
@@ -1084,6 +1103,29 @@ impl SettingsShellView {
             return;
         }
 
+        let to_family = self.editor.working.inference.embedding_model.clone();
+        let family_switch = crate::views::engine_choice::switch_needs_reembed(
+            &self.editor.original.inference.embedding_model,
+            &to_family,
+        );
+        if family_switch && !self.reembed_confirmed {
+            let fam = to_family.clone();
+            self.run_agent_call(
+                move |agent| agent.embedding_switch_estimate(&fam),
+                move |this, res, _window, cx| {
+                    let est = res.ok().flatten();
+                    this.dialog = Some(SettingsDialog::ConfirmReembed {
+                        family: to_family,
+                        captures: est.as_ref().map(|e| e.captures),
+                        eta_s: est.as_ref().map(|e| e.eta_s),
+                    });
+                    cx.notify();
+                },
+                window,
+                cx,
+            );
+            return;
+        }
         let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme
             || self.editor.original.ui.catppuccin_accent != self.editor.working.ui.catppuccin_accent;
         let ocr_download_needed =
@@ -1092,6 +1134,7 @@ impl SettingsShellView {
         self.run_agent_call(
             move |agent| agent.apply_settings(working),
             move |this, res, window, cx| {
+                let saved = res.is_ok();
                 this.finish_save(
                     res,
                     theme_changed,
@@ -1099,7 +1142,17 @@ impl SettingsShellView {
                     allow_presence_retry,
                     window,
                     cx,
-                )
+                );
+                if saved {
+                    this.reembed_confirmed = false;
+                }
+                if saved && family_switch {
+                    let agent = this.agent.clone();
+                    cx.background_spawn(async move {
+                        let _ = agent.reindex_start();
+                    })
+                    .detach();
+                }
             },
             window,
             cx,
@@ -1407,21 +1460,14 @@ impl SettingsShellView {
                         .choices
                         .iter()
                         .find(|c| c.value == cur_val)
-                        .map(|c| choice_label(d.key, c))
-                        .unwrap_or(cur_val.as_str())
-                        .to_string();
+                        .map(|c| self.shown_label(d.key, c))
+                        .unwrap_or_else(|| cur_val.clone());
+                    let ctx = self.offer_ctx();
                     let choices = d
                         .choices
                         .iter()
-                        .filter(|c| {
-                            choice_offered(
-                                d.key,
-                                c.value,
-                                &cur_val,
-                                self.pw_status.hello_available,
-                            )
-                        })
-                        .map(|c| SharedString::new_static(choice_label(d.key, c)))
+                        .filter(|c| choice_offered(d.key, c.value, &cur_val, &ctx))
+                        .map(|c| SharedString::from(self.shown_label(d.key, c)))
                         .collect();
                     (cur_label, choices)
                 };
@@ -2175,15 +2221,15 @@ impl SettingsShellView {
                 } else {
                     get_string(&self.editor.working, key)
                 };
-                // U15: no "Windows Hello" choice on a PC without Hello (kept while it is the value).
+                let ctx = self.offer_ctx();
                 let offered: Vec<_> = d
                     .choices
                     .iter()
-                    .filter(|c| choice_offered(key, c.value, &cur, self.pw_status.hello_available))
+                    .filter(|c| choice_offered(key, c.value, &cur, &ctx))
                     .collect();
                 let labels: Vec<SharedString> = offered
                     .iter()
-                    .map(|c| choice_label(key, c).into())
+                    .map(|c| self.shown_label(key, c).into())
                     .collect();
                 let vals: Vec<String> = offered.iter().map(|c| c.value.to_string()).collect();
                 let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);
@@ -2327,6 +2373,28 @@ impl SettingsShellView {
                         this.dialog = None;
                         this.editor.set_bool("ai.enabled", true);
                         cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::ConfirmReembed { family, captures, eta_s } => {
+                let msg = crate::views::engine_choice::reembed_confirm_text(family, *captures, *eta_s);
+                Some(render_content_dialog(
+                    "settings-reembed-confirm",
+                    tr(crate::views::engine_choice::REEMBED_CONFIRM_TITLE),
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    tr(crate::views::engine_choice::REEMBED_CONFIRM_OK),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        this.dialog = None;
+                        this.reembed_confirmed = true;
+                        this.save_changes(window, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -2966,10 +3034,16 @@ impl SettingsShellView {
             cards.push(self.render_bench_link_card(t));
         }
 
+        let head_available = self.offer_ctx().head_available;
         for d in descriptors_in_group(group) {
+            let warning = if d.key == "privacy.nsfwLevel" && !head_available {
+                Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
+            } else {
+                d.warning
+            };
             if let Some(warn) = setting_warning(
                 d.key,
-                d.warning,
+                warning,
                 self.pw_status.set,
                 self.pw_status.hello_available,
             ) {
@@ -4175,11 +4249,15 @@ fn download_target_after_save(
     if ocr_download_needed_after_save(original, working) {
         return Some("ocr");
     }
-    (original.audio.whisper_model != working.audio.whisper_model).then_some("needed")
+    let changed = original.audio.whisper_model != working.audio.whisper_model
+        || original.privacy.nsfw_precision != working.privacy.nsfw_precision
+        || original.privacy.nsfw_level != working.privacy.nsfw_level
+        || original.inference.embedding_model != working.inference.embedding_model
+        || original.inference.runtime != working.inference.runtime;
+    changed.then_some("needed")
 }
 
 fn ocr_download_needed_after_save(
-
     original: &crate::mock::Settings,
     working: &crate::mock::Settings,
 ) -> bool {
@@ -4207,11 +4285,67 @@ fn is_store_locked(err: &crate::mock::AgentError) -> bool {
 /// U15: a choice the dropdown offers; Windows Hello only where it works or while it is the value.
 /// Recheck W9: without Hello it is never offered, not even while it is the stored value (the
 /// method goes back to Hello when the password is removed); the box then shows Password.
-fn choice_offered(key: &str, value: &str, current: &str, hello_available: bool) -> bool {
-    if key == "inference.cpuThreads" {
-        return cpu_threads_offered(value, current, logical_processors());
+fn choice_offered(key: &str, value: &str, current: &str, ctx: &OfferCtx<'_>) -> bool {
+    match key {
+        "inference.cpuThreads" => cpu_threads_offered(value, current, logical_processors()),
+        "privacy.nsfwLevel" => {
+            crate::views::engine_choice::nsfw_level_offered(value, current, ctx.head_available)
+        }
+        "inference.runtime" => {
+            crate::views::engine_choice::runtime_offered(value, current, ctx.runtime_pairs)
+        }
+        _ => !(key == "security.unlockMethod" && value == "hello" && !ctx.hello_available),
     }
-    !(key == "security.unlockMethod" && value == "hello" && !hello_available)
+}
+
+struct OfferCtx<'a> {
+    hello_available: bool,
+    head_available: bool,
+    runtime_pairs: Option<&'a [String]>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct BenchHints {
+    runtime_pairs: Option<Vec<String>>,
+    recommended: Vec<(String, String)>,
+}
+
+fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
+    BenchHints {
+        runtime_pairs: r
+            .inference
+            .as_ref()
+            .map(|i| crate::views::engine_choice::runtime_pairs(&i.devices)),
+        recommended: r
+            .recommendations
+            .iter()
+            .map(|x| (x.key.clone(), crate::views::engine_choice::recommended_value(&x.value)))
+            .collect(),
+    }
+}
+
+impl SettingsShellView {
+    fn offer_ctx(&self) -> OfferCtx<'_> {
+        let s = &self.editor.working;
+        OfferCtx {
+            hello_available: self.pw_status.hello_available,
+            head_available: crate::views::engine_choice::embedding_head_available(
+                s.inference.edition.eq_ignore_ascii_case("lite"),
+                &s.inference.embedding_model,
+            ),
+            runtime_pairs: self.bench_hints.runtime_pairs.as_deref(),
+        }
+    }
+
+    fn shown_label(&self, key: &str, c: &crate::views::settings_schema::SettingChoice) -> String {
+        let recommended = self.bench_hints.recommended.iter().any(|(k, v)| {
+            k == key
+                && (v == c.value
+                    || (key == "inference.runtime"
+                        && crate::views::engine_choice::split_runtime_pair(c.value).0 == *v))
+        });
+        crate::views::engine_choice::recommended_suffix(choice_label(key, c), recommended)
+    }
 }
 
 /// 0.4.5: CPU thread counts up to this PC's logical processors, plus Auto and the stored value.
@@ -4339,13 +4473,22 @@ mod password_text_tests {
 
     #[test]
     fn hello_choice_and_password_warning_follow_the_pc() {
-        use super::{choice_offered, setting_warning};
-        assert!(!choice_offered("security.unlockMethod", "hello", "password", false));
-        assert!(!choice_offered("security.unlockMethod", "hello", "hello", false));
+        use super::{OfferCtx, choice_offered, setting_warning};
+        let ctx = |hello_available| OfferCtx { hello_available, head_available: true, runtime_pairs: None };
+        assert!(!choice_offered("security.unlockMethod", "hello", "password", &ctx(false)));
+        assert!(!choice_offered("security.unlockMethod", "hello", "hello", &ctx(false)));
         assert_eq!(super::shown_choice("security.unlockMethod", "hello", false), "password");
         assert_eq!(super::shown_choice("security.unlockMethod", "hello", true), "hello");
-        assert!(choice_offered("security.unlockMethod", "hello", "password", true));
-        assert!(choice_offered("security.unlockMethod", "password", "hello", false));
+        assert!(choice_offered("security.unlockMethod", "hello", "password", &ctx(true)));
+        assert!(choice_offered("security.unlockMethod", "password", "hello", &ctx(false)));
+        let no_head = OfferCtx { hello_available: true, head_available: false, runtime_pairs: None };
+        assert!(!choice_offered("privacy.nsfwLevel", "fast", "balanced", &no_head));
+        assert!(choice_offered("privacy.nsfwLevel", "balanced", "strongest", &no_head));
+        let pairs = vec!["ort:cpu".to_string()];
+        let rt = OfferCtx { hello_available: true, head_available: true, runtime_pairs: Some(&pairs) };
+        assert!(choice_offered("inference.runtime", "ort:cpu", "auto", &rt));
+        assert!(!choice_offered("inference.runtime", "openvino:npu", "auto", &rt));
+
         let w = Some("A password is less secure than Windows Hello. Set the password below before choosing it.");
         assert_eq!(setting_warning("security.unlockMethod", w, false, true), w);
         assert!(
@@ -4552,7 +4695,27 @@ mod password_text_tests {
         assert_eq!(None, super::download_target_after_save(&ed.original, &ed.working));
         ed.working.audio.whisper_model = "small".to_string();
         assert_eq!(Some("needed"), super::download_target_after_save(&ed.original, &ed.working));
-
+        ed.working = ed.original.clone();
+        ed.working.inference.embedding_model = "siglip2".to_string();
+        assert!(crate::views::engine_choice::switch_needs_reembed(
+            &ed.original.inference.embedding_model,
+            &ed.working.inference.embedding_model
+        ));
+        assert_eq!(Some("needed"), super::download_target_after_save(&ed.original, &ed.working));
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
+        let est = agent.embedding_switch_estimate("siglip2").unwrap().unwrap();
+        assert!(est.captures > 0);
+        let mut next = agent.settings();
+        next.inference.embedding_model = "siglip2".to_string();
+        next.inference.runtime = "ort".to_string();
+        next.inference.device = "cpu".to_string();
+        next.privacy.nsfw_level = "balanced".to_string();
+        assert!(agent.apply_settings(next.clone()).is_err());
+        agent.confirm_presence(None).unwrap();
+        let saved = agent.apply_settings(next).unwrap();
+        assert_eq!("siglip2", saved.inference.embedding_model);
+        assert_eq!("ort", saved.inference.runtime);
+        assert_eq!("balanced", saved.privacy.nsfw_level);
     }
 
     #[test]
