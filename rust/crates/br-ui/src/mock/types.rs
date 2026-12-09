@@ -1096,6 +1096,7 @@ pub struct AudioSettings {
     pub mic: bool,
     pub language: String,
     pub max_segment_s: i32,
+    pub whisper_model: String,
 }
 
 impl Default for AudioSettings {
@@ -1105,7 +1106,9 @@ impl Default for AudioSettings {
             mic: false,
             language: "auto".to_string(),
             max_segment_s: 30,
+            whisper_model: "auto".to_string(),
         }
+
     }
 }
 

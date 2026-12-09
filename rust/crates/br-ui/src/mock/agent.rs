@@ -2539,7 +2539,14 @@ impl AgentApi for MockAgent {
                 st.models_downloaded.remove("whisper");
                 st.models_downloaded.remove("embedder");
             }
+            "needed" => {
+                let whisper = st.settings.audio.whisper_model.clone();
+                if whisper != "auto" {
+                    st.models_downloaded.insert(format!("whisper-{whisper}"));
+                }
+            }
             id => {
+
                 st.models_downloaded.insert(id.to_string());
             }
         }

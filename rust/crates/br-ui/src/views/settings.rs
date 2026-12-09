@@ -1087,7 +1087,7 @@ impl SettingsShellView {
         let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme
             || self.editor.original.ui.catppuccin_accent != self.editor.working.ui.catppuccin_accent;
         let ocr_download_needed =
-            ocr_download_needed_after_save(&self.editor.original, &self.editor.working);
+            download_target_after_save(&self.editor.original, &self.editor.working);
         let working = self.editor.working.clone();
         self.run_agent_call(
             move |agent| agent.apply_settings(working),
@@ -1110,7 +1110,7 @@ impl SettingsShellView {
         &mut self,
         res: Result<crate::mock::Settings, crate::mock::AgentError>,
         theme_changed: bool,
-        ocr_download_needed: bool,
+        ocr_download_needed: Option<&'static str>,
         allow_presence_retry: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1126,9 +1126,9 @@ impl SettingsShellView {
                     theme::apply_theme_setting(&new_theme.theme, &new_theme.catppuccin_accent, cx);
                 }
                 crate::i18n::apply_language_setting(&new_theme.language, cx);
-                if ocr_download_needed {
+                if let Some(target) = ocr_download_needed {
                     self.models_view
-                        .update(cx, |v, cx| v.execute_download("ocr", cx));
+                        .update(cx, |v, cx| v.execute_download(target, cx));
                 }
                 (self.on_settings_changed)(window, cx);
                 self.save_bar = Some((InfoBarSeverity::Success, tr("Settings saved.").to_string()));
@@ -4168,7 +4168,18 @@ fn map_ocr_engine_pick(
     }
 }
 
+fn download_target_after_save(
+    original: &crate::mock::Settings,
+    working: &crate::mock::Settings,
+) -> Option<&'static str> {
+    if ocr_download_needed_after_save(original, working) {
+        return Some("ocr");
+    }
+    (original.audio.whisper_model != working.audio.whisper_model).then_some("needed")
+}
+
 fn ocr_download_needed_after_save(
+
     original: &crate::mock::Settings,
     working: &crate::mock::Settings,
 ) -> bool {
@@ -4538,6 +4549,10 @@ mod password_text_tests {
         assert_eq!(ed.working.ocr.engine, "onnx");
         assert_eq!(ed.working.ocr.model, "medium");
         assert!(!ocr_download_needed_after_save(&ed.original, &ed.working));
+        assert_eq!(None, super::download_target_after_save(&ed.original, &ed.working));
+        ed.working.audio.whisper_model = "small".to_string();
+        assert_eq!(Some("needed"), super::download_target_after_save(&ed.original, &ed.working));
+
     }
 
     #[test]

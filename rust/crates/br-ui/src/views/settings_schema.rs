@@ -802,6 +802,12 @@ const CHOICES_NSFW_GRID: &[SettingChoice] = &[
     SettingChoice { value: "2", label: "Whole screen and quarters" },
     SettingChoice { value: "3", label: "Whole screen and ninths (catches small windows)" },
 ];
+const CHOICES_WHISPER: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic (benchmark)" },
+    SettingChoice { value: "large-v3-turbo", label: "Large v3 Turbo (822 MB)" },
+    SettingChoice { value: "small", label: "Small (about 250 MB)" },
+    SettingChoice { value: "base", label: "Base (about 80 MB)" },
+];
 const CHOICES_NSFW_DEV: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Auto (NPU, then integrated GPU, then graphics card, then CPU)" },
     SettingChoice { value: "npu", label: "NPU" },
@@ -1200,6 +1206,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Maximum segment (seconds)",
         description: None,
         min: Some(5.0), max: Some(30.0), choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "audio.whisperModel", group: "audio", kind: SettingKind::Choice,
+        label: "Speech model",
+        description: Some("Automatic picks from the benchmark. A model that is not installed downloads after Save."),
+        min: None, max: None, choices: CHOICES_WHISPER, warning: None, enabled_when: None,
     },
 
     // ---- privacy ----
@@ -1996,6 +2008,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "replay.encoderAdapter" => s.replay.encoder_adapter.clone(),
         "replay.exportDir" => s.replay.export_dir.clone(),
         "audio.language" => s.audio.language.clone(),
+        "audio.whisperModel" => s.audio.whisper_model.clone(),
         "privacy.nsfwDevice" => s.privacy.nsfw_device.clone(),
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter.clone(),
         "ocr.engine" => s.ocr.engine.clone(),
@@ -2034,6 +2047,8 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "replay.encoderAdapter" => s.replay.encoder_adapter = v,
         "replay.exportDir" => s.replay.export_dir = v,
         "audio.language" => s.audio.language = v,
+        "audio.whisperModel" => s.audio.whisper_model = v,
+
         "privacy.nsfwDevice" => s.privacy.nsfw_device = v,
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter = v,
         "ocr.engine" => s.ocr.engine = v,
@@ -2876,7 +2891,20 @@ mod tests {
     }
 
     #[test]
+    fn whisper_row_only_in_full() {
+        let d = find_descriptor("audio.whisperModel").unwrap();
+        assert_eq!("audio", d.group);
+        let values: Vec<_> = d.choices.iter().map(|c| c.value).collect();
+        assert_eq!(br_contracts::settings::WHISPER_MODELS.to_vec(), values);
+        let mut s = Settings::default();
+        assert!(d.is_enabled(&s));
+        s.inference.edition = "lite".to_string();
+        assert!(!d.is_enabled(&s));
+    }
+
+    #[test]
     fn every_descriptor_group_is_a_schema_sub() {
+
         for d in ALL_SETTINGS {
             assert_eq!(
                 sub_category(d.group).map(|s| s.target),
