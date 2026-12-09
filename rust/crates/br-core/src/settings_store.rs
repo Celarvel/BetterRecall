@@ -11,8 +11,8 @@ use std::thread;
 use std::time::Duration;
 
 use br_contracts::{
-    DataPaths, HotkeySettings, Settings, hotkey_ok, parse_jsonc_object, valid_ai_endpoint,
-    valid_hotkey, valid_ocr_languages, validate_settings,
+    DataPaths, HotkeySettings, PerfContext, Settings, hotkey_ok, parse_jsonc_object,
+    valid_ai_endpoint, valid_hotkey, valid_ocr_languages, validate_settings,
 };
 use serde_json::{Map, Value};
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
@@ -29,13 +29,12 @@ static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
 pub struct SettingsStore {
     path: PathBuf,
     gate: Mutex<State>,
-    /// Serialises saves (merge, write, swap). Readers of `current()` never wait on it.
     write_gate: Mutex<()>,
     changed: Arc<Mutex<Vec<(u64, ChangedHandler)>>>,
-    // E4 / S3-4: sequence numbers and serialized delivery to raise notifications in commit order
     commit_seq: AtomicU64,
     notify_gate: Mutex<NotifyState>,
     notify_cv: Condvar,
+    perf_ctx: Mutex<PerfContext>,
 }
 
 struct NotifyState {
@@ -120,6 +119,7 @@ impl SettingsStore {
                 pending: None,
             }),
             notify_cv: Condvar::new(),
+            perf_ctx: Mutex::new(PerfContext::default()),
         };
         if write
             && let Err(e) = store.save()
@@ -154,10 +154,28 @@ impl SettingsStore {
         self.gate.lock().expect("settings gate").current.clone()
     }
 
-    /// The settings modules run with: features the edition (`inference.edition`) or this
-    /// Windows build turn off are off here, while `current()` keeps their stored values.
+    pub fn set_perf_context(&self, ctx: PerfContext) -> bool {
+        let mut g = self.perf_ctx.lock().expect("perf_ctx lock");
+        if *g == ctx {
+            return false;
+        }
+        *g = ctx;
+        true
+    }
+
+    pub fn perf_context(&self) -> PerfContext {
+        self.perf_ctx.lock().expect("perf_ctx lock").clone()
+    }
+
+    pub fn effective_of(&self, stored: &Settings) -> Settings {
+        let mut eff = br_contracts::edition::effective_settings(stored, win32::windows_build());
+        let ctx = self.perf_context();
+        br_contracts::performance::apply(&mut eff, &ctx);
+        eff
+    }
+
     pub fn effective(&self) -> Settings {
-        br_contracts::edition::effective_settings(&self.current(), win32::windows_build())
+        self.effective_of(&self.current())
     }
 
     pub fn file_path(&self) -> &Path {
@@ -331,38 +349,48 @@ impl SettingsStore {
         valid_ai_endpoint(url)
     }
 
-    /// Moves legacy `keyframes.maxGb` to `storage.maxGb` and upgrades old default `webp` / `dirtyMinPercent: 0.5`.
     pub fn migrate_legacy(obj: &mut Map<String, Value>) -> bool {
-        let Some(Value::Object(kf)) = obj.get_mut("keyframes") else {
-            return false;
-        };
-        let Some(old) = kf.remove("maxGb") else {
-            return false;
-        };
-        if !matches!(obj.get("storage"), Some(Value::Object(_))) {
-            obj.insert("storage".to_string(), Value::Object(Map::new()));
-        }
-        if let Some(Value::Object(st)) = obj.get_mut("storage")
-            && !st.contains_key("maxGb")
-            && !old.is_null()
+        let mut migrated = false;
+        if let Some(old) = obj
+            .get_mut("keyframes")
+            .and_then(Value::as_object_mut)
+            .and_then(|kf| kf.remove("maxGb"))
         {
-            st.insert("maxGb".to_string(), old);
+            if !matches!(obj.get("storage"), Some(Value::Object(_))) {
+                obj.insert("storage".to_string(), Value::Object(Map::new()));
+            }
+            if let Some(Value::Object(st)) = obj.get_mut("storage")
+                && !st.contains_key("maxGb")
+                && !old.is_null()
+            {
+                st.insert("maxGb".to_string(), old);
+            }
+            if let Some(Value::Object(kf)) = obj.get_mut("keyframes")
+                && kf.get("format").and_then(Value::as_str) == Some("webp")
+            {
+                kf.insert("format".to_string(), Value::String("avif".to_string()));
+            }
+            if let Some(Value::Object(cap)) = obj.get_mut("capture")
+                && cap.get("dirtyMinPercent").and_then(Value::as_f64) == Some(0.5)
+            {
+                cap.insert("dirtyMinPercent".to_string(), serde_json::json!(15.0));
+            }
+            Log::info("settings: keyframes.maxGb moved to storage.maxGb");
+            migrated = true;
         }
-        if let Some(Value::Object(kf)) = obj.get_mut("keyframes")
-            && kf.get("format").and_then(Value::as_str) == Some("webp")
-        {
-            kf.insert("format".to_string(), Value::String("avif".to_string()));
-        }
-        if let Some(Value::Object(cap)) = obj.get_mut("capture")
-            && cap.get("dirtyMinPercent").and_then(Value::as_f64) == Some(0.5)
-        {
-            cap.insert(
-                "dirtyMinPercent".to_string(),
-                serde_json::json!(15.0),
+        if !matches!(obj.get("performance"), Some(Value::Object(_))) {
+            let custom = br_contracts::performance::differing_mode_keys(obj);
+            obj.insert(
+                "performance".to_string(),
+                serde_json::json!({
+                    "mode": "normal",
+                    "batteryMode": "low",
+                    "custom": custom,
+                }),
             );
+            migrated = true;
         }
-        Log::info("settings: keyframes.maxGb moved to storage.maxGb");
-        true
+        migrated
     }
 
     // E4 / S3-4: Deliver notifications strictly in commit order, dropping stale snapshots, without
@@ -563,9 +591,22 @@ fn merge_and_validate(current: &Settings, partial: &Value) -> Result<Settings, S
         }
     }
 
-    let Some(parsed) = try_deserialize_obj(&merged) else {
+    let Some(mut parsed) = try_deserialize_obj(&merged) else {
         return Err("Invalid JSON.".to_string());
     };
+    let partial_sets_custom = partial_obj
+        .get("performance")
+        .and_then(Value::as_object)
+        .is_some_and(|p| p.contains_key("custom"));
+    if !partial_sets_custom {
+        for k in &touched {
+            if br_contracts::performance::MODE_KEYS.contains(&k.as_str())
+                && !parsed.performance.custom.iter().any(|c| c == k)
+            {
+                parsed.performance.custom.push(k.clone());
+            }
+        }
+    }
     if let Some(mut bad) = SettingsStore::validate(&parsed) {
         if bad == "ipc.defaultResults"
             && !touched.iter().any(|t| t == bad)

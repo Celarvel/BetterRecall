@@ -67,6 +67,31 @@ pub struct Settings {
     pub update: UpdateSettings,
     #[serde(deserialize_with = "deser_or_default")]
     pub developer: DeveloperSettings,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub performance: PerformanceSettings,
+    #[serde(skip)]
+    pub budget: crate::performance::PerfBudget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerformanceSettings {
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub mode: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub battery_mode: String,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub custom: Vec<String>,
+}
+
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {
+            mode: "normal".to_string(),
+            battery_mode: "low".to_string(),
+            custom: Vec::new(),
+        }
+    }
 }
 
 /// Auto-update from GitHub Releases (R8). Off by default.
@@ -1081,7 +1106,7 @@ fn strings_ok(a: &[String], each: impl Fn(&str) -> bool) -> bool {
 
 /// First invalid key as `"section.key"`, or `None` when every key is valid.
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
-    let rules: [(&'static str, bool); 90] = [
+    let rules: &[(&'static str, bool)] = &[
         (
             "mcp.tools",
             s.mcp.tools.len() <= crate::mcp_tools::MCP_TOOLS.len()
@@ -1289,6 +1314,22 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("ai.share", AiShare::ALL.contains(&s.ai.share.as_str())),
         ("ai.chatMaxHits", range_i32(s.ai.chat_max_hits, 1, 20)),
         ("ai.chatMaxImages", range_i32(s.ai.chat_max_images, 0, 8)),
+        (
+            "performance.mode",
+            crate::performance::PERF_MODES.contains(&s.performance.mode.as_str()),
+        ),
+        (
+            "performance.batteryMode",
+            crate::performance::PERF_MODES.contains(&s.performance.battery_mode.as_str()),
+        ),
+        (
+            "performance.custom",
+            s.performance
+                .custom
+                .iter()
+                .all(|k| crate::performance::MODE_KEYS.contains(&k.as_str()))
+                && s.performance.custom.len() <= crate::performance::MODE_KEYS.len(),
+        ),
     ];
     for (key, ok) in rules {
         if !ok {
@@ -1355,5 +1396,29 @@ mod tests {
                 "invalid={invalid}"
             );
         }
+    }
+
+    #[test]
+    fn performance_validates() {
+        let mut s = Settings::default();
+        for m in crate::performance::PERF_MODES {
+            s.performance.mode = m.to_string();
+            s.performance.battery_mode = m.to_string();
+            assert_eq!(None, validate_settings(&s));
+        }
+        s.performance.mode = "turbo".to_string();
+        assert_eq!(Some("performance.mode"), validate_settings(&s));
+        s.performance.mode = "normal".to_string();
+        s.performance.battery_mode = "ultra".to_string();
+        assert_eq!(Some("performance.batteryMode"), validate_settings(&s));
+    }
+
+    #[test]
+    fn unknown_custom_key_rejected() {
+        let mut s = Settings::default();
+        s.performance.custom = vec!["capture.intervalMs".to_string()];
+        assert_eq!(None, validate_settings(&s));
+        s.performance.custom = vec!["privacy.pauseOnLock".to_string()];
+        assert_eq!(Some("performance.custom"), validate_settings(&s));
     }
 }

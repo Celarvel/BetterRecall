@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
-    HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PipeNames,
-    PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip, ReplayTextStatus, Settings,
-    StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
+    HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
+    PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
+    ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_core::{
     AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
@@ -379,7 +379,10 @@ pub struct AgentHost {
     quit_requested_at: AtomicI64,
     loop_ended: AtomicBool,
     exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    last_perf_state: Mutex<PerfSnapshot>,
 }
+
+type PerfSnapshot = (PerfMode, bool, Vec<(String, String, String)>);
 
 impl AgentHost {
     /// Periodic check (15 s): shows a tray balloon on the rising edge of `ocr-failing-dropping`
@@ -466,7 +469,17 @@ impl AgentHost {
     pub const RING_SLACK_SECS: i64 = 60;
 
     pub fn new(core: Arc<CoreHost>, opt: AgentOptions) -> Arc<Self> {
-        let initial_settings = core.settings().effective();
+        let initial_stored = core.settings().current();
+        let initial_ctx = core.settings().perf_context();
+        let initial_settings = core.settings().effective_of(&initial_stored);
+        let initial_perf_mode =
+            br_contracts::performance::active_mode(&initial_stored.performance, &initial_ctx);
+        let initial_on_bat = initial_ctx.has_battery && initial_ctx.on_battery;
+        let initial_perf_sources: Vec<(String, String, String)> =
+            br_contracts::performance::sources(&initial_stored, &initial_settings, &initial_ctx)
+                .into_iter()
+                .map(|(k, v, s)| (k, v, s.diag_label()))
+                .collect();
         let worker_exe = InstallLayout::full(&opt.install_dir, InstallLayout::WORKER_EXE);
         VcRuntime::set_worker_dir(worker_exe.parent().map(PathBuf::from));
 
@@ -635,6 +648,11 @@ impl AgentHost {
             quit_requested_at: AtomicI64::new(0),
             loop_ended: AtomicBool::new(false),
             exit_hook: Mutex::new(None),
+            last_perf_state: Mutex::new((
+                initial_perf_mode,
+                initial_on_bat,
+                initial_perf_sources,
+            )),
         });
         *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
         host
@@ -2231,8 +2249,9 @@ impl AgentHost {
     // ---------------- events ----------------
 
     fn on_settings_changed(self: &Arc<Self>, s: Settings) {
-        // Modules run with the edition and OS floors applied; the stored values stay as they are.
-        let s = br_contracts::edition::effective_settings(&s, br_core::win32::windows_build());
+        let stored = s;
+        let ctx = self.core.settings().perf_context();
+        let s = self.core.settings().effective_of(&stored);
         let old = {
             let mut snap = self
                 .settings_snapshot
@@ -2241,9 +2260,38 @@ impl AgentHost {
             std::mem::replace(&mut *snap, s.clone())
         };
         AgentLog::set_level(&s.log.level);
-        // 0.4.4 item 7: what changed, key by key.
         for l in crate::host::diag_log::config_changes(&old, &s) {
             AgentLog::info(&l);
+        }
+        let active_mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+        let on_bat = ctx.has_battery && ctx.on_battery;
+        let next_sources: Vec<(String, String, String)> =
+            br_contracts::performance::sources(&stored, &s, &ctx)
+                .into_iter()
+                .map(|(k, v, src)| (k, v, src.diag_label()))
+                .collect();
+        {
+            let mut prev = self
+                .last_perf_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if prev.0 != active_mode || prev.1 != on_bat {
+                AgentLog::info(&format!(
+                    "performance: mode {} ({}), {} custom keys",
+                    active_mode.as_str(),
+                    if on_bat { "on battery" } else { "plugged in" },
+                    stored.performance.custom.len()
+                ));
+            }
+            for entry in &next_sources {
+                if !prev.2.contains(entry) {
+                    AgentLog::info(&format!(
+                        "diag perf: {}={} ({})",
+                        entry.0, entry.1, entry.2
+                    ));
+                }
+            }
+            *prev = (active_mode, on_bat, next_sources);
         }
 
         if let Some(win) = self
@@ -4783,6 +4831,15 @@ impl AgentControl for AgentHost {
         );
         out.push('\n');
         for l in diag_log::config_lines(&self.settings()) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        out.push_str("Performance:\n");
+        for l in diag_log::performance_lines(
+            &self.core.settings().current(),
+            &self.settings(),
+            &self.core.settings().perf_context(),
+        ) {
             out.push_str(&l);
             out.push('\n');
         }

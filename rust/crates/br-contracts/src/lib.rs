@@ -19,6 +19,7 @@ pub mod model_files;
 pub mod models;
 pub mod ner_models;
 pub mod ocr_models;
+pub mod performance;
 pub mod privacy_guard;
 pub mod settings;
 pub mod text;
@@ -61,6 +62,10 @@ pub use models::{
     TranscriptSegment, UnlockReply, UpdateProgress, UpdateStatus, VersionReply, WorkerHello,
     WorkerRequest, WorkerResponse,
 };
+pub use ner_models::*;
+pub use performance::{
+    PerfBudget, PerfContext, PerfMode, ThreadsRule, WhisperRule, WorkerPriority,
+};
 pub use privacy_guard::{
     GUARDED_PRIVACY_KEYS, apply_guarded_key, extract_guarded_values, restore_weakened_keys,
     weakened_keys,
@@ -69,7 +74,8 @@ pub use settings::{
     AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, DeveloperSettings,
     GovernanceSettings,
     HotkeySettings, IMAGE_TOKEN_BUDGETS, IMAGE_TOKEN_FALLBACK, IndexSettings, InferenceSettings,
-    IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PrivacySettings,
+    IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PerformanceSettings,
+    PrivacySettings,
     ReplaySettings, RetentionSettings, SecuritySettings, Settings, StorageSettings, UiSettings,
     UpdateSettings, all_hotkeys, format_image_tokens, hotkey_ok, is_abs_path, valid_ai_endpoint,
     valid_hotkey, valid_ocr_languages, validate_settings,

@@ -449,7 +449,7 @@ impl CommandProcessor {
     pub const USAGE_KEYFRAME: &'static str = "Usage: keyframe <id>";
     pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit]";
     pub const USAGE_SETTINGS: &'static str =
-        "Usage: settings get | settings set <json> | settings reset";
+        "Usage: settings get | settings effective | settings set <json> | settings reset";
     pub const ERR_NOTHING_TO_RESET: &'static str =
         "settings.json loaded; there is nothing to reset.";
     pub const USAGE_REPLAY: &'static str =
@@ -3970,6 +3970,24 @@ impl CommandProcessor {
         let (sub, json) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
             "get" if json.is_empty() => Reply::ok(CoreJson::to_string(&self.settings()).unwrap()),
+            "effective" if json.is_empty() => {
+                let stored = self.d.settings.current();
+                let ctx = self.d.settings.perf_context();
+                let eff = self.d.settings.effective_of(&stored);
+                let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
+                let mut sources = serde_json::Map::new();
+                for (k, _v, src) in br_contracts::performance::sources(&stored, &eff, &ctx) {
+                    sources.insert(k, Value::String(src.api_str()));
+                }
+                let payload = serde_json::json!({
+                    "settings": eff,
+                    "sources": sources,
+                    "activeMode": active.as_str(),
+                    "onBattery": ctx.on_battery,
+                    "hasBattery": ctx.has_battery,
+                });
+                Reply::ok(CoreJson::to_string(&payload).unwrap())
+            }
             "reset" if json.is_empty() => {
                 if self.d.settings.load_error().is_none() {
                     return Reply::err(

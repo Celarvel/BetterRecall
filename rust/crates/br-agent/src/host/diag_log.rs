@@ -92,8 +92,17 @@ pub fn flatten(s: &Settings) -> BTreeMap<String, String> {
     out
 }
 
-/// One `diag config <section>: k=v ...` line per settings section. Pure apart from the build
-/// profile check (see [`config_lines_with`]).
+pub fn performance_lines(
+    stored: &Settings,
+    effective: &Settings,
+    ctx: &br_contracts::PerfContext,
+) -> Vec<String> {
+    br_contracts::performance::sources(stored, effective, ctx)
+        .into_iter()
+        .map(|(k, v, src)| format!("  {k}={v} ({})", src.diag_label()))
+        .collect()
+}
+
 pub fn config_lines(s: &Settings) -> Vec<String> {
     config_lines_with(
         s,

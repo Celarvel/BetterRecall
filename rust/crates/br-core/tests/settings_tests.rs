@@ -856,3 +856,66 @@ fn image_tokens_defaults_to_auto_validates_and_preserves_stored_140() {
     let s2 = SettingsStore::load(h2.path());
     assert_eq!(140, s2.current().inference.image_tokens);
 }
+
+#[test]
+fn edit_of_mode_key_marks_custom() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!(None, s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)));
+    assert_eq!(vec!["capture.intervalMs".to_string()], s.current().performance.custom);
+    assert_eq!(None, s.try_update(&j(r#"{"performance":{"mode":"high"}}"#)));
+    assert_eq!(3000, s.effective().capture.interval_ms);
+    assert_eq!(1920, s.effective().capture.max_width);
+}
+
+#[test]
+fn explicit_custom_in_patch_wins() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!(None, s.try_update(&j(r#"{"performance":{"mode":"high"}}"#)));
+    assert_eq!(None, s.try_update(&j(r#"{"capture":{"intervalMs":3000}}"#)));
+    assert_eq!(vec!["capture.intervalMs".to_string()], s.current().performance.custom);
+    assert_eq!(None, s.try_update(&j(r#"{"performance":{"custom":[]}}"#)));
+    assert!(s.current().performance.custom.is_empty());
+    assert_eq!(1500, s.effective().capture.interval_ms);
+    assert_eq!(
+        None,
+        s.try_update(&j(r#"{"capture":{"intervalMs":2500},"performance":{"custom":[]}}"#))
+    );
+    assert!(s.current().performance.custom.is_empty());
+    assert_eq!(1500, s.effective().capture.interval_ms);
+}
+
+#[test]
+fn migration_seeds_custom_from_differing_keys() {
+    let h = TempHome::new(None);
+    fs::write(
+        DataPaths::settings_file(h.path()),
+        r#"{"capture":{"intervalMs":3000},"retention":{"days":90}}"#,
+    )
+    .unwrap();
+    let s = SettingsStore::load(h.path());
+    assert_eq!("normal", s.current().performance.mode);
+    assert_eq!("low", s.current().performance.battery_mode);
+    assert_eq!(vec!["capture.intervalMs".to_string()], s.current().performance.custom);
+}
+
+#[test]
+fn migration_runs_once() {
+    let raw = r#"{"capture":{"intervalMs":3000},"performance":{"mode":"normal","batteryMode":"low","custom":[]}}"#;
+    let mut obj = br_contracts::parse_jsonc_object(raw).unwrap();
+    assert!(!SettingsStore::migrate_legacy(&mut obj));
+    let h = TempHome::new(None);
+    fs::write(DataPaths::settings_file(h.path()), raw).unwrap();
+    let s = SettingsStore::load(h.path());
+    assert!(s.current().performance.custom.is_empty());
+}
+
+#[test]
+fn effective_of_matches_effective() {
+    let h = TempHome::new(None);
+    let s = SettingsStore::load(h.path());
+    assert_eq!(None, s.try_update(&j(r#"{"performance":{"mode":"high"}}"#)));
+    let cur = s.current();
+    assert_eq!(s.effective_of(&cur), s.effective());
+}
