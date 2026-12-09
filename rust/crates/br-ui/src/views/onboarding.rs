@@ -1976,7 +1976,9 @@ mod tests {
         assert_eq!("password", next.security.unlock_method);
         assert!(next.privacy.nsfw_filter);
         assert_eq!(env!("CARGO_PKG_VERSION"), next.ui.onboarded);
-        assert!(!needs_presence(&current, &next));
+        assert!(needs_presence(&current, &next));
+        let lower = finish_settings(&current, &[Write::Bool("capture.enabled", false)]);
+        assert!(!needs_presence(&current, &lower));
     }
 
     #[test]
