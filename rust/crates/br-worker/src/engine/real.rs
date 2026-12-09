@@ -136,6 +136,7 @@ struct RealState {
     whisper: Option<WhisperGenAi>,
     whisper_device: Option<DeviceInfo>,
     whisper_model: Option<WhisperModel>,
+    pending_picks: Vec<(PathBuf, br_contracts::model_pick::ModelPick)>,
     whisper_failed: Option<(Instant, String)>,
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
@@ -581,6 +582,7 @@ impl RealState {
             whisper: None,
             whisper_device: None,
             whisper_model: None,
+            pending_picks: Vec::new(),
             whisper_failed: None,
             ocr: None,
             win_ocr: None,
@@ -2734,9 +2736,7 @@ impl RealState {
                 key,
                 Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             );
-            if let Err(e) = br_contracts::model_pick::write_pick(&DataPaths::ner_cache(&self.home), &pick) {
-                Log::warn(&format!("ner pick write failed: {e}"));
-            }
+            self.pending_picks.push((DataPaths::ner_cache(&self.home), pick));
         }
         (!rows.is_empty()).then_some(rows)
     }
@@ -2833,9 +2833,7 @@ impl RealState {
                 key,
                 Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             );
-            if let Err(e) = br_contracts::model_pick::write_pick(&DataPaths::whisper_cache(&self.home), &pick) {
-                Log::warn(&format!("whisper pick write failed: {e}"));
-            }
+            self.pending_picks.push((DataPaths::whisper_cache(&self.home), pick));
         }
         Some(rows)
     }
@@ -2995,9 +2993,7 @@ impl RealState {
                 key,
                 Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
             );
-            if let Err(e) = br_contracts::model_pick::write_pick(&DataPaths::ocr_cache(&self.home), &pick) {
-                Log::warn(&format!("ocr pick write failed: {e}"));
-            }
+            self.pending_picks.push((DataPaths::ocr_cache(&self.home), pick));
         }
         (!rows.is_empty()).then_some(rows)
     }
@@ -4394,6 +4390,7 @@ impl IWorkerEngine for RealEngine {
         st.choice = None;
         crate::memory::log_step("drop_embedder_for_bench");
         st.replan_model = None;
+        st.pending_picks.clear();
         let mut res = st.select_device_with_options(true, setup, &mut |r| {
             if let Some(cb) = on_partial.as_deref_mut() {
                 cb(r);
@@ -4410,6 +4407,11 @@ impl IWorkerEngine for RealEngine {
         }
         if res.ner.is_none() {
             res.ner = st.bench_ner();
+        }
+        for (path, pick) in std::mem::take(&mut st.pending_picks) {
+            if let Err(e) = br_contracts::model_pick::write_pick(&path, &pick) {
+                Log::warn(&format!("{} pick write failed: {e}", pick.kind));
+            }
         }
         Ok(res)
     }

@@ -30,6 +30,7 @@ pub struct MockOptions {
     pub ocr: Option<String>,
     pub reindex: bool,
     pub index_queue: bool,
+    pub bench_running: bool,
 }
 
 impl Default for MockOptions {
@@ -49,6 +50,7 @@ impl Default for MockOptions {
             ocr: None,
             reindex: false,
             index_queue: false,
+            bench_running: false,
         }
     }
 }
@@ -458,7 +460,9 @@ impl MockAgent {
 
         let locked = options.start_locked;
         let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));
-        let (paused, pause_reason) = if options.storage_paused {
+        let (paused, pause_reason) = if options.bench_running {
+            (true, Some("bench".to_string()))
+        } else if options.storage_paused {
             (true, Some("storage".to_string()))
         } else if key_lost {
             (true, Some("keylost".to_string()))
@@ -2121,6 +2125,14 @@ impl AgentApi for MockAgent {
         let now = st.now();
         check_data_unlocked(&mut st, now)?;
         Ok(st.audit.iter().take(limit.max(1)).cloned().collect())
+    }
+
+    fn bench_cancel(&self) {
+        let mut st = self.state.lock().unwrap();
+        if st.pause_reason.as_deref() == Some("bench") {
+            st.paused = false;
+            st.pause_reason = None;
+        }
     }
 
     fn bench_last(&self) -> Result<Option<BenchReport>, AgentError> {

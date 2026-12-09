@@ -152,7 +152,11 @@ impl BenchView {
         self.cancel_run(cx);
     }
 
-    fn cancel_run(&mut self, cx: &mut Context<Self>) {
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub fn cancel_run(&mut self, cx: &mut Context<Self>) {
         if let Some(src) = self.run_cancel.as_ref() {
             src.cancel();
         }

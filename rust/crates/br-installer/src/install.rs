@@ -616,7 +616,7 @@ where
         if early.get().is_some() {
             downloaded_files = downloaded_files.max(1);
         }
-        let measure = downloaded_files > 0 && result == ModelsResult::Complete;
+        let measure = setup_bench_requested() && downloaded_files > 0 && result == ModelsResult::Complete;
         if downloaded_files > 0 && agent_started {
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
@@ -1454,6 +1454,12 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
 
     Ok(kept)
 }
+
+pub fn setup_bench_requested() -> bool {
+    std::env::var_os(SETUP_BENCH_ENV).is_some_and(|v| v == "1")
+}
+
+pub const SETUP_BENCH_ENV: &str = "BR_SETUP_BENCH";
 
 fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> bool {
     use crate::hwcheck::speed;

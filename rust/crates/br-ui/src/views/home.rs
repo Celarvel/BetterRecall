@@ -617,6 +617,20 @@ pub fn render_home_page(
 
 pub const NEEDED_MODELS_TITLE: &str = "Model files needed on this PC";
 
+pub const NOTICE_BENCH_OFFER: &str = "benchOffer";
+pub const BENCH_OFFER_AFTER_DAYS: i64 = 7;
+
+pub fn bench_offer_due(
+    oldest: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+    benched: bool,
+    notices_hidden: &str,
+) -> bool {
+    !benched
+        && !notices_hidden.split(',').any(|x| x.trim() == NOTICE_BENCH_OFFER)
+        && oldest.is_some_and(|o| now - o >= chrono::Duration::days(BENCH_OFFER_AFTER_DAYS))
+}
+
 pub fn home_banners(
     agent: &Arc<dyn AgentApi>,
     error_message: Option<&str>,
@@ -701,6 +715,18 @@ fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_offer_after_seven_days_without_a_bench_once() {
+        let now = chrono::Utc::now();
+        let old = Some(now - chrono::Duration::days(8));
+        let new = Some(now - chrono::Duration::days(2));
+        assert!(bench_offer_due(old, now, false, ""));
+        assert!(!bench_offer_due(new, now, false, ""));
+        assert!(!bench_offer_due(old, now, true, ""));
+        assert!(!bench_offer_due(old, now, false, "x,benchOffer"));
+        assert!(!bench_offer_due(None, now, false, ""));
+    }
 
     #[test]
     fn stats_rows_are_balanced_v25() {
