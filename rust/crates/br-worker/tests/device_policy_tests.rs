@@ -1626,3 +1626,34 @@ fn embedder_choice_applies_the_memory_budget() {
     let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, f64::INFINITY).unwrap();
     assert_eq!("fp16", c.precision);
 }
+
+#[test]
+fn graph_inputs_match_by_name_then_by_unique_rank_and_type() {
+    use br_worker::inference::{HostTensor, TensorSpec, TensorType, match_input};
+    let spec = |name: &str, ty: TensorType, shape: &[i64]| TensorSpec {
+        name: name.to_string(),
+        ty,
+        shape: shape.to_vec(),
+    };
+    let named = [
+        spec("attention_mask", TensorType::Int64, &[1, 512]),
+        spec("inputs_embeds", TensorType::Float32, &[1, 512, 768]),
+    ];
+    let embeds = HostTensor::f("inputs_embeds", vec![0.0; 4], &[1, 2, 2]);
+    let mask = HostTensor::l("attention_mask", vec![1, 1], &[1, 2]);
+    assert_eq!(Some(1), match_input(&named, &embeds));
+    assert_eq!(Some(0), match_input(&named, &mask));
+
+    let renamed = [
+        spec("in0", TensorType::Float16, &[1, 512, 768]),
+        spec("in1", TensorType::Int64, &[1, 512]),
+    ];
+    assert_eq!(Some(0), match_input(&renamed, &embeds));
+    assert_eq!(Some(1), match_input(&renamed, &mask));
+
+    let ambiguous = [
+        spec("a", TensorType::Float32, &[1, 2, 2]),
+        spec("b", TensorType::Float32, &[1, 2, 2]),
+    ];
+    assert_eq!(None, match_input(&ambiguous, &embeds));
+}

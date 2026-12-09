@@ -88,6 +88,25 @@ pub struct TensorSpec {
     pub shape: Vec<i64>,
 }
 
+pub fn match_input(specs: &[TensorSpec], t: &HostTensor) -> Option<usize> {
+    if let Some(i) = specs.iter().position(|s| s.name == t.name) {
+        return Some(i);
+    }
+    let floats = t.floats.is_some();
+    let rank = t.shape.len();
+    let fits = |s: &TensorSpec| {
+        let float_spec = matches!(s.ty, TensorType::Float32 | TensorType::Float16);
+        let int_spec = matches!(s.ty, TensorType::Int64 | TensorType::Int32);
+        (floats && float_spec || !floats && int_spec) && (s.shape.len() == rank || s.shape == [-1])
+    };
+    let mut hits = specs.iter().enumerate().filter(|(_, s)| fits(s));
+    let first = hits.next()?.0;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
 impl TensorSpec {
     pub fn is_static(&self) -> bool {
         self.shape.iter().all(|&d| d > 0)

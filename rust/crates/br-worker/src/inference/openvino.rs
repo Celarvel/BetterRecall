@@ -132,6 +132,8 @@ struct OvApi {
     ov_infer_request_free: unsafe extern "C" fn(*mut c_void),
     ov_infer_request_set_tensor:
         unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void) -> c_int,
+    ov_infer_request_set_input_tensor_by_index:
+        Option<unsafe extern "C" fn(*mut c_void, usize, *mut c_void) -> c_int>,
     ov_infer_request_infer: unsafe extern "C" fn(*mut c_void) -> c_int,
     ov_infer_request_get_output_tensor_by_index:
         unsafe extern "C" fn(*mut c_void, usize, *mut *mut c_void) -> c_int,
@@ -211,6 +213,10 @@ impl OvApi {
             ),
             ov_infer_request_free: load_sym!(lib, b"ov_infer_request_free\0"),
             ov_infer_request_set_tensor: load_sym!(lib, b"ov_infer_request_set_tensor\0"),
+            ov_infer_request_set_input_tensor_by_index: load_opt!(
+                lib,
+                b"ov_infer_request_set_input_tensor_by_index\0"
+            ),
             ov_infer_request_infer: load_sym!(lib, b"ov_infer_request_infer\0"),
             ov_infer_request_get_output_tensor_by_index: load_sym!(
                 lib,
@@ -1039,12 +1045,15 @@ impl IInferenceSession for OvSession {
         let mut created: Vec<TensorGuard> = Vec::with_capacity(feed.len());
 
         for t in feed {
-            let spec = self
-                .inputs
-                .iter()
-                .find(|s| s.name == t.name)
-                .ok_or_else(|| WorkerError::DeviceFailed(format!("unknown input {}", t.name)))?;
-            set_input(api, &self.device, st.request, t, spec, &mut created)?;
+            let idx = super::match_input(&self.inputs, t).ok_or_else(|| {
+                let names: Vec<&str> = self.inputs.iter().map(|s| s.name.as_str()).collect();
+                WorkerError::DeviceFailed(format!(
+                    "unknown input {} (graph inputs: {})",
+                    t.name,
+                    names.join(", ")
+                ))
+            })?;
+            set_input(api, &self.device, st.request, t, idx, &self.inputs[idx], &mut created)?;
         }
 
         // SAFETY: st.request is exclusively locked and all input tensors in created remain alive until after inference returns.
@@ -1083,6 +1092,7 @@ fn set_input(
     device: &DeviceInfo,
     request: *mut c_void,
     t: &HostTensor,
+    idx: usize,
     spec: &TensorSpec,
     created: &mut Vec<TensorGuard>,
 ) -> Result<(), WorkerError> {
@@ -1169,14 +1179,17 @@ fn set_input(
         TensorType::Other => unreachable!(),
     }
 
-    let c_name = CString::new(t.name.as_str())
-        .map_err(|_| WorkerError::DeviceFailed(format!("invalid input name {}", t.name)))?;
-    api.check(
+    let st = if let Some(by_index) = api.ov_infer_request_set_input_tensor_by_index {
+        // SAFETY: request is exclusively locked, idx indexes the compiled model's inputs, and tensor_ptr is kept alive in created.
+        unsafe { by_index(request, idx, tensor_ptr) }
+    } else {
+        let c_name = CString::new(t.name.as_str())
+            .map_err(|_| WorkerError::DeviceFailed(format!("invalid input name {}", t.name)))?;
         // SAFETY: request is exclusively locked, c_name is NUL-terminated, and tensor_ptr is kept alive in created.
-        unsafe { (api.ov_infer_request_set_tensor)(request, c_name.as_ptr(), tensor_ptr) },
-        &format!("set input {}", t.name),
-    )
-    .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
+        unsafe { (api.ov_infer_request_set_tensor)(request, c_name.as_ptr(), tensor_ptr) }
+    };
+    api.check(st, &format!("set input {}", t.name))
+        .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", device.label())))?;
     Ok(())
 }
 
