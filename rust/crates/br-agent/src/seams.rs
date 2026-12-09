@@ -13,6 +13,7 @@ pub trait CaptureSubsystem: Send + Sync {
     fn start(&self);
     fn apply_settings(&self);
     fn rebuild(&self);
+    fn request_rebuild(&self, why: &'static str);
     fn retry_all(&self);
     fn on_foreground_changed(&self);
     fn forget_recent(&self);

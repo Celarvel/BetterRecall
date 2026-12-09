@@ -6,7 +6,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -176,6 +176,11 @@ pub struct CaptureService {
     _last_input_tick_atomic: AtomicU32,
     /// 0.4.6 C1: adapter list for diagnostics names and the hybrid check; refreshed on rebuild.
     adapters: Mutex<Vec<AdapterInfo>>,
+    /// 0.4.6 C5/C4: async capture rebuild queue (`BetterRecall.CaptureRebuild`).
+    weak_self: Mutex<Weak<Self>>,
+    rebuild_wake: Arc<(Mutex<(Option<&'static str>, bool)>, Condvar)>,
+    rebuild_thread: Mutex<Option<JoinHandle<()>>>,
+    rebuild_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Optional configuration for [`CaptureService::with_options`].
@@ -281,7 +286,12 @@ impl CaptureService {
             timer_thread: Mutex::new(None),
             _last_input_tick_atomic: AtomicU32::new(0),
             adapters: Mutex::new(Vec::new()),
+            weak_self: Mutex::new(Weak::new()),
+            rebuild_wake: Arc::new((Mutex::new((None, false)), Condvar::new())),
+            rebuild_thread: Mutex::new(None),
+            rebuild_hook: Mutex::new(None),
         });
+        *cs.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&cs);
         let weak_out = Arc::downgrade(&cs);
         let weak_masks = Arc::downgrade(&cs);
         let engine = ReplayEngine::new(
@@ -561,10 +571,68 @@ impl CaptureService {
         }
     }
 
+    /// Test helper (0.4.6 C4/C5): intercepts [`Self::rebuild`] without enumerating DXGI.
+    pub fn set_rebuild_hook_for_test(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self
+            .rebuild_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    fn ensure_rebuild_thread(&self) {
+        let mut slot = self
+            .rebuild_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let weak = self
+            .weak_self
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let wake = self.rebuild_wake.clone();
+        *slot = thread::Builder::new()
+            .name("BetterRecall.CaptureRebuild".to_string())
+            .spawn(move || {
+                loop {
+                    let why = {
+                        let (lock, cv) = &*wake;
+                        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while g.0.is_none() && !g.1 {
+                            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if g.1 {
+                            return;
+                        }
+                        g.0.take()
+                    };
+                    let Some(why) = why else { continue };
+                    let Some(cs) = weak.upgrade() else { return };
+                    AgentLog::info(&format!("capture rebuild: {why}"));
+                    cs.rebuild();
+                }
+            })
+            .ok();
+    }
+
+    /// 0.4.6 C5/C4: coalescing async capture rebuild so message/tick threads never join capture.
+    pub fn request_rebuild(&self, why: &'static str) {
+        self.ensure_rebuild_thread();
+        let (lock, cv) = &*self.rebuild_wake;
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.1 {
+            g.0 = Some(why);
+            cv.notify_all();
+        }
+    }
+
     pub fn start(self: &Arc<Self>) {
         if let Err(e) = MediaFoundationRuntime::ensure_started() {
             AgentLog::warn_err("MediaFoundation startup", &e);
         }
+        self.ensure_rebuild_thread();
         self.rebuild();
         if let Some(eng) = self.engine() {
             eng.start();
@@ -599,12 +667,25 @@ impl CaptureService {
     }
 
     pub fn rebuild(&self) {
+        if let Some(hook) = self
+            .rebuild_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            hook();
+            return;
+        }
         let old: Vec<Arc<OutputCapture>> = {
             let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut st.outputs)
         };
-        for o in old {
-            o.stop();
+        if !old.is_empty() {
+            thread::scope(|sc| {
+                for o in &old {
+                    sc.spawn(move || o.stop());
+                }
+            });
         }
         let s = (self.settings)();
         let all = GpuDevices::outputs();
@@ -1530,6 +1611,27 @@ impl CaptureService {
 
     pub fn stop(&self) {
         {
+            let (lock, cv) = &*self.rebuild_wake;
+            lock.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+            cv.notify_all();
+        }
+        if let Some(h) = self
+            .rebuild_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            && h.thread().id() != thread::current().id()
+        {
+            let deadline = std::time::Instant::now()
+                + Duration::from_millis(OutputCapture::STOP_WAIT_MS + 1000);
+            while !h.is_finished() && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(25));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            }
+        }
+        {
             let (lock, cv) = &*self.timer_stop;
             *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
             cv.notify_all();
@@ -1550,8 +1652,12 @@ impl CaptureService {
             let mut st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut st.outputs)
         };
-        for o in old {
-            o.stop();
+        if !old.is_empty() {
+            thread::scope(|sc| {
+                for o in &old {
+                    sc.spawn(move || o.stop());
+                }
+            });
         }
         if let Some(a) = self.audio.lock().unwrap_or_else(|e| e.into_inner()).take() {
             a.stop();
@@ -1571,6 +1677,10 @@ impl CaptureSubsystem for CaptureService {
 
     fn rebuild(&self) {
         CaptureService::rebuild(self);
+    }
+
+    fn request_rebuild(&self, why: &'static str) {
+        CaptureService::request_rebuild(self, why);
     }
 
     fn retry_all(&self) {

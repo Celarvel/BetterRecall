@@ -1721,3 +1721,73 @@ fn status_carries_replay_text_and_warnings_map_reasons() {
     agent.shutdown();
     core.shutdown();
 }
+
+// ---------------- 0.4.6 C5: quit watchdog and non-blocking display change ----------------
+
+#[test]
+fn quit_watchdog_due_only_after_limit_without_loop_end() {
+    use br_agent::host::agent_host::{QUIT_LOOP_LIMIT_MS, quit_watchdog_due};
+
+    assert!(!quit_watchdog_due(0, false, 100_000));
+    assert!(!quit_watchdog_due(10_000, true, 10_000 + QUIT_LOOP_LIMIT_MS + 1000));
+    assert!(!quit_watchdog_due(10_000, false, 10_000 + QUIT_LOOP_LIMIT_MS - 1));
+    assert!(quit_watchdog_due(10_000, false, 10_000 + QUIT_LOOP_LIMIT_MS));
+}
+
+#[test]
+fn display_change_does_not_block_message_thread() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let dir = TempDir::new("c5-disp");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let guard = GuardrailService::new(Settings::default, || false, Vec::new, dir.path());
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let gate_cb = gate.clone();
+    let calls = Arc::new(AtomicI32::new(0));
+    let calls_cb = calls.clone();
+    cs.set_rebuild_hook_for_test(Some(Arc::new(move || {
+        calls_cb.fetch_add(1, Ordering::AcqRel);
+        let mut g = gate_cb.0.lock().unwrap();
+        while !*g {
+            let (next, _) = gate_cb.1.wait_timeout(g, Duration::from_secs(5)).unwrap();
+            g = next;
+        }
+    })));
+    agent.set_capture_for_test(cs.clone());
+
+    let t0 = Instant::now();
+    agent.handle_display_change();
+    let elapsed = t0.elapsed();
+    assert!(elapsed < Duration::from_millis(250), "blocked for {elapsed:?}");
+    assert!(common::until(|| calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    cs.stop();
+    agent.shutdown();
+    core.shutdown();
+}

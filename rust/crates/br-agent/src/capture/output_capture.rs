@@ -5,9 +5,9 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use windows::Win32::Foundation::RECT;
@@ -230,11 +230,15 @@ impl FramePacer {
 
 pub type GrabCallback = Arc<dyn Fn(KeyframeGrab) + Send + Sync>;
 
+type TestLoopFn = Box<dyn FnOnce(Arc<AtomicBool>) + Send>;
+
 struct SharedCapture {
     info: OutputInfo,
     devices: Arc<GpuDeviceCache>,
     on_grab: GrabCallback,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
+    exited: (Mutex<bool>, Condvar),
+    test_loop: Mutex<Option<TestLoopFn>>,
     pending_keyframe: Mutex<Option<KeyframeRequest>>,
     retry_keyframe: AtomicBool,
     replay_poll_fps: AtomicI32,
@@ -390,13 +394,36 @@ pub struct OutputCapture {
 impl OutputCapture {
     pub const BARREN_MS: i64 = 5000;
     pub const BARREN_MAX_MS: i64 = 15_000;
+    /// 0.4.6 C5: max time `stop()` waits for a stuck capture thread before detaching it.
+    pub const STOP_WAIT_MS: u64 = 3000;
 
     pub fn new(info: OutputInfo, devices: Arc<GpuDeviceCache>, on_grab: GrabCallback) -> Self {
+        Self::with_test_loop(info, devices, on_grab, None)
+    }
+
+    /// 0.4.6 C5 test seam: runs `loop_fn` instead of the DXGI capture worker.
+    pub fn new_with_loop_for_test(
+        info: OutputInfo,
+        devices: Arc<GpuDeviceCache>,
+        on_grab: GrabCallback,
+        loop_fn: TestLoopFn,
+    ) -> Self {
+        Self::with_test_loop(info, devices, on_grab, Some(loop_fn))
+    }
+
+    fn with_test_loop(
+        info: OutputInfo,
+        devices: Arc<GpuDeviceCache>,
+        on_grab: GrabCallback,
+        test_loop: Option<TestLoopFn>,
+    ) -> Self {
         Self {
             shared: Arc::new(SharedCapture {
                 devices,
                 on_grab,
-                stop: AtomicBool::new(false),
+                stop: Arc::new(AtomicBool::new(false)),
+                exited: (Mutex::new(false), Condvar::new()),
+                test_loop: Mutex::new(test_loop),
                 pending_keyframe: Mutex::new(None),
                 retry_keyframe: AtomicBool::new(false),
                 replay_poll_fps: AtomicI32::new(0),
@@ -621,17 +648,52 @@ impl OutputCapture {
             Rect::new(0, 0, self.source_width(), self.source_height());
     }
 
-    pub fn stop(&self) {
+    /// 0.4.6 C5: signals stop and waits up to `limit` for the capture thread to exit.
+    /// Returns `true` if the thread exited (or was not running), `false` if detached on timeout.
+    pub fn stop_within(&self, limit: Duration) -> bool {
         self.shared.stop.store(true, Ordering::Release);
+        let mut clean = true;
         if let Some(h) = self
             .thread
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+            && h.thread().id() != thread::current().id()
         {
-            let _ = h.join();
+            let deadline = Instant::now() + limit;
+            let (lock, cv) = &self.shared.exited;
+            let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*done {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                let (next, res) = cv.wait_timeout(done, rem).unwrap_or_else(|e| e.into_inner());
+                done = next;
+                if res.timed_out() && !*done {
+                    break;
+                }
+            }
+            if *done {
+                drop(done);
+                let _ = h.join();
+            } else {
+                drop(done);
+                clean = false;
+                AgentLog::warn(&format!(
+                    "capture-{} did not stop within {} ms; left running",
+                    self.shared.info.index,
+                    limit.as_millis()
+                ));
+                drop(h);
+            }
         }
         self.shared.disposed.store(true, Ordering::Release);
+        clean
+    }
+
+    pub fn stop(&self) {
+        let _ = self.stop_within(Duration::from_millis(Self::STOP_WAIT_MS));
     }
 
     /// True if frame textures made for `old` sizes and rotation serve `now`. Pure (T3).
@@ -1741,7 +1803,31 @@ fn attach_input_desktop() {
     }
 }
 
+struct CaptureExitGuard {
+    shared: Arc<SharedCapture>,
+}
+
+impl Drop for CaptureExitGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = &self.shared.exited;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+}
+
 fn run_capture(shared: Arc<SharedCapture>) {
+    let _guard = CaptureExitGuard {
+        shared: shared.clone(),
+    };
+    let custom = shared
+        .test_loop
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(f) = custom {
+        f(shared.stop.clone());
+        return;
+    }
     let mut worker = CaptureWorker::new(shared);
     worker.run();
 }

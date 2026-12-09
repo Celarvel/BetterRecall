@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -201,6 +201,14 @@ impl AutoUpdateHandle {
     }
 }
 
+/// 0.4.6 C5: max time the message loop may stay running after quit is requested.
+pub const QUIT_LOOP_LIMIT_MS: i64 = 15_000;
+
+/// 0.4.6 C5: true when the message loop has not ended within [`QUIT_LOOP_LIMIT_MS`] of quit. Pure.
+pub const fn quit_watchdog_due(requested_at_ms: i64, loop_ended: bool, now_ms: i64) -> bool {
+    requested_at_ms > 0 && !loop_ended && now_ms - requested_at_ms >= QUIT_LOOP_LIMIT_MS
+}
+
 #[derive(Default)]
 struct ReindexPushState {
     last_done: i64,
@@ -362,6 +370,11 @@ pub struct AgentHost {
     capture_drops_window: Mutex<(DateTime<Utc>, KeyframeDropCounts, i64)>,
     /// 0.4.6 P6: `(last_logged_at, last_snapshot)` for the 10-minute `capture drops` log line.
     last_drops_log: Mutex<(Instant, DropLogSnapshot)>,
+    /// 0.4.6 C5: quit watchdog state (`request_quit` -> `run` exit).
+    weak_self: Mutex<Weak<Self>>,
+    quit_requested_at: AtomicI64,
+    loop_ended: AtomicBool,
+    exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl AgentHost {
@@ -482,7 +495,7 @@ impl AgentHost {
             br_contracts::DataPaths::mcp_relay(&opt.home),
         );
 
-        Arc::new(Self {
+        let host = Arc::new(Self {
             core,
             opt,
             gate,
@@ -572,7 +585,13 @@ impl AgentHost {
             dev_guard_logged: AtomicBool::new(false),
             capture_drops_window: Mutex::new((Utc::now(), KeyframeDropCounts::default(), 0)),
             last_drops_log: Mutex::new((Instant::now(), DropLogSnapshot::default())),
-        })
+            weak_self: Mutex::new(Weak::new()),
+            quit_requested_at: AtomicI64::new(0),
+            loop_ended: AtomicBool::new(false),
+            exit_hook: Mutex::new(None),
+        });
+        *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
+        host
     }
 
     /// 0.4.4: the window that owns a Windows Hello prompt. br-ui's window in front when it
@@ -670,14 +689,84 @@ impl AgentHost {
         }
     }
 
-    pub fn request_quit(&self) {
-        if let Some(w) = self
+    /// 0.4.6 C5: registers the pid-file cleanup hook run if the quit watchdog forces exit.
+    pub fn set_exit_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self
+            .exit_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// 0.4.6 C5: requests quit from `source` (`"tray"`, `"event"`, `"end_session"`, `"diagnostics"`).
+    pub fn request_quit_with_source(&self, source: &str) {
+        AgentLog::info(&format!("quit requested ({source})"));
+        let win = self
             .window
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
+            .clone();
+        if let Some(ref w) = win {
+            let now = tick_count64().max(1);
+            if self
+                .quit_requested_at
+                .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+                && !self.loop_ended.load(Ordering::Acquire)
+            {
+                let weak = self
+                    .weak_self
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let _ = thread::Builder::new()
+                    .name("BetterRecall.QuitWatchdog".to_string())
+                    .spawn(move || {
+                        loop {
+                            thread::sleep(Duration::from_millis(250));
+                            let Some(h) = weak.upgrade() else { return };
+                            let ended = h.loop_ended.load(Ordering::Acquire);
+                            if ended {
+                                return;
+                            }
+                            let req_at = h.quit_requested_at.load(Ordering::Acquire);
+                            if quit_watchdog_due(req_at, ended, tick_count64()) {
+                                AgentLog::error(
+                                    "quit: message loop did not end within 15 s; forcing shutdown",
+                                );
+                                let h_sd = h.clone();
+                                run_bounded("shutdown", Duration::from_secs(10), move || {
+                                    h_sd.shutdown();
+                                });
+                                let core_sd = h.core.clone();
+                                run_bounded("core shutdown", Duration::from_secs(10), move || {
+                                    core_sd.shutdown();
+                                });
+                                AgentLog::flush();
+                                if let Some(hook) = h
+                                    .exit_hook
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .take()
+                                {
+                                    hook();
+                                }
+                                std::process::exit(0);
+                            }
+                        }
+                    });
+            }
             w.quit();
+        }
+    }
+
+    pub fn request_quit(&self) {
+        self.request_quit_with_source("unknown");
+    }
+
+    /// 0.4.6 C5: non-blocking display-change callback (queues async capture rebuild).
+    pub fn handle_display_change(&self) {
+        if let Some(c) = self.capture() {
+            c.request_rebuild("display change");
         }
     }
 
@@ -776,7 +865,7 @@ impl AgentHost {
         let me_quit = Arc::downgrade(self);
         if let Some(watcher) = QuitEventWatcher::start(&self.opt.home, move || {
             if let Some(h) = me_quit.upgrade() {
-                h.request_quit();
+                h.request_quit_with_source("event");
             }
         }) {
             *self.quit_watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
@@ -823,10 +912,8 @@ impl AgentHost {
         {
             let me = Arc::downgrade(self);
             window.set_on_display_changed(Arc::new(move || {
-                if let Some(h) = me.upgrade()
-                    && let Some(c) = h.capture()
-                {
-                    c.rebuild();
+                if let Some(h) = me.upgrade() {
+                    h.handle_display_change();
                 }
             }));
         }
@@ -1231,6 +1318,7 @@ impl AgentHost {
 
         AgentLog::info("agent running");
         window.run();
+        self.loop_ended.store(true, Ordering::Release);
         AgentLog::info("message loop ended");
         if let Some(w) = self.window.lock().unwrap_or_else(|e| e.into_inner()).take() {
             w.dispose();
@@ -2116,16 +2204,26 @@ impl AgentHost {
                 if !hotkeys_equal(&old_hk, &next.hotkeys) {
                     me.register_hotkeys();
                 }
-                if next.capture.consented && !old_consented {
+                let need_start_capture = next.capture.consented && !old_consented;
+                if need_start_capture {
                     me.pause.clear("consent");
-                    me.start_capture();
                 }
-                if old_monitors != next.capture.monitors {
-                    if let Some(c) = me.capture() {
-                        c.rebuild();
-                    }
-                } else if let Some(c) = me.capture() {
-                    c.apply_settings();
+                let monitors_changed = old_monitors != next.capture.monitors;
+                if monitors_changed && let Some(c) = me.capture() {
+                    c.request_rebuild("monitors setting");
+                }
+                if need_start_capture || !monitors_changed {
+                    let me_apply = me.clone();
+                    let _ = thread::Builder::new()
+                        .name("BetterRecall.CaptureApply".to_string())
+                        .spawn(move || {
+                            if need_start_capture {
+                                me_apply.start_capture();
+                            }
+                            if !monitors_changed && let Some(c) = me_apply.capture() {
+                                c.apply_settings();
+                            }
+                        });
                 }
                 me.sync_audio_sources_async();
                 me.raise_status(true);
@@ -2473,7 +2571,7 @@ impl AgentHost {
             TrayCommand::Settings => {
                 UiLauncher::start(&self.opt.install_dir, &["--settings"]);
             }
-            TrayCommand::Quit => self.request_quit(),
+            TrayCommand::Quit => self.request_quit_with_source("tray"),
             TrayCommand::Status => {}
         }
     }
@@ -3512,7 +3610,7 @@ impl AgentHost {
         AgentLog::info("session ending: stopping pipes and writers, checkpointing the store");
         self.end_session_shutdown();
         AgentLog::flush();
-        self.request_quit();
+        self.request_quit_with_source("end_session");
     }
 
     pub fn set_on_stop_pipes_for_test(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {

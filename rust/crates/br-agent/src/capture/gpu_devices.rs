@@ -390,8 +390,19 @@ impl Drop for GpuDeviceCache {
 }
 
 fn dispose_shared(d: &GpuDevice) {
-    let _g = d.gate.lock().unwrap_or_else(|e| e.into_inner());
-    d.mark_disposed();
+    // 0.4.6 C5: never block shutdown forever if a capture or replay thread is stuck holding `gate`.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        if let Ok(_g) = d.gate.try_lock() {
+            d.mark_disposed();
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            d.mark_disposed();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 pub fn refresh_hz(device_name: &str) -> i32 {
@@ -437,6 +448,35 @@ mod tests {
         assert!(is_integrated_adapter(1024 * MB, false));
         assert!(!is_integrated_adapter(2048 * MB, false));
         assert!(!is_integrated_adapter(0, true));
+    }
+
+    // 0.4.6 C5: `GpuDeviceCache::clear` bounds waiting on a held `dev.gate`.
+    #[test]
+    fn clear_does_not_wait_forever_on_a_held_gate() {
+        use super::{GpuDeviceCache, GpuDevices};
+        let Some(adapter) = GpuDevices::adapters().into_iter().next() else {
+            return;
+        };
+        let cache = GpuDeviceCache::new();
+        let Ok(dev) = cache.get(adapter.luid) else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (rel_tx, rel_rx) = std::sync::mpsc::channel();
+        let dev_bg = dev.clone();
+        let holder = std::thread::spawn(move || {
+            let _g = dev_bg.gate.lock().unwrap();
+            let _ = tx.send(());
+            let _ = rel_rx.recv();
+        });
+        rx.recv().unwrap();
+        let t0 = std::time::Instant::now();
+        cache.clear();
+        let elapsed = t0.elapsed();
+        let _ = rel_tx.send(());
+        let _ = holder.join();
+        assert!(dev.is_disposed());
+        assert!(elapsed < std::time::Duration::from_millis(2500), "took {elapsed:?}");
     }
 }
 

@@ -1751,3 +1751,104 @@ fn display_adapter_luid_matches_dxgi_output_adapter() {
         assert!(shown.is_some(), "output {} not in the display config", o.index);
     }
 }
+
+// ---------------- 0.4.6 C5: bounded capture stop ----------------
+
+#[test]
+fn stop_returns_within_limit_when_capture_loop_never_returns() {
+    let devices = Arc::new(GpuDeviceCache::new());
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_bg = done.clone();
+    let info = OutputInfo {
+        index: 0,
+        device_name: r"\\.\DISPLAY1".to_string(),
+        adapter_luid: 1,
+        vendor_id: 0x8086,
+        adapter_name: "gpu".to_string(),
+        left: 0,
+        top: 0,
+        width: 1920,
+        height: 1080,
+        monitor: 0,
+        refresh_hz: 60,
+    };
+    let cap = OutputCapture::new_with_loop_for_test(
+        info,
+        devices,
+        Arc::new(|_| {}),
+        Box::new(move |_stop| {
+            while !done_bg.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }),
+    );
+    cap.start();
+    let t0 = std::time::Instant::now();
+    let clean = cap.stop_within(std::time::Duration::from_millis(300));
+    let elapsed = t0.elapsed();
+    done.store(true, Ordering::Release);
+    assert!(!clean);
+    assert!(elapsed < std::time::Duration::from_secs(1), "took {elapsed:?}");
+}
+
+#[test]
+fn capture_service_stops_stuck_outputs_in_parallel() {
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardrailService;
+
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let devices = Arc::new(GpuDeviceCache::new());
+    let mut outs = Vec::new();
+    for idx in 0..2 {
+        let rel_bg = release.clone();
+        let o = Arc::new(OutputCapture::new_with_loop_for_test(
+            OutputInfo {
+                index: idx,
+                device_name: format!(r"\\.\DISPLAY{}", idx + 1),
+                adapter_luid: 1,
+                vendor_id: 0x8086,
+                adapter_name: "gpu".to_string(),
+                left: idx * 1920,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                monitor: 0,
+                refresh_hz: 60,
+            },
+            devices.clone(),
+            Arc::new(|_| {}),
+            Box::new(move |_stop| {
+                while !rel_bg.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }),
+        ));
+        o.start();
+        outs.push(o);
+    }
+    let guard = GuardrailService::new(
+        Settings::default,
+        || false,
+        Vec::new,
+        std::path::Path::new(r"C:\nowhere\"),
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    cs.set_outputs_for_test(outs, false);
+
+    let t0 = std::time::Instant::now();
+    cs.stop();
+    let elapsed = t0.elapsed();
+    release.store(true, Ordering::Release);
+    assert!(
+        elapsed < std::time::Duration::from_millis(OutputCapture::STOP_WAIT_MS + 1000),
+        "sequential stop would exceed 6s; took {elapsed:?}"
+    );
+}

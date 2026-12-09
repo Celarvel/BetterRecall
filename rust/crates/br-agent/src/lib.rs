@@ -308,6 +308,11 @@ pub fn run_with_args(args: &[String]) -> i32 {
             autostart,
         },
     );
+    let pid_file_hook = pid_file.clone();
+    let pid_str_hook = pid_str.clone();
+    host.set_exit_hook(Box::new(move || {
+        cleanup_pid_file(&pid_file_hook, &pid_str_hook);
+    }));
 
     let exit_stop = Arc::new((Mutex::new(false), Condvar::new()));
     let exit_thread = if exit_after_s > 0 {

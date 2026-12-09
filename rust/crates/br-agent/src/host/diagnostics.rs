@@ -129,7 +129,7 @@ impl Diagnostics {
         {
             let _ = fs::write(path, report);
         }
-        host.request_quit();
+        host.request_quit_with_source("diagnostics");
     }
 }
 
