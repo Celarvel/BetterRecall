@@ -278,3 +278,28 @@ fn purge_all_removes_the_settings_guard_so_the_new_key_writes_a_fresh_one() {
     assert_eq!(GuardCheckOutcome::Unchanged, reconcile(&host));
     host.shutdown();
 }
+
+#[test]
+fn background_relock_and_ai_endpoint_need_presence() {
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    f.agent.unlocked.store(true, Ordering::Release);
+
+    let (ok, _, err) = f.call(&mut ui, r#"settings set {"security":{"backgroundRelockMin":60}}"#);
+    assert!(!ok);
+    let msg = err.unwrap();
+    assert!(msg.starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED), "{msg}");
+    assert!(msg.contains("security.backgroundRelockMin"), "{msg}");
+
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    let (ok, _, err) = f.call(&mut ui, r#"settings set {"ai":{"enabled":true}}"#);
+    assert!(ok, "{err:?}");
+    *f.now.lock().unwrap() += ChronoDuration::seconds(61);
+    let (ok, _, err) = f.call(
+        &mut ui,
+        r#"settings set {"ai":{"endpoint":"https://elsewhere.example/v1"}}"#,
+    );
+    assert!(!ok);
+    let msg = err.unwrap();
+    assert!(msg.contains("ai.endpoint"), "{msg}");
+}

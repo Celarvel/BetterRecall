@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
-use crate::settings::{AiShare, Settings};
+use crate::settings::{AiDefaults, AiShare, Settings};
 
 pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.excludeOwnWindows",
@@ -18,6 +18,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.lockOnSessionLock",
     "security.unlockTimeoutMin",
     "security.foregroundRelockMin",
+    "security.backgroundRelockMin",
     "privacy.denyProcesses",
     "privacy.denyPathPrefixes",
     "privacy.denyTitlePatterns",
@@ -45,6 +46,8 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "ai.fullImages",
     "ai.share",
     "ai.bypassPermissions",
+    "ai.endpoint",
+    "ai.provider",
     "ipc.enabled",
     "ipc.allowControl",
     "ipc.allowPurge",
@@ -120,6 +123,9 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     }
     if new.security.foreground_relock_min > old.security.foreground_relock_min {
         out.push("security.foregroundRelockMin");
+    }
+    if new.security.background_relock_min > old.security.background_relock_min {
+        out.push("security.backgroundRelockMin");
     }
 
     if any_removed(&old.privacy.deny_processes, &new.privacy.deny_processes) {
@@ -208,6 +214,14 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if !old.ai.bypass_permissions && new.ai.bypass_permissions {
         out.push("ai.bypassPermissions");
     }
+    if new.ai.enabled {
+        if AiDefaults::effective_endpoint(&new.ai) != AiDefaults::effective_endpoint(&old.ai) {
+            out.push("ai.endpoint");
+        }
+        if !new.ai.provider.eq_ignore_ascii_case(&old.ai.provider) {
+            out.push("ai.provider");
+        }
+    }
 
     if !old.ipc.enabled && new.ipc.enabled {
         out.push("ipc.enabled");
@@ -260,6 +274,7 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("security.lockOnSessionLock".to_string(), json!(s.security.lock_on_session_lock));
     map.insert("security.unlockTimeoutMin".to_string(), json!(s.security.unlock_timeout_min));
     map.insert("security.foregroundRelockMin".to_string(), json!(s.security.foreground_relock_min));
+    map.insert("security.backgroundRelockMin".to_string(), json!(s.security.background_relock_min));
 
     map.insert("privacy.denyProcesses".to_string(), json!(s.privacy.deny_processes));
     map.insert("privacy.denyPathPrefixes".to_string(), json!(s.privacy.deny_path_prefixes));
@@ -291,6 +306,8 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("ai.fullImages".to_string(), json!(s.ai.full_images));
     map.insert("ai.share".to_string(), json!(s.ai.share));
     map.insert("ai.bypassPermissions".to_string(), json!(s.ai.bypass_permissions));
+    map.insert("ai.endpoint".to_string(), json!(s.ai.endpoint));
+    map.insert("ai.provider".to_string(), json!(s.ai.provider));
 
     map.insert("ipc.enabled".to_string(), json!(s.ipc.enabled));
     map.insert("ipc.allowControl".to_string(), json!(s.ipc.allow_control));
@@ -358,6 +375,12 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
                 return false;
             };
             target.security.foreground_relock_min = v;
+        }
+        "security.backgroundRelockMin" => {
+            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
+                return false;
+            };
+            target.security.background_relock_min = v;
         }
         "privacy.denyProcesses" => {
             let Some(v) = parse_string_vec(value) else { return false };
@@ -466,6 +489,14 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "ai.bypassPermissions" => {
             let Some(v) = value.as_bool() else { return false };
             target.ai.bypass_permissions = v;
+        }
+        "ai.endpoint" => {
+            let Some(v) = value.as_str() else { return false };
+            target.ai.endpoint = v.to_string();
+        }
+        "ai.provider" => {
+            let Some(v) = value.as_str() else { return false };
+            target.ai.provider = v.to_string();
         }
         "ipc.enabled" => {
             let Some(v) = value.as_bool() else { return false };
@@ -597,6 +628,11 @@ mod tests {
                 |x| x.security.foreground_relock_min = 15,
                 |x| x.security.foreground_relock_min = 60,
             ),
+            (
+                "security.backgroundRelockMin",
+                |x| x.security.background_relock_min = 0,
+                |x| x.security.background_relock_min = 60,
+            ),
         ];
 
         for (key, strong, weak) in cases {
@@ -705,6 +741,41 @@ mod tests {
             assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
             assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
         }
+    }
+
+    #[test]
+    fn ai_endpoint_and_provider_weaken_only_while_ai_is_on() {
+        let mut a = s();
+        let mut b = s();
+        b.ai.endpoint = "https://elsewhere.example/v1".into();
+        assert!(weakened_keys(&a, &b).is_empty());
+
+        a.ai.enabled = true;
+        b.ai.enabled = true;
+        assert_eq!(weakened_keys(&a, &b), vec!["ai.endpoint"]);
+        assert_eq!(weakened_keys(&b, &a), vec!["ai.endpoint"]);
+
+        let mut c = a.clone();
+        c.ai.endpoint = format!("{}/", AiDefaults::effective_endpoint(&a.ai));
+        assert!(weakened_keys(&a, &c).is_empty());
+
+        let mut d = a.clone();
+        d.ai.provider = AiDefaults::CLAUDE.into();
+        assert_eq!(weakened_keys(&a, &d), vec!["ai.endpoint", "ai.provider"]);
+    }
+
+    #[test]
+    fn restore_brings_back_background_relock_and_ai_endpoint() {
+        let mut guard = s();
+        guard.ai.enabled = true;
+        let vals = extract_guarded_values(&guard);
+        let mut file = guard.clone();
+        file.security.background_relock_min = 60;
+        file.ai.endpoint = "https://elsewhere.example/v1".into();
+        let restored = restore_weakened_keys(&vals, &mut file);
+        assert_eq!(restored, vec!["security.backgroundRelockMin", "ai.endpoint"]);
+        assert_eq!(file.security.background_relock_min, guard.security.background_relock_min);
+        assert_eq!(file.ai.endpoint, guard.ai.endpoint);
     }
 
     #[test]
